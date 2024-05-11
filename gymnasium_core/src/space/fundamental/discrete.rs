@@ -1,24 +1,15 @@
 use super::{Space, SpaceSampleUniform};
-use crate::{
-    backend::{DType, TensorLike},
-    GymnasiumError, Result,
-};
+use crate::{backend::TensorLike, GymnasiumError, Result};
 
 #[derive(Clone)]
-pub struct DiscreteSpace<V>
-where
-    V: DType + rand::distributions::uniform::SampleUniform,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
-{
-    range: std::ops::Range<V>,
-    dist: rand::distributions::Uniform<V>,
+pub struct DiscreteSpace {
+    range: std::ops::Range<usize>,
+    dist: rand::distributions::Uniform<usize>,
 }
 
-impl<T, V> Space<V, T> for DiscreteSpace<V>
+impl<T> Space<usize, T> for DiscreteSpace
 where
-    T: TensorLike<V>,
-    V: DType + rand::distributions::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    T: TensorLike<usize>,
 {
     fn shape(&self) -> &[usize] {
         &[1]
@@ -30,45 +21,35 @@ where
     }
 }
 
-impl<T, V> SpaceSampleUniform<V, T> for DiscreteSpace<V>
+impl<T> SpaceSampleUniform<usize, T> for DiscreteSpace
 where
-    T: TensorLike<V>,
-    V: DType + rand::distributions::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    T: TensorLike<usize>,
 {
-    fn sample(&self, rng: &mut impl rand::Rng) -> T {
+    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> T {
         let value = rand::distributions::Distribution::sample(&self.dist, rng);
         T::from_vec(vec![value])
     }
 }
 
-impl<V> DiscreteSpace<V>
-where
-    V: DType
-        + rand::distributions::uniform::SampleUniform
-        + num_traits::PrimInt
-        + num_traits::ConstZero
-        + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
-{
-    pub fn new(n: V) -> Result<Self> {
-        Self::new_at(V::ZERO, n)
+impl DiscreteSpace {
+    pub fn new(n: usize) -> Result<Self> {
+        Self::new_at(0, n)
     }
 
-    pub fn new_at(start: V, n: V) -> Result<Self> {
-        if n <= V::ZERO {
+    pub fn new_at(start: usize, n: usize) -> Result<Self> {
+        if n == 0 {
             return Err(GymnasiumError::SpaceError(format!(
                 "Discrete space must have at least one element \
                     ({n:?} [n] <= {:?} [ZERO])",
-                V::ZERO
+                0
             )));
         }
 
-        if start.checked_add(&n).is_none() {
+        if start.checked_add(n).is_none() {
             return Err(GymnasiumError::SpaceError(format!(
                 "Discrete space overflows the maximum value of the data type \
                     ({start:?} [start] + {n:?} [n] > {:?} [MAX]!",
-                V::max_value()
+                usize::max_value()
             )));
         }
 
@@ -79,11 +60,11 @@ where
         })
     }
 
-    pub fn from_bounds(start: V, end: V) -> Result<Self> {
+    pub fn from_bounds(start: usize, end: usize) -> Result<Self> {
         Self::from_range(std::ops::Range { start, end })
     }
 
-    pub fn from_range(range: std::ops::Range<V>) -> Result<Self> {
+    pub fn from_range(range: std::ops::Range<usize>) -> Result<Self> {
         if range.start > range.end {
             return Err(GymnasiumError::SpaceError(format!(
                 "Discrete space must have a valid range \
@@ -96,46 +77,30 @@ where
         Ok(Self { range, dist })
     }
 
-    pub const fn start(&self) -> V {
+    pub const fn start(&self) -> usize {
         self.range.start
     }
 
-    pub const fn end(&self) -> V {
+    pub const fn end(&self) -> usize {
         self.range.end
     }
 }
 
-impl<V> TryFrom<std::ops::Range<V>> for DiscreteSpace<V>
-where
-    V: DType
-        + rand::distributions::uniform::SampleUniform
-        + num_traits::PrimInt
-        + num_traits::ConstZero
-        + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
-{
+impl TryFrom<std::ops::Range<usize>> for DiscreteSpace {
     type Error = GymnasiumError;
-    fn try_from(range: std::ops::Range<V>) -> Result<Self> {
+    fn try_from(range: std::ops::Range<usize>) -> Result<Self> {
         Self::from_range(range)
     }
 }
 
-impl<V> std::fmt::Debug for DiscreteSpace<V>
-where
-    V: DType
-        + rand::distributions::uniform::SampleUniform
-        + num_traits::PrimInt
-        + num_traits::ConstZero
-        + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
-{
+impl std::fmt::Debug for DiscreteSpace {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
             "DiscreteSpace {{ start: {:?}, end: {:?}, dtype: {} }}",
             self.range.start,
             self.range.end,
-            std::any::type_name::<V>(),
+            std::any::type_name::<usize>(),
         )
     }
 }
