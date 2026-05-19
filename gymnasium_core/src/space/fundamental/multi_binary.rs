@@ -1,179 +1,109 @@
-use super::Space;
-use crate::Rng;
-use rand::{
-    distributions::{Distribution, Standard},
-    SeedableRng,
-};
-use std::{
-    fmt::{self, Debug},
-    sync::{Arc, Mutex},
-};
+use crate::space::{tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform};
+use crate::{backend::TensorLike, GymnasiumError, Result};
 
-#[derive(Clone)]
-pub struct MultiBinarySpace<S, D>
-where
-    S: Shape,
-    D: Storage<bool>,
-{
-    rng: Arc<Mutex<Rng>>,
-    dist: Standard,
-    device: D,
-    shape: S,
+/// Multi-dimensional binary space with values in `{0, 1}`.
+#[derive(Clone, Debug)]
+pub struct MultiBinarySpace {
+    shape: Vec<usize>,
+    dist: rand::distributions::Uniform<u8>,
 }
 
-impl<S, D> MultiBinarySpace<S, D>
+impl<T> Space<u8, T> for MultiBinarySpace
 where
-    S: Shape,
-    D: Storage<bool>,
+    T: TensorLike<u8>,
 {
-    pub fn new(shape: S, device: D, seed: Option<u64>) -> Self {
-        let rng = Arc::new(Mutex::new(Self::new_rng(seed)));
-        let dist = Standard;
-
-        Self {
-            rng,
-            dist,
-            device,
-            shape,
-        }
-    }
-
-    pub const fn device(&self) -> &D {
-        &self.device
-    }
-
-    pub fn seed(&mut self, seed: u64) {
-        *self.rng.lock().unwrap() = Self::new_rng(Some(seed));
-    }
-
-    fn new_rng(seed: Option<u64>) -> Rng {
-        seed.map_or_else(Rng::from_entropy, Rng::seed_from_u64)
-    }
-}
-
-impl<S, D> Space for MultiBinarySpace<S, D>
-where
-    S: Shape,
-    D: Storage<bool> + TensorFromVec<bool>,
-{
-    type Shape = S;
-    type Dtype = bool;
-    type Storage = D;
-
-    fn contains(&self, _value: &Tensor<Self::Shape, Self::Dtype, Self::Storage>) -> bool {
-        true
-    }
-
-    fn sample(&self) -> Tensor<Self::Shape, Self::Dtype, Self::Storage> {
-        let mut rng = self.rng.lock().unwrap();
-        let vec: Vec<bool> = (0..self.shape().num_elements())
-            .map(|_| self.dist.sample(&mut *rng))
-            .collect();
-        self.device().tensor_from_vec(vec, *self.shape())
-    }
-}
-
-impl<S, D> HasShape for MultiBinarySpace<S, D>
-where
-    S: Shape,
-    D: Storage<bool>,
-{
-    type WithShape<New: Shape> = MultiBinarySpace<New, D>;
-    type Shape = S;
-    fn shape(&self) -> &Self::Shape {
+    fn shape(&self) -> &[usize] {
         &self.shape
     }
-}
 
-impl<S, D> HasUnitType for MultiBinarySpace<S, D>
-where
-    S: Shape,
-    D: Storage<bool>,
-{
-    type Unit = bool;
-}
-
-impl<S, D> Debug for MultiBinarySpace<S, D>
-where
-    S: Shape,
-    D: Storage<bool>,
-{
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        write!(
-            f,
-            "MultiBinarySpace {{ shape: {:?}, device: {} }}",
-            self.shape().concrete(),
-            std::any::type_name::<D>(),
-        )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dfdx::{
-        shapes::Const,
-        tensor::{AutoDevice, TensorFrom},
-    };
-
-    const NUM_SAMPLES: usize = 10;
-
-    #[test]
-    fn trait_impls() {
-        // Arrange
-        fn trait_impls_noop<T: Sized + Send + Sync + Unpin + Clone + Debug>() {}
-
-        // Act (successful compilation serves as the assertion)
-        trait_impls_noop::<MultiBinarySpace<(Const<1>,), AutoDevice>>();
-        trait_impls_noop::<MultiBinarySpace<(Const<2>, Const<2>), AutoDevice>>();
+    fn contains(&self, value: &T) -> bool {
+        self.check(value).is_valid()
     }
 
-    #[test]
-    fn contains() {
-        // Arrange
-        let dev = AutoDevice::default();
-        let space: MultiBinarySpace<(Const<2>,), _> =
-            MultiBinarySpace::new(Default::default(), dev.clone(), None);
-
-        // Act + Assert
-        assert!(space.contains(&dev.tensor([true; 2])));
-        assert!(space.contains(&dev.tensor([true, false])));
-        assert!(space.contains(&dev.tensor([false, true])));
-        assert!(space.contains(&dev.tensor([false; 2])));
-    }
-
-    #[test]
-    fn sample() {
-        // Arrange
-        let dev = AutoDevice::default();
-        let space = MultiBinarySpace::new((Const::<3>, Const::<3>, Const::<3>), dev, None);
-
-        let mut all_samples = Vec::new();
-        for _ in 0..NUM_SAMPLES {
-            // Act
-            let sample = space.sample();
-
-            // Assert (sample must be in space)
-            assert!(space.contains(&sample));
-
-            // Act
-            all_samples.push(sample);
+    fn check(&self, value: &T) -> SpaceCheck {
+        let actual_shape = value.shape();
+        if actual_shape.as_ref() != self.shape.as_slice() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongShape {
+                expected: self.shape.clone(),
+                actual: actual_shape.into_owned(),
+            });
         }
 
-        // Assert (samples must differ)
-        let mut is_different = false;
-        'outer: for i in 0..NUM_SAMPLES {
-            for j in 0..NUM_SAMPLES {
-                if i != j {
-                    is_different = true;
-                    break 'outer;
-                }
+        if !value.is_contiguous() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::NonContiguous);
+        }
+
+        let values = match tensor_values(value) {
+            Ok(values) => values,
+            Err(reason) => {
+                return SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError { reason });
             }
+        };
+
+        if values.len() != self.num_elements() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                expected: self.num_elements(),
+                actual: values.len(),
+            });
         }
-        assert!(
-            is_different,
-            "All samples are the same ({:?})",
-            all_samples[0]
-        );
+
+        values
+            .iter()
+            .position(|value| *value > 1)
+            .map_or(SpaceCheck::Valid, |index| {
+                SpaceCheck::Invalid(SpaceCheckIssue::InvalidValue { index })
+            })
     }
+}
+
+impl<T> SpaceSampleUniform<u8, T> for MultiBinarySpace
+where
+    T: TensorLike<u8>,
+{
+    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
+        let data = rand::distributions::Distribution::sample_iter(&self.dist, rng)
+            .take(self.num_elements())
+            .collect::<Vec<u8>>();
+        T::from_shape_vec(self.shape.as_slice(), data)
+    }
+}
+
+impl MultiBinarySpace {
+    pub fn new(shape: Vec<usize>) -> Result<Self> {
+        let num_elements = num_elements(&shape)?;
+        if num_elements == 0 {
+            return Err(GymnasiumError::SpaceError(
+                "MultiBinary space must contain at least one element".to_string(),
+            ));
+        }
+
+        Ok(Self {
+            shape,
+            dist: rand::distributions::Uniform::new(0, 2),
+        })
+    }
+
+    pub fn flat(n: usize) -> Result<Self> {
+        Self::new(vec![n])
+    }
+
+    #[must_use]
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+
+    #[must_use]
+    pub fn num_elements(&self) -> usize {
+        num_elements(&self.shape).expect("validated MultiBinary shape")
+    }
+}
+
+fn num_elements(shape: &[usize]) -> Result<usize> {
+    shape.iter().try_fold(1_usize, |num_elements, dim| {
+        num_elements.checked_mul(*dim).ok_or_else(|| {
+            GymnasiumError::SpaceError(format!(
+                "MultiBinary space shape element count overflows usize ({shape:?})"
+            ))
+        })
+    })
 }

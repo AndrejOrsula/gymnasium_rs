@@ -6,6 +6,8 @@ members = [
     "gymnasium_cli",
     # Core library
     "gymnasium_core",
+    # Native environment implementations
+    "gymnasium_envs",
     # Derive macros
     "gymnasium_derive",
     # Python module
@@ -24,34 +26,37 @@ keywords = ["gym", "ml", "rl"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/AndrejOrsula/gymnasium_rs"
-rust-version = "1.74"
+rust-version = "1.83"
 version = "0.0.1"
 
 [workspace.dependencies]
-gymnasium = { path = "gymnasium", version = "0.0.1" }
-gymnasium_core = { path = "gymnasium_core", version = "0.0.1" }
+gymnasium = { path = "gymnasium", version = "0.0.1", default-features = false }
+gymnasium_core = { path = "gymnasium_core", version = "0.0.1", default-features = false }
+gymnasium_envs = { path = "gymnasium_envs", version = "0.0.1", default-features = false }
 gymnasium_derive = { path = "gymnasium_derive", version = "0.0.1" }
 gymnasium_sys = { path = "gymnasium_sys", version = "0.0.1" }
 
-clap = { version = "4.5", features = ["derive"] }
-itertools = { version = "0.12" }
+clap = { version = "4.6", features = ["derive"] }
+itertools = { version = "0.14" }
 num-traits = { version = "0.2" }
 proc-macro2 = { version = "1" }
-pyo3 = { version = "0.21" }
-pyo3_bindgen = { version = "0.5", features = ["numpy"] }
+pyo3 = { version = "0.28.3", default-features = false, features = ["macros"] }
 quote = { version = "1" }
 rand = { version = "0.8", features = ["small_rng"] }
+ratatui = { version = "0.30.0", default-features = false }
+serde = { version = "1.0.228", features = ["derive"] }
+serde_json = { version = "1.0.149" }
 syn = { version = "2" }
-thiserror = { version = "1.0" }
+thiserror = { version = "2.0" }
 
-candle-core = { version = "0.5" }
+arrow-array = { version = "58.3.0" }
+arrow-ipc = { version = "58.3.0" }
+arrow-schema = { version = "58.3.0" }
+candle-core = { version = "0.10.2" }
 dfdx = { version = "0.13" }
-ndarray = { version = "0.15" }
-numpy = { version = "0.21" }
+ndarray = { version = "0.17" }
+numpy = { version = "0.28.0", default-features = false }
 
 # assert_cmd = { version = "2" }
 # predicates = { version = "3" }
 # rustc-hash = { version = "1" }
-
-[patch.crates-io]
-# pyo3_bindgen = { path = "../pyo3_bindgen/pyo3_bindgen" }

@@ -1,11 +1,23 @@
-use super::{DType, Result, TensorLike};
+use super::{BackendKind, DType, DeviceKind, Result, TensorLike};
 use ::std::borrow::Cow;
 
 impl<T> TensorLike<T> for candle_core::Tensor
 where
     T: DType + candle_core::WithDType,
 {
-    fn shape(&self) -> Cow<[usize]> {
+    fn backend(&self) -> BackendKind {
+        BackendKind::Candle
+    }
+
+    fn device(&self) -> DeviceKind {
+        match candle_core::Tensor::device(self).location() {
+            candle_core::DeviceLocation::Cpu => DeviceKind::Cpu,
+            candle_core::DeviceLocation::Cuda { gpu_id } => DeviceKind::Cuda { ordinal: gpu_id },
+            candle_core::DeviceLocation::Metal { gpu_id } => DeviceKind::Metal { ordinal: gpu_id },
+        }
+    }
+
+    fn shape(&self) -> Cow<'_, [usize]> {
         Cow::Borrowed(self.shape().dims())
     }
 
@@ -16,7 +28,7 @@ where
         Ok(candle_core::Tensor::from_vec(
             data,
             shape,
-            &candle_core::Device::cuda_if_available(0).unwrap(),
+            &candle_core::Device::Cpu,
         )?)
     }
 
@@ -24,19 +36,27 @@ where
         candle_core::Tensor::is_contiguous(self)
     }
 
-    fn ensure_contiguous(&mut self) {
+    fn ensure_contiguous(&mut self) -> Result<()> {
         if !candle_core::Tensor::is_contiguous(self) {
-            *self = candle_core::Tensor::contiguous(self).unwrap();
+            *self = candle_core::Tensor::contiguous(self)?;
         }
+        Ok(())
     }
 
     fn as_slice(&self) -> Option<&[T]> {
-        // TODO: Fix
-        unimplemented!("Unavailable, might need to change the trait API")
+        None
     }
 
     fn as_slice_mut(&mut self) -> Option<&mut [T]> {
-        // TODO: Fix
-        unimplemented!("Unavailable, might need to change the trait API")
+        None
+    }
+
+    fn to_vec(&self) -> Result<Vec<T>> {
+        let tensor = if candle_core::Tensor::is_contiguous(self) {
+            self.clone()
+        } else {
+            candle_core::Tensor::contiguous(self)?
+        };
+        Ok(tensor.flatten_all()?.to_vec1::<T>()?)
     }
 }

@@ -1,0 +1,322 @@
+use crate::Result;
+
+use std::collections::{BTreeMap, HashMap};
+
+/// Deterministic key-value metadata returned by environments.
+///
+/// `Info` is intentionally separate from observations and rewards. It is meant for diagnostics,
+/// episode metadata, wrapper bookkeeping, and backend-agnostic values that registry/vector/dataset
+/// layers can carry without knowing an environment's concrete `InfoType`.
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Info {
+    values: BTreeMap<String, InfoValue>,
+}
+
+impl Info {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            values: BTreeMap::new(),
+        }
+    }
+
+    #[must_use]
+    pub const fn from_map(values: BTreeMap<String, InfoValue>) -> Self {
+        Self { values }
+    }
+
+    pub fn insert(
+        &mut self,
+        key: impl Into<String>,
+        value: impl Into<InfoValue>,
+    ) -> Option<InfoValue> {
+        self.values.insert(key.into(), value.into())
+    }
+
+    #[must_use]
+    pub fn get(&self, key: &str) -> Option<&InfoValue> {
+        self.values.get(key)
+    }
+
+    #[must_use]
+    pub fn contains_key(&self, key: &str) -> bool {
+        self.values.contains_key(key)
+    }
+
+    pub fn iter(&self) -> impl Iterator<Item = (&String, &InfoValue)> {
+        self.values.iter()
+    }
+
+    #[must_use]
+    pub fn len(&self) -> usize {
+        self.values.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.values.is_empty()
+    }
+
+    #[must_use]
+    pub fn into_inner(self) -> BTreeMap<String, InfoValue> {
+        self.values
+    }
+}
+
+impl From<BTreeMap<String, InfoValue>> for Info {
+    fn from(value: BTreeMap<String, InfoValue>) -> Self {
+        Self::from_map(value)
+    }
+}
+
+impl From<HashMap<String, InfoValue>> for Info {
+    fn from(value: HashMap<String, InfoValue>) -> Self {
+        Self::from_map(value.into_iter().collect())
+    }
+}
+
+impl FromIterator<(String, InfoValue)> for Info {
+    fn from_iter<T: IntoIterator<Item = (String, InfoValue)>>(iter: T) -> Self {
+        Self::from_map(iter.into_iter().collect())
+    }
+}
+
+impl IntoIterator for Info {
+    type IntoIter = std::collections::btree_map::IntoIter<String, InfoValue>;
+    type Item = (String, InfoValue);
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.values.into_iter()
+    }
+}
+
+/// Backend-neutral metadata value stored inside [`Info`].
+#[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
+#[derive(Clone, Debug, Default, PartialEq)]
+pub enum InfoValue {
+    #[default]
+    Null,
+    Bool(bool),
+    I64(i64),
+    U64(u64),
+    F64(f64),
+    String(String),
+    List(Vec<InfoValue>),
+    Map(BTreeMap<String, InfoValue>),
+}
+
+impl From<()> for InfoValue {
+    fn from((): ()) -> Self {
+        Self::Null
+    }
+}
+
+impl From<bool> for InfoValue {
+    fn from(value: bool) -> Self {
+        Self::Bool(value)
+    }
+}
+
+macro_rules! impl_info_value_from_signed {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl From<$ty> for InfoValue {
+                fn from(value: $ty) -> Self {
+                    Self::I64(i64::from(value))
+                }
+            }
+        )*
+    };
+}
+
+impl_info_value_from_signed!(i8, i16, i32, i64);
+
+impl From<isize> for InfoValue {
+    fn from(value: isize) -> Self {
+        Self::I64(value as i64)
+    }
+}
+
+macro_rules! impl_info_value_from_unsigned {
+    ($($ty:ty),* $(,)?) => {
+        $(
+            impl From<$ty> for InfoValue {
+                fn from(value: $ty) -> Self {
+                    Self::U64(u64::from(value))
+                }
+            }
+        )*
+    };
+}
+
+impl_info_value_from_unsigned!(u8, u16, u32, u64);
+
+impl From<usize> for InfoValue {
+    fn from(value: usize) -> Self {
+        Self::U64(value as u64)
+    }
+}
+
+impl From<f32> for InfoValue {
+    fn from(value: f32) -> Self {
+        Self::F64(f64::from(value))
+    }
+}
+
+impl From<f64> for InfoValue {
+    fn from(value: f64) -> Self {
+        Self::F64(value)
+    }
+}
+
+impl From<String> for InfoValue {
+    fn from(value: String) -> Self {
+        Self::String(value)
+    }
+}
+
+impl From<&str> for InfoValue {
+    fn from(value: &str) -> Self {
+        Self::String(value.to_string())
+    }
+}
+
+impl From<Vec<InfoValue>> for InfoValue {
+    fn from(value: Vec<InfoValue>) -> Self {
+        Self::List(value)
+    }
+}
+
+impl From<BTreeMap<String, InfoValue>> for InfoValue {
+    fn from(value: BTreeMap<String, InfoValue>) -> Self {
+        Self::Map(value)
+    }
+}
+
+impl From<Info> for InfoValue {
+    fn from(value: Info) -> Self {
+        Self::Map(value.into_inner())
+    }
+}
+
+impl<T> From<Option<T>> for InfoValue
+where
+    T: Into<InfoValue>,
+{
+    fn from(value: Option<T>) -> Self {
+        value.map_or(Self::Null, Into::into)
+    }
+}
+
+/// Converts an environment-specific `InfoType` into the dynamic [`Info`] boundary.
+pub trait IntoInfo {
+    fn into_info(self) -> Result<Info>;
+}
+
+impl IntoInfo for Info {
+    fn into_info(self) -> Result<Info> {
+        Ok(self)
+    }
+}
+
+impl IntoInfo for () {
+    fn into_info(self) -> Result<Info> {
+        Ok(Info::new())
+    }
+}
+
+impl IntoInfo for BTreeMap<String, InfoValue> {
+    fn into_info(self) -> Result<Info> {
+        Ok(Info::from(self))
+    }
+}
+
+impl IntoInfo for HashMap<String, InfoValue> {
+    fn into_info(self) -> Result<Info> {
+        Ok(Info::from(self))
+    }
+}
+
+#[cfg(feature = "python")]
+mod python {
+    use super::{Info, InfoValue, IntoInfo};
+    use crate::{GymnasiumError, Result};
+
+    use pyo3::{
+        types::{
+            PyAny, PyAnyMethods, PyBool, PyBoolMethods, PyDict, PyDictMethods, PyFloat, PyInt,
+            PyList, PyListMethods, PyString, PyTuple, PyTupleMethods, PyTypeMethods,
+        },
+        Bound,
+    };
+
+    impl IntoInfo for pyo3::Py<PyDict> {
+        fn into_info(self) -> Result<Info> {
+            pyo3::Python::attach(|py| py_dict_to_info(self.bind(py)))
+        }
+    }
+
+    fn py_dict_to_info(dict: &Bound<'_, PyDict>) -> Result<Info> {
+        let mut info = Info::new();
+        for (key, value) in dict.iter() {
+            let key = key.extract::<String>().map_err(|err| {
+                GymnasiumError::TypeError(format!("Python info key is not a string: {err}"))
+            })?;
+            info.insert(key, py_any_to_info_value(&value)?);
+        }
+        Ok(info)
+    }
+
+    fn py_any_to_info_value(value: &Bound<'_, PyAny>) -> Result<InfoValue> {
+        if value.is_none() {
+            return Ok(InfoValue::Null);
+        }
+
+        if let Ok(value) = value.cast::<PyBool>() {
+            return Ok(InfoValue::Bool(value.is_true()));
+        }
+
+        if value.is_instance_of::<PyInt>() {
+            if let Ok(value) = value.extract::<i64>() {
+                return Ok(InfoValue::I64(value));
+            }
+            if let Ok(value) = value.extract::<u64>() {
+                return Ok(InfoValue::U64(value));
+            }
+        }
+
+        if value.is_instance_of::<PyFloat>() {
+            return Ok(InfoValue::F64(value.extract::<f64>()?));
+        }
+
+        if value.is_instance_of::<PyString>() {
+            return Ok(InfoValue::String(value.extract::<String>()?));
+        }
+
+        if let Ok(dict) = value.cast::<PyDict>() {
+            return Ok(InfoValue::Map(py_dict_to_info(dict)?.into_inner()));
+        }
+
+        if let Ok(list) = value.cast::<PyList>() {
+            return list
+                .iter()
+                .map(|item| py_any_to_info_value(&item))
+                .collect::<Result<Vec<_>>>()
+                .map(InfoValue::List);
+        }
+
+        if let Ok(tuple) = value.cast::<PyTuple>() {
+            return tuple
+                .iter()
+                .map(|item| py_any_to_info_value(&item))
+                .collect::<Result<Vec<_>>>()
+                .map(InfoValue::List);
+        }
+
+        Err(GymnasiumError::TypeError(format!(
+            "Unsupported Python info value type: {}",
+            value.get_type().name()?
+        )))
+    }
+}

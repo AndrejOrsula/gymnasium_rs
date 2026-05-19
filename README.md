@@ -37,11 +37,67 @@ gymnasium = "0.1"
 
 **Examples:** [`gymnasium/examples/`](gymnasium/examples/)
 
+### Backend and interop features
+
+`gymnasium` uses `ndarray` by default. This is the CPU baseline for Rust
+environments, spaces, vector batches, dataset records, and tests.
+
+Optional features keep heavier interop paths explicit:
+
+- `python` enables Python object interop through PyO3 without requiring the
+  Rust NumPy feature. `PythonEnv` uses object-backed `PyTensor` values for
+  spaces, observations, actions, render arrays, and info dictionaries.
+- `envs` enables Rust-native classic-control environments and lets the
+  `gymnasium_rs` Python package expose them as thin `gymnasium.Env` and
+  `gymnasium.vector.VectorEnv` wrappers. The Python layer delegates `reset`,
+  `step`, `render`, `close`, autoreset handling, and space conversion to Rust.
+- `numpy` switches Python tensor exchange to NumPy array tensors and keeps the
+  same `PythonEnv` API; it also enables `python`.
+- `candle` enables compile-tested Candle tensor conversion, metadata, value
+  export, and basic space/batch checks. It is not a full training backend.
+- `burn` is reserved for the same kind of basic conversion support once the
+  Burn adapter is implemented.
+
+Use `ndarray` for native Rust envs and default tests, plain Python objects for
+interop paths that should not depend on Rust NumPy bindings, and `numpy` when
+Rust code needs direct NumPy array tensors.
+
+Python users can create Rust-backed environments through the package wrapper:
+
+```python
+import gymnasium_rs
+
+env = gymnasium_rs.make("rs/classic_control/cart_pole", render_mode="ansi")
+observation, info = env.reset(seed=42)
+observation, reward, terminated, truncated, info = env.step(0)
+text = env.render()
+env.close()
+```
+
+Rust-backed vector environments use the same native env implementations through
+the Rust `VectorEnv` API:
+
+```python
+import numpy as np
+import gymnasium_rs
+
+envs = gymnasium_rs.make_vec("rs/classic_control/cart_pole", num_envs=4)
+observations, infos = envs.reset(seed=42)
+observations, rewards, terminated, truncated, infos = envs.step(
+    np.array([0, 1, 0, 1], dtype=np.int64)
+)
+envs.close()
+```
+
+This first Python vector adapter covers synchronous Rust-native vectorization.
+Native internally-batched simulators can use the same Rust `VectorEnv` contract
+without requiring one Rust env object per worker.
+
 <!-- ### <a href="#-python"><img src="https://www.svgrepo.com/show/354238/python.svg" width="16" height="16"></a> Python
 
-> The Python module requires Rust and Cargo to compile extensions. Install them through your package manager or via <https://rustup.rs>.
+> This Python package requires the Rust toolchain to compile its native extension module. For the official installation instructions, please visit [rustup.rs](https://rustup.rs).
 
-Compile and install the `gymnasium_rs` Python module by installing this project with [`pip`](https://pypi.org/project/pip).
+Compile and install the `gymnasium_rs` Python package by installing this project through your package manager, e.g. using [`pip`](https://pypi.org/project/pip) as shown below:
 
 ```bash
 pip install git+https://github.com/AndrejOrsula/gymnasium_rs.git
@@ -57,11 +113,11 @@ Install the `gymnasium_rs` executable with `cargo`.
 cargo install --locked gymnasium_cli
 ```
 
-Afterwards, run the `gymnasium_rs` executable.
+Afterwards, run the `gymnasium` executable.
 
 ```bash
 # Pass `--help` to show the usage and available options
-gymnasium_rs
+gymnasium
 ```
 
 <details>

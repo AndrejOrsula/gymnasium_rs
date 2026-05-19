@@ -1,4 +1,4 @@
-use super::{Space, SpaceSampleUniform};
+use crate::space::{tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform};
 use crate::{
     backend::{DType, TensorLike},
     GymnasiumError, Result,
@@ -10,7 +10,7 @@ where
     V: DType + rand::distributions::uniform::SampleUniform,
 {
     _type: std::marker::PhantomData<V>,
-    len_range: std::ops::Range<usize>,
+    len_range: std::ops::RangeInclusive<usize>,
     dist_len: rand::distributions::Uniform<usize>,
     dist_char: rand::distributions::Alphanumeric,
     shape: [usize; 1],
@@ -26,12 +26,46 @@ where
     }
 
     fn contains(&self, value: &T) -> bool {
-        let value: &[V] = value.as_slice().unwrap();
+        self.check(value).is_valid()
+    }
+
+    fn check(&self, value: &T) -> SpaceCheck {
+        let actual_shape = value.shape();
+        if actual_shape.len() != 1 {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongRank {
+                expected: 1,
+                actual: actual_shape.len(),
+            });
+        }
+
+        if !value.is_contiguous() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::NonContiguous);
+        }
+
+        let value = match tensor_values(value) {
+            Ok(value) => value,
+            Err(reason) => {
+                return SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError { reason });
+            }
+        };
+
         let len = value.len();
-        (len >= self.len_range.start && len < self.len_range.end)
-            && value.iter().all(|v| {
+        if !self.len_range.contains(&len) {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongLength {
+                min: self.min_len(),
+                max: self.max_len(),
+                actual: len,
+            });
+        }
+
+        value
+            .iter()
+            .position(|v| {
                 let v: u8 = (*v).into();
-                v.is_ascii_alphanumeric()
+                !v.is_ascii_alphanumeric()
+            })
+            .map_or(SpaceCheck::Valid, |index| {
+                SpaceCheck::Invalid(SpaceCheckIssue::InvalidValue { index })
             })
     }
 }
@@ -41,7 +75,7 @@ where
     T: TensorLike<V>,
     V: DType + rand::distributions::uniform::SampleUniform + Into<u8> + From<u8> + Copy,
 {
-    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> T {
+    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
         let len = rand::distributions::Distribution::sample(&self.dist_len, rng);
         let data = rand::distributions::Distribution::sample_iter(&self.dist_char, rng)
             .take(len)
@@ -56,9 +90,15 @@ where
     V: DType + rand::distributions::uniform::SampleUniform,
 {
     pub fn new(max_len: usize) -> Result<Self> {
+        if max_len == 0 {
+            return Err(GymnasiumError::SpaceError(
+                "Alphanumeric space maximum length must be at least 1 char".to_string(),
+            ));
+        }
+
         Ok(Self {
             _type: std::marker::PhantomData,
-            len_range: 1..max_len,
+            len_range: 1..=max_len,
             dist_len: rand::distributions::Uniform::new_inclusive(1, max_len),
             dist_char: rand::distributions::Alphanumeric,
             shape: [max_len],
@@ -73,19 +113,24 @@ where
             )));
         }
 
-        if min_len.checked_add(n).is_none() {
-            return Err(GymnasiumError::SpaceError(format!(
-                "Alphanumeric space overflows the maximum value of the data type \
-                    ({min_len:?} [min_len] + {n:?} [n] > {:?} [MAX]!",
-                usize::MAX
-            )));
+        if min_len == 0 {
+            return Err(GymnasiumError::SpaceError(
+                "Alphanumeric space minimum length must be at least 1 char".to_string(),
+            ));
         }
 
-        let max_len = min_len + n;
+        let Some(max_len) = min_len.checked_add(n - 1) else {
+            return Err(GymnasiumError::SpaceError(format!(
+                "Alphanumeric space overflows the maximum value of the data type \
+                    ({min_len:?} [min_len] + {n:?} [n] - 1 > {:?} [MAX]!",
+                usize::MAX
+            )));
+        };
+
         Ok(Self {
             _type: std::marker::PhantomData,
-            len_range: min_len..max_len,
-            dist_len: rand::distributions::Uniform::new(min_len, max_len),
+            len_range: min_len..=max_len,
+            dist_len: rand::distributions::Uniform::new_inclusive(min_len, max_len),
             dist_char: rand::distributions::Alphanumeric,
             shape: [max_len],
         })
@@ -104,19 +149,20 @@ where
             )));
         }
 
-        if range.start > range.end {
+        if range.start >= range.end {
             return Err(GymnasiumError::SpaceError(format!(
                 "Alphanumeric space minimum length cannot be greater than the maximum length \
-                    ({:?} [min_len] > {:?} [max_len])",
+                    ({:?} [min_len] >= {:?} [max_len])",
                 range.start, range.end,
             )));
         }
 
-        let dist_len = rand::distributions::Uniform::new(range.start, range.end);
-        let shape = [range.end];
+        let max_len = range.end - 1;
+        let dist_len = rand::distributions::Uniform::new_inclusive(range.start, max_len);
+        let shape = [max_len];
         Ok(Self {
             _type: std::marker::PhantomData,
-            len_range: range,
+            len_range: range.start..=max_len,
             dist_len,
             dist_char: rand::distributions::Alphanumeric,
             shape,
@@ -125,12 +171,17 @@ where
 
     #[must_use]
     pub const fn min_len(&self) -> usize {
-        self.len_range.start
+        *self.len_range.start()
     }
 
     #[must_use]
     pub const fn max_len(&self) -> usize {
-        self.len_range.end
+        *self.len_range.end()
+    }
+
+    #[must_use]
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
     }
 }
 
@@ -146,8 +197,8 @@ where
         write!(
             f,
             "AlphanumericSpace {{ min_len: {:?}, max_len: {:?}, dtype: {} }}",
-            self.len_range.start,
-            self.len_range.end,
+            self.len_range.start(),
+            self.len_range.end(),
             std::any::type_name::<V>(),
         )
     }

@@ -1,4 +1,4 @@
-use crate::{Env, Wrapper};
+use crate::{Env, Result, Wrapper};
 
 /// Wrapper that always truncates the episode after a fixed number of [`Env::step`] calls.
 pub struct TimeLimit {
@@ -28,17 +28,24 @@ impl TimeLimit {
 }
 
 impl<E: Env> Wrapper<E> for TimeLimit {
-    fn post_step(&mut self, _env: &E) {
+    fn post_step(&mut self, _env: &E) -> Result<()> {
         self.current_step += 1;
+        Ok(())
     }
 
-    fn wrap_step_return(&self, _env: &E, step_return: &mut crate::env::StepReturn<E>) {
+    fn wrap_step_return(
+        &self,
+        _env: &E,
+        step_return: &mut crate::env::StepReturn<E>,
+    ) -> Result<()> {
         if self.current_step >= self.max_steps {
             step_return.truncated = true;
         }
+        Ok(())
     }
 
-    fn post_reset(&mut self, _env: &E) {
+    fn post_reset(&mut self, _env: &E) -> Result<()> {
         self.current_step = 0;
+        Ok(())
     }
 }

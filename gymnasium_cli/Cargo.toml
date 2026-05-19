@@ -15,12 +15,23 @@ version.workspace = true
 gymnasium = { workspace = true }
 
 clap = { workspace = true }
+rand = { workspace = true, optional = true }
+ratatui = { workspace = true, optional = true }
+serde = { workspace = true, optional = true }
 
 [dev-dependencies]
 # assert_cmd = { workspace = true }
 # predicates = { workspace = true }
 
+[features]
+default = ["envs"]
+envs = ["dep:rand", "gymnasium/envs"]
+dataset = ["envs", "dep:serde", "gymnasium/dataset"]
+python = ["gymnasium/python"]
+arrow = ["dataset", "gymnasium/arrow"]
+ratatui = ["envs", "dep:ratatui", "gymnasium/ratatui"]
+
 [[bin]]
-name = "gymnasium_rs"
+name = "gymnasium"
 path = "src/main.rs"
 doc = false

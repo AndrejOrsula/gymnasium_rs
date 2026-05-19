@@ -1,8 +1,9 @@
-use super::{Space, SpaceSampleUniform};
+use crate::space::{tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform};
 use crate::{
     backend::{DType, TensorLike},
     GymnasiumError, Result,
 };
+use std::{any::Any, ops::Range};
 
 #[derive(Clone)]
 pub struct BoxSpace<V>
@@ -26,18 +27,52 @@ where
     }
 
     fn contains(&self, value: &T) -> bool {
+        self.check(value).is_valid()
+    }
+
+    fn check(&self, value: &T) -> SpaceCheck {
+        let actual_shape = value.shape();
+        if actual_shape.as_ref() != self.shape.as_slice() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongShape {
+                expected: self.shape.clone(),
+                actual: actual_shape.into_owned(),
+            });
+        }
+
+        if !value.is_contiguous() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::NonContiguous);
+        }
+
+        let values = match tensor_values(value) {
+            Ok(values) => values,
+            Err(reason) => {
+                return SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError { reason });
+            }
+        };
+
         match &self.bounds {
-            BoxBounds::Identical((low, high)) => value
-                .as_slice()
-                .unwrap()
+            BoxBounds::Identical((low, high)) => values
                 .iter()
-                .all(|v| low <= v && v <= high),
-            BoxBounds::Independent(bounds) => value
-                .as_slice()
-                .unwrap()
-                .iter()
-                .zip(bounds.iter())
-                .all(|(v, (low, high))| low <= v && v <= high),
+                .position(|v| v < low || high < v)
+                .map_or(SpaceCheck::Valid, |index| {
+                    SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
+                }),
+            BoxBounds::Independent(bounds) => {
+                if values.len() != bounds.len() {
+                    return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                        expected: bounds.len(),
+                        actual: values.len(),
+                    });
+                }
+
+                values
+                    .iter()
+                    .zip(bounds.iter())
+                    .position(|(v, (low, high))| v < low || high < v)
+                    .map_or(SpaceCheck::Valid, |index| {
+                        SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
+                    })
+            }
         }
     }
 }
@@ -48,28 +83,32 @@ where
     V: DType + rand::distributions::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug,
     <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
 {
-    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> T {
+    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
         match &self.dist {
             BoxDistribution::Identical(dist) => {
+                let dist = dist.as_ref().map_err(|err| {
+                    GymnasiumError::SpaceError(format!("Box space cannot be sampled: {err}"))
+                })?;
                 let data = rand::distributions::Distribution::sample_iter(dist, rng)
-                    .take(self.shape.iter().sum())
+                    .take(num_elements(&self.shape)?)
                     .collect::<Vec<V>>();
-                T::from_shape_vec(self.shape.as_slice(), data).unwrap_or_else(|_| {
-                    unreachable!(
-                        "The data is generated from the same shape, so it should be valid."
-                    )
-                })
+                T::from_shape_vec(self.shape.as_slice(), data)
             }
             BoxDistribution::Independent(dists) => {
                 let data = dists
                     .iter()
-                    .map(|dist| rand::distributions::Distribution::sample(dist, rng))
-                    .collect::<Vec<V>>();
-                T::from_shape_vec(self.shape.as_slice(), data).unwrap_or_else(|_| {
-                    unreachable!(
-                        "The data is generated from the same shape, so it should be valid."
-                    )
-                })
+                    .map(|dist| {
+                        dist.as_ref().map_or_else(
+                            |err| {
+                                Err(GymnasiumError::SpaceError(format!(
+                                    "Box space cannot be sampled: {err}"
+                                )))
+                            },
+                            |dist| Ok(rand::distributions::Distribution::sample(dist, rng)),
+                        )
+                    })
+                    .collect::<Result<Vec<V>>>()?;
+                T::from_shape_vec(self.shape.as_slice(), data)
             }
         }
     }
@@ -83,27 +122,29 @@ where
         + std::fmt::Debug
         + Copy,
     <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    rand::distributions::Uniform<V>: From<Range<V>>,
 {
     pub fn new(shape: Vec<usize>, bounds: BoxBounds<V>) -> Result<Self> {
         bounds.validate()?;
+        let num_elements = num_elements(&shape)?;
 
         let dist = match &bounds {
             BoxBounds::Identical((low, high)) => {
-                BoxDistribution::Identical(rand::distributions::Uniform::new(*low, *high))
+                BoxDistribution::Identical(make_uniform(*low, *high))
             }
             BoxBounds::Independent(bounds) => {
-                if bounds.len() != shape.iter().sum::<usize>() {
+                if bounds.len() != num_elements {
                     return Err(GymnasiumError::SpaceError(format!(
                         "Box space must have the same number of bounds as the number of elements \
                             ({:?} [bounds] != {:?} [elements])",
                         bounds.len(),
-                        shape.iter().sum::<usize>(),
+                        num_elements,
                     )));
                 }
                 BoxDistribution::Independent(
                     bounds
                         .iter()
-                        .map(|(low, high)| rand::distributions::Uniform::new(*low, *high))
+                        .map(|(low, high)| make_uniform(*low, *high))
                         .collect(),
                 )
             }
@@ -124,9 +165,56 @@ where
         Self::new(shape, BoxBounds::Independent(bounds))
     }
 
+    #[must_use]
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+
     pub const fn bounds(&self) -> &BoxBounds<V> {
         &self.bounds
     }
+}
+
+fn make_uniform<V>(low: V, high: V) -> UniformResult<V>
+where
+    V: DType + rand::distributions::uniform::SampleUniform + std::fmt::Debug,
+    rand::distributions::Uniform<V>: From<Range<V>>,
+{
+    if has_non_finite_float_bound(&low, &high) {
+        return Err(format!("bounds {low:?}..{high:?} are not finite"));
+    }
+
+    Ok(rand::distributions::Uniform::from(
+        low.clone()..high.clone(),
+    ))
+}
+
+fn has_non_finite_float_bound<V>(low: &V, high: &V) -> bool
+where
+    V: DType,
+{
+    let low = low as &dyn Any;
+    let high = high as &dyn Any;
+
+    if let (Some(low), Some(high)) = (low.downcast_ref::<f32>(), high.downcast_ref::<f32>()) {
+        return !low.is_finite() || !high.is_finite();
+    }
+
+    if let (Some(low), Some(high)) = (low.downcast_ref::<f64>(), high.downcast_ref::<f64>()) {
+        return !low.is_finite() || !high.is_finite();
+    }
+
+    false
+}
+
+fn num_elements(shape: &[usize]) -> Result<usize> {
+    shape.iter().try_fold(1_usize, |num_elements, dim| {
+        num_elements.checked_mul(*dim).ok_or_else(|| {
+            GymnasiumError::SpaceError(format!(
+                "Box space shape element count overflows usize ({shape:?})"
+            ))
+        })
+    })
 }
 
 #[derive(Clone, Debug)]
@@ -175,9 +263,11 @@ where
     V: DType + rand::distributions::uniform::SampleUniform,
     <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
 {
-    Identical(rand::distributions::Uniform<V>),
-    Independent(Vec<rand::distributions::Uniform<V>>),
+    Identical(UniformResult<V>),
+    Independent(Vec<UniformResult<V>>),
 }
+
+type UniformResult<V> = std::result::Result<rand::distributions::Uniform<V>, String>;
 
 impl<V> std::fmt::Debug for BoxSpace<V>
 where

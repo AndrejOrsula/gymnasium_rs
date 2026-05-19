@@ -11,15 +11,15 @@ pub fn main() -> GymnasiumResult<()> {
 
     let mut rng = rand::SeedableRng::from_entropy();
 
-    let _reset_return = env.reset();
+    let _reset_return = env.reset()?;
     for _ in 0..1000 {
-        let action = env.action_space().sample(&mut rng);
-        let step_return = env.step(action);
+        let action = env.action_space().sample(&mut rng)?;
+        let step_return = env.step(action)?;
         if step_return.terminated || step_return.truncated {
-            let _reset_return = env.reset();
+            let _reset_return = env.reset()?;
         }
     }
-    env.close();
+    env.close()?;
 
     Ok(())
 }

@@ -20,8 +20,8 @@ impl DerefMut for HashMapSpace {
 }
 
 impl HashMapSpace {
-    pub fn new() -> Self {
-        todo!()
+    pub fn new(spaces: HashMap<String, BoxedSpace>) -> Self {
+        Self(spaces)
     }
 }
 

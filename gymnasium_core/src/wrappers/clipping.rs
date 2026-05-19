@@ -1,6 +1,6 @@
 use crate::{
     backend::{DType, TensorLike},
-    Env, Wrapper,
+    Env, GymnasiumError, Result, Wrapper,
 };
 
 /// Wrapper that clips actions to a fixed range.
@@ -27,14 +27,22 @@ impl<T: PartialOrd + Copy> ActionClipping<T> {
     }
 }
 
-impl<E: Env<DType = T>, T: PartialOrd + Copy + DType> Wrapper<E> for ActionClipping<T> {
-    fn wrap_action(&self, _env: &E, action: &mut <E as Env>::TensorLike) {
-        action.as_slice_mut().unwrap().iter_mut().for_each(|a| {
+impl<E: Env<ActionDType = T>, T: PartialOrd + Copy + DType> Wrapper<E> for ActionClipping<T> {
+    fn wrap_action(&self, _env: &E, action: &mut <E as Env>::ActionTensorLike) -> Result<()> {
+        let Some(action) = action.as_slice_mut() else {
+            return Err(GymnasiumError::ValueError(
+                "ActionClipping requires a contiguous action tensor".to_string(),
+            ));
+        };
+
+        action.iter_mut().for_each(|a| {
             if *a < self.min {
                 *a = self.min;
             } else if *a > self.max {
                 *a = self.max;
             }
         });
+
+        Ok(())
     }
 }

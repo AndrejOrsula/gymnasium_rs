@@ -14,9 +14,9 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MSRV: "1.74"
+  MSRV: "1.83"
   PYTHON_VERSION: "3.10"
-  GYMNASIUM_VERSION: "0.29.1"
+  GYMNASIUM_VERSION: "1.3.0"
   CARGO_TERM_COLOR: always
   LIB_PACKAGE_NAME: gymnasium
   SYS_LIB_PACKAGE_NAME: gymnasium_sys

@@ -10,14 +10,6 @@ pub enum GymnasiumError {
     #[error(transparent)]
     PyError(#[from] pyo3::PyErr),
 
-    #[cfg(feature = "python")]
-    #[error(transparent)]
-    PyDowncastError(#[from] pyo3::DowncastError<'static, 'static>),
-
-    #[cfg(feature = "python")]
-    #[error(transparent)]
-    PyDowncastIntoError(#[from] pyo3::DowncastIntoError<'static>),
-
     #[cfg(feature = "ndarray")]
     #[error(transparent)]
     NdarrayShapeError(#[from] ndarray::ShapeError),
@@ -34,6 +26,10 @@ pub enum GymnasiumError {
     TypeError(String),
     #[error("Value error: {0}")]
     ValueError(String),
+    #[error("Environment lifecycle error: {0}")]
+    EnvLifecycleError(String),
+    #[error("Environment check failed: {0}")]
+    EnvCheckError(String),
     #[error("Invalid environment configuration: {0}")]
     InvalidConfigError(String),
     #[error("Failed to register environment: {0}")]

@@ -1,123 +1,581 @@
-use crate::{Env, GymnasiumError, Result};
-use std::any::Any;
+use crate::{
+    env::{BoxDynEnvFor, DynEnvExt, IntoInfo, RenderMode},
+    wrappers::{time_limit::TimeLimit, WrappedEnv},
+    Env, GymnasiumError, Result,
+};
+use std::{
+    any::{type_name, Any},
+    collections::HashMap,
+    sync::{Arc, OnceLock, RwLock},
+};
 
-/// Register a new [`Env`] with the given unique identifier `id`.
-///
-/// # Generic
-///
-/// * `E` - The type of [`Env`] to register.
-///
-/// # Arguments
-///
-/// * `id` - The unique identifier for the environment.
-///
-/// # Errors
-///
-/// * [`GymnasiumError::RegistrationError`] - If an environment is already registered with the same `id`.
-///
-/// # Panics
-///
-/// * If the lock holding the registry is poisoned and cannot be acquired.
-pub fn register<E: Env + 'static>(id: &str) -> Result<()> {
-    let mut registry = registry()
-        .write()
-        .expect("Failed to acquire write lock holding the environment registry");
-    use std::collections::hash_map::Entry;
-    match registry.entry(id.to_string()) {
-        Entry::Vacant(entry) => {
-            // Create a new constructor for the environment
-            let constructor = Box::new(|cfg: Box<dyn Any>| {
-                // Downcast the configuration into the concrete type for the environment
-                let cfg = *cfg
-                .downcast()
-                .expect("Failed to downcast `Any` into the concrete `Env::Config` type for the environment with ID '{id}'");
+/// Source family for a registered environment.
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum EnvSource {
+    /// Rust-native environments implemented in this workspace or another Rust crate.
+    Rust,
+    /// Python Gymnasium environments imported under their original Python IDs.
+    Python,
+    /// Any other provider that should not use Rust-native ID validation.
+    External(String),
+}
 
-                // Create a new environment instance
-                let env = E::new(cfg);
+/// Optional reward metadata for an environment.
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct RewardRange {
+    pub min: Option<f64>,
+    pub max: Option<f64>,
+}
 
-                // Box the result and cast it into `Any`
-                Box::new(env) as Box<dyn Any>
-            });
-
-            // Insert the constructor into the registry
-            entry.insert(Box::new(constructor));
-            Ok(())
+impl RewardRange {
+    /// Create a reward range and reject inverted finite bounds.
+    pub fn new(min: Option<f64>, max: Option<f64>) -> Result<Self> {
+        if let (Some(min), Some(max)) = (min, max) {
+            if min > max {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Invalid reward range: minimum {min} is greater than maximum {max}",
+                )));
+            }
         }
-        Entry::Occupied(_) => Err(GymnasiumError::RegistrationError(format!(
-            "Environment with ID '{id}' is already registered"
-        ))),
+        Ok(Self { min, max })
     }
 }
 
-/// Create a new [`Env`] instance with the given unique identifier `id` and configuration `config`.
-///
-/// # Generic
-///
-/// * `E` - The type of [`Env`] to create.
-///
-/// # Arguments
-///
-/// * `id` - The unique identifier for the environment that was registered for `E` via [`register()`].
-/// * `cfg` - The configuration specific to the environment `E`.
-///
-/// # Returns
-///
-/// * The [`Env`] instance encapsulated in a [`Result`].
-///
-/// # Errors
-///
-/// * [`GymnasiumError::ValueError`] - If `id` does not match any environment in the registry.
-/// * [`GymnasiumError::TypeError`] - If the registered environment does not match the expected type `E`.
-///
-/// # Panics
-///
-/// * If the lock holding the registry is poisoned and cannot be acquired.
-pub fn make<E: Env + 'static>(id: &str, cfg: E::Config) -> Result<E> {
-    // Box the configuration and cast it into `Any`
-    let cfg = Box::new(cfg) as Box<dyn Any>;
+/// Metadata for a registered environment constructor.
+#[derive(Debug, Clone, PartialEq)]
+pub struct EnvSpec {
+    id: String,
+    entry_point: String,
+    package_version: Option<String>,
+    provider: Option<String>,
+    source: EnvSource,
+    render_modes: Vec<RenderMode>,
+    aliases: Vec<String>,
+    max_episode_steps: Option<u64>,
+    reward_range: Option<RewardRange>,
+}
 
-    // Retrieve the constructor for the environment
-    let registry = registry()
-        .read()
-        .expect("Failed to acquire read lock holding the environment registry");
-    let constructor = if let Some(constructor) = registry.get(id) {
-        constructor
-    } else {
+impl EnvSpec {
+    /// Create a Rust-native environment spec.
+    ///
+    /// Rust IDs are intentionally strict: they must be lowercase snake_case paths under `rs/`,
+    /// for example `rs/classic_control/cart_pole`. Version suffixes belong in package metadata,
+    /// not in canonical IDs.
+    pub fn new_rs(id: impl Into<String>, entry_point: impl Into<String>) -> Result<Self> {
+        let id = id.into();
+        validate_rust_env_id(&id)?;
+        Ok(Self::new_unchecked(id, entry_point.into(), EnvSource::Rust))
+    }
+
+    /// Create a Python Gymnasium environment spec without normalizing the Python ID.
+    pub fn new_python(id: impl Into<String>, entry_point: impl Into<String>) -> Result<Self> {
+        let id = id.into();
+        validate_external_env_id(&id)?;
+        Ok(Self::new_unchecked(
+            id,
+            entry_point.into(),
+            EnvSource::Python,
+        ))
+    }
+
+    /// Create an externally-provided environment spec.
+    pub fn new_external(
+        id: impl Into<String>,
+        entry_point: impl Into<String>,
+        provider: impl Into<String>,
+    ) -> Result<Self> {
+        let id = id.into();
+        let provider = provider.into();
+        validate_external_env_id(&id)?;
+        if provider.trim().is_empty() {
+            return Err(GymnasiumError::ValueError(
+                "Environment provider cannot be empty".to_string(),
+            ));
+        }
+        Ok(Self::new_unchecked(
+            id,
+            entry_point.into(),
+            EnvSource::External(provider.clone()),
+        )
+        .with_provider(provider))
+    }
+
+    fn new_unchecked(id: String, entry_point: String, source: EnvSource) -> Self {
+        Self {
+            id,
+            entry_point,
+            package_version: None,
+            provider: None,
+            source,
+            render_modes: vec![RenderMode::None],
+            aliases: Vec::new(),
+            max_episode_steps: None,
+            reward_range: None,
+        }
+    }
+
+    pub fn id(&self) -> &str {
+        &self.id
+    }
+
+    pub fn entry_point(&self) -> &str {
+        &self.entry_point
+    }
+
+    pub fn package_version(&self) -> Option<&str> {
+        self.package_version.as_deref()
+    }
+
+    pub fn provider(&self) -> Option<&str> {
+        self.provider.as_deref()
+    }
+
+    pub fn source(&self) -> &EnvSource {
+        &self.source
+    }
+
+    pub fn render_modes(&self) -> &[RenderMode] {
+        &self.render_modes
+    }
+
+    pub fn aliases(&self) -> &[String] {
+        &self.aliases
+    }
+
+    pub fn max_episode_steps(&self) -> Option<u64> {
+        self.max_episode_steps
+    }
+
+    pub fn reward_range(&self) -> Option<RewardRange> {
+        self.reward_range
+    }
+
+    pub fn with_package_version(mut self, version: impl Into<String>) -> Self {
+        self.package_version = Some(version.into());
+        self
+    }
+
+    pub fn with_provider(mut self, provider: impl Into<String>) -> Self {
+        self.provider = Some(provider.into());
+        self
+    }
+
+    pub fn with_render_modes(mut self, render_modes: impl Into<Vec<RenderMode>>) -> Self {
+        self.render_modes = render_modes.into();
+        if self.render_modes.is_empty() {
+            self.render_modes.push(RenderMode::None);
+        }
+        self
+    }
+
+    pub fn with_alias(mut self, alias: impl Into<String>) -> Result<Self> {
+        self.push_alias(alias.into())?;
+        Ok(self)
+    }
+
+    pub fn with_aliases<I, S>(mut self, aliases: I) -> Result<Self>
+    where
+        I: IntoIterator<Item = S>,
+        S: Into<String>,
+    {
+        for alias in aliases {
+            self.push_alias(alias.into())?;
+        }
+        Ok(self)
+    }
+
+    pub fn with_max_episode_steps(mut self, max_episode_steps: u64) -> Result<Self> {
+        if max_episode_steps == 0 {
+            return Err(GymnasiumError::ValueError(
+                "max_episode_steps must be greater than zero".to_string(),
+            ));
+        }
+        self.max_episode_steps = Some(max_episode_steps);
+        Ok(self)
+    }
+
+    pub fn with_reward_range(mut self, min: Option<f64>, max: Option<f64>) -> Result<Self> {
+        self.reward_range = Some(RewardRange::new(min, max)?);
+        Ok(self)
+    }
+
+    fn push_alias(&mut self, alias: String) -> Result<()> {
+        validate_alias_for_source(&alias, &self.source)?;
+        if alias == self.id {
+            return Err(GymnasiumError::RegistrationError(format!(
+                "Alias '{alias}' duplicates canonical environment ID",
+            )));
+        }
+        if self.aliases.iter().any(|existing| existing == &alias) {
+            return Err(GymnasiumError::RegistrationError(format!(
+                "Alias '{alias}' is already listed for environment ID '{}'",
+                self.id
+            )));
+        }
+        self.aliases.push(alias);
+        Ok(())
+    }
+}
+
+/// Validate a canonical Rust-native environment ID.
+pub fn validate_rust_env_id(id: &str) -> Result<()> {
+    if !id.starts_with("rs/") {
         return Err(GymnasiumError::ValueError(format!(
-            "Environment ID '{id}' not found in registry",
+            "Rust environment ID '{id}' must start with 'rs/'",
         )));
+    }
+
+    let mut segments = id.split('/');
+    let Some(prefix) = segments.next() else {
+        return Err(GymnasiumError::ValueError(
+            "Rust environment ID cannot be empty".to_string(),
+        ));
     };
+    if prefix != "rs" {
+        return Err(GymnasiumError::ValueError(format!(
+            "Rust environment ID '{id}' must start with 'rs/'",
+        )));
+    }
 
-    // Call the constructor with the configuration
-    let output = constructor(cfg);
+    let mut has_env_segment = false;
+    for segment in segments {
+        has_env_segment = true;
+        validate_snake_segment(id, segment)?;
+        if looks_like_version_suffix(segment) {
+            return Err(GymnasiumError::ValueError(format!(
+                "Rust environment ID '{id}' must not include version suffix segment '{segment}'",
+            )));
+        }
+    }
 
-    // Downcast and dereference the output of the constructor from `Box<dyn Any>` to `Result<E>`
-    if let Ok(env) = output.downcast::<Result<E>>() {
-        *env
-    } else {
-        Err(GymnasiumError::TypeError(format!(
-            "Failed to downcast `Any` into the concrete `Result<Env>` type for the environment with ID '{id}'"
+    if !has_env_segment {
+        return Err(GymnasiumError::ValueError(format!(
+            "Rust environment ID '{id}' must include at least one path segment after 'rs/'",
+        )));
+    }
+
+    Ok(())
+}
+
+fn validate_external_env_id(id: &str) -> Result<()> {
+    if id.trim().is_empty() {
+        return Err(GymnasiumError::ValueError(
+            "Environment ID cannot be empty".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn validate_alias_for_source(alias: &str, source: &EnvSource) -> Result<()> {
+    match source {
+        EnvSource::Rust => validate_rust_env_id(alias),
+        EnvSource::Python | EnvSource::External(_) => validate_external_env_id(alias),
+    }
+}
+
+fn validate_snake_segment(id: &str, segment: &str) -> Result<()> {
+    if segment.is_empty() {
+        return Err(GymnasiumError::ValueError(format!(
+            "Rust environment ID '{id}' contains an empty path segment",
+        )));
+    }
+    if segment.starts_with('_') || segment.ends_with('_') || segment.contains("__") {
+        return Err(GymnasiumError::ValueError(format!(
+            "Rust environment ID segment '{segment}' must be lowercase snake_case",
+        )));
+    }
+    if !segment
+        .chars()
+        .all(|c| c.is_ascii_lowercase() || c.is_ascii_digit() || c == '_')
+    {
+        return Err(GymnasiumError::ValueError(format!(
+            "Rust environment ID segment '{segment}' must use only lowercase ASCII letters, digits, and underscores",
+        )));
+    }
+    Ok(())
+}
+
+fn looks_like_version_suffix(segment: &str) -> bool {
+    if let Some(number) = segment.strip_prefix('v') {
+        return !number.is_empty() && number.chars().all(|c| c.is_ascii_digit());
+    }
+
+    let Some((_, number)) = segment.rsplit_once("_v") else {
+        return false;
+    };
+    !number.is_empty() && number.chars().all(|c| c.is_ascii_digit())
+}
+
+#[derive(Clone)]
+struct RegistryEntry {
+    spec: EnvSpec,
+    constructor: Constructor,
+}
+
+type Constructor = Arc<dyn Fn(Box<dyn Any>) -> Box<dyn Any> + Send + Sync>;
+
+/// Owned environment registry.
+///
+/// Use this as the primary API when tests, libraries, or applications need explicit control over
+/// registered environments. The crate-level free functions use a shared global registry for
+/// quickstarts.
+#[derive(Clone, Default)]
+pub struct Registry {
+    entries: HashMap<String, RegistryEntry>,
+    aliases: HashMap<String, String>,
+}
+
+impl Registry {
+    pub fn new() -> Self {
+        Self::default()
+    }
+
+    /// Register an environment constructor with explicit metadata.
+    pub fn register<E>(&mut self, spec: EnvSpec) -> Result<()>
+    where
+        E: Env + 'static,
+    {
+        self.validate_available(&spec)?;
+
+        let expected_config = type_name::<E::Config>();
+        let constructor: Constructor = Arc::new(move |cfg: Box<dyn Any>| {
+            let cfg = match cfg.downcast::<E::Config>() {
+                Ok(cfg) => *cfg,
+                Err(_) => {
+                    let error: Result<E> = Err(GymnasiumError::TypeError(format!(
+                        "Wrong config type for environment '{}': expected {}",
+                        type_name::<E>(),
+                        expected_config,
+                    )));
+                    return Box::new(error);
+                }
+            };
+            Box::new(E::new(cfg))
+        });
+
+        for alias in spec.aliases() {
+            self.aliases.insert(alias.clone(), spec.id().to_string());
+        }
+        self.entries
+            .insert(spec.id().to_string(), RegistryEntry { spec, constructor });
+        Ok(())
+    }
+
+    /// Register an environment with a minimal Rust-native spec derived from the concrete type.
+    pub fn register_id<E>(&mut self, id: &str) -> Result<()>
+    where
+        E: Env + 'static,
+    {
+        self.register::<E>(EnvSpec::new_rs(id, type_name::<E>())?)
+    }
+
+    /// Build an environment and apply registry-level wrappers such as `TimeLimit`.
+    pub fn make<E>(&self, id: &str, cfg: E::Config) -> Result<WrappedEnv<E>>
+    where
+        E: Env + 'static,
+    {
+        let (spec, env) = self.make_raw_with_spec::<E>(id, Box::new(cfg))?;
+        Ok(apply_spec_wrappers(env, &spec))
+    }
+
+    /// Build an environment without applying registry-level wrappers.
+    pub fn make_raw<E>(&self, id: &str, cfg: E::Config) -> Result<E>
+    where
+        E: Env + 'static,
+    {
+        let (_, env) = self.make_raw_with_spec::<E>(id, Box::new(cfg))?;
+        Ok(env)
+    }
+
+    /// Build an environment from an erased config. This is mainly useful for CLI and interop
+    /// paths that have already parsed dynamic config data.
+    pub fn make_raw_boxed_config<E>(&self, id: &str, cfg: Box<dyn Any>) -> Result<E>
+    where
+        E: Env + 'static,
+    {
+        let (_, env) = self.make_raw_with_spec::<E>(id, cfg)?;
+        Ok(env)
+    }
+
+    /// Build an object-safe environment and apply registry-level wrappers.
+    pub fn make_dyn<E>(&self, id: &str, cfg: E::Config) -> Result<BoxDynEnvFor<E>>
+    where
+        E: Env + 'static,
+        E::InfoType: IntoInfo,
+    {
+        Ok(self.make::<E>(id, cfg)?.boxed_dyn())
+    }
+
+    pub fn spec(&self, id_or_alias: &str) -> Result<&EnvSpec> {
+        let canonical_id = self.resolve_id(id_or_alias)?;
+        Ok(&self.entries[canonical_id].spec)
+    }
+
+    pub fn contains(&self, id_or_alias: &str) -> bool {
+        self.resolve_id(id_or_alias).is_ok()
+    }
+
+    pub fn ids(&self) -> Vec<&str> {
+        let mut ids = self.entries.keys().map(String::as_str).collect::<Vec<_>>();
+        ids.sort_unstable();
+        ids
+    }
+
+    pub fn aliases(&self) -> Vec<(&str, &str)> {
+        let mut aliases = self
+            .aliases
+            .iter()
+            .map(|(alias, id)| (alias.as_str(), id.as_str()))
+            .collect::<Vec<_>>();
+        aliases.sort_unstable_by(|left, right| left.0.cmp(right.0));
+        aliases
+    }
+
+    fn make_raw_with_spec<E>(&self, id: &str, cfg: Box<dyn Any>) -> Result<(EnvSpec, E)>
+    where
+        E: Env + 'static,
+    {
+        let entry = self.entry(id)?;
+        let spec = entry.spec.clone();
+        let constructor = Arc::clone(&entry.constructor);
+        let output = constructor(cfg);
+        match output.downcast::<Result<E>>() {
+            Ok(env) => {
+                let env = *env;
+                Ok((spec, env?))
+            }
+            Err(_) => Err(GymnasiumError::TypeError(format!(
+                "Environment ID '{}' is registered as '{}' but cannot be downcast into '{}'",
+                spec.id(),
+                spec.entry_point(),
+                type_name::<E>(),
+            ))),
+        }
+    }
+
+    fn entry(&self, id_or_alias: &str) -> Result<&RegistryEntry> {
+        let canonical_id = self.resolve_id(id_or_alias)?;
+        Ok(&self.entries[canonical_id])
+    }
+
+    fn resolve_id(&self, id_or_alias: &str) -> Result<&str> {
+        if let Some((id, _)) = self.entries.get_key_value(id_or_alias) {
+            return Ok(id);
+        }
+        if let Some(id) = self.aliases.get(id_or_alias) {
+            return Ok(id);
+        }
+        Err(GymnasiumError::ValueError(format!(
+            "Environment ID '{id_or_alias}' not found in registry",
         )))
     }
+
+    fn validate_available(&self, spec: &EnvSpec) -> Result<()> {
+        if self.entries.contains_key(spec.id()) {
+            return Err(GymnasiumError::RegistrationError(format!(
+                "Environment with ID '{}' is already registered",
+                spec.id()
+            )));
+        }
+        if self.aliases.contains_key(spec.id()) {
+            return Err(GymnasiumError::RegistrationError(format!(
+                "Environment ID '{}' conflicts with an existing alias",
+                spec.id()
+            )));
+        }
+
+        for alias in spec.aliases() {
+            if self.entries.contains_key(alias) {
+                return Err(GymnasiumError::RegistrationError(format!(
+                    "Alias '{alias}' conflicts with an existing environment ID",
+                )));
+            }
+            if self.aliases.contains_key(alias) {
+                return Err(GymnasiumError::RegistrationError(format!(
+                    "Alias '{alias}' is already registered",
+                )));
+            }
+        }
+
+        Ok(())
+    }
 }
 
-/// Alias for a dynamically-typed registry of multiple environments ([`Env`]). The registry maps
-/// unique string identifiers to constructors of the corresponding environments. Dynamic typing
-/// is used to support various environments to have different configuration types.
-type Registry =
-    std::collections::HashMap<String, Box<dyn Fn(Box<dyn Any>) -> Box<dyn Any> + Send + Sync>>;
+fn apply_spec_wrappers<E>(env: E, spec: &EnvSpec) -> WrappedEnv<E>
+where
+    E: Env + 'static,
+{
+    let mut env = WrappedEnv::new(env);
+    if let Some(max_episode_steps) = spec.max_episode_steps() {
+        env.add_wrapper(TimeLimit::new(max_episode_steps));
+    }
+    env
+}
 
-/// Accessor for the static mutable registry of environments.
-///
-/// # Returns
-///
-/// * Static reference to [`std::sync::RwLock`] holding the [`Registry`].
-///
-/// # Notes
-///
-/// * [`std::sync::RwLock`] is used instead here of [`std::sync::Mutex`] to allow multiple threads
-/// to concurrently create new [`Env`] instances via [`make()`].
-fn registry() -> &'static std::sync::RwLock<Registry> {
-    static REGISTRY: std::sync::OnceLock<std::sync::RwLock<Registry>> = std::sync::OnceLock::new();
+/// Access the process-wide convenience registry.
+pub fn global_registry() -> &'static RwLock<Registry> {
+    static REGISTRY: OnceLock<RwLock<Registry>> = OnceLock::new();
     REGISTRY.get_or_init(Default::default)
+}
+
+/// Register a Rust-native environment in the global registry using a minimal type-derived spec.
+pub fn register<E>(id: &str) -> Result<()>
+where
+    E: Env + 'static,
+{
+    register_with_spec::<E>(EnvSpec::new_rs(id, type_name::<E>())?)
+}
+
+/// Register an environment with explicit metadata in the global registry.
+pub fn register_with_spec<E>(spec: EnvSpec) -> Result<()>
+where
+    E: Env + 'static,
+{
+    global_registry()
+        .write()
+        .expect("Failed to acquire write lock holding the environment registry")
+        .register::<E>(spec)
+}
+
+/// Build a global-registry environment and apply registry-level wrappers.
+pub fn make<E>(id: &str, cfg: E::Config) -> Result<WrappedEnv<E>>
+where
+    E: Env + 'static,
+{
+    global_registry()
+        .read()
+        .expect("Failed to acquire read lock holding the environment registry")
+        .make::<E>(id, cfg)
+}
+
+/// Build a global-registry environment without registry-level wrappers.
+pub fn make_raw<E>(id: &str, cfg: E::Config) -> Result<E>
+where
+    E: Env + 'static,
+{
+    global_registry()
+        .read()
+        .expect("Failed to acquire read lock holding the environment registry")
+        .make_raw::<E>(id, cfg)
+}
+
+/// Build an object-safe global-registry environment and apply registry-level wrappers.
+pub fn make_dyn<E>(id: &str, cfg: E::Config) -> Result<BoxDynEnvFor<E>>
+where
+    E: Env + 'static,
+    E::InfoType: IntoInfo,
+{
+    global_registry()
+        .read()
+        .expect("Failed to acquire read lock holding the environment registry")
+        .make_dyn::<E>(id, cfg)
+}
+
+/// Fetch a cloned spec from the global registry.
+pub fn spec(id_or_alias: &str) -> Result<EnvSpec> {
+    global_registry()
+        .read()
+        .expect("Failed to acquire read lock holding the environment registry")
+        .spec(id_or_alias)
+        .cloned()
 }

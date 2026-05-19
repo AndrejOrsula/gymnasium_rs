@@ -1,0 +1,30 @@
+[package]
+name = "gymnasium_envs"
+authors.workspace = true
+categories.workspace = true
+description = "Native Rust environments for gymnasium_rs"
+edition.workspace = true
+keywords.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+gymnasium_core = { workspace = true, default-features = false }
+ndarray = { workspace = true, optional = true }
+rand = { workspace = true }
+ratatui = { workspace = true, optional = true }
+
+[features]
+default = ["ndarray"]
+ndarray = ["dep:ndarray", "gymnasium_core/ndarray"]
+ratatui = ["dep:ratatui"]
+
+[[example]]
+name = "classic_control"
+required-features = ["ndarray"]
+
+[package.metadata.docs.rs]
+all-features = true

@@ -1,13 +1,13 @@
 use crate::{
-    space::BoxSpace, sys, DynSpaceSampleUniform, Env, EnvConfig, RenderMode, RenderOutput,
-    ResetReturn, Result, StepReturn,
+    space::BoxSpace, DynSpaceSampleUniform, Env, EnvConfig, GymnasiumError, RenderMode,
+    RenderOutput, ResetReturn, Result, Space, StepReturn,
 };
-use pyo3::types::{IntoPyDict, PyAnyMethods};
-use sys::{core::EnvMethods, spaces::r#box::BoxMethods, EnvMethodsManual};
+use numpy::PyArrayMethods;
+use pyo3::types::{IntoPyDict, PyAnyMethods, PyDict, PyTuple};
 
-pub struct PythonEnv<T: ::numpy::Element> {
+pub struct PythonEnv<T: ::numpy::Element + Clone + 'static> {
     pub cfg: PythonEnvConfig,
-    pub env: pyo3::Py<sys::Env>,
+    pub env: pyo3::Py<pyo3::types::PyAny>,
     pub action_space: DynSpaceSampleUniform<T, pyo3::Py<numpy::PyArray<T, numpy::IxDyn>>>,
     pub observation_space: DynSpaceSampleUniform<T, pyo3::Py<numpy::PyArray<T, numpy::IxDyn>>>,
     pub dtype: std::marker::PhantomData<T>,
@@ -27,6 +27,8 @@ where
 {
     type DType = T;
     type TensorLike = pyo3::Py<numpy::PyArray<T, numpy::IxDyn>>;
+    type ActionDType = T;
+    type ActionTensorLike = pyo3::Py<numpy::PyArray<T, numpy::IxDyn>>;
     type Config = PythonEnvConfig;
     type ActionSpace = DynSpaceSampleUniform<Self::DType, Self::TensorLike>;
     type ObservationSpace = DynSpaceSampleUniform<Self::DType, Self::TensorLike>;
@@ -45,113 +47,219 @@ where
     where
         Self: Sized,
     {
-        pyo3::prepare_freethreaded_python();
-        pyo3::Python::with_gil(|py| {
-            let env = sys::make(
-                py,
-                &cfg.env_id,
-                None,
-                None,
-                None,
-                None,
-                Some([("render_mode", cfg.render_mode.to_string_py())].into_py_dict_bound(py)),
-            )?;
+        pyo3::Python::initialize();
+        pyo3::Python::attach(|py| {
+            let gymnasium = py.import("gymnasium")?;
+            let env = if cfg.render_mode == RenderMode::None {
+                gymnasium.call_method1("make", (&cfg.env_id,))?
+            } else {
+                let kwargs = [("render_mode", cfg.render_mode.to_string_py())].into_py_dict(py)?;
+                gymnasium.call_method("make", (&cfg.env_id,), Some(&kwargs))?
+            };
 
-            let action_space = Self::extract_space(&env.action_space()?)?;
-            let observation_space = Self::extract_space(&env.observation_space()?)?;
-
-            Result::Ok(PythonEnv {
-                cfg,
-                env: env.unbind(),
-                action_space,
-                observation_space,
-                dtype: std::marker::PhantomData,
-            })
+            Self::from_bound_env(cfg, &env)
         })
     }
 
-    fn step(&mut self, action: Self::TensorLike) -> StepReturn<Self>
+    fn step(&mut self, action: Self::ActionTensorLike) -> Result<StepReturn<Self>>
     where
         Self: Sized,
     {
-        pyo3::Python::with_gil(|py| {
+        let action_check = self.action_space.check(&action);
+        if let Some(issue) = action_check.issue() {
+            return Err(GymnasiumError::ValueError(format!(
+                "Action rejected by PythonEnv action space: {issue}"
+            )));
+        }
+
+        pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
-            let (observation, reward, terminated, truncated, info) = env.step(action).unwrap();
+            let output = env.call_method1("step", (action.bind(py),))?;
+            let output = output.cast_into::<PyTuple>().map_err(|err| {
+                GymnasiumError::TypeError(format!(
+                    "Python Gymnasium env.step did not return a tuple: {err}"
+                ))
+            })?;
+
+            let output_len = output.len()?;
+            if output_len != 5 {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Python Gymnasium env.step must return 5 values, got {}",
+                    output_len
+                )));
+            }
 
             let observation: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> =
-                observation.downcast_into().unwrap();
+                output.get_item(0)?.cast_into().map_err(|err| {
+                    GymnasiumError::TypeError(format!(
+                        "Python Gymnasium step observation is not a NumPy array: {err}"
+                    ))
+                })?;
             let observation = observation.unbind();
 
-            let reward = reward.extract().unwrap();
-
+            let reward = output.get_item(1)?.extract()?;
+            let terminated = output.get_item(2)?.extract()?;
+            let truncated = output.get_item(3)?.extract()?;
+            let info: pyo3::Bound<PyDict> = output.get_item(4)?.cast_into().map_err(|err| {
+                GymnasiumError::TypeError(format!(
+                    "Python Gymnasium step info is not a dict: {err}"
+                ))
+            })?;
             let info = info.unbind();
 
-            StepReturn {
+            let observation_check = self.observation_space.check(&observation);
+            if let Some(issue) = observation_check.issue() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Observation returned by PythonEnv step was rejected by the observation space: \
+                     {issue}"
+                )));
+            }
+
+            Ok(StepReturn {
                 observation,
                 reward,
                 terminated,
                 truncated,
                 info,
-            }
+            })
         })
     }
 
-    fn reset(&mut self) -> ResetReturn<Self>
+    fn reset(&mut self) -> Result<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        pyo3::Python::with_gil(|py| {
+        pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
-            let (observation, info) = env.reset(None, None).unwrap();
+            let output = if let Some(seed) = self.cfg.seed {
+                let kwargs = [("seed", seed)].into_py_dict(py)?;
+                env.call_method("reset", (), Some(&kwargs))
+            } else {
+                env.call_method0("reset")
+            }?;
+            let output = output.cast_into::<PyTuple>().map_err(|err| {
+                GymnasiumError::TypeError(format!(
+                    "Python Gymnasium env.reset did not return a tuple: {err}"
+                ))
+            })?;
+
+            let output_len = output.len()?;
+            if output_len != 2 {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Python Gymnasium env.reset must return 2 values, got {}",
+                    output_len
+                )));
+            }
 
             let observation: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> =
-                observation.downcast_into().unwrap();
+                output.get_item(0)?.cast_into().map_err(|err| {
+                    GymnasiumError::TypeError(format!(
+                        "Python Gymnasium reset observation is not a NumPy array: {err}"
+                    ))
+                })?;
             let observation = observation.unbind();
 
+            let info: pyo3::Bound<PyDict> = output.get_item(1)?.cast_into().map_err(|err| {
+                GymnasiumError::TypeError(format!(
+                    "Python Gymnasium reset info is not a dict: {err}"
+                ))
+            })?;
             let info = info.unbind();
 
-            ResetReturn { observation, info }
+            let observation_check = self.observation_space.check(&observation);
+            if let Some(issue) = observation_check.issue() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Observation returned by PythonEnv reset was rejected by the observation \
+                     space: {issue}"
+                )));
+            }
+
+            Ok(ResetReturn { observation, info })
         })
     }
 
-    fn render(&mut self) -> Box<dyn RenderOutput> {
-        match self.cfg.render_mode {
-            RenderMode::Image => pyo3::Python::with_gil(|py| {
+    fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
+        match &self.cfg.render_mode {
+            RenderMode::Image => pyo3::Python::attach(|py| {
                 let env = self.env.bind(py);
-                let render_output = env.render().unwrap();
+                let render_output = env.call_method0("render")?;
 
                 let render_output: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> =
-                    render_output.downcast_into().unwrap();
+                    render_output.cast_into().map_err(|err| {
+                        GymnasiumError::TypeError(format!(
+                            "Python Gymnasium render output is not a NumPy array: {err}"
+                        ))
+                    })?;
                 let render_output = render_output.unbind();
 
-                Box::new(render_output)
+                Ok(Box::new(render_output) as Box<dyn RenderOutput>)
             }),
-            RenderMode::Text => pyo3::Python::with_gil(|py| {
+            RenderMode::Text => pyo3::Python::attach(|py| {
                 let env = self.env.bind(py);
-                let render_output = env.render().unwrap();
+                let render_output = env.call_method0("render")?;
 
-                let render_output: String = render_output.extract().unwrap();
+                let render_output: String = render_output.extract()?;
 
-                Box::new(render_output)
+                Ok(Box::new(render_output) as Box<dyn RenderOutput>)
             }),
-            _ => pyo3::Python::with_gil(|py| {
+            RenderMode::Human | RenderMode::Other(_) => pyo3::Python::attach(|py| {
                 let env = self.env.bind(py);
-                let _render_output = env.render().unwrap();
+                let _render_output = env.call_method0("render")?;
 
-                Box::new(())
+                Ok(Box::new(()) as Box<dyn RenderOutput>)
             }),
+            RenderMode::None => Ok(Box::new(())),
         }
     }
 
-    fn close(&mut self) {
-        pyo3::Python::with_gil(|py| {
+    fn close(&mut self) -> Result<()> {
+        pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
-            env.close().unwrap();
-        });
+            let _ = env.call_method0("close")?;
+            Ok(())
+        })
     }
 }
 
-impl<T: numpy::Element> PythonEnv<T> {
+impl<T: numpy::Element + Clone + 'static> PythonEnv<T> {
+    pub fn from_py_env(cfg: PythonEnvConfig, env: pyo3::Py<pyo3::types::PyAny>) -> Result<Self>
+    where
+        T: Copy
+            + num_traits::FromPrimitive
+            + rand::distributions::uniform::SampleUniform
+            + std::cmp::PartialOrd
+            + std::fmt::Debug
+            + 'static,
+        <T as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    {
+        pyo3::Python::attach(|py| Self::from_bound_env(cfg, env.bind(py)))
+    }
+
+    fn from_bound_env<'py>(
+        cfg: PythonEnvConfig,
+        env: &'py pyo3::Bound<'py, pyo3::PyAny>,
+    ) -> Result<Self>
+    where
+        T: Copy
+            + num_traits::FromPrimitive
+            + rand::distributions::uniform::SampleUniform
+            + std::cmp::PartialOrd
+            + std::fmt::Debug
+            + 'static,
+        <T as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    {
+        let action_space = Self::extract_space(&env.getattr("action_space")?)?;
+        let observation_space = Self::extract_space(&env.getattr("observation_space")?)?;
+
+        Ok(PythonEnv {
+            cfg,
+            env: env.clone().unbind(),
+            action_space,
+            observation_space,
+            dtype: std::marker::PhantomData,
+        })
+    }
+
     fn extract_space<'py>(
         space: &'py pyo3::Bound<'py, pyo3::PyAny>,
     ) -> Result<DynSpaceSampleUniform<T, pyo3::Py<numpy::PyArray<T, numpy::IxDyn>>>>
@@ -164,41 +272,71 @@ impl<T: numpy::Element> PythonEnv<T> {
             + 'static,
         <T as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
     {
-        // Parse the name of the space
-        // TODO: Make more robust | support other spaces
-        let space_name = space.to_string();
-        let space_name = space_name
-            .split_once('(')
-            .map(|x| x.0)
-            .unwrap_or(&space_name);
+        let space_name: String = space.getattr("__class__")?.getattr("__name__")?.extract()?;
 
-        Result::Ok(match space_name {
+        Result::Ok(match space_name.as_str() {
             "Box" => {
-                let space: pyo3::Bound<sys::spaces::Box> = space.extract()?;
+                let shape = space.getattr("shape")?.extract::<Vec<usize>>()?;
 
-                let shape = space
-                    .shape()?
-                    .into_iter()
-                    .map(|x| x as usize)
-                    .collect::<Vec<_>>();
+                let low: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> = space
+                    .getattr("low")?
+                    .cast_into()
+                    .map_err(|err| GymnasiumError::TypeError(err.to_string()))?;
+                let high: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> = space
+                    .getattr("high")?
+                    .cast_into()
+                    .map_err(|err| GymnasiumError::TypeError(err.to_string()))?;
 
-                // TODO: Get the actual lower & upper bounds from the box space
-                // let low = space.getattr("low")?;
-                let low = T::from_f32(-1.0).unwrap();
-                let high = T::from_f32(1.0).unwrap();
+                // Simplify by checking if bounds are identical
+                let low = low.readonly();
+                let high = high.readonly();
+                let low_slice = low.as_slice().map_err(|err| {
+                    GymnasiumError::SpaceError(format!("Box.low must be contiguous: {err}"))
+                })?;
+                let high_slice = high.as_slice().map_err(|err| {
+                    GymnasiumError::SpaceError(format!("Box.high must be contiguous: {err}"))
+                })?;
 
-                DynSpaceSampleUniform(Box::new(BoxSpace::new_identical_bounds(shape, low, high)?))
+                if low_slice.is_empty() || high_slice.is_empty() {
+                    return Err(GymnasiumError::SpaceError(
+                        "Box.low and Box.high must contain at least one element".to_string(),
+                    ));
+                }
+
+                let mut all_identical = true;
+                let first_low = low_slice[0];
+                let first_high = high_slice[0];
+                for i in 1..low_slice.len() {
+                    if low_slice[i] != first_low || high_slice[i] != first_high {
+                        all_identical = false;
+                        break;
+                    }
+                }
+
+                let space = if all_identical {
+                    BoxSpace::new_identical_bounds(shape, first_low, first_high)?
+                } else {
+                    let bounds = low_slice
+                        .iter()
+                        .zip(high_slice.iter())
+                        .map(|(&l, &h)| (l, h))
+                        .collect::<Vec<_>>();
+                    BoxSpace::new_independent_bounds(shape, bounds)?
+                };
+
+                DynSpaceSampleUniform(Box::new(space))
             }
-            // "Discrete" => {
-            //     let space: pyo3::Bound<sys::spaces::Discrete> = space.extract()?;
-
-            //     let n: i64 = space.getattr("n")?.extract()?;
-            //     let start: i64 = space.getattr("start")?.extract()?;
-
-            //     DynSpaceSampleUniform(Box::new(DiscreteSpace::new_at(start as usize, n as usize)?))
-            // }
+            "Discrete" => {
+                return Err(GymnasiumError::SpaceError(
+                    "Discrete Python spaces need typed integer action support before they can be \
+                     represented by PythonEnv<T>"
+                        .to_string(),
+                ));
+            }
             _ => {
-                unimplemented!("Unsupported Python space: {space_name}")
+                return Err(GymnasiumError::SpaceError(format!(
+                    "Unsupported Python space: {space_name}"
+                )));
             }
         })
     }

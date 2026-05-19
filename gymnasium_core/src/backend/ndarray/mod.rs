@@ -1,12 +1,20 @@
-use super::{DType, Result, TensorLike};
+use super::{BackendKind, DType, DeviceKind, Result, TensorLike};
 use ::std::borrow::Cow;
 
 impl<T> TensorLike<T> for ndarray::Array<T, ndarray::IxDyn>
 where
     T: DType + Clone,
 {
-    fn shape(&self) -> Cow<[usize]> {
-        Cow::Borrowed(ndarray::Array::shape(self))
+    fn backend(&self) -> BackendKind {
+        BackendKind::Ndarray
+    }
+
+    fn device(&self) -> DeviceKind {
+        DeviceKind::Cpu
+    }
+
+    fn shape(&self) -> Cow<'_, [usize]> {
+        Cow::Borrowed(self.shape())
     }
 
     fn from_shape_vec(shape: &[usize], data: Vec<T>) -> Result<Self>
@@ -16,29 +24,30 @@ where
         Ok(ndarray::Array::from_shape_vec(shape, data)?)
     }
 
-    fn from_vec(data: Vec<T>) -> Self
+    fn from_vec(data: Vec<T>) -> Result<Self>
     where
         Self: Sized,
     {
-        ndarray::Array::from_vec(data).into_dyn()
+        Ok(ndarray::Array::from_vec(data).into_dyn())
     }
 
     fn is_contiguous(&self) -> bool {
         ndarray::Array::is_standard_layout(self)
     }
 
-    fn ensure_contiguous(&mut self) {
-        let standard_layout = ndarray::Array::as_standard_layout(self);
+    fn ensure_contiguous(&mut self) -> Result<()> {
+        let standard_layout = self.as_standard_layout();
         if standard_layout.is_owned() {
-            *self = standard_layout.to_owned();
+            *self = standard_layout.into_owned();
         }
+        Ok(())
     }
 
     fn as_slice(&self) -> Option<&[T]> {
-        ndarray::Array::as_slice(self)
+        self.as_slice_memory_order()
     }
 
     fn as_slice_mut(&mut self) -> Option<&mut [T]> {
-        ndarray::Array::as_slice_mut(self)
+        self.as_slice_memory_order_mut()
     }
 }

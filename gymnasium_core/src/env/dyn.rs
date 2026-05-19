@@ -1,0 +1,117 @@
+use super::{Env, Info, IntoInfo, RenderOutput};
+use crate::{
+    backend::{DType, TensorLike},
+    Result, Space,
+};
+
+/// Object-safe return value for [`DynEnv::step`].
+pub struct DynStepReturn<T, R> {
+    pub observation: T,
+    pub reward: R,
+    pub terminated: bool,
+    pub truncated: bool,
+    pub info: Info,
+}
+
+/// Object-safe return value for [`DynEnv::reset`].
+pub struct DynResetReturn<T> {
+    pub observation: T,
+    pub info: Info,
+}
+
+/// Object-safe scalar environment boundary.
+///
+/// `Env` remains the typed implementation trait. `DynEnv` erases the concrete action space,
+/// observation space, and info type while keeping the scalar dtype, tensor backend, and reward
+/// type explicit. This is the boundary registry/vector layers can store without losing backend
+/// identity.
+pub trait DynEnv<OA, OT, AA, AT, R>
+where
+    OA: DType,
+    OT: TensorLike<OA>,
+    AA: DType,
+    AT: TensorLike<AA>,
+    R: num_traits::Float,
+{
+    fn action_space(&self) -> &dyn Space<AA, AT>;
+
+    fn observation_space(&self) -> &dyn Space<OA, OT>;
+
+    fn step(&mut self, action: AT) -> Result<DynStepReturn<OT, R>>;
+
+    fn reset(&mut self) -> Result<DynResetReturn<OT>>;
+
+    fn render(&mut self) -> Result<Box<dyn RenderOutput>>;
+
+    fn close(&mut self) -> Result<()>;
+}
+
+impl<E> DynEnv<E::DType, E::TensorLike, E::ActionDType, E::ActionTensorLike, E::RewardType> for E
+where
+    E: Env,
+    E::InfoType: IntoInfo,
+{
+    fn action_space(&self) -> &dyn Space<E::ActionDType, E::ActionTensorLike> {
+        Env::action_space(self)
+    }
+
+    fn observation_space(&self) -> &dyn Space<E::DType, E::TensorLike> {
+        Env::observation_space(self)
+    }
+
+    fn step(
+        &mut self,
+        action: E::ActionTensorLike,
+    ) -> Result<DynStepReturn<E::TensorLike, E::RewardType>> {
+        let step = Env::step(self, action)?;
+        Ok(DynStepReturn {
+            observation: step.observation,
+            reward: step.reward,
+            terminated: step.terminated,
+            truncated: step.truncated,
+            info: step.info.into_info()?,
+        })
+    }
+
+    fn reset(&mut self) -> Result<DynResetReturn<E::TensorLike>> {
+        let reset = Env::reset(self)?;
+        Ok(DynResetReturn {
+            observation: reset.observation,
+            info: reset.info.into_info()?,
+        })
+    }
+
+    fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
+        Env::render(self)
+    }
+
+    fn close(&mut self) -> Result<()> {
+        Env::close(self)
+    }
+}
+
+pub type BoxDynEnv<OA, OT, AA, AT, R> = Box<dyn DynEnv<OA, OT, AA, AT, R>>;
+
+pub type BoxDynEnvFor<E> = BoxDynEnv<
+    <E as Env>::DType,
+    <E as Env>::TensorLike,
+    <E as Env>::ActionDType,
+    <E as Env>::ActionTensorLike,
+    <E as Env>::RewardType,
+>;
+
+pub trait DynEnvExt: Env + Sized + 'static
+where
+    Self::InfoType: IntoInfo,
+{
+    fn boxed_dyn(self) -> BoxDynEnvFor<Self> {
+        Box::new(self)
+    }
+}
+
+impl<E> DynEnvExt for E
+where
+    E: Env + Sized + 'static,
+    E::InfoType: IntoInfo,
+{
+}

@@ -1,4 +1,4 @@
-use super::{Space, SpaceSampleUniform};
+use crate::space::{tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform};
 use crate::{backend::TensorLike, GymnasiumError, Result};
 
 #[derive(Clone)]
@@ -16,8 +16,41 @@ where
     }
 
     fn contains(&self, value: &T) -> bool {
-        let value = value.as_slice().unwrap()[0];
-        self.range.contains(&value)
+        self.check(value).is_valid()
+    }
+
+    fn check(&self, value: &T) -> SpaceCheck {
+        let actual_shape = value.shape();
+        if actual_shape.as_ref() != [1] {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongShape {
+                expected: vec![1],
+                actual: actual_shape.into_owned(),
+            });
+        }
+
+        if !value.is_contiguous() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::NonContiguous);
+        }
+
+        let values = match tensor_values(value) {
+            Ok(values) => values,
+            Err(reason) => {
+                return SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError { reason });
+            }
+        };
+
+        if values.len() != 1 {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                expected: 1,
+                actual: values.len(),
+            });
+        }
+
+        if self.range.contains(&values[0]) {
+            SpaceCheck::Valid
+        } else {
+            SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index: 0 })
+        }
     }
 }
 
@@ -25,7 +58,7 @@ impl<T> SpaceSampleUniform<usize, T> for DiscreteSpace
 where
     T: TensorLike<usize>,
 {
-    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> T {
+    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
         let value = rand::distributions::Distribution::sample(&self.dist, rng);
         T::from_vec(vec![value])
     }
@@ -49,7 +82,7 @@ impl DiscreteSpace {
             return Err(GymnasiumError::SpaceError(format!(
                 "Discrete space overflows the maximum value of the data type \
                     ({start:?} [start] + {n:?} [n] > {:?} [MAX]!",
-                usize::max_value()
+                usize::MAX
             )));
         }
 
@@ -65,10 +98,10 @@ impl DiscreteSpace {
     }
 
     pub fn from_range(range: std::ops::Range<usize>) -> Result<Self> {
-        if range.start > range.end {
+        if range.start >= range.end {
             return Err(GymnasiumError::SpaceError(format!(
                 "Discrete space must have a valid range \
-                    ({:?} [start] > {:?} [end])",
+                    ({:?} [start] >= {:?} [end])",
                 range.start, range.end,
             )));
         }
@@ -83,6 +116,11 @@ impl DiscreteSpace {
 
     pub const fn end(&self) -> usize {
         self.range.end
+    }
+
+    #[must_use]
+    pub fn shape(&self) -> &[usize] {
+        &[1]
     }
 }
 

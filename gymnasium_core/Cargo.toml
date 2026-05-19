@@ -12,24 +12,35 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-gymnasium_sys = { workspace = true }
+gymnasium_sys = { workspace = true, optional = true }
 
 itertools = { workspace = true }
 num-traits = { workspace = true }
 rand = { workspace = true }
+serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 thiserror = { workspace = true }
 ndarray = { workspace = true, optional = true }
 pyo3 = { workspace = true, optional = true }
 numpy = { workspace = true, optional = true }
 
+arrow-array = { workspace = true, optional = true }
+arrow-ipc = { workspace = true, optional = true }
+arrow-schema = { workspace = true, optional = true }
 candle-core = { workspace = true, optional = true }
 dfdx = { workspace = true, optional = true }
 
 [features]
-# TODO: Remove some of the default features. Maybe move them all to the public API crate
-default = ["candle", "ndarray", "numpy", "python"]
+default = ["ndarray"]
 python = ["dep:pyo3"]
 ndarray = ["dep:ndarray"]
-# dfdx = ["dep:dfdx"]
 candle = ["dep:candle-core"]
-numpy = ["dep:numpy"]
+numpy = ["python", "dep:numpy"]
+
+# Dataset and Arrow remain off the default environment stepping path.
+dataset = ["serde", "dep:serde_json"]
+arrow = ["dataset", "dep:arrow-array", "dep:arrow-ipc", "dep:arrow-schema"]
+burn = []
+envs = []
+ratatui = []
+serde = ["dep:serde"]

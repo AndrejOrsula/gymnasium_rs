@@ -1,0 +1,264 @@
+#![cfg(feature = "ndarray")]
+
+use gymnasium_core::{
+    registration, space::BoxSpace, BoxDynEnv, Env, EnvConfig, EnvSource, EnvSpec, GymnasiumResult,
+    Registry, ResetReturn, StepReturn,
+};
+
+type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
+
+#[derive(Clone, Copy)]
+struct CounterConfig;
+
+impl EnvConfig for CounterConfig {}
+
+#[derive(Clone, Copy)]
+struct WrongConfig;
+
+struct CounterEnv {
+    action_space: BoxSpace<f32>,
+    observation_space: BoxSpace<f32>,
+    steps: u64,
+}
+
+impl CounterEnv {
+    fn action() -> ArrayF32 {
+        ndarray::Array::from_vec(vec![0.0]).into_dyn()
+    }
+
+    fn observation(steps: u64) -> ArrayF32 {
+        ndarray::Array::from_vec(vec![steps as f32]).into_dyn()
+    }
+}
+
+impl Env for CounterEnv {
+    type DType = f32;
+    type TensorLike = ArrayF32;
+    type ActionDType = f32;
+    type ActionTensorLike = ArrayF32;
+    type Config = CounterConfig;
+    type ActionSpace = BoxSpace<f32>;
+    type ObservationSpace = BoxSpace<f32>;
+    type RewardType = f32;
+    type InfoType = ();
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        &self.action_space
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        &self.observation_space
+    }
+
+    fn new(_cfg: Self::Config) -> GymnasiumResult<Self>
+    where
+        Self: Sized,
+    {
+        Ok(Self {
+            action_space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
+            observation_space: BoxSpace::new_identical_bounds(vec![1], -100.0, 100.0)?,
+            steps: 0,
+        })
+    }
+
+    fn step(&mut self, _action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>>
+    where
+        Self: Sized,
+    {
+        self.steps += 1;
+        Ok(StepReturn {
+            observation: Self::observation(self.steps),
+            reward: self.steps as f32,
+            terminated: false,
+            truncated: false,
+            info: (),
+        })
+    }
+
+    fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        self.steps = 0;
+        Ok(ResetReturn {
+            observation: Self::observation(0),
+            info: (),
+        })
+    }
+}
+
+fn rust_spec(id: &str) -> EnvSpec {
+    EnvSpec::new_rs(id, std::any::type_name::<CounterEnv>()).unwrap()
+}
+
+fn error_string<T>(result: GymnasiumResult<T>) -> String {
+    match result {
+        Ok(_) => panic!("expected error"),
+        Err(err) => err.to_string(),
+    }
+}
+
+#[test]
+fn env_spec_preserves_python_ids_and_rejects_invalid_rust_ids() {
+    for id in [
+        "cart_pole",
+        "rs",
+        "rs/",
+        "rs/classic-control/cart-pole",
+        "rs/classic_control/CartPole",
+        "rs/classic_control/cart__pole",
+        "rs/classic_control/cart_pole_v1",
+        "rs/classic_control/v1",
+    ] {
+        assert!(
+            EnvSpec::new_rs(id, "entry").is_err(),
+            "expected invalid Rust ID: {id}"
+        );
+    }
+
+    let py_spec = EnvSpec::new_python("CartPole-v1", "gymnasium.envs.classic_control:CartPoleEnv")
+        .unwrap()
+        .with_alias("CartPole-v0")
+        .unwrap();
+
+    assert_eq!(py_spec.id(), "CartPole-v1");
+    assert_eq!(py_spec.aliases(), &["CartPole-v0".to_string()]);
+    assert_eq!(py_spec.source(), &EnvSource::Python);
+}
+
+#[test]
+fn owned_registry_registers_specs_resolves_aliases_and_rejects_duplicates() {
+    let mut registry = Registry::new();
+    let spec = rust_spec("rs/registration/counter")
+        .with_alias("rs/registration/counter_alias")
+        .unwrap()
+        .with_package_version("0.1.0")
+        .with_provider("gymnasium_rs");
+
+    registry.register::<CounterEnv>(spec).unwrap();
+
+    assert_eq!(registry.ids(), vec!["rs/registration/counter"]);
+    assert_eq!(
+        registry.aliases(),
+        vec![("rs/registration/counter_alias", "rs/registration/counter")]
+    );
+    assert_eq!(
+        registry
+            .spec("rs/registration/counter_alias")
+            .unwrap()
+            .package_version(),
+        Some("0.1.0")
+    );
+    assert_eq!(
+        registry
+            .spec("rs/registration/counter_alias")
+            .unwrap()
+            .provider(),
+        Some("gymnasium_rs")
+    );
+
+    let mut alias_env = registry
+        .make_raw::<CounterEnv>("rs/registration/counter_alias", CounterConfig)
+        .unwrap();
+    let reset = alias_env.reset().unwrap();
+    assert_eq!(reset.observation.as_slice_memory_order().unwrap(), &[0.0]);
+
+    let duplicate_error =
+        error_string(registry.register::<CounterEnv>(rust_spec("rs/registration/counter")));
+    assert!(duplicate_error.contains("already registered"));
+
+    let alias_conflict = rust_spec("rs/registration/other_counter")
+        .with_alias("rs/registration/counter_alias")
+        .unwrap();
+    let alias_error = error_string(registry.register::<CounterEnv>(alias_conflict));
+    assert!(alias_error.contains("already registered"));
+}
+
+#[test]
+fn registry_reports_unknown_ids_and_wrong_config_types() {
+    let mut registry = Registry::new();
+    registry
+        .register::<CounterEnv>(rust_spec("rs/registration/errors"))
+        .unwrap();
+
+    let unknown =
+        error_string(registry.make_raw::<CounterEnv>("rs/registration/missing", CounterConfig));
+    assert!(unknown.contains("not found"));
+
+    let wrong_config = error_string(
+        registry
+            .make_raw_boxed_config::<CounterEnv>("rs/registration/errors", Box::new(WrongConfig)),
+    );
+    assert!(wrong_config.contains("Wrong config type"));
+    assert!(wrong_config.contains(std::any::type_name::<CounterConfig>()));
+}
+
+#[test]
+fn registry_make_applies_time_limit_without_changing_raw_constructors() {
+    let mut registry = Registry::new();
+    let spec = rust_spec("rs/registration/time_limit")
+        .with_max_episode_steps(2)
+        .unwrap();
+    registry.register::<CounterEnv>(spec).unwrap();
+
+    let mut wrapped = registry
+        .make::<CounterEnv>("rs/registration/time_limit", CounterConfig)
+        .unwrap();
+    wrapped.reset().unwrap();
+    assert!(!wrapped.step(CounterEnv::action()).unwrap().truncated);
+    assert!(wrapped.step(CounterEnv::action()).unwrap().truncated);
+
+    let mut raw = CounterEnv::new(CounterConfig).unwrap();
+    raw.reset().unwrap();
+    raw.step(CounterEnv::action()).unwrap();
+    assert!(!raw.step(CounterEnv::action()).unwrap().truncated);
+
+    let mut registry_raw = registry
+        .make_raw::<CounterEnv>("rs/registration/time_limit", CounterConfig)
+        .unwrap();
+    registry_raw.reset().unwrap();
+    registry_raw.step(CounterEnv::action()).unwrap();
+    assert!(!registry_raw.step(CounterEnv::action()).unwrap().truncated);
+}
+
+#[test]
+fn registry_make_dyn_uses_wrapped_env_boundary() {
+    let mut registry = Registry::new();
+    let spec = rust_spec("rs/registration/dyn_time_limit")
+        .with_max_episode_steps(1)
+        .unwrap();
+    registry.register::<CounterEnv>(spec).unwrap();
+
+    let mut env: BoxDynEnv<f32, ArrayF32, f32, ArrayF32, f32> = registry
+        .make_dyn::<CounterEnv>("rs/registration/dyn_time_limit", CounterConfig)
+        .unwrap();
+
+    env.reset().unwrap();
+    let step = env.step(CounterEnv::action()).unwrap();
+    assert_eq!(step.reward, 1.0);
+    assert!(step.truncated);
+}
+
+#[test]
+fn owned_and_global_registries_are_isolated() {
+    let mut owned = Registry::new();
+    owned
+        .register::<CounterEnv>(rust_spec("rs/registration/owned_only"))
+        .unwrap();
+
+    assert!(
+        registration::make_raw::<CounterEnv>("rs/registration/owned_only", CounterConfig).is_err()
+    );
+
+    registration::register_with_spec::<CounterEnv>(rust_spec("rs/registration/global_only"))
+        .unwrap();
+
+    assert!(owned
+        .make_raw::<CounterEnv>("rs/registration/global_only", CounterConfig)
+        .is_err());
+
+    let mut global_env =
+        registration::make_raw::<CounterEnv>("rs/registration/global_only", CounterConfig).unwrap();
+    let reset = global_env.reset().unwrap();
+    assert_eq!(reset.observation.as_slice_memory_order().unwrap(), &[0.0]);
+}

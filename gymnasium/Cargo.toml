@@ -12,8 +12,9 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-gymnasium_core = { workspace = true }
+gymnasium_core = { workspace = true, default-features = false }
 gymnasium_derive = { workspace = true, optional = true }
+gymnasium_envs = { workspace = true, optional = true }
 
 # pyo3 = { workspace = true, optional = true }
 
@@ -21,11 +22,23 @@ gymnasium_derive = { workspace = true, optional = true }
 rand = { workspace = true }
 
 [features]
-# TODO: Remove derive feature from defaults
-# TODO: Add features from underlying crates
-default = ["derive"]
+default = ["ndarray"]
 derive = ["dep:gymnasium_derive"]
+ndarray = ["gymnasium_core/ndarray"]
+python = ["gymnasium_core/python"]
+numpy = ["python", "gymnasium_core/numpy"]
+candle = ["gymnasium_core/candle"]
+arrow = ["gymnasium_core/arrow"]
+burn = ["gymnasium_core/burn"]
+dataset = ["gymnasium_core/dataset"]
+envs = ["gymnasium_core/envs", "dep:gymnasium_envs", "gymnasium_envs/ndarray"]
+ratatui = ["gymnasium_core/ratatui", "gymnasium_envs?/ratatui"]
+serde = ["gymnasium_core/serde"]
 # python = ["dep:pyo3"]
+
+[[example]]
+name = "python_env"
+required-features = ["python"]
 
 [package.metadata.docs.rs]
 all-features = true

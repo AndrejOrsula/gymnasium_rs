@@ -1,384 +1,221 @@
-use super::Space;
-use crate::{GymnasiumError, Result, Rng};
-use num_traits::PrimInt;
-use rand::{
-    distributions::{
-        uniform::{SampleUniform, Uniform},
-        Distribution,
-    },
-    SeedableRng,
-};
-use std::{
-    fmt::{self, Debug},
-    sync::{Arc, Mutex},
+use crate::space::{tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform};
+use crate::{
+    backend::{DType, TensorLike},
+    GymnasiumError, Result,
 };
 
-pub struct MultiDiscreteSpace<S, E, D>
+/// Cartesian product of discrete spaces.
+///
+/// Each element `i` admits integer values in `start[i]..start[i] + nvec[i]`.
+#[derive(Clone)]
+pub struct MultiDiscreteSpace<V>
 where
-    S: Shape,
-    E: Dtype + PrimInt + SampleUniform,
-    D: Storage<E>,
+    V: DType + rand::distributions::uniform::SampleUniform,
+    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
 {
-    rng: Arc<Mutex<Rng>>,
-    dist: Vec<Uniform<E>>,
-    n: Tensor<S, E, D>,
-    start: Tensor<S, E, D>,
-    end: Tensor<S, E, D>,
+    shape: Vec<usize>,
+    nvec: Vec<V>,
+    start: Vec<V>,
+    end: Vec<V>,
+    dist: Vec<rand::distributions::Uniform<V>>,
 }
 
-impl<S, E, D> MultiDiscreteSpace<S, E, D>
+impl<T, V> Space<V, T> for MultiDiscreteSpace<V>
 where
-    S: Shape,
-    E: Dtype + PrimInt + SampleUniform,
-    D: Storage<E> + TensorFromVec<E>,
+    T: TensorLike<V>,
+    V: DType + rand::distributions::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
+    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
 {
-    pub fn new(n: Tensor<S, E, D>, start: Tensor<S, E, D>, seed: Option<u64>) -> Result<Self> {
-        Self::check_space(&n, &start)?;
+    fn shape(&self) -> &[usize] {
+        &self.shape
+    }
 
-        let end = n.device().tensor_from_vec(
-            start
-                .as_vec()
-                .iter()
-                .zip(n.as_vec().iter())
-                .map(|(s, n)| *s + *n)
-                .collect(),
-            *n.shape(),
-        );
+    fn contains(&self, value: &T) -> bool {
+        self.check(value).is_valid()
+    }
 
-        let rng = Arc::new(Mutex::new(Self::new_rng(seed)));
-        let dist = Self::new_dist(&start, &end);
+    fn check(&self, value: &T) -> SpaceCheck {
+        let actual_shape = value.shape();
+        if actual_shape.as_ref() != self.shape.as_slice() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongShape {
+                expected: self.shape.clone(),
+                actual: actual_shape.into_owned(),
+            });
+        }
+
+        if !value.is_contiguous() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::NonContiguous);
+        }
+
+        let values = match tensor_values(value) {
+            Ok(values) => values,
+            Err(reason) => {
+                return SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError { reason });
+            }
+        };
+
+        if values.len() != self.nvec.len() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                expected: self.nvec.len(),
+                actual: values.len(),
+            });
+        }
+
+        values
+            .iter()
+            .zip(self.start.iter().zip(self.end.iter()))
+            .position(|(value, (start, end))| value < start || end <= value)
+            .map_or(SpaceCheck::Valid, |index| {
+                SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
+            })
+    }
+}
+
+impl<T, V> SpaceSampleUniform<V, T> for MultiDiscreteSpace<V>
+where
+    T: TensorLike<V>,
+    V: DType + rand::distributions::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
+    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+{
+    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
+        let data = self
+            .dist
+            .iter()
+            .map(|dist| rand::distributions::Distribution::sample(dist, rng))
+            .collect::<Vec<V>>();
+        T::from_shape_vec(self.shape.as_slice(), data)
+    }
+}
+
+impl<V> MultiDiscreteSpace<V>
+where
+    V: DType + rand::distributions::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
+    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+{
+    pub fn new(nvec: Vec<V>) -> Result<Self> {
+        Self::new_at(nvec.clone(), vec![V::zero(); nvec.len()])
+    }
+
+    pub fn new_with_shape(shape: Vec<usize>, nvec: Vec<V>) -> Result<Self> {
+        Self::new_at_with_shape(shape, nvec.clone(), vec![V::zero(); nvec.len()])
+    }
+
+    pub fn new_at(nvec: Vec<V>, start: Vec<V>) -> Result<Self> {
+        Self::new_at_with_shape(vec![nvec.len()], nvec, start)
+    }
+
+    pub fn new_at_with_shape(shape: Vec<usize>, nvec: Vec<V>, start: Vec<V>) -> Result<Self> {
+        validate_space(&shape, &nvec, &start)?;
+
+        let end = start
+            .iter()
+            .zip(nvec.iter())
+            .map(|(start, n)| {
+                start
+                    .checked_add(n)
+                    .expect("validated MultiDiscrete bounds")
+            })
+            .collect::<Vec<V>>();
+        let dist = start
+            .iter()
+            .zip(end.iter())
+            .map(|(start, end)| rand::distributions::Uniform::new(*start, *end))
+            .collect::<Vec<_>>();
+
         Ok(Self {
-            rng,
-            dist,
-            n,
+            shape,
+            nvec,
             start,
             end,
+            dist,
         })
     }
 
-    pub fn device(&self) -> &D {
-        self.n.device()
+    #[must_use]
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
     }
 
-    pub const fn n(&self) -> &Tensor<S, E, D> {
-        &self.n
+    #[must_use]
+    pub fn nvec(&self) -> &[V] {
+        &self.nvec
     }
 
-    pub const fn start(&self) -> &Tensor<S, E, D> {
+    #[must_use]
+    pub fn start(&self) -> &[V] {
         &self.start
     }
 
-    pub const fn end(&self) -> &Tensor<S, E, D> {
+    #[must_use]
+    pub fn end(&self) -> &[V] {
         &self.end
     }
-
-    pub fn seed(&mut self, seed: u64) {
-        *self.rng.lock().unwrap() = Self::new_rng(Some(seed));
-    }
-
-    fn new_rng(seed: Option<u64>) -> Rng {
-        seed.map_or_else(Rng::from_entropy, Rng::seed_from_u64)
-    }
-
-    fn new_dist(low: &Tensor<S, E, D>, high: &Tensor<S, E, D>) -> Vec<Uniform<E>> {
-        low.as_vec()
-            .iter()
-            .zip(high.as_vec().iter())
-            .map(|(l, h)| Uniform::new(l, h))
-            .collect()
-    }
-
-    fn check_space(n: &Tensor<S, E, D>, start: &Tensor<S, E, D>) -> Result<()> {
-        n.as_vec()
-            .iter()
-            .zip(start.as_vec().iter())
-            .try_for_each(|(n, start)| {
-                if start > &E::max_value().saturating_sub(*n) {
-                    return Err(GymnasiumError::SpaceError(format!(
-                        "The space overflows the maximum value of the data type \
-                    (start: {:?} + n: {:?} > MAX: {:?})",
-                        start,
-                        n,
-                        E::max_value()
-                    )));
-                }
-                Ok(())
-            })?;
-
-        Ok(())
-    }
 }
 
-impl<S, E, D> Space for MultiDiscreteSpace<S, E, D>
+fn validate_space<V>(shape: &[usize], nvec: &[V], start: &[V]) -> Result<()>
 where
-    S: Shape,
-    E: Dtype + PrimInt + SampleUniform,
-    D: Storage<E> + TensorFromVec<E>,
+    V: num_traits::PrimInt + std::fmt::Debug,
 {
-    type Shape = S;
-    type Dtype = E;
-    type Storage = D;
-
-    fn contains(&self, value: &Tensor<Self::Shape, Self::Dtype, Self::Storage>) -> bool {
-        self.start
-            .as_vec()
-            .iter()
-            .zip(self.end.as_vec().iter())
-            .zip(value.as_vec().iter())
-            .all(|((start, end), value)| start <= value && value < end)
+    let num_elements = num_elements(shape)?;
+    if num_elements == 0 {
+        return Err(GymnasiumError::SpaceError(
+            "MultiDiscrete space must contain at least one element".to_string(),
+        ));
+    }
+    if nvec.len() != num_elements {
+        return Err(GymnasiumError::SpaceError(format!(
+            "MultiDiscrete nvec must match shape element count ({:?} [nvec] != {:?} [elements])",
+            nvec.len(),
+            num_elements,
+        )));
+    }
+    if start.len() != nvec.len() {
+        return Err(GymnasiumError::SpaceError(format!(
+            "MultiDiscrete start must match nvec length ({:?} [start] != {:?} [nvec])",
+            start.len(),
+            nvec.len(),
+        )));
     }
 
-    fn sample(&self) -> Tensor<Self::Shape, Self::Dtype, Self::Storage> {
-        let mut rng = self.rng.lock().unwrap();
-        self.device().tensor_from_vec(
-            self.dist
-                .iter()
-                .map(|dist| dist.sample(&mut *rng))
-                .collect(),
-            *self.shape(),
-        )
-    }
-}
-
-impl<S, E, D> HasShape for MultiDiscreteSpace<S, E, D>
-where
-    S: Shape,
-    E: Dtype + PrimInt + SampleUniform,
-    D: Storage<E>,
-{
-    type WithShape<New: Shape> = MultiDiscreteSpace<New, E, D>;
-    type Shape = S;
-    fn shape(&self) -> &Self::Shape {
-        self.n.shape()
-    }
-}
-
-impl<S, E, D> HasUnitType for MultiDiscreteSpace<S, E, D>
-where
-    S: Shape,
-    E: Dtype + PrimInt + SampleUniform,
-    D: Storage<E>,
-{
-    type Unit = E;
-}
-
-impl<S, E, D> HasDtype for MultiDiscreteSpace<S, E, D>
-where
-    S: Shape,
-    E: Dtype + PrimInt + SampleUniform,
-    D: Storage<E>,
-{
-    type Dtype = E;
-}
-
-impl<S, E, D> Clone for MultiDiscreteSpace<S, E, D>
-where
-    S: Shape,
-    E: Dtype + PrimInt + SampleUniform,
-    D: Storage<E> + TensorFromVec<E>,
-{
-    fn clone(&self) -> Self {
-        Self {
-            rng: self.rng.clone(),
-            dist: Self::new_dist(&self.start, &self.end),
-            n: self.n.clone(),
-            start: self.start.clone(),
-            end: self.end.clone(),
+    for (index, (n, start)) in nvec.iter().zip(start.iter()).enumerate() {
+        if *n <= V::zero() {
+            return Err(GymnasiumError::SpaceError(format!(
+                "MultiDiscrete nvec values must be positive ({n:?} @ index {index})"
+            )));
+        }
+        if start.checked_add(n).is_none() {
+            return Err(GymnasiumError::SpaceError(format!(
+                "MultiDiscrete space overflows at index {index} ({start:?} + {n:?})"
+            )));
         }
     }
+
+    Ok(())
 }
 
-impl<S, E, D> Debug for MultiDiscreteSpace<S, E, D>
+fn num_elements(shape: &[usize]) -> Result<usize> {
+    shape.iter().try_fold(1_usize, |num_elements, dim| {
+        num_elements.checked_mul(*dim).ok_or_else(|| {
+            GymnasiumError::SpaceError(format!(
+                "MultiDiscrete space shape element count overflows usize ({shape:?})"
+            ))
+        })
+    })
+}
+
+impl<V> std::fmt::Debug for MultiDiscreteSpace<V>
 where
-    S: Shape,
-    E: Dtype + PrimInt + SampleUniform,
-    D: Storage<E> + TensorToArray<S, E> + TensorFromVec<E>,
+    V: DType + rand::distributions::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
+    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
 {
-    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(
             f,
-            "MultiDiscreteSpace {{ shape: {:?}, start: {:?}, end: {:?}, dtype: {}, device: {} }}",
-            self.shape().concrete(),
-            self.start().array(),
-            self.end().array(),
-            std::any::type_name::<E>(),
-            std::any::type_name::<D>(),
+            "MultiDiscreteSpace {{ shape: {:?}, nvec: {:?}, start: {:?}, dtype: {} }}",
+            self.shape,
+            self.nvec,
+            self.start,
+            std::any::type_name::<V>(),
         )
-    }
-}
-
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use dfdx::{
-        shapes::Const,
-        tensor::{AutoDevice, TensorFrom},
-    };
-
-    const NUM_SAMPLES: usize = 10;
-
-    #[test]
-    fn trait_impls() {
-        // Arrange
-        fn trait_impls_noop<T: Sized + Send + Sync + Unpin + Clone + Debug>() {}
-
-        // Act (successful compilation serves as the assertion)
-        trait_impls_noop::<MultiDiscreteSpace<(Const<1>,), usize, AutoDevice>>();
-        trait_impls_noop::<MultiDiscreteSpace<(Const<2>, Const<2>), isize, AutoDevice>>();
-    }
-
-    #[test]
-    fn invalid_bounds_u8() {
-        // Arrange
-        let dev = AutoDevice::default();
-
-        // Act + Assert
-        assert!(
-            MultiDiscreteSpace::new(dev.tensor([1_u8, 3, 5]), dev.tensor([u8::MAX; 3]), None)
-                .is_err()
-        );
-    }
-
-    #[test]
-    fn invalid_bounds_isize() {
-        // Arrange
-        let dev = AutoDevice::default();
-
-        // Act + Assert
-        assert!(MultiDiscreteSpace::new(
-            dev.tensor([100, 101_isize]),
-            dev.tensor([0, isize::max_value() - 100]),
-            None
-        )
-        .is_err());
-    }
-
-    #[test]
-    fn contains_u32() -> Result<()> {
-        // Arrange
-        let dev = AutoDevice::default();
-        let space = MultiDiscreteSpace::new(dev.tensor([8_u32, 6]), dev.tensor([2, 4]), None)?;
-
-        // Act + Assert
-        assert!(space.contains(&dev.tensor([2, 4])));
-        assert!(space.contains(&dev.tensor([3, 5])));
-        assert!(space.contains(&dev.tensor([5, 6])));
-        assert!(space.contains(&dev.tensor([6, 7])));
-        assert!(space.contains(&dev.tensor([8, 8])));
-        assert!(space.contains(&dev.tensor([9, 9])));
-        assert!(!space.contains(&dev.tensor([0, 10])));
-        assert!(!space.contains(&dev.tensor([1, 11])));
-        assert!(!space.contains(&dev.tensor([10, 2])));
-        assert!(!space.contains(&dev.tensor([11, 3])));
-        assert!(!space.contains(&dev.tensor([u32::MAX, u32::MAX])));
-
-        Ok(())
-    }
-
-    #[test]
-    fn contains_i16() -> Result<()> {
-        // Arrange
-        let dev = AutoDevice::default();
-        let space = MultiDiscreteSpace::new(
-            dev.tensor([[3_i16, 5], [5, 3]]),
-            dev.tensor([[-1, -2], [-2, -1]]),
-            None,
-        )?;
-
-        // Act + Assert
-        assert!(space.contains(&dev.tensor([[-1, -2], [-2, -1]])));
-        assert!(space.contains(&dev.tensor([[0, -1], [-1, 0]])));
-        assert!(space.contains(&dev.tensor([[0, 0], [0, 0]])));
-        assert!(space.contains(&dev.tensor([[-1, 2], [2, -1]])));
-        assert!(space.contains(&dev.tensor([[1, 2], [-2, -1]])));
-        assert!(space.contains(&dev.tensor([[-1, -2], [2, 1]])));
-        assert!(space.contains(&dev.tensor([[0, -2], [1, 0]])));
-        assert!(!space.contains(&dev.tensor([[-2, -3], [-3, -2]])));
-        assert!(!space.contains(&dev.tensor([[-1, 3], [3, -1]])));
-        assert!(!space.contains(&dev.tensor([[2, -2], [-2, -1]])));
-        assert!(!space.contains(&dev.tensor([[-1, -2], [-2, 2]])));
-        assert!(!space.contains(&dev.tensor([[-1, 2], [-2, -2]])));
-        assert!(!space.contains(&dev.tensor([[-1, -2], [i16::MAX, -1]])));
-
-        Ok(())
-    }
-
-    #[test]
-    fn sample_u16() -> Result<()> {
-        // Arrange
-        let dev = AutoDevice::default();
-        let space = MultiDiscreteSpace::new(
-            dev.tensor([16_u16, 8, 2, 4]),
-            dev.tensor([512, 32, 2048, 1024]),
-            None,
-        )?;
-
-        let mut all_samples = Vec::new();
-        for _ in 0..NUM_SAMPLES {
-            // Act
-            let sample = space.sample();
-
-            // Assert (sample must be in space)
-            assert!(space.contains(&sample));
-
-            // Act
-            all_samples.push(sample);
-        }
-
-        // Assert (samples must differ)
-        let mut is_different = false;
-        'outer: for i in 0..NUM_SAMPLES {
-            for j in 0..NUM_SAMPLES {
-                if i != j {
-                    is_different = true;
-                    break 'outer;
-                }
-            }
-        }
-        assert!(
-            is_different,
-            "All samples are the same ({:?})",
-            all_samples[0]
-        );
-
-        Ok(())
-    }
-
-    #[test]
-    fn sample_i64() -> Result<()> {
-        // Arrange
-        let dev = AutoDevice::default();
-        let space =
-            MultiDiscreteSpace::new(dev.tensor([[11; 3]; 3]), dev.tensor([[5_i64; 3]; 3]), None)?;
-
-        let mut all_samples = Vec::new();
-        for _ in 0..NUM_SAMPLES {
-            // Act
-            let sample = space.sample();
-
-            // Assert (sample must be in space)
-            assert!(space.contains(&sample));
-
-            // Act
-            all_samples.push(sample);
-        }
-
-        // Assert (samples must differ)
-        let mut is_different = false;
-        'outer: for i in 0..NUM_SAMPLES {
-            for j in 0..NUM_SAMPLES {
-                if i != j {
-                    is_different = true;
-                    break 'outer;
-                }
-            }
-        }
-        assert!(
-            is_different,
-            "All samples are the same ({:?})",
-            all_samples[0]
-        );
-
-        Ok(())
     }
 }

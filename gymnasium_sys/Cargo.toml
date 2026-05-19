@@ -12,8 +12,12 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-numpy = { workspace = true }
-pyo3 = { workspace = true }
+pyo3 = { workspace = true, optional = true }
 
-[build-dependencies]
-pyo3_bindgen = { workspace = true }
+[features]
+default = []
+python = ["dep:pyo3"]
+
+[[example]]
+name = "sys_env"
+required-features = ["python"]

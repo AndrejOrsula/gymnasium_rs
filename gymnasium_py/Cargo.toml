@@ -12,13 +12,17 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
-gymnasium = { workspace = true }
+gymnasium = { workspace = true, default-features = false }
 
 pyo3 = { workspace = true, optional = true }
 
 [features]
 default = []
-python = ["pyo3"]
+python = ["dep:pyo3", "gymnasium/python"]
+numpy = ["python", "gymnasium/numpy"]
+ndarray = ["gymnasium/ndarray"]
+candle = ["gymnasium/candle"]
+envs = ["ndarray", "gymnasium/envs"]
 
 [lib]
 name = "gymnasium_rs"

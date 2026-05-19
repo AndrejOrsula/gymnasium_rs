@@ -20,8 +20,8 @@ impl DerefMut for VecSpace {
 }
 
 impl VecSpace {
-    pub fn new() -> Self {
-        todo!()
+    pub const fn new(spaces: Vec<BoxedSpace>) -> Self {
+        Self(spaces)
     }
 }
 
