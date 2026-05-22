@@ -1,0 +1,95 @@
+{
+  "schema_version": 1,
+  "generator": {
+    "name": "pyo3_bindgen",
+    "version": "0.5.0",
+    "pyo3_version": "0.28.3"
+  },
+  "python": {
+    "implementation": "CPython",
+    "version": "3.10.12 (main, Mar  3 2026, 11:56:32) [GCC 11.4.0]",
+    "executable": "/usr/bin/python3"
+  },
+  "modules": [
+    {
+      "name": "gymnasium",
+      "input_kind": "imported_module",
+      "input_hash": "fnv1a64:9170049ed2784c0f",
+      "source_hash": null,
+      "enums": [],
+      "counts": {
+        "imports": 0,
+        "submodules": 1,
+        "enums": 0,
+        "classes": 0,
+        "type_vars": 0,
+        "functions": 0,
+        "properties": 0
+      }
+    },
+    {
+      "name": "gymnasium.envs",
+      "input_kind": "imported_module",
+      "input_hash": "fnv1a64:8d4255822f4f2ebf",
+      "source_hash": null,
+      "enums": [],
+      "counts": {
+        "imports": 0,
+        "submodules": 1,
+        "enums": 0,
+        "classes": 0,
+        "type_vars": 0,
+        "functions": 0,
+        "properties": 0
+      }
+    },
+    {
+      "name": "gymnasium.envs.registration",
+      "input_kind": "imported_module",
+      "input_hash": "fnv1a64:b09fbee569289cbe",
+      "source_hash": null,
+      "enums": [
+        {
+          "name": "gymnasium.envs.registration.VectorizeMode",
+          "kind": "Enum",
+          "variants": [
+            {
+              "python_name": "ASYNC",
+              "rust_name": "Async",
+              "value_repr": "'async'"
+            },
+            {
+              "python_name": "SYNC",
+              "rust_name": "Sync",
+              "value_repr": "'sync'"
+            },
+            {
+              "python_name": "VECTOR_ENTRY_POINT",
+              "rust_name": "VectorEntryPoint",
+              "value_repr": "'vector_entry_point'"
+            }
+          ],
+          "aliases": []
+        }
+      ],
+      "counts": {
+        "imports": 22,
+        "submodules": 0,
+        "enums": 1,
+        "classes": 4,
+        "type_vars": 0,
+        "functions": 11,
+        "properties": 3
+      }
+    }
+  ],
+  "diagnostics": [],
+  "outputs": [
+    {
+      "kind": "token_stream",
+      "path": null,
+      "hash": "fnv1a64:42c0ee7fa4c64059",
+      "bytes": 53091
+    }
+  ]
+}

@@ -27,7 +27,8 @@ pub use env::{
     EnvCheckMode, EnvCheckOptions, EnvCheckReport, EnvConfig, EnvExt, EnvLifecycleState, Info,
     InfoValue, IntoInfo, RenderMode, RenderOutput, ResetReturn, StepReturn, SyncVectorEnv,
     VectorAutoResetMode, VectorEnv, VectorEnvCheckIssue, VectorEnvCheckOptions,
-    VectorEnvCheckReport, VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    VectorEnvCheckReport, VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepInfoSource,
+    VectorStepObservationSource, VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
 };
 pub use registration::{
     global_registry, make, make_dyn, make_raw, register, register_with_spec, spec,
@@ -44,6 +45,3 @@ pub use wrappers::{clipping::ActionClipping, time_limit::TimeLimit, WrappedEnv, 
 pub use backend::python::{PyObject, PyTensor, PythonEnv, PythonEnvConfig};
 
 pub(crate) use utils::result::Result;
-
-#[cfg(feature = "gymnasium_sys")]
-pub use gymnasium_sys as sys;

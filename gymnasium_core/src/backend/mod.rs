@@ -49,6 +49,21 @@ where
         Self::from_shape_vec(&[data.len()], data)
     }
 
+    /// Converts another tensor backend with the same dtype into this backend.
+    ///
+    /// The source tensor is consumed so non-contiguous backends can repack
+    /// themselves before exporting owned values.
+    fn from_tensor<U>(mut tensor: U) -> Result<Self>
+    where
+        Self: Sized,
+        U: TensorLike<T>,
+    {
+        tensor.ensure_contiguous()?;
+        let shape = tensor.shape().into_owned();
+        let values = tensor.to_vec()?;
+        Self::from_shape_vec(&shape, values)
+    }
+
     fn is_contiguous(&self) -> bool;
 
     fn ensure_contiguous(&mut self) -> Result<()>;

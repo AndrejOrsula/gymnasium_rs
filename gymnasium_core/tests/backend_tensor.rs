@@ -134,6 +134,100 @@ fn candle_spaces_and_batches_can_use_owned_value_export() {
     );
 }
 
+#[cfg(all(feature = "ndarray", feature = "candle"))]
+#[test]
+fn tensorlike_from_tensor_converts_ndarray_candle_and_repacks_layout() {
+    let source: ArrayF32 =
+        ndarray::Array::from_shape_vec(ndarray::IxDyn(&[2, 3]), vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+            .unwrap()
+            .reversed_axes();
+
+    assert!(!<ArrayF32 as TensorLike<f32>>::is_contiguous(&source));
+
+    let candle = <candle_core::Tensor as TensorLike<f32>>::from_tensor(source).unwrap();
+
+    assert_eq!(
+        <candle_core::Tensor as TensorLike<f32>>::shape(&candle).as_ref(),
+        &[3, 2]
+    );
+    assert_eq!(
+        <candle_core::Tensor as TensorLike<f32>>::to_vec(&candle).unwrap(),
+        vec![0.0, 3.0, 1.0, 4.0, 2.0, 5.0]
+    );
+
+    let roundtrip = <ArrayF32 as TensorLike<f32>>::from_tensor(candle).unwrap();
+    assert_eq!(roundtrip.shape(), &[3, 2]);
+    assert_eq!(
+        roundtrip.to_vec().unwrap(),
+        vec![0.0, 3.0, 1.0, 4.0, 2.0, 5.0]
+    );
+}
+
+#[cfg(all(feature = "ndarray", feature = "numpy"))]
+#[test]
+fn tensorlike_from_tensor_converts_ndarray_numpy_and_noncontiguous_views() {
+    type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    let source =
+        <ArrayF32 as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+    let py_array = <PyArrayF32 as TensorLike<f32>>::from_tensor(source).unwrap();
+    assert_eq!(py_array.metadata().backend, BackendKind::NumPy);
+    assert_eq!(py_array.shape().as_ref(), &[2, 2]);
+
+    let roundtrip = <ArrayF32 as TensorLike<f32>>::from_tensor(py_array).unwrap();
+    assert_eq!(roundtrip.shape(), &[2, 2]);
+    assert_eq!(roundtrip.to_vec().unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
+
+    pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+
+        let view = py
+            .eval(
+                c_str!("__import__('numpy').arange(6, dtype='float32').reshape(2, 3)[:, ::2]"),
+                None,
+                None,
+            )
+            .unwrap()
+            .cast_into::<numpy::PyArray<f32, numpy::IxDyn>>()
+            .unwrap();
+
+        let converted =
+            <ArrayF32 as TensorLike<f32>>::from_tensor(view.to_owned().unbind()).unwrap();
+
+        assert_eq!(converted.shape(), &[2, 2]);
+        assert_eq!(converted.to_vec().unwrap(), vec![0.0, 2.0, 3.0, 5.0]);
+    });
+}
+
+#[cfg(all(feature = "candle", feature = "numpy"))]
+#[test]
+fn tensorlike_from_tensor_converts_candle_numpy_directly() {
+    type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    let candle =
+        <candle_core::Tensor as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![0.5, 1.5, 2.5, 3.5])
+            .unwrap();
+    let py_array = <PyArrayF32 as TensorLike<f32>>::from_tensor(candle).unwrap();
+
+    assert_eq!(py_array.metadata().backend, BackendKind::NumPy);
+    assert_eq!(py_array.shape().as_ref(), &[2, 2]);
+    assert_eq!(py_array.to_vec().unwrap(), vec![0.5, 1.5, 2.5, 3.5]);
+
+    let candle_roundtrip = <candle_core::Tensor as TensorLike<f32>>::from_tensor(py_array).unwrap();
+    assert_eq!(
+        <candle_core::Tensor as TensorLike<f32>>::shape(&candle_roundtrip).as_ref(),
+        &[2, 2]
+    );
+    assert_eq!(
+        <candle_core::Tensor as TensorLike<f32>>::to_vec(&candle_roundtrip).unwrap(),
+        vec![0.5, 1.5, 2.5, 3.5]
+    );
+}
+
 #[cfg(feature = "numpy")]
 #[test]
 fn numpy_shape_errors_and_contiguity_repair_are_fallible() {

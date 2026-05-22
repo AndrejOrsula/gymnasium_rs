@@ -55,12 +55,11 @@ where
     {
         pyo3::Python::initialize();
         pyo3::Python::attach(|py| {
-            let gymnasium = py.import("gymnasium")?;
             let env = if cfg.render_mode == RenderMode::None {
-                gymnasium.call_method1("make", (&cfg.env_id,))?
+                gymnasium_sys::registration::make(py, &cfg.env_id, None, None, None)?
             } else {
                 let kwargs = [("render_mode", cfg.render_mode.to_string_py())].into_py_dict(py)?;
-                gymnasium.call_method("make", (&cfg.env_id,), Some(&kwargs))?
+                gymnasium_sys::registration::make(py, &cfg.env_id, None, None, Some(kwargs))?
             };
 
             Self::from_bound_env(cfg, &env)

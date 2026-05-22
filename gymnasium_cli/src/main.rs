@@ -7,7 +7,7 @@ use clap::{Parser, Subcommand};
 use gymnasium::{
     space::SpaceSampleUniform, Env, EnvCheckOptions, EnvExt, GymnasiumResult, TensorLike,
 };
-use gymnasium::{GymnasiumError, RenderMode};
+use gymnasium::{GymnasiumError, RenderMode, VectorAutoResetMode};
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 use ratatui::{buffer::Buffer, layout::Rect, widgets::Widget};
 
@@ -82,6 +82,12 @@ enum Command {
         /// Render mode to request from the environment.
         #[arg(long, default_value = "none", value_parser = parse_render_mode)]
         render_mode: RenderMode,
+        /// Number of native vector workers to record.
+        #[arg(long, default_value_t = 1)]
+        num_envs: usize,
+        /// Vector autoreset mode when recording more than one environment.
+        #[arg(long = "auto-reset", default_value = "next_step", value_parser = parse_vector_auto_reset_mode)]
+        auto_reset_mode: VectorAutoResetMode,
         /// Also write an experimental Arrow IPC dataset when built with the arrow feature.
         #[arg(long, value_name = "PATH")]
         arrow: Option<PathBuf>,
@@ -139,6 +145,19 @@ impl std::error::Error for CliError {}
 
 type CliResult<T> = Result<T, CliError>;
 
+#[derive(Clone, Debug)]
+#[cfg_attr(not(all(feature = "envs", feature = "dataset")), allow(dead_code))]
+struct RecordRolloutRequest<'a> {
+    env_id: &'a str,
+    steps: u64,
+    seed: u64,
+    render_mode: RenderMode,
+    num_envs: usize,
+    auto_reset_mode: VectorAutoResetMode,
+    record_path: Option<&'a PathBuf>,
+    arrow_path: Option<&'a PathBuf>,
+}
+
 fn run(args: Args) -> CliResult<()> {
     match args.command {
         Command::List { aliases } => list_envs(aliases),
@@ -156,14 +175,16 @@ fn run(args: Args) -> CliResult<()> {
             arrow,
         } => {
             if record.is_some() || arrow.is_some() {
-                return record_rollout(
-                    &env_id,
+                return record_rollout(RecordRolloutRequest {
+                    env_id: &env_id,
                     steps,
                     seed,
                     render_mode,
-                    record.as_ref(),
-                    arrow.as_ref(),
-                );
+                    num_envs: 1,
+                    auto_reset_mode: VectorAutoResetMode::NextStep,
+                    record_path: record.as_ref(),
+                    arrow_path: arrow.as_ref(),
+                });
             }
             rollout(&env_id, steps, seed, render_mode)
         }
@@ -173,15 +194,19 @@ fn run(args: Args) -> CliResult<()> {
             steps,
             seed,
             render_mode,
+            num_envs,
+            auto_reset_mode,
             arrow,
-        } => record_rollout(
-            &env_id,
+        } => record_rollout(RecordRolloutRequest {
+            env_id: &env_id,
             steps,
             seed,
             render_mode,
-            Some(&path),
-            arrow.as_ref(),
-        ),
+            num_envs,
+            auto_reset_mode,
+            record_path: Some(&path),
+            arrow_path: arrow.as_ref(),
+        }),
         Command::View {
             env_id,
             count,
@@ -195,6 +220,17 @@ fn run(args: Args) -> CliResult<()> {
 
 fn parse_render_mode(value: &str) -> Result<RenderMode, String> {
     RenderMode::from_str(value).map_err(|()| format!("invalid render mode '{value}'"))
+}
+
+fn parse_vector_auto_reset_mode(value: &str) -> Result<VectorAutoResetMode, String> {
+    match value {
+        "next_step" => Ok(VectorAutoResetMode::NextStep),
+        "same_step" => Ok(VectorAutoResetMode::SameStep),
+        "disabled" => Ok(VectorAutoResetMode::Disabled),
+        _ => Err(format!(
+            "invalid vector autoreset mode '{value}'; expected next_step, same_step, or disabled"
+        )),
+    }
 }
 
 #[cfg(not(all(feature = "envs", feature = "dataset")))]
@@ -217,22 +253,20 @@ fn arrow_unavailable(env_id: &str, path: Option<&PathBuf>) -> CliError {
 }
 
 #[cfg(feature = "envs")]
-fn native_registry() -> CliResult<gymnasium::Registry> {
-    let mut registry = gymnasium::Registry::new();
-    gymnasium::envs::register_all(&mut registry)?;
-    Ok(registry)
+fn native_catalog() -> CliResult<gymnasium::envs::NativeEnvCatalog> {
+    Ok(gymnasium::envs::NativeEnvCatalog::new()?)
 }
 
 #[cfg(feature = "envs")]
 fn list_envs(aliases: bool) -> CliResult<()> {
-    let registry = native_registry()?;
+    let catalog = native_catalog()?;
 
-    for id in registry.ids() {
+    for id in catalog.ids() {
         println!("{id}");
     }
 
     if aliases {
-        for (alias, id) in registry.aliases() {
+        for (alias, id) in catalog.aliases() {
             println!("{alias} -> {id}");
         }
     }
@@ -247,47 +281,12 @@ fn list_envs(_aliases: bool) -> CliResult<()> {
 
 #[cfg(feature = "envs")]
 fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> {
-    let registry = native_registry()?;
-    match canonical_env_id(&registry, env_id)?.as_str() {
-        gymnasium::envs::CART_POLE_ID => check_native_env::<gymnasium::envs::CartPoleEnv>(
-            &registry,
-            env_id,
-            gymnasium::envs::CartPoleConfig::default().with_seed(seed),
-            seed,
-            strict,
-        ),
-        gymnasium::envs::MOUNTAIN_CAR_ID => check_native_env::<gymnasium::envs::MountainCarEnv>(
-            &registry,
-            env_id,
-            gymnasium::envs::MountainCarConfig::default().with_seed(seed),
-            seed,
-            strict,
-        ),
-        id => Err(CliError::unsupported(format!(
-            "native environment '{id}' is registered but the CLI has no typed adapter for it yet"
-        ))),
-    }
-}
-
-#[cfg(not(feature = "envs"))]
-fn check_env(_env_id: &str, _seed: u64, _strict: bool) -> CliResult<()> {
-    Err(native_envs_unavailable())
-}
-
-#[cfg(feature = "envs")]
-fn check_native_env<E>(
-    registry: &gymnasium::Registry,
-    env_id: &str,
-    cfg: E::Config,
-    seed: u64,
-    strict: bool,
-) -> CliResult<()>
-where
-    E: Env + 'static,
-    E::ActionSpace: gymnasium::space::SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
-{
-    let spec = registry.spec(env_id)?;
-    let mut env = registry.make::<E>(env_id, cfg)?.checked();
+    let catalog = native_catalog()?;
+    let canonical_id = canonical_env_id(&catalog, env_id)?;
+    let spec = catalog.spec(&canonical_id)?;
+    let mut env = catalog
+        .make(gymnasium::envs::NativeEnvConfig::new(env_id).with_seed(seed))?
+        .checked();
     let options = if strict {
         EnvCheckOptions::strict()
     } else {
@@ -308,32 +307,52 @@ where
     Ok(())
 }
 
+#[cfg(not(feature = "envs"))]
+fn check_env(_env_id: &str, _seed: u64, _strict: bool) -> CliResult<()> {
+    Err(native_envs_unavailable())
+}
+
 #[cfg(feature = "envs")]
 fn rollout(env_id: &str, steps: u64, seed: u64, render_mode: RenderMode) -> CliResult<()> {
-    let registry = native_registry()?;
-    match canonical_env_id(&registry, env_id)?.as_str() {
-        gymnasium::envs::CART_POLE_ID => rollout_native_env::<gymnasium::envs::CartPoleEnv>(
-            &registry,
-            env_id,
-            gymnasium::envs::CartPoleConfig::default()
-                .with_seed(seed)
-                .with_render_mode(render_mode),
-            steps,
-            seed,
-        ),
-        gymnasium::envs::MOUNTAIN_CAR_ID => rollout_native_env::<gymnasium::envs::MountainCarEnv>(
-            &registry,
-            env_id,
-            gymnasium::envs::MountainCarConfig::default()
-                .with_seed(seed)
-                .with_render_mode(render_mode),
-            steps,
-            seed,
-        ),
-        id => Err(CliError::unsupported(format!(
-            "native environment '{id}' is registered but the CLI has no typed adapter for it yet"
-        ))),
+    use rand::SeedableRng;
+
+    let catalog = native_catalog()?;
+    let canonical_id = canonical_env_id(&catalog, env_id)?;
+    let spec = catalog.spec(&canonical_id)?;
+    let mut env = catalog.make(
+        gymnasium::envs::NativeEnvConfig::new(env_id)
+            .with_seed(seed)
+            .with_render_mode(render_mode),
+    )?;
+    let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
+
+    let reset = env.reset()?;
+    println!("env_id: {}", spec.id());
+    println!(
+        "reset: {}",
+        summarize_tensor::<f32, gymnasium::envs::Observation>(&reset.observation)
+    );
+    render_any_text_if_available(&mut env)?;
+
+    for step_index in 1..=steps {
+        let action = env.action_space().sample(&mut rng)?;
+        let step = env.step(action)?;
+        println!(
+            "step={step_index} reward={} terminated={} truncated={} observation={}",
+            step.reward,
+            step.terminated,
+            step.truncated,
+            summarize_tensor::<f32, gymnasium::envs::Observation>(&step.observation)
+        );
+        render_any_text_if_available(&mut env)?;
+
+        if step.terminated || step.truncated {
+            break;
+        }
     }
+
+    env.close()?;
+    Ok(())
 }
 
 #[cfg(not(feature = "envs"))]
@@ -342,66 +361,131 @@ fn rollout(_env_id: &str, _steps: u64, _seed: u64, _render_mode: RenderMode) -> 
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
-fn record_rollout(
-    env_id: &str,
-    steps: u64,
-    seed: u64,
-    render_mode: RenderMode,
-    record_path: Option<&PathBuf>,
-    arrow_path: Option<&PathBuf>,
-) -> CliResult<()> {
+fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()> {
     #[cfg(not(feature = "arrow"))]
-    if arrow_path.is_some() {
-        return Err(arrow_unavailable(env_id, arrow_path));
+    if request.arrow_path.is_some() {
+        return Err(arrow_unavailable(request.env_id, request.arrow_path));
     }
 
-    let registry = native_registry()?;
-    match canonical_env_id(&registry, env_id)?.as_str() {
-        gymnasium::envs::CART_POLE_ID => {
-            record_native_env::<gymnasium::envs::CartPoleEnv>(
-                &registry,
-                env_id,
-                gymnasium::envs::CartPoleConfig::default()
-                    .with_seed(seed)
-                    .with_render_mode(render_mode),
-                steps,
-                seed,
-                record_path,
-                arrow_path,
-            )
-        }
-        gymnasium::envs::MOUNTAIN_CAR_ID => {
-            record_native_env::<gymnasium::envs::MountainCarEnv>(
-                &registry,
-                env_id,
-                gymnasium::envs::MountainCarConfig::default()
-                    .with_seed(seed)
-                    .with_render_mode(render_mode),
-                steps,
-                seed,
-                record_path,
-                arrow_path,
-            )
-        }
-        id => Err(CliError::unsupported(format!(
-            "native environment '{id}' is registered but the CLI has no typed recorder adapter for it yet"
-        ))),
+    if request.num_envs == 0 {
+        return Err(CliError::unsupported(
+            "record --num-envs must be greater than zero",
+        ));
     }
+
+    let catalog = native_catalog()?;
+    let _canonical_id = canonical_env_id(&catalog, request.env_id)?;
+    if request.num_envs > 1 {
+        let rollout = catalog.record_vector_rollout(
+            gymnasium::envs::NativeVectorRolloutConfig::new(
+                request.env_id,
+                request.num_envs,
+                request.steps,
+            )
+            .with_seed(request.seed)
+            .with_render_mode(request.render_mode)
+            .with_auto_reset_mode(request.auto_reset_mode)
+            .with_metadata_name("gymnasium_cli_vector_rollout")
+            .with_tag("source", "gymnasium_cli"),
+        )?;
+
+        println!("env_id: {}", rollout.spec().id());
+        println!("num_envs: {}", rollout.num_envs());
+        println!("auto_reset_mode: {}", rollout.auto_reset_mode().as_str());
+        println!(
+            "reset: {}",
+            summarize_tensor_record(rollout.reset_observations())
+        );
+        for text in rollout.reset_render_texts() {
+            if !text.is_empty() {
+                println!("{text}");
+            }
+        }
+
+        for step in rollout.steps() {
+            println!(
+                "step={} rewards={:?} terminations={:?} truncations={:?} auto_reset={:?} observations={}",
+                step.step_index(),
+                step.rewards(),
+                step.terminations(),
+                step.truncations(),
+                step.auto_reset_mask(),
+                summarize_tensor_record(step.observations())
+            );
+            for text in step.render_texts() {
+                if !text.is_empty() {
+                    println!("{text}");
+                }
+            }
+        }
+
+        let batch = rollout.trajectory_batch();
+        if let Some(path) = request.record_path {
+            let mut writer = gymnasium::JsonlTrajectoryWriter::create(path)?;
+            writer.write_batch(batch)?;
+            println!("recorded: {}", path.display());
+        }
+
+        if let Some(path) = request.arrow_path {
+            write_arrow_batch(batch, path)?;
+            println!("arrow: {}", path.display());
+        }
+
+        return Ok(());
+    }
+
+    let rollout = catalog.record_rollout(
+        gymnasium::envs::NativeRolloutConfig::new(request.env_id, request.steps)
+            .with_seed(request.seed)
+            .with_render_mode(request.render_mode)
+            .with_metadata_name("gymnasium_cli_rollout")
+            .with_tag("source", "gymnasium_cli"),
+    )?;
+
+    println!("env_id: {}", rollout.spec().id());
+    println!(
+        "reset: {}",
+        summarize_tensor_record(rollout.reset_observation())
+    );
+    if !rollout.reset_render_text().is_empty() {
+        println!("{}", rollout.reset_render_text());
+    }
+
+    for step in rollout.steps() {
+        println!(
+            "step={} reward={} terminated={} truncated={} observation={}",
+            step.step_index(),
+            step.reward(),
+            step.terminated(),
+            step.truncated(),
+            summarize_tensor_record(step.observation())
+        );
+        if !step.render_text().is_empty() {
+            println!("{}", step.render_text());
+        }
+    }
+
+    let batch = rollout.trajectory_batch();
+    if let Some(path) = request.record_path {
+        let mut writer = gymnasium::JsonlTrajectoryWriter::create(path)?;
+        writer.write_batch(batch)?;
+        println!("recorded: {}", path.display());
+    }
+
+    if let Some(path) = request.arrow_path {
+        write_arrow_batch(batch, path)?;
+        println!("arrow: {}", path.display());
+    }
+
+    Ok(())
 }
 
 #[cfg(not(all(feature = "envs", feature = "dataset")))]
-fn record_rollout(
-    env_id: &str,
-    _steps: u64,
-    _seed: u64,
-    _render_mode: RenderMode,
-    record_path: Option<&PathBuf>,
-    arrow_path: Option<&PathBuf>,
-) -> CliResult<()> {
-    if let Some(path) = record_path {
-        Err(recording_unavailable(env_id, Some(path)))
+fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()> {
+    if let Some(path) = request.record_path {
+        Err(recording_unavailable(request.env_id, Some(path)))
     } else {
-        Err(arrow_unavailable(env_id, arrow_path))
+        Err(arrow_unavailable(request.env_id, request.arrow_path))
     }
 }
 
@@ -432,38 +516,10 @@ fn view(
         ));
     }
 
-    let registry = native_registry()?;
-    let canonical_id = canonical_env_id(&registry, env_id)?;
-    let spec = registry.spec(&canonical_id)?.clone();
-    let frames = match canonical_id.as_str() {
-        gymnasium::envs::CART_POLE_ID => view_native_env::<gymnasium::envs::CartPoleEnv, _>(
-            &registry,
-            env_id,
-            count,
-            seed,
-            |seed| {
-                gymnasium::envs::CartPoleConfig::default()
-                    .with_seed(seed)
-                    .with_render_mode(RenderMode::Text)
-            },
-        ),
-        gymnasium::envs::MOUNTAIN_CAR_ID => {
-            view_native_env::<gymnasium::envs::MountainCarEnv, _>(
-                &registry,
-                env_id,
-                count,
-                seed,
-                |seed| {
-                    gymnasium::envs::MountainCarConfig::default()
-                        .with_seed(seed)
-                        .with_render_mode(RenderMode::Text)
-                },
-            )
-        }
-        id => Err(CliError::unsupported(format!(
-            "native environment '{id}' is registered but the CLI has no typed viewer adapter for it yet"
-        ))),
-    }?;
+    let catalog = native_catalog()?;
+    let canonical_id = canonical_env_id(&catalog, env_id)?;
+    let spec = catalog.spec(&canonical_id)?.clone();
+    let frames = catalog.text_frames(env_id, count, seed)?;
 
     let titles = (0..frames.len())
         .map(|index| format!("{} #{index}", spec.id()))
@@ -502,42 +558,6 @@ fn view(
 }
 
 #[cfg(all(feature = "envs", feature = "ratatui"))]
-fn view_native_env<E, F>(
-    registry: &gymnasium::Registry,
-    env_id: &str,
-    count: usize,
-    seed: u64,
-    cfg_for_seed: F,
-) -> CliResult<Vec<String>>
-where
-    E: Env + 'static,
-    E::ActionSpace: gymnasium::space::SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
-    F: Fn(u64) -> E::Config,
-{
-    use rand::SeedableRng;
-
-    let mut frames = Vec::with_capacity(count);
-
-    for index in 0..count {
-        let env_seed = seed.saturating_add(index as u64);
-        let mut env = registry.make::<E>(env_id, cfg_for_seed(env_seed))?;
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(env_seed);
-
-        env.reset()?;
-        let action = env.action_space().sample(&mut rng)?;
-        let step = env.step(action)?;
-        let mut text = render_text(&mut env)?;
-        if step.terminated || step.truncated {
-            text.push_str("\n(done)");
-        }
-        env.close()?;
-        frames.push(text);
-    }
-
-    Ok(frames)
-}
-
-#[cfg(all(feature = "envs", feature = "ratatui"))]
 fn buffer_to_string(buffer: &Buffer) -> String {
     let area = *buffer.area();
     let mut lines = Vec::with_capacity(area.height as usize);
@@ -558,143 +578,6 @@ fn buffer_to_string(buffer: &Buffer) -> String {
     }
 
     lines.join("\n") + "\n"
-}
-
-#[cfg(feature = "envs")]
-fn rollout_native_env<E>(
-    registry: &gymnasium::Registry,
-    env_id: &str,
-    cfg: E::Config,
-    steps: u64,
-    seed: u64,
-) -> CliResult<()>
-where
-    E: Env + 'static,
-    E::DType: std::fmt::Debug,
-    E::RewardType: Display,
-    E::ActionSpace: gymnasium::space::SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
-{
-    use rand::SeedableRng;
-
-    let spec = registry.spec(env_id)?;
-    let mut env = registry.make::<E>(env_id, cfg)?;
-    let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
-
-    let reset = env.reset()?;
-    println!("env_id: {}", spec.id());
-    println!(
-        "reset: {}",
-        summarize_tensor::<E::DType, E::TensorLike>(&reset.observation)
-    );
-    render_text_if_available(&mut env)?;
-
-    for step_index in 1..=steps {
-        let action = env.action_space().sample(&mut rng)?;
-        let step = env.step(action)?;
-        println!(
-            "step={step_index} reward={} terminated={} truncated={} observation={}",
-            step.reward,
-            step.terminated,
-            step.truncated,
-            summarize_tensor::<E::DType, E::TensorLike>(&step.observation)
-        );
-        render_text_if_available(&mut env)?;
-
-        if step.terminated || step.truncated {
-            break;
-        }
-    }
-
-    env.close()?;
-    Ok(())
-}
-
-#[cfg(all(feature = "envs", feature = "dataset"))]
-fn record_native_env<E>(
-    registry: &gymnasium::Registry,
-    env_id: &str,
-    cfg: E::Config,
-    steps: u64,
-    seed: u64,
-    record_path: Option<&PathBuf>,
-    arrow_path: Option<&PathBuf>,
-) -> CliResult<()>
-where
-    E: Env<InfoType = gymnasium::Info> + 'static,
-    E::DType: std::fmt::Debug + serde::Serialize,
-    E::ActionDType: serde::Serialize,
-    E::RewardType: Display + serde::Serialize + Into<f64>,
-    E::ActionTensorLike: Clone,
-    E::ActionSpace: gymnasium::space::SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
-{
-    use rand::SeedableRng;
-
-    let spec = registry.spec(env_id)?.clone();
-    let mut env = registry.make::<E>(env_id, cfg)?;
-    let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
-    let mut recorder =
-        gymnasium::ScalarTrajectoryRecorder::<E>::new(gymnasium::RecorderOptions::default());
-
-    let reset = env.reset()?;
-    recorder.record_reset(&reset.observation, &reset.info)?;
-    println!("env_id: {}", spec.id());
-    println!(
-        "reset: {}",
-        summarize_tensor::<E::DType, E::TensorLike>(&reset.observation)
-    );
-    render_text_if_available(&mut env)?;
-
-    for step_index in 1..=steps {
-        let action = env.action_space().sample(&mut rng)?;
-        let step = env.step(action.clone())?;
-        recorder.record_step(
-            &action,
-            &step.observation,
-            step.reward,
-            step.terminated,
-            step.truncated,
-            &step.info,
-        )?;
-        println!(
-            "step={step_index} reward={} terminated={} truncated={} observation={}",
-            step.reward,
-            step.terminated,
-            step.truncated,
-            summarize_tensor::<E::DType, E::TensorLike>(&step.observation)
-        );
-        render_text_if_available(&mut env)?;
-
-        if step.terminated || step.truncated {
-            break;
-        }
-    }
-
-    env.close()?;
-
-    let metadata = gymnasium::DatasetMetadata::new("gymnasium_cli_rollout", spec.id()).with_tags([
-        ("source", "gymnasium_cli"),
-        ("schema", "experimental"),
-        ("env_source", "rust"),
-    ]);
-    let metadata = if let Some(version) = spec.package_version() {
-        metadata.with_package_version(version)
-    } else {
-        metadata
-    };
-    let batch = recorder.into_trajectory_batch(metadata);
-
-    if let Some(path) = record_path {
-        let mut writer = gymnasium::JsonlTrajectoryWriter::create(path)?;
-        writer.write_batch(&batch)?;
-        println!("recorded: {}", path.display());
-    }
-
-    if let Some(path) = arrow_path {
-        write_arrow_batch(&batch, path)?;
-        println!("arrow: {}", path.display());
-    }
-
-    Ok(())
 }
 
 #[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
@@ -724,8 +607,11 @@ where
 }
 
 #[cfg(feature = "envs")]
-fn canonical_env_id(registry: &gymnasium::Registry, env_id: &str) -> CliResult<String> {
-    match registry.spec(env_id) {
+fn canonical_env_id(
+    catalog: &gymnasium::envs::NativeEnvCatalog,
+    env_id: &str,
+) -> CliResult<String> {
+    match catalog.spec(env_id) {
         Ok(spec) => Ok(spec.id().to_string()),
         Err(_) if !env_id.starts_with("rs/") => Err(CliError::unsupported(format!(
             "Python/Gymnasium environment IDs like '{env_id}' are not supported by this CLI slice yet; use a native rs/... ID"
@@ -761,29 +647,34 @@ where
     format!("shape={:?} values={values}", shape.as_ref())
 }
 
-#[cfg(feature = "envs")]
-fn render_text_if_available<E>(env: &mut gymnasium::WrappedEnv<E>) -> GymnasiumResult<()>
+#[cfg(all(feature = "envs", feature = "dataset"))]
+fn summarize_tensor_record<T>(record: &gymnasium::TensorRecord<T>) -> String
 where
-    E: Env,
+    T: gymnasium::DType + std::fmt::Debug,
 {
-    let text = render_text(env)?;
+    let preview = record
+        .values()
+        .iter()
+        .take(6)
+        .map(|value| format!("{value:?}"))
+        .collect::<Vec<_>>()
+        .join(", ");
+    let values = if record.values().len() > 6 {
+        format!("[{preview}, ...]")
+    } else {
+        format!("[{preview}]")
+    };
+
+    format!("shape={:?} values={values}", record.shape())
+}
+
+#[cfg(feature = "envs")]
+fn render_any_text_if_available(env: &mut gymnasium::envs::AnyNativeEnv) -> GymnasiumResult<()> {
+    let text = env.render_text()?;
     if !text.is_empty() {
         println!("{text}");
     }
     Ok(())
-}
-
-#[cfg(feature = "envs")]
-fn render_text<E>(env: &mut gymnasium::WrappedEnv<E>) -> GymnasiumResult<String>
-where
-    E: Env,
-{
-    let output = env.render()?;
-    Ok(output
-        .as_any()
-        .downcast_ref::<String>()
-        .cloned()
-        .unwrap_or_default())
 }
 
 #[cfg(not(feature = "envs"))]
@@ -804,5 +695,32 @@ mod tests {
             "rgb_array"
         );
         assert_eq!(parse_render_mode("text").unwrap(), RenderMode::Text);
+    }
+
+    #[test]
+    fn parses_vector_recording_flags() {
+        let args = Args::try_parse_from([
+            "gymnasium",
+            "record",
+            "rs/classic_control/cartpole",
+            "rollout.jsonl",
+            "--num-envs",
+            "4",
+            "--auto-reset",
+            "same_step",
+        ])
+        .unwrap();
+
+        match args.command {
+            Command::Record {
+                num_envs,
+                auto_reset_mode,
+                ..
+            } => {
+                assert_eq!(num_envs, 4);
+                assert_eq!(auto_reset_mode, VectorAutoResetMode::SameStep);
+            }
+            other => panic!("expected record command, got {other:?}"),
+        }
     }
 }

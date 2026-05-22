@@ -20,7 +20,8 @@ pub use return_types::{ResetReturn, StepReturn};
 pub use vector::{
     batch_tensors, check_vector_env, split_batched_tensor, BatchSpace, SyncVectorEnv,
     VectorAutoResetMode, VectorEnv, VectorEnvCheckIssue, VectorEnvCheckOptions,
-    VectorEnvCheckReport, VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    VectorEnvCheckReport, VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepInfoSource,
+    VectorStepObservationSource, VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
 };
 
 /// The main trait for implementing Reinforcement Learning environments.

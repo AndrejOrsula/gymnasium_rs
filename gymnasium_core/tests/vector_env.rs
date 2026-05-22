@@ -6,7 +6,8 @@ use gymnasium_core::{
     split_batched_tensor, BatchSpace, Env, EnvCheckMode, EnvConfig, GymnasiumError,
     GymnasiumResult, Info, InfoValue, RenderOutput, ResetReturn, StepReturn, SyncVectorEnv,
     VectorAutoResetMode, VectorEnv, VectorEnvCheckOptions, VectorInfo, VectorResetOptions,
-    VectorResetReturn, VectorStepReturn,
+    VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
+    VectorWorkerStepKind,
 };
 use ndarray::{Array, IxDyn};
 
@@ -486,6 +487,63 @@ fn same_step_autoreset_preserves_final_observation_and_returns_reset_observation
     assert_eq!(
         step.infos.get("state").unwrap(),
         &[Some(InfoValue::U64(0)), Some(InfoValue::U64(0))]
+    );
+}
+
+#[test]
+fn worker_step_semantics_classify_same_step_autoreset() {
+    let mut env = sync_env(1, VectorAutoResetMode::SameStep);
+    env.reset(VectorResetOptions::new()).unwrap();
+
+    let step = env.step(actions(&[0, 1])).unwrap();
+    let worker = step.worker_step(0).unwrap();
+
+    assert_eq!(worker.worker_index(), 0);
+    assert_eq!(worker.kind(), VectorWorkerStepKind::SameStepAutoReset);
+    assert!(worker.done());
+    assert!(worker.records_transition());
+    assert!(worker.records_reset());
+    assert_eq!(
+        worker.transition_observation_source(),
+        Some(VectorStepObservationSource::FinalObservations),
+    );
+    assert_eq!(
+        worker.transition_info_source(),
+        Some(VectorStepInfoSource::FinalInfos),
+    );
+    assert_eq!(
+        worker.reset_observation_source(),
+        Some(VectorStepObservationSource::Observations),
+    );
+    assert_eq!(
+        worker.reset_info_source(),
+        Some(VectorStepInfoSource::Infos),
+    );
+}
+
+#[test]
+fn worker_step_semantics_classify_next_step_reset_placeholder() {
+    let mut env = sync_env(1, VectorAutoResetMode::NextStep);
+    env.reset(VectorResetOptions::new()).unwrap();
+    env.step(actions(&[0, 1])).unwrap();
+
+    let reset_step = env.step(actions(&[0, 1])).unwrap();
+    let worker = reset_step.worker_step(1).unwrap();
+
+    assert_eq!(worker.worker_index(), 1);
+    assert_eq!(worker.kind(), VectorWorkerStepKind::NextStepAutoReset);
+    assert!(!worker.done());
+    assert!(!worker.records_transition());
+    assert!(worker.records_reset());
+    assert_eq!(worker.transition_observation_source(), None);
+    assert_eq!(worker.transition_info_source(), None);
+    assert_eq!(
+        worker.reset_observation_source(),
+        Some(VectorStepObservationSource::Observations),
+    );
+    assert_eq!(
+        worker.reset_info_source(),
+        Some(VectorStepInfoSource::Infos),
     );
 }
 

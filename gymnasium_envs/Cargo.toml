@@ -20,6 +20,7 @@ ratatui = { workspace = true, optional = true }
 [features]
 default = ["ndarray"]
 ndarray = ["dep:ndarray", "gymnasium_core/ndarray"]
+dataset = ["gymnasium_core/dataset"]
 ratatui = ["dep:ratatui"]
 
 [[example]]

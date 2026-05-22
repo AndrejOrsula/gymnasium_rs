@@ -1,11 +1,23 @@
 //! Rust-native environments for `gymnasium_rs`.
 
 #[cfg(feature = "ndarray")]
+pub mod catalog;
+#[cfg(feature = "ndarray")]
 pub mod classic_control;
 
 #[cfg(feature = "ratatui")]
 pub mod ratatui;
 
+#[cfg(feature = "ndarray")]
+pub use catalog::{
+    AnyNativeEnv, AnyNativeVectorEnv, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind,
+    NativeVectorEnvConfig,
+};
+#[cfg(all(feature = "ndarray", feature = "dataset"))]
+pub use catalog::{
+    NativeRecordedRollout, NativeRecordedStep, NativeRecordedVectorRollout,
+    NativeRecordedVectorStep, NativeRolloutConfig, NativeVectorRolloutConfig,
+};
 #[cfg(feature = "ndarray")]
 pub use classic_control::{
     cart_pole::{
@@ -15,6 +27,7 @@ pub use classic_control::{
         MountainCarConfig, MountainCarEnv, MountainCarState, MOUNTAIN_CAR_ID,
         MOUNTAIN_CAR_MAX_EPISODE_STEPS,
     },
+    DiscreteAction, Observation,
 };
 
 #[cfg(feature = "ndarray")]

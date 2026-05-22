@@ -6,7 +6,8 @@
 
 use crate::{
     backend::{DType, TensorLike},
-    Env, GymnasiumError, GymnasiumResult, Info, InfoValue,
+    split_batched_tensor, Env, GymnasiumError, GymnasiumResult, Info, InfoValue, VectorEnv,
+    VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -632,6 +633,33 @@ where
         }
     }
 
+    pub fn record_reset<V>(&mut self, reset: &VectorResetReturn<V>) -> GymnasiumResult<()>
+    where
+        V: VectorEnv<DType = O>,
+    {
+        self.validate_worker_len("reset_mask", reset.reset_mask.len())?;
+        self.validate_worker_len("reset infos", reset.infos.num_envs())?;
+
+        let observations = split_recorder_batched_tensor::<O, V::BatchedTensorLike>(
+            "reset observations",
+            &reset.observations,
+            self.workers.len(),
+        )?;
+        let infos = reset.infos.to_infos();
+
+        for worker_index in 0..self.workers.len() {
+            if reset.reset_mask[worker_index] {
+                self.record_worker_reset(
+                    worker_index,
+                    &observations[worker_index],
+                    &infos[worker_index],
+                )?;
+            }
+        }
+
+        Ok(())
+    }
+
     pub fn record_worker_reset<T>(
         &mut self,
         worker_index: usize,
@@ -643,6 +671,92 @@ where
     {
         self.worker_mut(worker_index)?
             .record_reset(observation, info)
+    }
+
+    pub fn record_step<V>(
+        &mut self,
+        actions: &V::BatchedActionTensorLike,
+        step: &VectorStepReturn<V>,
+    ) -> GymnasiumResult<()>
+    where
+        V: VectorEnv<DType = O, ActionDType = A, RewardType = R>,
+    {
+        let num_workers = self.workers.len();
+        step.validate_worker_lengths(num_workers)?;
+
+        let actions = split_recorder_batched_tensor::<A, V::BatchedActionTensorLike>(
+            "actions",
+            actions,
+            num_workers,
+        )?;
+        let observations = split_recorder_batched_tensor::<O, V::BatchedTensorLike>(
+            "step observations",
+            &step.observations,
+            num_workers,
+        )?;
+        let final_observations = if step.final_observation_mask.iter().any(|value| *value) {
+            let final_observations = step.final_observations.as_ref().ok_or_else(|| {
+                GymnasiumError::ValueError(
+                    "final_observation_mask contains true but final_observations is missing"
+                        .to_string(),
+                )
+            })?;
+            Some(split_recorder_batched_tensor::<O, V::BatchedTensorLike>(
+                "final observations",
+                final_observations,
+                num_workers,
+            )?)
+        } else {
+            None
+        };
+        let infos = step.infos.to_infos();
+        let final_infos = step.final_infos.to_infos();
+
+        for worker_index in 0..num_workers {
+            let worker_step = step.worker_step(worker_index)?;
+
+            if worker_step.records_transition() {
+                let observation = match worker_step
+                    .transition_observation_source()
+                    .expect("transition source exists when a transition is recorded")
+                {
+                    VectorStepObservationSource::Observations => &observations[worker_index],
+                    VectorStepObservationSource::FinalObservations => &final_observations
+                        .as_ref()
+                        .expect("final observations are present when any final mask is true")
+                        [worker_index],
+                };
+                let info = match worker_step
+                    .transition_info_source()
+                    .expect("transition info source exists when a transition is recorded")
+                {
+                    VectorStepInfoSource::Infos => &infos[worker_index],
+                    VectorStepInfoSource::FinalInfos => &final_infos[worker_index],
+                };
+
+                self.record_worker_step(
+                    worker_index,
+                    StepRecordRef::new(
+                        &actions[worker_index],
+                        observation,
+                        step.rewards[worker_index],
+                        worker_step.terminated(),
+                        worker_step.truncated(),
+                        info,
+                    ),
+                )?;
+            }
+
+            if worker_step.records_reset() {
+                self.record_worker_reset(
+                    worker_index,
+                    &observations[worker_index],
+                    &infos[worker_index],
+                )?;
+            }
+        }
+
+        Ok(())
     }
 
     pub fn record_worker_step<OT, AT>(
@@ -700,6 +814,40 @@ where
             ))
         })
     }
+
+    fn validate_worker_len(&self, field: &str, actual: usize) -> GymnasiumResult<()> {
+        let expected = self.workers.len();
+        if actual == expected {
+            Ok(())
+        } else {
+            Err(GymnasiumError::ValueError(format!(
+                "{field} must have {expected} worker entries, got {actual}"
+            )))
+        }
+    }
+}
+
+fn split_recorder_batched_tensor<A, T>(
+    field: &str,
+    tensor: &T,
+    num_workers: usize,
+) -> GymnasiumResult<Vec<T>>
+where
+    A: DType,
+    T: TensorLike<A>,
+{
+    let shape = tensor.shape();
+    let Some((&leading_dim, single_shape)) = shape.as_ref().split_first() else {
+        return Err(GymnasiumError::ValueError(format!(
+            "{field} must have a leading worker dimension"
+        )));
+    };
+    if leading_dim != num_workers {
+        return Err(GymnasiumError::ValueError(format!(
+            "{field} must have leading worker dimension {num_workers}, got {leading_dim}"
+        )));
+    }
+    split_batched_tensor::<A, T>(tensor, num_workers, single_shape)
 }
 
 #[derive(Clone, Debug)]

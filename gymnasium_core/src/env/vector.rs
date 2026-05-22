@@ -316,6 +316,181 @@ pub struct VectorStepReturn<V: VectorEnv> {
     pub final_infos: VectorInfo,
 }
 
+/// Semantic classification of one worker's vector step result.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VectorWorkerStepKind {
+    /// The worker produced an environment transition.
+    Transition,
+    /// The worker was reset at the start of this step after ending on an earlier step.
+    NextStepAutoReset,
+    /// The worker ended and was reset during this step.
+    SameStepAutoReset,
+}
+
+/// Observation tensor source to use for a classified vector worker step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VectorStepObservationSource {
+    Observations,
+    FinalObservations,
+}
+
+/// Info source to use for a classified vector worker step.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum VectorStepInfoSource {
+    Infos,
+    FinalInfos,
+}
+
+/// Caller-facing interpretation of one worker entry inside [`VectorStepReturn`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct VectorWorkerStep {
+    worker_index: usize,
+    kind: VectorWorkerStepKind,
+    terminated: bool,
+    truncated: bool,
+    has_final_observation: bool,
+}
+
+impl VectorWorkerStep {
+    #[must_use]
+    pub const fn worker_index(self) -> usize {
+        self.worker_index
+    }
+
+    #[must_use]
+    pub const fn kind(self) -> VectorWorkerStepKind {
+        self.kind
+    }
+
+    #[must_use]
+    pub const fn terminated(self) -> bool {
+        self.terminated
+    }
+
+    #[must_use]
+    pub const fn truncated(self) -> bool {
+        self.truncated
+    }
+
+    #[must_use]
+    pub const fn done(self) -> bool {
+        self.terminated || self.truncated
+    }
+
+    #[must_use]
+    pub const fn records_transition(self) -> bool {
+        !matches!(self.kind, VectorWorkerStepKind::NextStepAutoReset)
+    }
+
+    #[must_use]
+    pub const fn records_reset(self) -> bool {
+        matches!(
+            self.kind,
+            VectorWorkerStepKind::NextStepAutoReset | VectorWorkerStepKind::SameStepAutoReset
+        )
+    }
+
+    #[must_use]
+    pub const fn transition_observation_source(self) -> Option<VectorStepObservationSource> {
+        if !self.records_transition() {
+            None
+        } else if self.has_final_observation {
+            Some(VectorStepObservationSource::FinalObservations)
+        } else {
+            Some(VectorStepObservationSource::Observations)
+        }
+    }
+
+    #[must_use]
+    pub const fn transition_info_source(self) -> Option<VectorStepInfoSource> {
+        match self.kind {
+            VectorWorkerStepKind::Transition => Some(VectorStepInfoSource::Infos),
+            VectorWorkerStepKind::SameStepAutoReset => Some(VectorStepInfoSource::FinalInfos),
+            VectorWorkerStepKind::NextStepAutoReset => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn reset_observation_source(self) -> Option<VectorStepObservationSource> {
+        if self.records_reset() {
+            Some(VectorStepObservationSource::Observations)
+        } else {
+            None
+        }
+    }
+
+    #[must_use]
+    pub const fn reset_info_source(self) -> Option<VectorStepInfoSource> {
+        if self.records_reset() {
+            Some(VectorStepInfoSource::Infos)
+        } else {
+            None
+        }
+    }
+}
+
+impl<V> VectorStepReturn<V>
+where
+    V: VectorEnv,
+{
+    pub fn validate_worker_lengths(&self, expected: usize) -> Result<()> {
+        validate_vector_step_len("rewards", self.rewards.len(), expected)?;
+        validate_vector_step_len("terminations", self.terminations.len(), expected)?;
+        validate_vector_step_len("truncations", self.truncations.len(), expected)?;
+        validate_vector_step_len("infos", self.infos.num_envs(), expected)?;
+        validate_vector_step_len("auto_reset_mask", self.auto_reset_mask.len(), expected)?;
+        validate_vector_step_len(
+            "final_observation_mask",
+            self.final_observation_mask.len(),
+            expected,
+        )?;
+        validate_vector_step_len("final_infos", self.final_infos.num_envs(), expected)?;
+        Ok(())
+    }
+
+    pub fn worker_step(&self, worker_index: usize) -> Result<VectorWorkerStep> {
+        let num_workers = self.rewards.len();
+        self.validate_worker_lengths(num_workers)?;
+        if worker_index >= num_workers {
+            return Err(GymnasiumError::ValueError(format!(
+                "Worker index {worker_index} is outside vector step return with {num_workers} workers"
+            )));
+        }
+
+        let terminated = self.terminations[worker_index];
+        let truncated = self.truncations[worker_index];
+        let done = terminated || truncated;
+        let auto_reset = self.auto_reset_mask[worker_index];
+        let has_final_observation = self.final_observation_mask[worker_index];
+
+        if has_final_observation && !done {
+            return Err(GymnasiumError::ValueError(format!(
+                "final_observation_mask is true for worker {worker_index}, but the worker is not \
+                 terminated or truncated"
+            )));
+        }
+        if auto_reset && done && !has_final_observation {
+            return Err(GymnasiumError::ValueError(format!(
+                "same-step autoreset worker {worker_index} is missing a final observation"
+            )));
+        }
+
+        let kind = match (auto_reset, done) {
+            (true, false) => VectorWorkerStepKind::NextStepAutoReset,
+            (true, true) => VectorWorkerStepKind::SameStepAutoReset,
+            (false, _) => VectorWorkerStepKind::Transition,
+        };
+
+        Ok(VectorWorkerStep {
+            worker_index,
+            kind,
+            terminated,
+            truncated,
+            has_final_observation,
+        })
+    }
+}
+
 /// Common contract for wrapper-based and native batched vector environments.
 pub trait VectorEnv {
     type DType: DType;
@@ -1100,6 +1275,16 @@ fn normalize_reset_mask(num_envs: usize, mask: Option<&[bool]>) -> Result<Vec<bo
         None => vec![true; num_envs],
     };
     Ok(mask)
+}
+
+fn validate_vector_step_len(field: &str, actual: usize, expected: usize) -> Result<()> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(GymnasiumError::ValueError(format!(
+            "{field} must have {expected} worker entries, got {actual}"
+        )))
+    }
 }
 
 fn num_elements(shape: &[usize]) -> Result<usize> {

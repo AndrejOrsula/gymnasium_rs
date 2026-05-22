@@ -4,8 +4,8 @@
 #[cfg(feature = "envs")]
 use gymnasium::{
     space::{BoxBounds, BoxSpace, DiscreteSpace},
-    Env, GymnasiumError, Info, InfoValue, RenderOutput, SyncVectorEnv, VectorEnv as RustVectorEnv,
-    VectorInfo, VectorResetOptions,
+    Env, GymnasiumError, Info, InfoValue, RenderOutput, VectorEnv as RustVectorEnv, VectorInfo,
+    VectorResetOptions,
 };
 use gymnasium::{EnvSpec, RenderMode, VectorAutoResetMode};
 #[cfg(feature = "envs")]
@@ -20,14 +20,6 @@ use pyo3::{
 };
 use std::str::FromStr;
 
-#[cfg(feature = "envs")]
-type CartPole = gymnasium::WrappedEnv<gymnasium::envs::CartPoleEnv>;
-#[cfg(feature = "envs")]
-type MountainCar = gymnasium::WrappedEnv<gymnasium::envs::MountainCarEnv>;
-#[cfg(feature = "envs")]
-type CartPoleVector = SyncVectorEnv<CartPole>;
-#[cfg(feature = "envs")]
-type MountainCarVector = SyncVectorEnv<MountainCar>;
 #[cfg(feature = "envs")]
 type ClassicObservation = gymnasium::envs::classic_control::Observation;
 
@@ -46,9 +38,7 @@ struct VectorStepPyParts {
 #[cfg_attr(not(feature = "envs"), allow(dead_code))]
 enum NativeEnv {
     #[cfg(feature = "envs")]
-    CartPole(CartPole),
-    #[cfg(feature = "envs")]
-    MountainCar(MountainCar),
+    Env(gymnasium::envs::AnyNativeEnv),
     #[cfg(not(feature = "envs"))]
     Unavailable,
 }
@@ -56,9 +46,7 @@ enum NativeEnv {
 #[cfg_attr(not(feature = "envs"), allow(dead_code))]
 enum NativeVecEnv {
     #[cfg(feature = "envs")]
-    CartPole(CartPoleVector),
-    #[cfg(feature = "envs")]
-    MountainCar(MountainCarVector),
+    Env(gymnasium::envs::AnyNativeVectorEnv),
     #[cfg(not(feature = "envs"))]
     Unavailable,
 }
@@ -270,9 +258,7 @@ impl NativeEnv {
         let _ = py;
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => discrete_space_to_py(py, env.action_space()),
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => discrete_space_to_py(py, env.action_space()),
+            Self::Env(env) => discrete_space_to_py(py, env.action_space()),
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
         }
@@ -283,9 +269,7 @@ impl NativeEnv {
         let _ = py;
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => box_space_f32_to_py(py, env.observation_space()),
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => box_space_f32_to_py(py, env.observation_space()),
+            Self::Env(env) => box_space_f32_to_py(py, env.observation_space()),
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
         }
@@ -296,12 +280,7 @@ impl NativeEnv {
         let _ = py;
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => {
-                let reset = env.reset().map_err(gymnasium_error_to_py)?;
-                reset_to_py(py, reset.observation, reset.info)
-            }
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => {
+            Self::Env(env) => {
                 let reset = env.reset().map_err(gymnasium_error_to_py)?;
                 reset_to_py(py, reset.observation, reset.info)
             }
@@ -320,23 +299,8 @@ impl NativeEnv {
         let action = discrete_action_from_py(action)?;
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => {
-                let action =
-                    gymnasium::envs::CartPoleEnv::action(action).map_err(gymnasium_error_to_py)?;
-                let step = env.step(action).map_err(gymnasium_error_to_py)?;
-                step_to_py(
-                    py,
-                    step.observation,
-                    step.reward,
-                    step.terminated,
-                    step.truncated,
-                    step.info,
-                )
-            }
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => {
-                let action = gymnasium::envs::MountainCarEnv::action(action)
-                    .map_err(gymnasium_error_to_py)?;
+            Self::Env(env) => {
+                let action = env.discrete_action(action).map_err(gymnasium_error_to_py)?;
                 let step = env.step(action).map_err(gymnasium_error_to_py)?;
                 step_to_py(
                     py,
@@ -357,11 +321,7 @@ impl NativeEnv {
         let _ = py;
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => render_to_py(py, env.render().map_err(gymnasium_error_to_py)?),
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => {
-                render_to_py(py, env.render().map_err(gymnasium_error_to_py)?)
-            }
+            Self::Env(env) => render_to_py(py, env.render().map_err(gymnasium_error_to_py)?),
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
         }
@@ -370,9 +330,7 @@ impl NativeEnv {
     fn close_py(&mut self) -> PyResult<()> {
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => env.close().map_err(gymnasium_error_to_py),
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => env.close().map_err(gymnasium_error_to_py),
+            Self::Env(env) => env.close().map_err(gymnasium_error_to_py),
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
         }
@@ -385,9 +343,7 @@ impl NativeVecEnv {
         let _ = py;
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => discrete_space_to_py(py, env.action_space()),
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => discrete_space_to_py(py, env.action_space()),
+            Self::Env(env) => discrete_space_to_py(py, env.action_space()),
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
         }
@@ -398,9 +354,7 @@ impl NativeVecEnv {
         let _ = py;
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => box_space_f32_to_py(py, env.observation_space()),
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => box_space_f32_to_py(py, env.observation_space()),
+            Self::Env(env) => box_space_f32_to_py(py, env.observation_space()),
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
         }
@@ -411,13 +365,7 @@ impl NativeVecEnv {
         let _ = py;
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => {
-                multi_discrete_space_to_py(py, env.action_space(), env.num_envs())
-            }
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => {
-                multi_discrete_space_to_py(py, env.action_space(), env.num_envs())
-            }
+            Self::Env(env) => multi_discrete_space_to_py(py, env.action_space(), env.num_envs()),
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
         }
@@ -428,11 +376,7 @@ impl NativeVecEnv {
         let _ = py;
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => {
-                batched_box_space_f32_to_py(py, env.observation_space(), env.num_envs())
-            }
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => {
+            Self::Env(env) => {
                 batched_box_space_f32_to_py(py, env.observation_space(), env.num_envs())
             }
             #[cfg(not(feature = "envs"))]
@@ -456,12 +400,7 @@ impl NativeVecEnv {
 
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => {
-                let reset = env.reset(options).map_err(gymnasium_error_to_py)?;
-                vector_reset_to_py(py, reset.observations, reset.infos)
-            }
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => {
+            Self::Env(env) => {
                 let reset = env.reset(options).map_err(gymnasium_error_to_py)?;
                 vector_reset_to_py(py, reset.observations, reset.infos)
             }
@@ -480,32 +419,7 @@ impl NativeVecEnv {
         let actions = discrete_actions_from_py(actions, self.num_envs())?;
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => {
-                for action in &actions {
-                    gymnasium::envs::CartPoleEnv::action(*action).map_err(gymnasium_error_to_py)?;
-                }
-                let actions = batched_discrete_actions(actions, env.num_envs())?;
-                let step = env.step(actions).map_err(gymnasium_error_to_py)?;
-                vector_step_to_py(
-                    py,
-                    VectorStepPyParts {
-                        observations: step.observations,
-                        rewards: step.rewards,
-                        terminations: step.terminations,
-                        truncations: step.truncations,
-                        infos: step.infos,
-                        final_observations: step.final_observations,
-                        final_observation_mask: step.final_observation_mask,
-                        final_infos: step.final_infos,
-                    },
-                )
-            }
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => {
-                for action in &actions {
-                    gymnasium::envs::MountainCarEnv::action(*action)
-                        .map_err(gymnasium_error_to_py)?;
-                }
+            Self::Env(env) => {
                 let actions = batched_discrete_actions(actions, env.num_envs())?;
                 let step = env.step(actions).map_err(gymnasium_error_to_py)?;
                 vector_step_to_py(
@@ -532,13 +446,7 @@ impl NativeVecEnv {
         let _ = py;
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => {
-                vector_render_to_py(py, env.render().map_err(gymnasium_error_to_py)?)
-            }
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => {
-                vector_render_to_py(py, env.render().map_err(gymnasium_error_to_py)?)
-            }
+            Self::Env(env) => vector_render_to_py(py, env.render().map_err(gymnasium_error_to_py)?),
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
         }
@@ -547,9 +455,7 @@ impl NativeVecEnv {
     fn close_py(&mut self) -> PyResult<()> {
         match self {
             #[cfg(feature = "envs")]
-            Self::CartPole(env) => env.close().map_err(gymnasium_error_to_py),
-            #[cfg(feature = "envs")]
-            Self::MountainCar(env) => env.close().map_err(gymnasium_error_to_py),
+            Self::Env(env) => env.close().map_err(gymnasium_error_to_py),
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
         }
@@ -558,8 +464,7 @@ impl NativeVecEnv {
     #[cfg(feature = "envs")]
     fn num_envs(&self) -> usize {
         match self {
-            Self::CartPole(env) => env.num_envs(),
-            Self::MountainCar(env) => env.num_envs(),
+            Self::Env(env) => env.num_envs(),
         }
     }
 }
@@ -568,11 +473,9 @@ impl NativeVecEnv {
 fn available_env_ids() -> Vec<String> {
     #[cfg(feature = "envs")]
     {
-        let mut registry = gymnasium::Registry::new();
-        if gymnasium::envs::register_all(&mut registry).is_err() {
-            return Vec::new();
-        }
-        registry.ids().into_iter().map(str::to_string).collect()
+        gymnasium::envs::NativeEnvCatalog::new()
+            .map(|catalog| catalog.ids().into_iter().map(str::to_string).collect())
+            .unwrap_or_default()
     }
 
     #[cfg(not(feature = "envs"))]
@@ -610,41 +513,18 @@ fn make_native_env(
     seed: Option<u64>,
     render_mode: RenderMode,
 ) -> PyResult<(NativeEnv, EnvSpec)> {
-    let mut registry = gymnasium::Registry::new();
-    gymnasium::envs::register_all(&mut registry).map_err(gymnasium_error_to_py)?;
-    let spec = registry
-        .spec(env_id)
-        .map_err(gymnasium_error_to_py)?
-        .clone();
+    let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
+    let spec = catalog.spec(env_id).map_err(gymnasium_error_to_py)?.clone();
     ensure_render_mode_supported(&spec, &render_mode)?;
 
-    match spec.id() {
-        gymnasium::envs::CART_POLE_ID => {
-            let mut cfg =
-                gymnasium::envs::CartPoleConfig::default().with_render_mode(render_mode.clone());
-            if let Some(seed) = seed {
-                cfg = cfg.with_seed(seed);
-            }
-            let env = registry
-                .make::<gymnasium::envs::CartPoleEnv>(env_id, cfg)
-                .map_err(gymnasium_error_to_py)?;
-            Ok((NativeEnv::CartPole(env), spec))
-        }
-        gymnasium::envs::MOUNTAIN_CAR_ID => {
-            let mut cfg =
-                gymnasium::envs::MountainCarConfig::default().with_render_mode(render_mode.clone());
-            if let Some(seed) = seed {
-                cfg = cfg.with_seed(seed);
-            }
-            let env = registry
-                .make::<gymnasium::envs::MountainCarEnv>(env_id, cfg)
-                .map_err(gymnasium_error_to_py)?;
-            Ok((NativeEnv::MountainCar(env), spec))
-        }
-        id => Err(PyNotImplementedError::new_err(format!(
-            "Rust env '{id}' is registered but does not have a Python NativeEnv adapter yet",
-        ))),
-    }
+    let env = catalog
+        .make(
+            gymnasium::envs::NativeEnvConfig::new(env_id)
+                .with_optional_seed(seed)
+                .with_render_mode(render_mode),
+        )
+        .map_err(gymnasium_error_to_py)?;
+    Ok((NativeEnv::Env(env), spec))
 }
 
 #[cfg(not(feature = "envs"))]
@@ -670,12 +550,8 @@ fn make_native_vector_env(
         ));
     }
 
-    let mut registry = gymnasium::Registry::new();
-    gymnasium::envs::register_all(&mut registry).map_err(gymnasium_error_to_py)?;
-    let spec = registry
-        .spec(env_id)
-        .map_err(gymnasium_error_to_py)?
-        .clone();
+    let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
+    let spec = catalog.spec(env_id).map_err(gymnasium_error_to_py)?.clone();
     ensure_render_mode_supported(&spec, &render_mode)?;
 
     let seeds = seeds.unwrap_or_else(|| vec![None; num_envs]);
@@ -686,45 +562,15 @@ fn make_native_vector_env(
         )));
     }
 
-    match spec.id() {
-        gymnasium::envs::CART_POLE_ID => {
-            let envs = seeds
-                .into_iter()
-                .map(|seed| {
-                    let mut cfg = gymnasium::envs::CartPoleConfig::default()
-                        .with_render_mode(render_mode.clone());
-                    if let Some(seed) = seed {
-                        cfg = cfg.with_seed(seed);
-                    }
-                    registry.make::<gymnasium::envs::CartPoleEnv>(env_id, cfg)
-                })
-                .collect::<gymnasium::GymnasiumResult<Vec<_>>>()
-                .map_err(gymnasium_error_to_py)?;
-            let env =
-                SyncVectorEnv::from_envs(envs, auto_reset_mode).map_err(gymnasium_error_to_py)?;
-            Ok((NativeVecEnv::CartPole(env), spec))
-        }
-        gymnasium::envs::MOUNTAIN_CAR_ID => {
-            let envs = seeds
-                .into_iter()
-                .map(|seed| {
-                    let mut cfg = gymnasium::envs::MountainCarConfig::default()
-                        .with_render_mode(render_mode.clone());
-                    if let Some(seed) = seed {
-                        cfg = cfg.with_seed(seed);
-                    }
-                    registry.make::<gymnasium::envs::MountainCarEnv>(env_id, cfg)
-                })
-                .collect::<gymnasium::GymnasiumResult<Vec<_>>>()
-                .map_err(gymnasium_error_to_py)?;
-            let env =
-                SyncVectorEnv::from_envs(envs, auto_reset_mode).map_err(gymnasium_error_to_py)?;
-            Ok((NativeVecEnv::MountainCar(env), spec))
-        }
-        id => Err(PyNotImplementedError::new_err(format!(
-            "Rust env '{id}' is registered but does not have a Python NativeVectorEnv adapter yet",
-        ))),
-    }
+    let env = catalog
+        .make_vector(
+            gymnasium::envs::NativeVectorEnvConfig::new(env_id, num_envs)
+                .with_worker_seeds(seeds)
+                .with_render_mode(render_mode)
+                .with_auto_reset_mode(auto_reset_mode),
+        )
+        .map_err(gymnasium_error_to_py)?;
+    Ok((NativeVecEnv::Env(env), spec))
 }
 
 #[cfg(not(feature = "envs"))]
