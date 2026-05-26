@@ -15,7 +15,7 @@ pub use checker::{check_env, EnvCheckIssue, EnvCheckMode, EnvCheckOptions, EnvCh
 pub use info::{Info, InfoValue, IntoInfo};
 pub use lifecycle::{CheckedEnv, EnvExt, EnvLifecycleState};
 pub use r#dyn::{BoxDynEnv, BoxDynEnvFor, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn};
-pub use render::{RenderMode, RenderOutput};
+pub use render::{RenderFrame, RenderMode, RenderOutput};
 pub use return_types::{ResetReturn, StepReturn};
 pub use vector::{
     batch_tensors, check_vector_env, split_batched_tensor, BatchSpace, SyncVectorEnv,
@@ -119,9 +119,10 @@ pub trait Env {
     ///
     /// # Notes
     ///
-    /// The default implementation assumes [`RenderMode::None`] and therefore returns `()`.
+    /// The default implementation assumes [`RenderMode::None`] and therefore returns
+    /// [`RenderFrame::None`].
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        Ok(Box::new(()))
+        Ok(Box::new(RenderFrame::None))
     }
 
     /// (Optional) Cleanly close external resources used by the environment.

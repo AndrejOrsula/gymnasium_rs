@@ -1,7 +1,5 @@
-use super::Space;
-
 pub mod hashmap;
 pub mod vec;
 
-pub use hashmap::HashMapSpace;
-pub use vec::VecSpace;
+pub use hashmap::DictSpace;
+pub use vec::TupleSpace;

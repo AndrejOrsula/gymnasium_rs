@@ -327,6 +327,17 @@ pub enum VectorWorkerStepKind {
     SameStepAutoReset,
 }
 
+impl VectorWorkerStepKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Transition => "transition",
+            Self::NextStepAutoReset => "next_step_auto_reset",
+            Self::SameStepAutoReset => "same_step_auto_reset",
+        }
+    }
+}
+
 /// Observation tensor source to use for a classified vector worker step.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum VectorStepObservationSource {

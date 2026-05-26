@@ -4,14 +4,15 @@ use crate::{
 };
 use std::borrow::Cow;
 
-pub mod fundamental;
-// pub mod composite;
+pub mod composite;
 mod r#dyn;
+pub mod fundamental;
 
+pub use composite::{DictSpace, TupleSpace};
 pub use fundamental::{
     AlphanumericSpace, BoxBounds, BoxSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace,
+    TextSpace,
 };
-// pub use composite::{HashMapSpace, VecSpace};
 pub use r#dyn::{DynSpace, DynSpaceSampleUniform};
 
 pub(crate) fn tensor_values<A, T>(value: &T) -> std::result::Result<Cow<'_, [A]>, String>
@@ -162,6 +163,10 @@ pub enum SpaceCheckIssue {
     TensorReadError {
         reason: String,
     },
+    Nested {
+        path: String,
+        issue: Box<SpaceCheckIssue>,
+    },
     Rejected,
 }
 
@@ -193,6 +198,9 @@ impl std::fmt::Display for SpaceCheckIssue {
             }
             Self::TensorReadError { reason } => {
                 write!(f, "tensor values could not be read: {reason}")
+            }
+            Self::Nested { path, issue } => {
+                write!(f, "nested space {path} is invalid: {issue}")
             }
             Self::Rejected => f.write_str("value is not contained in the space"),
         }

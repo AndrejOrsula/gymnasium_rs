@@ -16,6 +16,9 @@ where
     shape: [usize; 1],
 }
 
+/// Gymnasium-style text space over alphanumeric byte/codepoint tensors.
+pub type TextSpace<V> = AlphanumericSpace<V>;
+
 impl<T, V> Space<V, T> for AlphanumericSpace<V>
 where
     T: TensorLike<V>,

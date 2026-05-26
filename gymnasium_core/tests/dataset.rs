@@ -1,5 +1,7 @@
 #![cfg(all(feature = "dataset", feature = "ndarray"))]
 
+#[cfg(feature = "arrow")]
+use gymnasium_core::summarize_arrow_ipc;
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
     AutoResetMode, DatasetMetadata, Env, EnvConfig, GymnasiumError, GymnasiumResult, Info,
@@ -168,6 +170,20 @@ fn action(value: usize) -> UsizeTensor {
 
 fn batched_actions(values: &[usize]) -> UsizeTensor {
     Array::from_shape_vec(IxDyn(&[values.len(), 1]), values.to_vec()).unwrap()
+}
+
+#[cfg(feature = "arrow")]
+fn temp_path(prefix: &str, extension: &str) -> std::path::PathBuf {
+    use std::time::{SystemTime, UNIX_EPOCH};
+
+    let nanos = SystemTime::now()
+        .duration_since(UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    std::env::temp_dir().join(format!(
+        "{prefix}-{}-{nanos}.{extension}",
+        std::process::id()
+    ))
 }
 
 fn counter_info(worker_id: usize, state: usize) -> Info {
@@ -459,13 +475,163 @@ fn metadata_and_jsonl_writer_preserve_schema_and_episode_records() {
 #[test]
 #[cfg(feature = "arrow")]
 fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
+    use arrow_array::{Array, Float64Array, StringArray, UInt64Array};
     use arrow_ipc::reader::FileReader;
-    use std::{
-        fs::File,
-        path::PathBuf,
-        time::{SystemTime, UNIX_EPOCH},
-    };
+    use std::fs::File;
 
+    let mut recorder = ScalarTrajectoryRecorder::<TestEnv>::new(
+        RecorderOptions::new().with_info_filter(InfoFilter::all()),
+    );
+    let record_info = info();
+    recorder
+        .record_reset(&observation(&[0.0]), &record_info)
+        .unwrap();
+    recorder
+        .record_step(
+            &action(0),
+            &observation(&[1.0]),
+            1.0,
+            true,
+            false,
+            &record_info,
+        )
+        .unwrap();
+    let batch = recorder.into_trajectory_batch(DatasetMetadata::new("scalar", "rs/test"));
+
+    let record_batch = batch.to_arrow_record_batch().unwrap();
+    assert_eq!(record_batch.num_rows(), 2);
+    let row_type = record_batch
+        .column_by_name("row_type")
+        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .unwrap()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert_eq!(row_type.value(0), "reset");
+    assert_eq!(row_type.value(1), "transition");
+    let step_index = record_batch
+        .column_by_name("step_index")
+        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .unwrap()
+        .downcast_ref::<UInt64Array>()
+        .unwrap();
+    assert!(step_index.is_null(0));
+    assert_eq!(step_index.value(1), 0);
+    let reward = record_batch
+        .column_by_name("reward")
+        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .unwrap()
+        .downcast_ref::<Float64Array>()
+        .unwrap();
+    assert!(reward.is_null(0));
+    assert_eq!(reward.value(1), 1.0);
+    let reset_info = record_batch
+        .column_by_name("reset_info")
+        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .unwrap()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert!(reset_info.value(0).contains("\"length\":{\"U64\":3}"));
+    let transition_info = record_batch
+        .column_by_name("info")
+        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .unwrap()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    assert!(transition_info.value(1).contains("\"length\":{\"U64\":3}"));
+
+    let path = temp_path("gymnasium_dataset", "arrow");
+    batch.write_arrow_ipc(&path).unwrap();
+
+    let reader = FileReader::try_new(File::open(&path).unwrap(), None).unwrap();
+    let schema = reader.schema();
+    let metadata = schema.metadata();
+    assert_eq!(
+        metadata.get("gymnasium_rs.arrow_schema").unwrap(),
+        "experimental"
+    );
+    assert_eq!(metadata.get("gymnasium_rs.env_id").unwrap(), "rs/test");
+    let batches = reader.collect::<Result<Vec<_>, _>>().unwrap();
+    assert_eq!(batches.len(), 1);
+    assert_eq!(batches[0].num_rows(), 2);
+
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[cfg(feature = "arrow")]
+fn arrow_record_batch_preserves_vector_resets_worker_boundaries_and_final_observations() {
+    use arrow_array::{BooleanArray, StringArray, UInt64Array};
+
+    let mut env = counter_vector_env(1, VectorAutoResetMode::SameStep);
+    let mut recorder = VectorTrajectoryRecorder::<f32, usize, f32>::new(
+        2,
+        RecorderOptions::new()
+            .with_auto_reset_mode(AutoResetMode::SameStep)
+            .with_info_filter(InfoFilter::all()),
+    );
+
+    let reset = env.reset(VectorResetOptions::new()).unwrap();
+    recorder.record_reset(&reset).unwrap();
+    let step_actions = batched_actions(&[0, 1]);
+    let step = env.step(step_actions.clone()).unwrap();
+    recorder.record_step(&step_actions, &step).unwrap();
+    let batch = recorder.into_trajectory_batch(DatasetMetadata::new("vector", "rs/counter"));
+
+    let record_batch = batch.to_arrow_record_batch().unwrap();
+    assert_eq!(record_batch.num_rows(), 6);
+
+    let row_type = record_batch
+        .column_by_name("row_type")
+        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .unwrap()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    let worker_index = record_batch
+        .column_by_name("worker_index")
+        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .unwrap()
+        .downcast_ref::<UInt64Array>()
+        .unwrap();
+    let auto_reset_mode = record_batch
+        .column_by_name("auto_reset_mode")
+        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .unwrap()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    let final_observation_values = record_batch
+        .column_by_name("final_observation_values")
+        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .unwrap()
+        .downcast_ref::<StringArray>()
+        .unwrap();
+    let terminated = record_batch
+        .column_by_name("terminated")
+        .map(|column| arrow_array::Array::as_any(column.as_ref()))
+        .unwrap()
+        .downcast_ref::<BooleanArray>()
+        .unwrap();
+
+    assert_eq!(row_type.value(0), "reset");
+    assert_eq!(worker_index.value(0), 0);
+    assert_eq!(auto_reset_mode.value(0), "same_step");
+    assert_eq!(row_type.value(1), "transition");
+    assert_eq!(worker_index.value(1), 0);
+    assert_eq!(final_observation_values.value(1), "[1.0]");
+    assert!(terminated.value(1));
+    assert_eq!(row_type.value(2), "reset");
+    assert_eq!(worker_index.value(2), 0);
+    assert_eq!(row_type.value(3), "reset");
+    assert_eq!(worker_index.value(3), 1);
+    assert_eq!(row_type.value(4), "transition");
+    assert_eq!(worker_index.value(4), 1);
+    assert_eq!(final_observation_values.value(4), "[1.0]");
+    assert_eq!(row_type.value(5), "reset");
+    assert_eq!(worker_index.value(5), 1);
+}
+
+#[test]
+#[cfg(feature = "arrow")]
+fn arrow_ipc_summary_validates_schema_metadata_and_counts_rows() {
     let mut recorder = ScalarTrajectoryRecorder::<TestEnv>::default();
     recorder
         .record_reset(&observation(&[0.0]), &Info::new())
@@ -481,32 +647,60 @@ fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
         )
         .unwrap();
     let batch = recorder.into_trajectory_batch(DatasetMetadata::new("scalar", "rs/test"));
-
-    let path = temp_path("gymnasium_dataset", "arrow");
+    let path = temp_path("gymnasium_dataset_summary", "arrow");
     batch.write_arrow_ipc(&path).unwrap();
 
-    let reader = FileReader::try_new(File::open(&path).unwrap(), None).unwrap();
-    let schema = reader.schema();
-    let metadata = schema.metadata();
+    let summary = summarize_arrow_ipc(&path).unwrap();
+
+    assert_eq!(summary.num_batches(), 1);
+    assert_eq!(summary.num_rows(), 2);
+    assert_eq!(summary.num_reset_rows(), 1);
+    assert_eq!(summary.num_transition_rows(), 1);
     assert_eq!(
-        metadata.get("gymnasium_rs.arrow_schema").unwrap(),
+        summary.metadata().get("gymnasium_rs.arrow_schema").unwrap(),
         "experimental"
     );
-    assert_eq!(metadata.get("gymnasium_rs.env_id").unwrap(), "rs/test");
-    let batches = reader.collect::<Result<Vec<_>, _>>().unwrap();
-    assert_eq!(batches.len(), 1);
-    assert_eq!(batches[0].num_rows(), 1);
+    assert_eq!(
+        summary.metadata().get("gymnasium_rs.env_id").unwrap(),
+        "rs/test"
+    );
+    assert!(summary
+        .columns()
+        .iter()
+        .any(|column| column.name() == "final_observation_values" && column.nullable()));
 
     std::fs::remove_file(path).unwrap();
+}
 
-    fn temp_path(prefix: &str, extension: &str) -> PathBuf {
-        let nanos = SystemTime::now()
-            .duration_since(UNIX_EPOCH)
-            .unwrap()
-            .as_nanos();
-        std::env::temp_dir().join(format!(
-            "{prefix}-{}-{nanos}.{extension}",
-            std::process::id()
-        ))
+#[test]
+#[cfg(feature = "arrow")]
+fn arrow_ipc_summary_rejects_files_without_gymnasium_schema_marker() {
+    use arrow_array::{ArrayRef, RecordBatch, StringArray};
+    use arrow_ipc::writer::FileWriter;
+    use arrow_schema::{DataType, Field, Schema};
+    use std::{fs::File, sync::Arc};
+
+    let path = temp_path("gymnasium_dataset_wrong_schema", "arrow");
+    let schema = Arc::new(Schema::new(vec![Field::new(
+        "row_type",
+        DataType::Utf8,
+        false,
+    )]));
+    let batch = RecordBatch::try_new(
+        Arc::clone(&schema),
+        vec![Arc::new(StringArray::from(vec!["transition"])) as ArrayRef],
+    )
+    .unwrap();
+    {
+        let file = File::create(&path).unwrap();
+        let mut writer = FileWriter::try_new(file, schema.as_ref()).unwrap();
+        writer.write(&batch).unwrap();
+        writer.finish().unwrap();
     }
+
+    let err = summarize_arrow_ipc(&path).unwrap_err();
+
+    assert!(format!("{err}").contains("gymnasium_rs.arrow_schema"));
+
+    std::fs::remove_file(path).unwrap();
 }

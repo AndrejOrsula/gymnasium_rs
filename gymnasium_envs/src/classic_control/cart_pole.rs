@@ -1,7 +1,7 @@
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
-    Env, EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode,
-    RenderOutput, ResetReturn, StepReturn,
+    Env, EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderFrame,
+    RenderMode, RenderOutput, ResetReturn, StepReturn,
 };
 use rand::{rngs::SmallRng, Rng, SeedableRng};
 
@@ -308,12 +308,16 @@ impl Env for CartPoleEnv {
 
     fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
         match self.cfg.render_mode {
-            RenderMode::None => Ok(Box::new(())),
-            RenderMode::Human | RenderMode::Text => Ok(Box::new(self.render_text())),
+            RenderMode::None => Ok(Box::new(RenderFrame::None)),
+            RenderMode::Human | RenderMode::Text => {
+                Ok(Box::new(RenderFrame::text(self.render_text())))
+            }
             RenderMode::Image => Err(GymnasiumError::DependencyError(
                 "CartPole RGB rendering is not implemented in the headless env crate".to_string(),
             )),
-            RenderMode::Other(ref mode) if mode == "ansi" => Ok(Box::new(self.render_text())),
+            RenderMode::Other(ref mode) if mode == "ansi" => {
+                Ok(Box::new(RenderFrame::text(self.render_text())))
+            }
             RenderMode::Other(ref mode) => Err(GymnasiumError::ValueError(format!(
                 "CartPole render mode '{mode}' is not supported",
             ))),

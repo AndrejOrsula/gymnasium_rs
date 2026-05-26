@@ -8,4 +8,4 @@ pub use discrete::DiscreteSpace;
 pub use multi_binary::MultiBinarySpace;
 pub use multi_discrete::MultiDiscreteSpace;
 pub use r#box::{BoxBounds, BoxSpace};
-pub use text::AlphanumericSpace;
+pub use text::{AlphanumericSpace, TextSpace};

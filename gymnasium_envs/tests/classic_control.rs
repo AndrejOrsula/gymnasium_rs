@@ -1,5 +1,7 @@
 #![cfg(feature = "ndarray")]
 
+#[cfg(feature = "dataset")]
+use gymnasium_core::VectorWorkerStepKind;
 use gymnasium_core::{
     check_env, Env, EnvCheckOptions, EnvExt, Registry, RenderMode, TensorLike, VectorEnv,
     VectorResetOptions,
@@ -7,11 +9,11 @@ use gymnasium_core::{
 use gymnasium_envs::{
     classic_control::register_all, CartPoleConfig, CartPoleEnv, CartPoleState, MountainCarConfig,
     MountainCarEnv, MountainCarState, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind,
-    NativeVectorEnvConfig, CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID,
-    MOUNTAIN_CAR_MAX_EPISODE_STEPS,
+    NativeTextPreview, NativeTextPreviewConfig, NativeVectorEnvConfig, CART_POLE_ID,
+    CART_POLE_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS,
 };
 #[cfg(feature = "dataset")]
-use gymnasium_envs::{NativeRolloutConfig, NativeVectorRolloutConfig};
+use gymnasium_envs::{NativeRolloutConfig, NativeRolloutRecorder, NativeVectorRolloutConfig};
 
 fn assert_close(actual: f64, expected: f64) {
     assert!(
@@ -32,6 +34,191 @@ fn assert_observation_close(observation: &ndarray::Array<f32, ndarray::IxDyn>, e
         );
     }
 }
+
+#[derive(Debug)]
+struct PythonGymnasiumTrace {
+    reset_observation: Vec<f64>,
+    steps: Vec<PythonGymnasiumStep>,
+}
+
+impl PythonGymnasiumTrace {
+    fn reset_observation(&self) -> &[f64] {
+        &self.reset_observation
+    }
+
+    fn steps(&self) -> &[PythonGymnasiumStep] {
+        &self.steps
+    }
+}
+
+#[derive(Debug)]
+struct PythonGymnasiumStep {
+    observation: Vec<f64>,
+    reward: f64,
+    terminated: bool,
+    truncated: bool,
+}
+
+impl PythonGymnasiumStep {
+    fn observation(&self) -> &[f64] {
+        &self.observation
+    }
+
+    fn reward(&self) -> f64 {
+        self.reward
+    }
+
+    fn terminated(&self) -> bool {
+        self.terminated
+    }
+
+    fn truncated(&self) -> bool {
+        self.truncated
+    }
+}
+
+fn python_gymnasium_trace(
+    env_id: &str,
+    initial_state: &[f64],
+    actions: &[usize],
+) -> Result<Option<PythonGymnasiumTrace>, String> {
+    let initial_state = initial_state
+        .iter()
+        .map(f64::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let observation_len = initial_state.split(',').count();
+    let actions = actions
+        .iter()
+        .map(usize::to_string)
+        .collect::<Vec<_>>()
+        .join(",");
+    let output = match std::process::Command::new("python3")
+        .arg("-c")
+        .arg(PYTHON_GYMNASIUM_TRACE_SCRIPT)
+        .arg(env_id)
+        .arg(&initial_state)
+        .arg(actions)
+        .output()
+    {
+        Ok(output) => output,
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        Err(err) => return Err(format!("failed to run python3: {err}")),
+    };
+
+    let stdout = String::from_utf8_lossy(&output.stdout);
+    let stderr = String::from_utf8_lossy(&output.stderr);
+    if stdout.starts_with("SKIP ") {
+        eprintln!("{}", stdout.trim());
+        return Ok(None);
+    }
+
+    if !output.status.success() {
+        return Err(format!(
+            "Python Gymnasium trace for {env_id} failed with status {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
+            output.status.code(),
+        ));
+    }
+
+    parse_python_gymnasium_trace(&stdout, observation_len)
+}
+
+fn parse_python_gymnasium_trace(
+    stdout: &str,
+    observation_len: usize,
+) -> Result<Option<PythonGymnasiumTrace>, String> {
+    let mut reset_observation = None;
+    let mut steps = Vec::new();
+
+    for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
+        let fields = line.split_whitespace().collect::<Vec<_>>();
+        match fields.as_slice() {
+            ["reset", values @ ..] => {
+                let values = parse_f64_fields(values)?;
+                if values.len() != observation_len {
+                    return Err(format!(
+                        "Python reset observation has length {}, expected {observation_len}",
+                        values.len()
+                    ));
+                }
+                reset_observation = Some(values);
+            }
+            ["step", reward, terminated, truncated, values @ ..] => {
+                let observation = parse_f64_fields(values)?;
+                if observation.len() != observation_len {
+                    return Err(format!(
+                        "Python step observation has length {}, expected {observation_len}",
+                        observation.len()
+                    ));
+                }
+                steps.push(PythonGymnasiumStep {
+                    observation,
+                    reward: reward
+                        .parse()
+                        .map_err(|err| format!("invalid Python reward '{reward}': {err}"))?,
+                    terminated: parse_python_bool_flag(terminated)?,
+                    truncated: parse_python_bool_flag(truncated)?,
+                });
+            }
+            _ => return Err(format!("unexpected Python trace line: {line}")),
+        }
+    }
+
+    let Some(reset_observation) = reset_observation else {
+        return Err("Python trace did not include a reset observation".to_string());
+    };
+
+    Ok(Some(PythonGymnasiumTrace {
+        reset_observation,
+        steps,
+    }))
+}
+
+fn parse_f64_fields(fields: &[&str]) -> Result<Vec<f64>, String> {
+    fields
+        .iter()
+        .map(|field| {
+            field
+                .parse()
+                .map_err(|err| format!("invalid Python float '{field}': {err}"))
+        })
+        .collect()
+}
+
+fn parse_python_bool_flag(field: &str) -> Result<bool, String> {
+    match field {
+        "0" => Ok(false),
+        "1" => Ok(true),
+        _ => Err(format!("invalid Python bool flag '{field}'")),
+    }
+}
+
+const PYTHON_GYMNASIUM_TRACE_SCRIPT: &str = r#"
+import sys
+
+try:
+    import gymnasium as gym
+    import numpy as np
+except Exception as exc:
+    print(f"SKIP Python Gymnasium parity smoke unavailable: {exc}")
+    raise SystemExit(0)
+
+env_id = sys.argv[1]
+initial_state = np.array([float(value) for value in sys.argv[2].split(",")], dtype=np.float64)
+actions = [int(value) for value in sys.argv[3].split(",") if value]
+
+env = gym.make(env_id)
+try:
+    env.reset(seed=0)
+    env.unwrapped.state = initial_state.copy()
+    print("reset " + " ".join(str(float(value)) for value in env.unwrapped.state))
+    for action in actions:
+        observation, reward, terminated, truncated, _info = env.step(action)
+        values = " ".join(str(float(value)) for value in observation)
+        print(f"step {float(reward)} {int(terminated)} {int(truncated)} {values}")
+finally:
+    env.close()
+"#;
 
 #[test]
 fn cart_pole_trace_matches_gymnasium_equations() {
@@ -102,6 +289,53 @@ fn mountain_car_trace_matches_gymnasium_equations() {
 }
 
 #[test]
+fn cart_pole_trace_matches_python_gymnasium_when_available() {
+    let Some(trace) =
+        python_gymnasium_trace("CartPole-v1", &[0.0, 0.0, 0.05, 0.0], &[1, 0]).unwrap()
+    else {
+        return;
+    };
+
+    let mut env = CartPoleEnv::new(
+        CartPoleConfig::default().with_initial_state(CartPoleState::new(0.0, 0.0, 0.05, 0.0)),
+    )
+    .unwrap();
+    let reset = env.reset().unwrap();
+    assert_observation_close(&reset.observation, trace.reset_observation());
+
+    for (action, expected_step) in [1, 0].into_iter().zip(trace.steps()) {
+        let step = env.step(CartPoleEnv::action(action).unwrap()).unwrap();
+        assert_observation_close(&step.observation, expected_step.observation());
+        assert_eq!(step.reward, expected_step.reward() as f32);
+        assert_eq!(step.terminated, expected_step.terminated());
+        assert_eq!(step.truncated, expected_step.truncated());
+    }
+}
+
+#[test]
+fn mountain_car_trace_matches_python_gymnasium_when_available() {
+    let Some(trace) = python_gymnasium_trace("MountainCar-v0", &[-0.5, 0.0], &[2, 1, 0]).unwrap()
+    else {
+        return;
+    };
+
+    let mut env = MountainCarEnv::new(
+        MountainCarConfig::default().with_initial_state(MountainCarState::new(-0.5, 0.0)),
+    )
+    .unwrap();
+    let reset = env.reset().unwrap();
+    assert_observation_close(&reset.observation, trace.reset_observation());
+
+    for (action, expected_step) in [2, 1, 0].into_iter().zip(trace.steps()) {
+        let step = env.step(MountainCarEnv::action(action).unwrap()).unwrap();
+        assert_observation_close(&step.observation, expected_step.observation());
+        assert_eq!(step.reward, expected_step.reward() as f32);
+        assert_eq!(step.terminated, expected_step.terminated());
+        assert_eq!(step.truncated, expected_step.truncated());
+    }
+}
+
+#[test]
 fn registry_specs_register_aliases_and_time_limits() {
     let mut registry = Registry::new();
     register_all(&mut registry).unwrap();
@@ -151,6 +385,15 @@ fn checked_envs_pass_strict_checker() {
 #[test]
 fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
     let catalog = NativeEnvCatalog::new().unwrap();
+
+    let native_kinds = NativeEnvKind::all().collect::<Vec<_>>();
+    assert_eq!(
+        native_kinds,
+        vec![NativeEnvKind::CartPole, NativeEnvKind::MountainCar],
+    );
+    for kind in native_kinds {
+        assert_eq!(catalog.kind(kind.id()).unwrap(), kind);
+    }
 
     assert_eq!(
         catalog.kind("rs/classic_control/cartpole").unwrap(),
@@ -225,6 +468,159 @@ fn native_catalog_builds_vector_envs_and_text_frames_without_callers_matching_en
             .all(|frame: &String| frame.contains("MountainCar position=")),
         "{frames:?}"
     );
+}
+
+#[test]
+fn native_text_preview_builds_titled_focused_frames_without_cli_assembly() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    let preview = NativeTextPreview::render(
+        &catalog,
+        NativeTextPreviewConfig::new("rs/classic_control/mountaincar")
+            .with_count(3)
+            .with_seed(17)
+            .with_focus(Some(1)),
+    )
+    .unwrap();
+
+    assert_eq!(preview.spec().id(), MOUNTAIN_CAR_ID);
+    let frames = preview.frames();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0].title(), "rs/classic_control/mountain_car #0");
+    assert_eq!(frames[1].title(), "rs/classic_control/mountain_car #1");
+    assert_eq!(frames[2].title(), "rs/classic_control/mountain_car #2");
+    assert!(!frames[0].focused());
+    assert!(frames[1].focused());
+    assert!(!frames[2].focused());
+    assert!(frames
+        .iter()
+        .all(|frame| frame.text().contains("MountainCar position=")),);
+}
+
+#[test]
+fn native_text_preview_rejects_focus_outside_grid() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    let err = NativeTextPreview::render(
+        &catalog,
+        NativeTextPreviewConfig::new("rs/classic_control/cart_pole")
+            .with_count(2)
+            .with_focus(Some(2)),
+    )
+    .unwrap_err();
+
+    let message = err.to_string();
+    assert!(message.contains("focus 2"), "{message}");
+    assert!(message.contains("2 tile"), "{message}");
+}
+
+#[test]
+#[cfg(feature = "dataset")]
+fn native_rollout_recorder_captures_scalar_and_vector_rollouts_as_dedicated_seam() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+
+    let scalar = recorder
+        .record_rollout(
+            NativeRolloutConfig::new("rs/classic_control/cartpole", 2)
+                .with_seed(4)
+                .with_render_mode(RenderMode::Text)
+                .with_metadata_name("native_recorder_scalar")
+                .with_tag("source", "native_rollout_recorder_test"),
+        )
+        .unwrap();
+    assert_eq!(scalar.spec().id(), CART_POLE_ID);
+    assert_eq!(scalar.steps().len(), 2);
+    assert_eq!(
+        scalar.trajectory_batch().metadata().name(),
+        "native_recorder_scalar"
+    );
+
+    let vector = recorder
+        .record_vector_rollout(
+            NativeVectorRolloutConfig::new("rs/classic_control/cartpole", 2, 2)
+                .with_seed(8)
+                .with_render_mode(RenderMode::Text)
+                .with_metadata_name("native_recorder_vector")
+                .with_tag("source", "native_rollout_recorder_test"),
+        )
+        .unwrap();
+    assert_eq!(vector.spec().id(), CART_POLE_ID);
+    assert_eq!(vector.num_envs(), 2);
+    assert_eq!(vector.steps().len(), 2);
+    assert_eq!(
+        vector.trajectory_batch().metadata().name(),
+        "native_recorder_vector"
+    );
+}
+
+#[test]
+#[cfg(feature = "dataset")]
+fn native_vector_rollout_steps_expose_worker_step_semantics_for_summaries() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+
+    let rollout = recorder
+        .record_vector_rollout(
+            NativeVectorRolloutConfig::new("rs/classic_control/cartpole", 2, 1).with_seed(8),
+        )
+        .unwrap();
+
+    let step = &rollout.steps()[0];
+    assert_eq!(step.worker_steps().len(), 2);
+    assert_eq!(step.worker_steps()[0].worker_index(), 0);
+    assert_eq!(step.worker_steps()[1].worker_index(), 1);
+    assert!(step
+        .worker_steps()
+        .iter()
+        .all(|worker| worker.kind() == VectorWorkerStepKind::Transition));
+}
+
+#[test]
+#[cfg(feature = "dataset")]
+fn native_dataset_smokes_cover_every_catalog_env() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+
+    for kind in NativeEnvKind::all() {
+        let scalar = recorder
+            .record_rollout(
+                NativeRolloutConfig::new(kind.id(), 2)
+                    .with_seed(13)
+                    .with_render_mode(RenderMode::Text)
+                    .with_metadata_name(format!("{}_scalar_dataset_smoke", kind.id()))
+                    .with_tag("source", "catalog_wide_dataset_smoke"),
+            )
+            .unwrap();
+        assert_eq!(scalar.spec().id(), kind.id());
+        assert_eq!(scalar.steps().len(), 2);
+        assert_eq!(scalar.trajectory_batch().metadata().env_id(), kind.id());
+        assert_eq!(scalar.trajectory_batch().len(), 1);
+        assert_eq!(
+            scalar.trajectory_batch().episodes()[0].transitions().len(),
+            2,
+        );
+
+        let vector = recorder
+            .record_vector_rollout(
+                NativeVectorRolloutConfig::new(kind.id(), 2, 2)
+                    .with_seed(17)
+                    .with_render_mode(RenderMode::Text)
+                    .with_metadata_name(format!("{}_vector_dataset_smoke", kind.id()))
+                    .with_tag("source", "catalog_wide_dataset_smoke"),
+            )
+            .unwrap();
+        assert_eq!(vector.spec().id(), kind.id());
+        assert_eq!(vector.num_envs(), 2);
+        assert_eq!(vector.steps().len(), 2);
+        assert_eq!(vector.trajectory_batch().metadata().env_id(), kind.id());
+        assert_eq!(vector.trajectory_batch().len(), 2);
+        assert!(vector
+            .trajectory_batch()
+            .episodes()
+            .iter()
+            .all(|episode| episode.transitions().len() == 2),);
+    }
 }
 
 #[test]

@@ -92,6 +92,11 @@ enum Command {
         #[arg(long, value_name = "PATH")]
         arrow: Option<PathBuf>,
     },
+    /// Inspect recorded trajectory datasets.
+    Dataset {
+        #[command(subcommand)]
+        command: DatasetCommand,
+    },
     /// Placeholder for the future interactive terminal viewer.
     View {
         /// Environment ID or alias.
@@ -111,6 +116,15 @@ enum Command {
         /// Deterministic seed used by the rendered environments.
         #[arg(long, default_value_t = 0)]
         seed: u64,
+    },
+}
+
+#[derive(Subcommand, Debug)]
+enum DatasetCommand {
+    /// Validate and summarize an experimental Arrow IPC trajectory dataset.
+    Inspect {
+        /// Dataset path to inspect.
+        path: PathBuf,
     },
 }
 
@@ -207,6 +221,9 @@ fn run(args: Args) -> CliResult<()> {
             record_path: Some(&path),
             arrow_path: arrow.as_ref(),
         }),
+        Command::Dataset { command } => match command {
+            DatasetCommand::Inspect { path } => inspect_dataset(&path),
+        },
         Command::View {
             env_id,
             count,
@@ -216,6 +233,55 @@ fn run(args: Args) -> CliResult<()> {
             seed,
         } => view(&env_id, count, focus, width, height, seed),
     }
+}
+
+#[cfg(feature = "arrow")]
+fn inspect_dataset(path: &PathBuf) -> CliResult<()> {
+    let summary = gymnasium::summarize_arrow_ipc(path).map_err(|err| {
+        CliError::unsupported(format!(
+            "failed to inspect Arrow IPC dataset '{}': {err}; expected gymnasium_rs.arrow_schema=experimental",
+            path.display()
+        ))
+    })?;
+    let metadata = summary.metadata();
+    let schema = metadata
+        .get("gymnasium_rs.arrow_schema")
+        .map_or("<missing>", String::as_str);
+    let env_id = metadata
+        .get("gymnasium_rs.env_id")
+        .map_or("<missing>", String::as_str);
+    let dataset_name = metadata
+        .get("gymnasium_rs.dataset_name")
+        .map_or("<missing>", String::as_str);
+
+    println!("dataset: {}", path.display());
+    println!("format: arrow_ipc");
+    println!("schema: {schema}");
+    println!("env_id: {env_id}");
+    println!("dataset_name: {dataset_name}");
+    println!("batches: {}", summary.num_batches());
+    println!("rows: {}", summary.num_rows());
+    println!("reset_rows: {}", summary.num_reset_rows());
+    println!("transition_rows: {}", summary.num_transition_rows());
+    println!("columns: {}", summary.columns().len());
+    for column in summary.columns() {
+        println!(
+            "column: {} type={:?} nullable={}",
+            column.name(),
+            column.data_type(),
+            column.nullable()
+        );
+    }
+
+    Ok(())
+}
+
+#[cfg(not(feature = "arrow"))]
+fn inspect_dataset(path: &PathBuf) -> CliResult<()> {
+    Err(CliError::unsupported(format!(
+        "dataset inspection for '{}' requires rebuilding the CLI with the arrow feature",
+        path.display()
+    )))
 }
 
 fn parse_render_mode(value: &str) -> Result<RenderMode, String> {
@@ -404,12 +470,12 @@ fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()> {
 
         for step in rollout.steps() {
             println!(
-                "step={} rewards={:?} terminations={:?} truncations={:?} auto_reset={:?} observations={}",
+                "step={} rewards={:?} terminations={:?} truncations={:?} worker_steps={} observations={}",
                 step.step_index(),
                 step.rewards(),
                 step.terminations(),
                 step.truncations(),
-                step.auto_reset_mask(),
+                summarize_vector_worker_steps(step.worker_steps()),
                 summarize_tensor_record(step.observations())
             );
             for text in step.render_texts() {
@@ -498,18 +564,6 @@ fn view(
     height: u16,
     seed: u64,
 ) -> CliResult<()> {
-    if count == 0 {
-        return Err(CliError::unsupported(
-            "view --count must be greater than zero for the terminal grid",
-        ));
-    }
-    if let Some(focus) = focus {
-        if focus >= count {
-            return Err(CliError::unsupported(format!(
-                "view --focus {focus} is outside the rendered grid of {count} tile(s)"
-            )));
-        }
-    }
     if width == 0 || height == 0 {
         return Err(CliError::unsupported(
             "view --width and --height must both be greater than zero",
@@ -518,26 +572,17 @@ fn view(
 
     let catalog = native_catalog()?;
     let canonical_id = canonical_env_id(&catalog, env_id)?;
-    let spec = catalog.spec(&canonical_id)?.clone();
-    let frames = catalog.text_frames(env_id, count, seed)?;
-
-    let titles = (0..frames.len())
-        .map(|index| format!("{} #{index}", spec.id()))
-        .collect::<Vec<_>>();
-    let tiles = titles
-        .iter()
-        .zip(frames.iter())
-        .enumerate()
-        .map(|(index, (title, text))| {
-            gymnasium::envs::ratatui::EnvTile::new(title.as_str(), text.as_str())
-                .focused(focus == Some(index))
-        })
-        .collect::<Vec<_>>();
+    let preview = gymnasium::envs::NativeTextPreview::render(
+        &catalog,
+        gymnasium::envs::NativeTextPreviewConfig::new(canonical_id)
+            .with_count(count)
+            .with_seed(seed)
+            .with_focus(focus),
+    )?;
 
     let area = Rect::new(0, 0, width, height);
     let mut buffer = Buffer::empty(area);
-    gymnasium::envs::ratatui::EnvGrid::new(tiles)
-        .focused_index(focus)
+    gymnasium::envs::ratatui::EnvGrid::from_native_text_frames(preview.frames())
         .render(area, &mut buffer);
     print!("{}", buffer_to_string(&buffer));
     Ok(())
@@ -666,6 +711,16 @@ where
     };
 
     format!("shape={:?} values={values}", record.shape())
+}
+
+#[cfg(all(feature = "envs", feature = "dataset"))]
+fn summarize_vector_worker_steps(worker_steps: &[gymnasium::VectorWorkerStep]) -> String {
+    let entries = worker_steps
+        .iter()
+        .map(|worker| format!("{}:{}", worker.worker_index(), worker.kind().as_str()))
+        .collect::<Vec<_>>()
+        .join(", ");
+    format!("[{entries}]")
 }
 
 #[cfg(feature = "envs")]

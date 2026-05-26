@@ -26,7 +26,7 @@ keywords = ["gym", "ml", "rl"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/AndrejOrsula/gymnasium_rs"
-rust-version = "1.83"
+rust-version = "1.88"
 version = "0.0.1"
 
 [workspace.dependencies]

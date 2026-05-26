@@ -4,8 +4,8 @@
 #[cfg(feature = "envs")]
 use gymnasium::{
     space::{BoxBounds, BoxSpace, DiscreteSpace},
-    Env, GymnasiumError, Info, InfoValue, RenderOutput, VectorEnv as RustVectorEnv, VectorInfo,
-    VectorResetOptions,
+    Env, GymnasiumError, Info, InfoValue, RenderFrame, RenderOutput, VectorEnv as RustVectorEnv,
+    VectorInfo, VectorResetOptions, VectorStepReturn, VectorWorkerStepKind,
 };
 use gymnasium::{EnvSpec, RenderMode, VectorAutoResetMode};
 #[cfg(feature = "envs")]
@@ -22,18 +22,6 @@ use std::str::FromStr;
 
 #[cfg(feature = "envs")]
 type ClassicObservation = gymnasium::envs::classic_control::Observation;
-
-#[cfg(feature = "envs")]
-struct VectorStepPyParts {
-    observations: ClassicObservation,
-    rewards: Vec<f32>,
-    terminations: Vec<bool>,
-    truncations: Vec<bool>,
-    infos: VectorInfo,
-    final_observations: Option<ClassicObservation>,
-    final_observation_mask: Vec<bool>,
-    final_infos: VectorInfo,
-}
 
 #[cfg_attr(not(feature = "envs"), allow(dead_code))]
 enum NativeEnv {
@@ -422,19 +410,7 @@ impl NativeVecEnv {
             Self::Env(env) => {
                 let actions = batched_discrete_actions(actions, env.num_envs())?;
                 let step = env.step(actions).map_err(gymnasium_error_to_py)?;
-                vector_step_to_py(
-                    py,
-                    VectorStepPyParts {
-                        observations: step.observations,
-                        rewards: step.rewards,
-                        terminations: step.terminations,
-                        truncations: step.truncations,
-                        infos: step.infos,
-                        final_observations: step.final_observations,
-                        final_observation_mask: step.final_observation_mask,
-                        final_infos: step.final_infos,
-                    },
-                )
+                vector_step_to_py(py, step, env.num_envs())
             }
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
@@ -833,18 +809,19 @@ fn vector_reset_to_py(
 }
 
 #[cfg(feature = "envs")]
-fn vector_step_to_py(py: Python<'_>, step: VectorStepPyParts) -> PyResult<Py<PyAny>> {
+fn vector_step_to_py<V>(
+    py: Python<'_>,
+    step: VectorStepReturn<V>,
+    expected_num_envs: usize,
+) -> PyResult<Py<PyAny>>
+where
+    V: RustVectorEnv<DType = f32, BatchedTensorLike = ClassicObservation, RewardType = f32>,
+{
+    let infos = vector_step_info_to_py(py, &step, expected_num_envs)?;
     let observations = observation_to_py(py, step.observations)?;
     let rewards = numpy_array_f32(py, &[step.rewards.len()], step.rewards)?;
     let terminations = numpy_array_bool(py, &[step.terminations.len()], step.terminations)?;
     let truncations = numpy_array_bool(py, &[step.truncations.len()], step.truncations)?;
-    let infos = vector_step_info_to_py(
-        py,
-        &step.infos,
-        step.final_observations.as_ref(),
-        &step.final_observation_mask,
-        &step.final_infos,
-    )?;
 
     Ok(PyTuple::new(
         py,
@@ -1001,6 +978,17 @@ fn numpy_array_bool(py: Python<'_>, shape: &[usize], data: Vec<bool>) -> PyResul
 }
 
 #[cfg(feature = "envs")]
+fn numpy_array_u8(py: Python<'_>, shape: &[usize], data: Vec<u8>) -> PyResult<Py<PyAny>> {
+    let numpy = PyModule::import(py, "numpy")?;
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("dtype", numpy.getattr("uint8")?)?;
+    let list = PyList::new(py, data)?;
+    let array = numpy.getattr("array")?.call((list,), Some(&kwargs))?;
+    let shape = PyTuple::new(py, shape.iter().copied())?;
+    Ok(array.call_method1("reshape", (shape,))?.unbind())
+}
+
+#[cfg(feature = "envs")]
 fn numpy_array_object(py: Python<'_>, values: Vec<Py<PyAny>>) -> PyResult<Py<PyAny>> {
     let numpy = PyModule::import(py, "numpy")?;
     let kwargs = PyDict::new(py);
@@ -1051,19 +1039,35 @@ fn vector_info_dict<'py>(py: Python<'py>, infos: &VectorInfo) -> PyResult<Bound<
 }
 
 #[cfg(feature = "envs")]
-fn vector_step_info_to_py(
+fn vector_step_info_to_py<V>(
     py: Python<'_>,
-    infos: &VectorInfo,
-    final_observations: Option<&gymnasium::envs::classic_control::Observation>,
-    final_observation_mask: &[bool],
-    final_infos: &VectorInfo,
-) -> PyResult<Py<PyAny>> {
-    let dict = vector_info_dict(py, infos)?;
+    step: &VectorStepReturn<V>,
+    expected_num_envs: usize,
+) -> PyResult<Py<PyAny>>
+where
+    V: RustVectorEnv<DType = f32, BatchedTensorLike = ClassicObservation>,
+{
+    step.validate_worker_lengths(expected_num_envs)
+        .map_err(gymnasium_error_to_py)?;
 
-    if let Some(final_observations) = final_observations {
+    let dict = vector_info_dict(py, &step.infos)?;
+    let mut same_step_final_mask = Vec::with_capacity(expected_num_envs);
+    for worker_index in 0..expected_num_envs {
+        let worker_step = step
+            .worker_step(worker_index)
+            .map_err(gymnasium_error_to_py)?;
+        same_step_final_mask.push(worker_step.kind() == VectorWorkerStepKind::SameStepAutoReset);
+    }
+
+    if same_step_final_mask.iter().any(|value| *value) {
+        let final_observations = step.final_observations.as_ref().ok_or_else(|| {
+            PyValueError::new_err(
+                "same-step autoreset produced final observations mask without final observations",
+            )
+        })?;
         let worker_observations = split_batched_observations(final_observations)?;
-        let mut values = Vec::with_capacity(final_observation_mask.len());
-        for (worker_index, is_final) in final_observation_mask.iter().copied().enumerate() {
+        let mut values = Vec::with_capacity(expected_num_envs);
+        for (worker_index, is_final) in same_step_final_mask.iter().copied().enumerate() {
             if is_final {
                 values.push(observation_to_py(
                     py,
@@ -1076,34 +1080,23 @@ fn vector_step_info_to_py(
         dict.set_item("final_obs", numpy_array_object(py, values)?)?;
         dict.set_item(
             "_final_obs",
-            numpy_array_bool(
-                py,
-                &[final_observation_mask.len()],
-                final_observation_mask.to_vec(),
-            )?,
+            numpy_array_bool(py, &[expected_num_envs], same_step_final_mask.clone())?,
         )?;
 
-        let mut values = Vec::with_capacity(final_observation_mask.len());
-        for (worker_index, is_final) in final_observation_mask.iter().copied().enumerate() {
-            if is_final {
-                values.push(info_to_py(
-                    py,
-                    final_infos
-                        .worker_info(worker_index)
-                        .map_err(gymnasium_error_to_py)?,
-                )?);
-            } else {
-                values.push(py.None());
-            }
-        }
-        dict.set_item("final_info", numpy_array_object(py, values)?)?;
+        let final_worker_infos = (0..expected_num_envs)
+            .map(|worker_index| {
+                same_step_final_mask[worker_index]
+                    .then(|| step.final_infos.worker_info(worker_index))
+                    .transpose()
+            })
+            .collect::<gymnasium::GymnasiumResult<Vec<_>>>()
+            .map_err(gymnasium_error_to_py)?;
+        let final_infos = VectorInfo::from_optional_infos(expected_num_envs, final_worker_infos)
+            .map_err(gymnasium_error_to_py)?;
+        dict.set_item("final_info", vector_info_dict(py, &final_infos)?)?;
         dict.set_item(
             "_final_info",
-            numpy_array_bool(
-                py,
-                &[final_observation_mask.len()],
-                final_observation_mask.to_vec(),
-            )?,
+            numpy_array_bool(py, &[expected_num_envs], same_step_final_mask)?,
         )?;
     }
 
@@ -1157,6 +1150,18 @@ fn info_value_to_py(py: Python<'_>, value: InfoValue) -> PyResult<Py<PyAny>> {
 #[cfg(feature = "envs")]
 fn render_to_py(py: Python<'_>, output: Box<dyn RenderOutput>) -> PyResult<Py<PyAny>> {
     let output = output.as_ref().as_any();
+    if let Some(frame) = output.downcast_ref::<RenderFrame>() {
+        return match frame {
+            RenderFrame::None => Ok(py.None()),
+            RenderFrame::Text(text) => Ok(text.clone().into_pyobject(py)?.into_any().unbind()),
+            RenderFrame::RgbArray {
+                data,
+                width,
+                height,
+            } => numpy_array_u8(py, &[*height, *width, 3], data.clone()),
+        };
+    }
+
     if output.is::<()>() {
         return Ok(py.None());
     }

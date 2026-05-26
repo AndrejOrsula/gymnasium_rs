@@ -27,5 +27,10 @@ ratatui = ["dep:ratatui"]
 name = "classic_control"
 required-features = ["ndarray"]
 
+[[bench]]
+name = "classic_control"
+harness = false
+required-features = ["ndarray"]
+
 [package.metadata.docs.rs]
 all-features = true

@@ -60,6 +60,11 @@ Optional features keep heavier interop paths explicit:
   same `PythonEnv` API; it also enables `python`.
 - `candle` enables compile-tested Candle tensor conversion, metadata, value
   export, and basic space/batch checks. It is not a full training backend.
+- `dataset` enables trajectory recorders for scalar and vector envs. The
+  optional `arrow` feature adds an experimental Apache Arrow export schema for
+  recorded batches plus lightweight IPC schema summaries; Arrow is an
+  interchange/export path, not the env stepping tensor representation or a
+  replay buffer.
 - `burn` is reserved for the same kind of basic conversion support once the
   Burn adapter is implemented.
 
@@ -71,6 +76,11 @@ The shared `TensorLike::from_tensor` method converts between enabled tensor
 backends with the same dtype by preserving shape and owned values. This is the
 intended bridge for ndarray, NumPy/Python, and Candle interop; backend features
 still opt in independently.
+
+Within the tensor interface, `to_vec()` is the owned-value export path. It may
+copy or repack non-contiguous backend storage while preserving logical shape
+order. `as_slice()` and `as_slice_mut()` are only borrowed fast paths for
+backends that can safely expose contiguous storage directly.
 
 Python users can create Rust-backed environments through the package wrapper:
 
@@ -128,6 +138,13 @@ Afterwards, run the `gymnasium` executable.
 ```bash
 # Pass `--help` to show the usage and available options
 gymnasium
+```
+
+When built with the `arrow` feature, the CLI can validate and summarize an
+experimental Arrow IPC trajectory dataset:
+
+```bash
+gymnasium dataset inspect rollout.arrow
 ```
 
 <details>

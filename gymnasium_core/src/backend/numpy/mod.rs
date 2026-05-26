@@ -116,4 +116,29 @@ where
             }
         })
     }
+
+    fn to_vec(&self) -> Result<Vec<T>> {
+        pyo3::Python::attach(|py| {
+            let slf = self.bind(py);
+            let array = if PyUntypedArrayMethods::is_contiguous(slf) {
+                slf.clone()
+            } else {
+                numpy::get_array_module(py)?
+                    .call_method1("ascontiguousarray", (slf,))?
+                    .cast_into()
+                    .map_err(|err| {
+                        GymnasiumError::TypeError(format!(
+                            "NumPy ascontiguousarray returned an incompatible array: {err}"
+                        ))
+                    })?
+            };
+            let readonly = array.readonly();
+            let values = readonly.as_slice().map_err(|err| {
+                GymnasiumError::TypeError(format!(
+                    "NumPy array values could not be exported as an owned Vec: {err}"
+                ))
+            })?;
+            Ok(values.to_vec())
+        })
+    }
 }

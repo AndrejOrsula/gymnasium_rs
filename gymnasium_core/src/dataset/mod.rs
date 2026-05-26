@@ -1020,16 +1020,105 @@ enum JsonlRecord<'a, O, A, R> {
 }
 
 #[cfg(feature = "arrow")]
+pub use arrow::{summarize_arrow_ipc, ArrowColumnSummary, ArrowIpcSummary};
+
+#[cfg(feature = "arrow")]
 mod arrow {
     use super::{AutoResetMode, TrajectoryBatch};
     use crate::backend::DType;
     use crate::{GymnasiumError, GymnasiumResult};
     use arrow_array::{
-        ArrayRef, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array,
+        Array, ArrayRef, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array,
     };
+    use arrow_ipc::reader::FileReader;
     use arrow_ipc::writer::FileWriter;
     use arrow_schema::{DataType, Field, Schema};
     use std::{collections::HashMap, fs::File, path::Path, sync::Arc};
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct ArrowIpcSummary {
+        metadata: HashMap<String, String>,
+        columns: Vec<ArrowColumnSummary>,
+        num_batches: usize,
+        num_rows: usize,
+        num_reset_rows: usize,
+        num_transition_rows: usize,
+    }
+
+    impl ArrowIpcSummary {
+        pub fn metadata(&self) -> &HashMap<String, String> {
+            &self.metadata
+        }
+
+        pub fn columns(&self) -> &[ArrowColumnSummary] {
+            &self.columns
+        }
+
+        pub fn num_batches(&self) -> usize {
+            self.num_batches
+        }
+
+        pub fn num_rows(&self) -> usize {
+            self.num_rows
+        }
+
+        pub fn num_reset_rows(&self) -> usize {
+            self.num_reset_rows
+        }
+
+        pub fn num_transition_rows(&self) -> usize {
+            self.num_transition_rows
+        }
+    }
+
+    #[derive(Clone, Debug, PartialEq, Eq)]
+    pub struct ArrowColumnSummary {
+        name: String,
+        data_type: DataType,
+        nullable: bool,
+    }
+
+    impl ArrowColumnSummary {
+        pub fn name(&self) -> &str {
+            &self.name
+        }
+
+        pub fn data_type(&self) -> &DataType {
+            &self.data_type
+        }
+
+        pub fn nullable(&self) -> bool {
+            self.nullable
+        }
+    }
+
+    pub fn summarize_arrow_ipc(path: impl AsRef<Path>) -> GymnasiumResult<ArrowIpcSummary> {
+        let file = File::open(path)?;
+        let reader = FileReader::try_new(file, None).map_err(|err| {
+            GymnasiumError::ValueError(format!("Failed to read Arrow IPC file: {err}"))
+        })?;
+        let schema = reader.schema();
+        validate_arrow_schema(schema.as_ref())?;
+
+        let mut summary = ArrowIpcSummary {
+            metadata: schema.metadata().clone(),
+            columns: arrow_columns(schema.as_ref()),
+            num_batches: 0,
+            num_rows: 0,
+            num_reset_rows: 0,
+            num_transition_rows: 0,
+        };
+
+        for batch in reader {
+            let batch = batch.map_err(|err| {
+                GymnasiumError::ValueError(format!("Failed to read Arrow IPC batch: {err}"))
+            })?;
+            validate_arrow_schema(batch.schema().as_ref())?;
+            count_rows(&batch, &mut summary)?;
+        }
+
+        Ok(summary)
+    }
 
     impl<O, A, R> TrajectoryBatch<O, A, R>
     where
@@ -1037,31 +1126,15 @@ mod arrow {
         A: DType + serde::Serialize,
         R: Copy + Into<f64>,
     {
-        pub fn write_arrow_ipc(&self, path: impl AsRef<Path>) -> GymnasiumResult<()> {
-            let schema = Arc::new(Schema::new_with_metadata(
-                vec![
-                    Field::new("episode_index", DataType::UInt64, false),
-                    Field::new("step_index", DataType::UInt64, false),
-                    Field::new("worker_index", DataType::UInt64, true),
-                    Field::new("auto_reset_mode", DataType::Utf8, false),
-                    Field::new("reward", DataType::Float64, false),
-                    Field::new("terminated", DataType::Boolean, false),
-                    Field::new("truncated", DataType::Boolean, false),
-                    Field::new("observation_shape", DataType::Utf8, false),
-                    Field::new("observation_values", DataType::Utf8, false),
-                    Field::new("action_shape", DataType::Utf8, false),
-                    Field::new("action_values", DataType::Utf8, false),
-                    Field::new("final_observation_shape", DataType::Utf8, true),
-                    Field::new("final_observation_values", DataType::Utf8, true),
-                    Field::new("info", DataType::Utf8, false),
-                ],
-                arrow_metadata(self),
-            ));
-
+        pub fn to_arrow_record_batch(&self) -> GymnasiumResult<RecordBatch> {
             let mut episode_indices = Vec::new();
             let mut step_indices = Vec::new();
+            let mut row_types = Vec::new();
             let mut worker_indices = Vec::new();
             let mut auto_reset_modes = Vec::new();
+            let mut reset_observation_shapes = Vec::new();
+            let mut reset_observation_values = Vec::new();
+            let mut reset_infos = Vec::new();
             let mut rewards = Vec::new();
             let mut terminated = Vec::new();
             let mut truncated = Vec::new();
@@ -1074,18 +1147,43 @@ mod arrow {
             let mut infos = Vec::new();
 
             for (episode_index, episode) in self.episodes().iter().enumerate() {
+                episode_indices.push(episode_index as u64);
+                step_indices.push(None);
+                row_types.push("reset");
+                worker_indices.push(episode.worker_index().map(|index| index as u64));
+                auto_reset_modes.push(auto_reset_mode_name(episode.auto_reset_mode()));
+                reset_observation_shapes
+                    .push(Some(to_json(episode.reset().observation().shape())?));
+                reset_observation_values
+                    .push(Some(to_json(episode.reset().observation().values())?));
+                reset_infos.push(Some(to_json(episode.reset().info())?));
+                rewards.push(None);
+                terminated.push(None);
+                truncated.push(None);
+                observation_shapes.push(None);
+                observation_values.push(None);
+                action_shapes.push(None);
+                action_values.push(None);
+                final_observation_shapes.push(None);
+                final_observation_values.push(None);
+                infos.push(None);
+
                 for (step_index, transition) in episode.transitions().iter().enumerate() {
                     episode_indices.push(episode_index as u64);
-                    step_indices.push(step_index as u64);
+                    step_indices.push(Some(step_index as u64));
+                    row_types.push("transition");
                     worker_indices.push(episode.worker_index().map(|index| index as u64));
                     auto_reset_modes.push(auto_reset_mode_name(episode.auto_reset_mode()));
-                    rewards.push((*transition.reward()).into());
-                    terminated.push(transition.terminated());
-                    truncated.push(transition.truncated());
-                    observation_shapes.push(to_json(transition.observation().shape())?);
-                    observation_values.push(to_json(transition.observation().values())?);
-                    action_shapes.push(to_json(transition.action().shape())?);
-                    action_values.push(to_json(transition.action().values())?);
+                    reset_observation_shapes.push(None);
+                    reset_observation_values.push(None);
+                    reset_infos.push(None);
+                    rewards.push(Some((*transition.reward()).into()));
+                    terminated.push(Some(transition.terminated()));
+                    truncated.push(Some(transition.truncated()));
+                    observation_shapes.push(Some(to_json(transition.observation().shape())?));
+                    observation_values.push(Some(to_json(transition.observation().values())?));
+                    action_shapes.push(Some(to_json(transition.action().shape())?));
+                    action_values.push(Some(to_json(transition.action().values())?));
 
                     if let Some(final_observation) = transition.final_observation() {
                         final_observation_shapes.push(Some(to_json(final_observation.shape())?));
@@ -1095,15 +1193,19 @@ mod arrow {
                         final_observation_values.push(None);
                     }
 
-                    infos.push(to_json(transition.info())?);
+                    infos.push(Some(to_json(transition.info())?));
                 }
             }
 
             let arrays: Vec<ArrayRef> = vec![
                 Arc::new(UInt64Array::from(episode_indices)),
                 Arc::new(UInt64Array::from(step_indices)),
+                Arc::new(StringArray::from(row_types)),
                 Arc::new(UInt64Array::from(worker_indices)),
                 Arc::new(StringArray::from(auto_reset_modes)),
+                Arc::new(StringArray::from(reset_observation_shapes)),
+                Arc::new(StringArray::from(reset_observation_values)),
+                Arc::new(StringArray::from(reset_infos)),
                 Arc::new(Float64Array::from(rewards)),
                 Arc::new(BooleanArray::from(terminated)),
                 Arc::new(BooleanArray::from(truncated)),
@@ -1116,9 +1218,14 @@ mod arrow {
                 Arc::new(StringArray::from(infos)),
             ];
 
-            let batch = RecordBatch::try_new(schema.clone(), arrays)
-                .map_err(|err| GymnasiumError::ValueError(format!("Invalid Arrow batch: {err}")))?;
+            RecordBatch::try_new(Arc::new(arrow_schema(self)), arrays)
+                .map_err(|err| GymnasiumError::ValueError(format!("Invalid Arrow batch: {err}")))
+        }
+
+        pub fn write_arrow_ipc(&self, path: impl AsRef<Path>) -> GymnasiumResult<()> {
+            let batch = self.to_arrow_record_batch()?;
             let file = File::create(path)?;
+            let schema = batch.schema();
             let mut writer = FileWriter::try_new(file, schema.as_ref()).map_err(|err| {
                 GymnasiumError::ValueError(format!("Failed to create Arrow writer: {err}"))
             })?;
@@ -1130,6 +1237,121 @@ mod arrow {
             })?;
             Ok(())
         }
+    }
+
+    fn arrow_schema<O, A, R>(batch: &TrajectoryBatch<O, A, R>) -> Schema {
+        Schema::new_with_metadata(
+            required_arrow_fields()
+                .into_iter()
+                .map(|(name, data_type, nullable)| Field::new(name, data_type, nullable))
+                .collect::<Vec<_>>(),
+            arrow_metadata(batch),
+        )
+    }
+
+    fn validate_arrow_schema(schema: &Schema) -> GymnasiumResult<()> {
+        match schema.metadata().get("gymnasium_rs.arrow_schema") {
+            Some(version) if version == "experimental" => {}
+            Some(version) => {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Unsupported gymnasium_rs.arrow_schema metadata: {version}"
+                )));
+            }
+            None => {
+                return Err(GymnasiumError::ValueError(
+                    "Missing gymnasium_rs.arrow_schema metadata".to_string(),
+                ));
+            }
+        }
+
+        for (name, expected_data_type, expected_nullable) in required_arrow_fields() {
+            let field = schema.field_with_name(name).map_err(|_| {
+                GymnasiumError::ValueError(format!("Missing Arrow column `{name}`"))
+            })?;
+            if field.data_type() != &expected_data_type {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Arrow column `{name}` has type {:?}, expected {:?}",
+                    field.data_type(),
+                    expected_data_type
+                )));
+            }
+            if field.is_nullable() != expected_nullable {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Arrow column `{name}` nullable={}, expected {}",
+                    field.is_nullable(),
+                    expected_nullable
+                )));
+            }
+        }
+
+        Ok(())
+    }
+
+    fn arrow_columns(schema: &Schema) -> Vec<ArrowColumnSummary> {
+        schema
+            .fields()
+            .iter()
+            .map(|field| ArrowColumnSummary {
+                name: field.name().clone(),
+                data_type: field.data_type().clone(),
+                nullable: field.is_nullable(),
+            })
+            .collect()
+    }
+
+    fn count_rows(batch: &RecordBatch, summary: &mut ArrowIpcSummary) -> GymnasiumResult<()> {
+        let row_type = batch
+            .column_by_name("row_type")
+            .and_then(|column| column.as_any().downcast_ref::<StringArray>())
+            .ok_or_else(|| {
+                GymnasiumError::ValueError("Arrow column `row_type` is not Utf8".to_string())
+            })?;
+
+        summary.num_batches += 1;
+        summary.num_rows += batch.num_rows();
+
+        for row_index in 0..row_type.len() {
+            if row_type.is_null(row_index) {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Arrow row_type is null at row {row_index}"
+                )));
+            }
+
+            match row_type.value(row_index) {
+                "reset" => summary.num_reset_rows += 1,
+                "transition" => summary.num_transition_rows += 1,
+                other => {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "Unsupported Arrow row_type `{other}` at row {row_index}"
+                    )));
+                }
+            }
+        }
+
+        Ok(())
+    }
+
+    fn required_arrow_fields() -> Vec<(&'static str, DataType, bool)> {
+        vec![
+            ("episode_index", DataType::UInt64, false),
+            ("step_index", DataType::UInt64, true),
+            ("row_type", DataType::Utf8, false),
+            ("worker_index", DataType::UInt64, true),
+            ("auto_reset_mode", DataType::Utf8, false),
+            ("reset_observation_shape", DataType::Utf8, true),
+            ("reset_observation_values", DataType::Utf8, true),
+            ("reset_info", DataType::Utf8, true),
+            ("reward", DataType::Float64, true),
+            ("terminated", DataType::Boolean, true),
+            ("truncated", DataType::Boolean, true),
+            ("observation_shape", DataType::Utf8, true),
+            ("observation_values", DataType::Utf8, true),
+            ("action_shape", DataType::Utf8, true),
+            ("action_values", DataType::Utf8, true),
+            ("final_observation_shape", DataType::Utf8, true),
+            ("final_observation_values", DataType::Utf8, true),
+            ("info", DataType::Utf8, true),
+        ]
     }
 
     fn arrow_metadata<O, A, R>(batch: &TrajectoryBatch<O, A, R>) -> HashMap<String, String> {

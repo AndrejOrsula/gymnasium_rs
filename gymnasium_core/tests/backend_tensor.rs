@@ -70,6 +70,19 @@ fn ndarray_ensure_contiguous_repacks_view_layout() {
     );
 }
 
+#[cfg(feature = "ndarray")]
+#[test]
+fn ndarray_to_vec_exports_noncontiguous_views_without_mutating() {
+    let tensor = ndarray::Array::from_shape_vec(ndarray::IxDyn(&[2, 3]), (0..6).collect())
+        .unwrap()
+        .reversed_axes();
+
+    assert!(!<ArrayI32 as TensorLike<i32>>::is_contiguous(&tensor));
+    assert_eq!(tensor.shape(), &[3, 2]);
+    assert_eq!(tensor.to_vec().unwrap(), vec![0, 3, 1, 4, 2, 5]);
+    assert!(!<ArrayI32 as TensorLike<i32>>::is_contiguous(&tensor));
+}
+
 #[cfg(feature = "candle")]
 #[test]
 fn candle_from_shape_vec_uses_cpu_metadata_and_owned_value_access() {
@@ -261,6 +274,34 @@ fn numpy_shape_errors_and_contiguity_repair_are_fallible() {
             <PyArrayF64 as TensorLike<f64>>::as_slice(&tensor).unwrap(),
             &[0.0, 2.0, 3.0, 5.0]
         );
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn numpy_to_vec_exports_noncontiguous_views_without_mutating() {
+    type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+
+        let view = py
+            .eval(
+                c_str!("__import__('numpy').arange(6, dtype='float32').reshape(2, 3)[:, ::2]"),
+                None,
+                None,
+            )
+            .unwrap()
+            .cast_into::<numpy::PyArray<f32, numpy::IxDyn>>()
+            .unwrap();
+        let tensor = view.to_owned().unbind();
+
+        assert!(!<PyArrayF32 as TensorLike<f32>>::is_contiguous(&tensor));
+        assert_eq!(tensor.shape().as_ref(), &[2, 2]);
+        assert_eq!(tensor.to_vec().unwrap(), vec![0.0, 2.0, 3.0, 5.0]);
+        assert!(!<PyArrayF32 as TensorLike<f32>>::is_contiguous(&tensor));
     });
 }
 

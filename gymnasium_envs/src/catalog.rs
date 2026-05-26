@@ -1,45 +1,22 @@
-use gymnasium_core::{
-    space::{BoxSpace, DiscreteSpace, SpaceSampleUniform},
-    Env, EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode,
-    RenderOutput, ResetReturn, StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
-    VectorResetOptions, VectorResetReturn, VectorStepReturn, WrappedEnv,
-};
 #[cfg(feature = "dataset")]
+pub use crate::rollout::{
+    NativeRecordedRollout, NativeRecordedStep, NativeRecordedVectorRollout,
+    NativeRecordedVectorStep, NativeRolloutConfig, NativeRolloutRecorder,
+    NativeVectorRolloutConfig,
+};
+mod adapters;
+
+pub use adapters::NativeEnvKind;
+use adapters::{adapter_for_id, adapter_for_kind, AnyNativeEnvInner, AnyNativeVectorEnvInner};
 use gymnasium_core::{
-    AutoResetMode, DatasetMetadata, RecorderOptions, ScalarTrajectoryRecorder, TensorRecord,
-    TrajectoryBatch, VectorTrajectoryRecorder,
-};
-use rand::SeedableRng;
-
-use crate::classic_control::{
-    CartPoleConfig, CartPoleEnv, DiscreteAction, MountainCarConfig, MountainCarEnv, Observation,
-    CART_POLE_ID, MOUNTAIN_CAR_ID,
+    space::{BoxSpace, DiscreteSpace},
+    Env, EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderFrame,
+    RenderMode, RenderOutput, ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv,
+    VectorResetOptions, VectorResetReturn, VectorStepReturn,
 };
 
-/// Closed set of Rust-native environments shipped by `gymnasium_envs`.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub enum NativeEnvKind {
-    CartPole,
-    MountainCar,
-}
-
-impl NativeEnvKind {
-    #[must_use]
-    pub const fn id(self) -> &'static str {
-        match self {
-            Self::CartPole => CART_POLE_ID,
-            Self::MountainCar => MOUNTAIN_CAR_ID,
-        }
-    }
-
-    fn from_canonical_id(id: &str) -> Option<Self> {
-        match id {
-            CART_POLE_ID => Some(Self::CartPole),
-            MOUNTAIN_CAR_ID => Some(Self::MountainCar),
-            _ => None,
-        }
-    }
-}
+use crate::classic_control::{DiscreteAction, Observation};
+use crate::preview::{NativeTextPreview, NativeTextPreviewConfig};
 
 /// Construction config for a scalar Rust-native environment.
 #[derive(Clone, Debug)]
@@ -204,437 +181,6 @@ impl NativeVectorEnvConfig {
     }
 }
 
-/// Construction config for a recorded scalar rollout over a Rust-native environment.
-#[cfg(feature = "dataset")]
-#[derive(Clone, Debug)]
-pub struct NativeRolloutConfig {
-    env_id: String,
-    steps: u64,
-    seed: u64,
-    render_mode: RenderMode,
-    metadata_name: String,
-    tags: Vec<(String, String)>,
-}
-
-#[cfg(feature = "dataset")]
-impl NativeRolloutConfig {
-    #[must_use]
-    pub fn new(env_id: impl Into<String>, steps: u64) -> Self {
-        Self {
-            env_id: env_id.into(),
-            steps,
-            seed: 0,
-            render_mode: RenderMode::None,
-            metadata_name: "gymnasium_native_rollout".to_string(),
-            tags: vec![
-                ("schema".to_string(), "experimental".to_string()),
-                ("env_source".to_string(), "rust".to_string()),
-            ],
-        }
-    }
-
-    #[must_use]
-    pub fn with_seed(mut self, seed: u64) -> Self {
-        self.seed = seed;
-        self
-    }
-
-    #[must_use]
-    pub fn with_render_mode(mut self, render_mode: RenderMode) -> Self {
-        self.render_mode = render_mode;
-        self
-    }
-
-    #[must_use]
-    pub fn with_metadata_name(mut self, metadata_name: impl Into<String>) -> Self {
-        self.metadata_name = metadata_name.into();
-        self
-    }
-
-    #[must_use]
-    pub fn with_tag(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.tags.push((key.into(), value.into()));
-        self
-    }
-
-    #[must_use]
-    pub fn with_tags<I, K, V>(mut self, tags: I) -> Self
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: Into<String>,
-        V: Into<String>,
-    {
-        self.tags.extend(
-            tags.into_iter()
-                .map(|(key, value)| (key.into(), value.into())),
-        );
-        self
-    }
-
-    #[must_use]
-    pub fn env_id(&self) -> &str {
-        &self.env_id
-    }
-
-    #[must_use]
-    pub const fn steps(&self) -> u64 {
-        self.steps
-    }
-
-    #[must_use]
-    pub const fn seed(&self) -> u64 {
-        self.seed
-    }
-
-    #[must_use]
-    pub const fn render_mode(&self) -> &RenderMode {
-        &self.render_mode
-    }
-
-    #[must_use]
-    pub fn metadata_name(&self) -> &str {
-        &self.metadata_name
-    }
-
-    #[must_use]
-    pub fn tags(&self) -> &[(String, String)] {
-        &self.tags
-    }
-}
-
-/// Construction config for a recorded vector rollout over Rust-native environments.
-#[cfg(feature = "dataset")]
-#[derive(Clone, Debug)]
-pub struct NativeVectorRolloutConfig {
-    env_id: String,
-    num_envs: usize,
-    steps: u64,
-    seed: u64,
-    render_mode: RenderMode,
-    auto_reset_mode: VectorAutoResetMode,
-    metadata_name: String,
-    tags: Vec<(String, String)>,
-}
-
-#[cfg(feature = "dataset")]
-impl NativeVectorRolloutConfig {
-    #[must_use]
-    pub fn new(env_id: impl Into<String>, num_envs: usize, steps: u64) -> Self {
-        Self {
-            env_id: env_id.into(),
-            num_envs,
-            steps,
-            seed: 0,
-            render_mode: RenderMode::None,
-            auto_reset_mode: VectorAutoResetMode::NextStep,
-            metadata_name: "gymnasium_native_vector_rollout".to_string(),
-            tags: vec![
-                ("schema".to_string(), "experimental".to_string()),
-                ("env_source".to_string(), "rust".to_string()),
-                ("rollout_kind".to_string(), "vector".to_string()),
-            ],
-        }
-    }
-
-    #[must_use]
-    pub fn with_seed(mut self, seed: u64) -> Self {
-        self.seed = seed;
-        self
-    }
-
-    #[must_use]
-    pub fn with_render_mode(mut self, render_mode: RenderMode) -> Self {
-        self.render_mode = render_mode;
-        self
-    }
-
-    #[must_use]
-    pub const fn with_auto_reset_mode(mut self, auto_reset_mode: VectorAutoResetMode) -> Self {
-        self.auto_reset_mode = auto_reset_mode;
-        self
-    }
-
-    #[must_use]
-    pub fn with_metadata_name(mut self, metadata_name: impl Into<String>) -> Self {
-        self.metadata_name = metadata_name.into();
-        self
-    }
-
-    #[must_use]
-    pub fn with_tag(mut self, key: impl Into<String>, value: impl Into<String>) -> Self {
-        self.tags.push((key.into(), value.into()));
-        self
-    }
-
-    #[must_use]
-    pub fn with_tags<I, K, V>(mut self, tags: I) -> Self
-    where
-        I: IntoIterator<Item = (K, V)>,
-        K: Into<String>,
-        V: Into<String>,
-    {
-        self.tags.extend(
-            tags.into_iter()
-                .map(|(key, value)| (key.into(), value.into())),
-        );
-        self
-    }
-
-    #[must_use]
-    pub fn env_id(&self) -> &str {
-        &self.env_id
-    }
-
-    #[must_use]
-    pub const fn num_envs(&self) -> usize {
-        self.num_envs
-    }
-
-    #[must_use]
-    pub const fn steps(&self) -> u64 {
-        self.steps
-    }
-
-    #[must_use]
-    pub const fn seed(&self) -> u64 {
-        self.seed
-    }
-
-    #[must_use]
-    pub const fn render_mode(&self) -> &RenderMode {
-        &self.render_mode
-    }
-
-    #[must_use]
-    pub const fn auto_reset_mode(&self) -> VectorAutoResetMode {
-        self.auto_reset_mode
-    }
-
-    #[must_use]
-    pub fn metadata_name(&self) -> &str {
-        &self.metadata_name
-    }
-
-    #[must_use]
-    pub fn tags(&self) -> &[(String, String)] {
-        &self.tags
-    }
-}
-
-/// A recorded scalar rollout over a Rust-native environment.
-#[cfg(feature = "dataset")]
-#[derive(Clone, Debug)]
-pub struct NativeRecordedRollout {
-    spec: EnvSpec,
-    reset_observation: TensorRecord<f32>,
-    reset_render_text: String,
-    steps: Vec<NativeRecordedStep>,
-    batch: TrajectoryBatch<f32, usize, f32>,
-}
-
-#[cfg(feature = "dataset")]
-impl NativeRecordedRollout {
-    #[must_use]
-    pub fn spec(&self) -> &EnvSpec {
-        &self.spec
-    }
-
-    #[must_use]
-    pub const fn reset_observation(&self) -> &TensorRecord<f32> {
-        &self.reset_observation
-    }
-
-    #[must_use]
-    pub fn reset_render_text(&self) -> &str {
-        &self.reset_render_text
-    }
-
-    #[must_use]
-    pub fn steps(&self) -> &[NativeRecordedStep] {
-        &self.steps
-    }
-
-    #[must_use]
-    pub const fn trajectory_batch(&self) -> &TrajectoryBatch<f32, usize, f32> {
-        &self.batch
-    }
-
-    #[must_use]
-    pub fn into_trajectory_batch(self) -> TrajectoryBatch<f32, usize, f32> {
-        self.batch
-    }
-}
-
-/// Per-step summary captured while recording a native rollout.
-#[cfg(feature = "dataset")]
-#[derive(Clone, Debug)]
-pub struct NativeRecordedStep {
-    step_index: u64,
-    action: TensorRecord<usize>,
-    observation: TensorRecord<f32>,
-    reward: f32,
-    terminated: bool,
-    truncated: bool,
-    render_text: String,
-}
-
-#[cfg(feature = "dataset")]
-impl NativeRecordedStep {
-    #[must_use]
-    pub const fn step_index(&self) -> u64 {
-        self.step_index
-    }
-
-    #[must_use]
-    pub const fn action(&self) -> &TensorRecord<usize> {
-        &self.action
-    }
-
-    #[must_use]
-    pub const fn observation(&self) -> &TensorRecord<f32> {
-        &self.observation
-    }
-
-    #[must_use]
-    pub const fn reward(&self) -> f32 {
-        self.reward
-    }
-
-    #[must_use]
-    pub const fn terminated(&self) -> bool {
-        self.terminated
-    }
-
-    #[must_use]
-    pub const fn truncated(&self) -> bool {
-        self.truncated
-    }
-
-    #[must_use]
-    pub fn render_text(&self) -> &str {
-        &self.render_text
-    }
-}
-
-/// A recorded vector rollout over Rust-native environments.
-#[cfg(feature = "dataset")]
-#[derive(Clone, Debug)]
-pub struct NativeRecordedVectorRollout {
-    spec: EnvSpec,
-    num_envs: usize,
-    auto_reset_mode: VectorAutoResetMode,
-    reset_observations: TensorRecord<f32>,
-    reset_render_texts: Vec<String>,
-    steps: Vec<NativeRecordedVectorStep>,
-    batch: TrajectoryBatch<f32, usize, f32>,
-}
-
-#[cfg(feature = "dataset")]
-impl NativeRecordedVectorRollout {
-    #[must_use]
-    pub fn spec(&self) -> &EnvSpec {
-        &self.spec
-    }
-
-    #[must_use]
-    pub const fn num_envs(&self) -> usize {
-        self.num_envs
-    }
-
-    #[must_use]
-    pub const fn auto_reset_mode(&self) -> VectorAutoResetMode {
-        self.auto_reset_mode
-    }
-
-    #[must_use]
-    pub const fn reset_observations(&self) -> &TensorRecord<f32> {
-        &self.reset_observations
-    }
-
-    #[must_use]
-    pub fn reset_render_texts(&self) -> &[String] {
-        &self.reset_render_texts
-    }
-
-    #[must_use]
-    pub fn steps(&self) -> &[NativeRecordedVectorStep] {
-        &self.steps
-    }
-
-    #[must_use]
-    pub const fn trajectory_batch(&self) -> &TrajectoryBatch<f32, usize, f32> {
-        &self.batch
-    }
-
-    #[must_use]
-    pub fn into_trajectory_batch(self) -> TrajectoryBatch<f32, usize, f32> {
-        self.batch
-    }
-}
-
-/// Per-step summary captured while recording a native vector rollout.
-#[cfg(feature = "dataset")]
-#[derive(Clone, Debug)]
-pub struct NativeRecordedVectorStep {
-    step_index: u64,
-    actions: TensorRecord<usize>,
-    observations: TensorRecord<f32>,
-    rewards: Vec<f32>,
-    terminations: Vec<bool>,
-    truncations: Vec<bool>,
-    auto_reset_mask: Vec<bool>,
-    final_observation_mask: Vec<bool>,
-    render_texts: Vec<String>,
-}
-
-#[cfg(feature = "dataset")]
-impl NativeRecordedVectorStep {
-    #[must_use]
-    pub const fn step_index(&self) -> u64 {
-        self.step_index
-    }
-
-    #[must_use]
-    pub const fn actions(&self) -> &TensorRecord<usize> {
-        &self.actions
-    }
-
-    #[must_use]
-    pub const fn observations(&self) -> &TensorRecord<f32> {
-        &self.observations
-    }
-
-    #[must_use]
-    pub fn rewards(&self) -> &[f32] {
-        &self.rewards
-    }
-
-    #[must_use]
-    pub fn terminations(&self) -> &[bool] {
-        &self.terminations
-    }
-
-    #[must_use]
-    pub fn truncations(&self) -> &[bool] {
-        &self.truncations
-    }
-
-    #[must_use]
-    pub fn auto_reset_mask(&self) -> &[bool] {
-        &self.auto_reset_mask
-    }
-
-    #[must_use]
-    pub fn final_observation_mask(&self) -> &[bool] {
-        &self.final_observation_mask
-    }
-
-    #[must_use]
-    pub fn render_texts(&self) -> &[String] {
-        &self.render_texts
-    }
-}
-
 /// Catalog of Rust-native environments and their construction adapters.
 #[derive(Clone, Default)]
 pub struct NativeEnvCatalog {
@@ -671,39 +217,25 @@ impl NativeEnvCatalog {
 
     pub fn kind(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvKind> {
         let spec = self.spec(id_or_alias)?;
-        NativeEnvKind::from_canonical_id(spec.id()).ok_or_else(|| {
-            GymnasiumError::RegistrationError(format!(
-                "Native environment '{}' is registered but has no catalog adapter",
-                spec.id()
-            ))
-        })
+        adapter_for_id(spec.id())
+            .map(|adapter| adapter.kind())
+            .ok_or_else(|| {
+                GymnasiumError::RegistrationError(format!(
+                    "Native environment '{}' is registered but has no catalog adapter",
+                    spec.id()
+                ))
+            })
     }
 
     pub fn make(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeEnv> {
         let spec = self.spec(cfg.env_id())?.clone();
-        let inner = match self.kind(cfg.env_id())? {
-            NativeEnvKind::CartPole => {
-                let mut env_cfg =
-                    CartPoleConfig::default().with_render_mode(cfg.render_mode().clone());
-                if let Some(seed) = cfg.seed() {
-                    env_cfg = env_cfg.with_seed(seed);
-                }
-                AnyNativeEnvInner::CartPole(
-                    self.registry.make::<CartPoleEnv>(cfg.env_id(), env_cfg)?,
-                )
-            }
-            NativeEnvKind::MountainCar => {
-                let mut env_cfg =
-                    MountainCarConfig::default().with_render_mode(cfg.render_mode().clone());
-                if let Some(seed) = cfg.seed() {
-                    env_cfg = env_cfg.with_seed(seed);
-                }
-                AnyNativeEnvInner::MountainCar(
-                    self.registry
-                        .make::<MountainCarEnv>(cfg.env_id(), env_cfg)?,
-                )
-            }
-        };
+        let adapter = adapter_for_id(spec.id()).ok_or_else(|| {
+            GymnasiumError::RegistrationError(format!(
+                "Native environment '{}' is registered but has no catalog adapter",
+                spec.id()
+            ))
+        })?;
+        let inner = adapter.make(&self.registry, &cfg)?;
         Ok(AnyNativeEnv { spec, inner })
     }
 
@@ -716,42 +248,13 @@ impl NativeEnvCatalog {
 
         let spec = self.spec(cfg.env_id())?.clone();
         let seeds = cfg.seeds()?;
-        let inner = match self.kind(cfg.env_id())? {
-            NativeEnvKind::CartPole => {
-                let envs = seeds
-                    .into_iter()
-                    .map(|seed| {
-                        let mut env_cfg =
-                            CartPoleConfig::default().with_render_mode(cfg.render_mode().clone());
-                        if let Some(seed) = seed {
-                            env_cfg = env_cfg.with_seed(seed);
-                        }
-                        self.registry.make::<CartPoleEnv>(cfg.env_id(), env_cfg)
-                    })
-                    .collect::<GymnasiumResult<Vec<_>>>()?;
-                AnyNativeVectorEnvInner::CartPole(SyncVectorEnv::from_envs(
-                    envs,
-                    cfg.auto_reset_mode(),
-                )?)
-            }
-            NativeEnvKind::MountainCar => {
-                let envs = seeds
-                    .into_iter()
-                    .map(|seed| {
-                        let mut env_cfg = MountainCarConfig::default()
-                            .with_render_mode(cfg.render_mode().clone());
-                        if let Some(seed) = seed {
-                            env_cfg = env_cfg.with_seed(seed);
-                        }
-                        self.registry.make::<MountainCarEnv>(cfg.env_id(), env_cfg)
-                    })
-                    .collect::<GymnasiumResult<Vec<_>>>()?;
-                AnyNativeVectorEnvInner::MountainCar(SyncVectorEnv::from_envs(
-                    envs,
-                    cfg.auto_reset_mode(),
-                )?)
-            }
-        };
+        let adapter = adapter_for_id(spec.id()).ok_or_else(|| {
+            GymnasiumError::RegistrationError(format!(
+                "Native environment '{}' is registered but has no catalog adapter",
+                spec.id()
+            ))
+        })?;
+        let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
         Ok(AnyNativeVectorEnv { spec, inner })
     }
 
@@ -761,36 +264,13 @@ impl NativeEnvCatalog {
         count: usize,
         seed: u64,
     ) -> GymnasiumResult<Vec<String>> {
-        if count == 0 {
-            return Err(GymnasiumError::InvalidConfigError(
-                "Native text frame rendering requires at least one environment".to_string(),
-            ));
-        }
-
-        (0..count)
-            .map(|index| {
-                let env_seed = seed.checked_add(index as u64).ok_or_else(|| {
-                    GymnasiumError::InvalidConfigError(format!(
-                        "Native text frame seed overflows u64 at tile {index}",
-                    ))
-                })?;
-                let mut env = self.make(
-                    NativeEnvConfig::new(id_or_alias)
-                        .with_seed(env_seed)
-                        .with_render_mode(RenderMode::Text),
-                )?;
-                let mut rng = rand::rngs::SmallRng::seed_from_u64(env_seed);
-                env.reset()?;
-                let action: DiscreteAction = env.action_space().sample(&mut rng)?;
-                let step = env.step(action)?;
-                let mut text = env.render_text()?;
-                if step.terminated || step.truncated {
-                    text.push_str("\n(done)");
-                }
-                env.close()?;
-                Ok(text)
-            })
-            .collect()
+        NativeTextPreview::render(
+            self,
+            NativeTextPreviewConfig::new(id_or_alias)
+                .with_count(count)
+                .with_seed(seed),
+        )
+        .map(NativeTextPreview::into_text_frames)
     }
 
     #[cfg(feature = "dataset")]
@@ -798,70 +278,7 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedRollout> {
-        let spec = self.spec(cfg.env_id())?.clone();
-        let mut env = self.make(
-            NativeEnvConfig::new(cfg.env_id())
-                .with_seed(cfg.seed())
-                .with_render_mode(cfg.render_mode().clone()),
-        )?;
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(cfg.seed());
-        let mut recorder =
-            ScalarTrajectoryRecorder::<AnyNativeEnv>::new(RecorderOptions::default());
-
-        let reset = env.reset()?;
-        let reset_observation = TensorRecord::from_tensor(&reset.observation)?;
-        recorder.record_reset(&reset.observation, &reset.info)?;
-        let reset_render_text = env.render_text()?;
-
-        let mut steps = Vec::new();
-        for step_index in 1..=cfg.steps() {
-            let action: DiscreteAction = env.action_space().sample(&mut rng)?;
-            let step = env.step(action.clone())?;
-            let action_record = TensorRecord::from_tensor(&action)?;
-            let observation_record = TensorRecord::from_tensor(&step.observation)?;
-            recorder.record_step(
-                &action,
-                &step.observation,
-                step.reward,
-                step.terminated,
-                step.truncated,
-                &step.info,
-            )?;
-            let render_text = env.render_text()?;
-            let terminated = step.terminated;
-            let truncated = step.truncated;
-
-            steps.push(NativeRecordedStep {
-                step_index,
-                action: action_record,
-                observation: observation_record,
-                reward: step.reward,
-                terminated,
-                truncated,
-                render_text,
-            });
-
-            if terminated || truncated {
-                break;
-            }
-        }
-
-        env.close()?;
-
-        let mut metadata =
-            DatasetMetadata::new(cfg.metadata_name(), spec.id()).with_tags(cfg.tags().to_vec());
-        if let Some(version) = spec.package_version() {
-            metadata = metadata.with_package_version(version);
-        }
-        let batch = recorder.into_trajectory_batch(metadata);
-
-        Ok(NativeRecordedRollout {
-            spec,
-            reset_observation,
-            reset_render_text,
-            steps,
-            batch,
-        })
+        NativeRolloutRecorder::new(self).record_rollout(cfg)
     }
 
     #[cfg(feature = "dataset")]
@@ -869,93 +286,8 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeVectorRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedVectorRollout> {
-        let spec = self.spec(cfg.env_id())?.clone();
-        let mut env = self.make_vector(
-            NativeVectorEnvConfig::new(cfg.env_id(), cfg.num_envs())
-                .with_seed(cfg.seed())
-                .with_render_mode(cfg.render_mode().clone())
-                .with_auto_reset_mode(cfg.auto_reset_mode()),
-        )?;
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(cfg.seed());
-        let mut recorder = VectorTrajectoryRecorder::<f32, usize, f32>::new(
-            cfg.num_envs(),
-            RecorderOptions::default()
-                .with_auto_reset_mode(dataset_auto_reset_mode(cfg.auto_reset_mode())),
-        );
-
-        let reset = env.reset(VectorResetOptions::new())?;
-        let reset_observations = TensorRecord::from_tensor(&reset.observations)?;
-        recorder.record_reset(&reset)?;
-        let reset_render_texts = env.render_texts()?;
-
-        let mut steps = Vec::new();
-        for step_index in 1..=cfg.steps() {
-            let actions: DiscreteAction = env.batched_action_space().sample(&mut rng)?;
-            let step = env.step(actions.clone())?;
-            let action_record = TensorRecord::from_tensor(&actions)?;
-            let observation_record = TensorRecord::from_tensor(&step.observations)?;
-            recorder.record_step(&actions, &step)?;
-            let render_texts = env.render_texts()?;
-            let stop_after_step = cfg.auto_reset_mode() == VectorAutoResetMode::Disabled
-                && step
-                    .terminations
-                    .iter()
-                    .zip(step.truncations.iter())
-                    .any(|(terminated, truncated)| *terminated || *truncated);
-
-            steps.push(NativeRecordedVectorStep {
-                step_index,
-                actions: action_record,
-                observations: observation_record,
-                rewards: step.rewards,
-                terminations: step.terminations,
-                truncations: step.truncations,
-                auto_reset_mask: step.auto_reset_mask,
-                final_observation_mask: step.final_observation_mask,
-                render_texts,
-            });
-
-            if stop_after_step {
-                break;
-            }
-        }
-
-        env.close()?;
-
-        let mut metadata =
-            DatasetMetadata::new(cfg.metadata_name(), spec.id()).with_tags(cfg.tags().to_vec());
-        if let Some(version) = spec.package_version() {
-            metadata = metadata.with_package_version(version);
-        }
-        metadata = metadata
-            .with_tag("num_envs", cfg.num_envs().to_string())
-            .with_tag("auto_reset_mode", cfg.auto_reset_mode().as_str());
-        let batch = recorder.into_trajectory_batch(metadata);
-
-        Ok(NativeRecordedVectorRollout {
-            spec,
-            num_envs: cfg.num_envs(),
-            auto_reset_mode: cfg.auto_reset_mode(),
-            reset_observations,
-            reset_render_texts,
-            steps,
-            batch,
-        })
+        NativeRolloutRecorder::new(self).record_vector_rollout(cfg)
     }
-}
-
-#[cfg(feature = "dataset")]
-const fn dataset_auto_reset_mode(mode: VectorAutoResetMode) -> AutoResetMode {
-    match mode {
-        VectorAutoResetMode::NextStep => AutoResetMode::NextStep,
-        VectorAutoResetMode::SameStep => AutoResetMode::SameStep,
-        VectorAutoResetMode::Disabled => AutoResetMode::None,
-    }
-}
-
-enum AnyNativeEnvInner {
-    CartPole(WrappedEnv<CartPoleEnv>),
-    MountainCar(WrappedEnv<MountainCarEnv>),
 }
 
 /// Type-erased scalar Rust-native environment.
@@ -977,25 +309,17 @@ impl AnyNativeEnv {
 
     #[must_use]
     pub fn kind(&self) -> NativeEnvKind {
-        NativeEnvKind::from_canonical_id(self.spec.id())
+        adapter_for_id(self.spec.id())
             .expect("AnyNativeEnv is only constructed for catalog-supported env IDs")
+            .kind()
     }
 
     pub fn discrete_action(&self, action: usize) -> GymnasiumResult<DiscreteAction> {
-        match self.kind() {
-            NativeEnvKind::CartPole => CartPoleEnv::action(action),
-            NativeEnvKind::MountainCar => MountainCarEnv::action(action),
-        }
+        adapter_for_kind(self.kind()).discrete_action(action)
     }
 
     pub fn render_text(&mut self) -> GymnasiumResult<String> {
-        let output = self.render()?;
-        Ok(output
-            .as_ref()
-            .as_any()
-            .downcast_ref::<String>()
-            .cloned()
-            .unwrap_or_default())
+        self.render().map(render_output_text)
     }
 }
 
@@ -1096,11 +420,6 @@ impl Env for AnyNativeEnv {
     }
 }
 
-enum AnyNativeVectorEnvInner {
-    CartPole(SyncVectorEnv<WrappedEnv<CartPoleEnv>>),
-    MountainCar(SyncVectorEnv<WrappedEnv<MountainCarEnv>>),
-}
-
 /// Type-erased sync vector over Rust-native environments.
 pub struct AnyNativeVectorEnv {
     spec: EnvSpec,
@@ -1120,25 +439,23 @@ impl AnyNativeVectorEnv {
 
     #[must_use]
     pub fn kind(&self) -> NativeEnvKind {
-        NativeEnvKind::from_canonical_id(self.spec.id())
+        adapter_for_id(self.spec.id())
             .expect("AnyNativeVectorEnv is only constructed for catalog-supported env IDs")
+            .kind()
     }
 
     pub fn render_texts(&mut self) -> GymnasiumResult<Vec<String>> {
-        self.render().map(|outputs| {
-            outputs
-                .into_iter()
-                .map(|output| {
-                    output
-                        .as_ref()
-                        .as_any()
-                        .downcast_ref::<String>()
-                        .cloned()
-                        .unwrap_or_default()
-                })
-                .collect()
-        })
+        self.render()
+            .map(|outputs| outputs.into_iter().map(render_output_text).collect())
     }
+}
+
+fn render_output_text(output: Box<dyn RenderOutput>) -> String {
+    let output = output.as_ref().as_any();
+    if let Some(frame) = output.downcast_ref::<RenderFrame>() {
+        return frame.as_text().unwrap_or_default().to_string();
+    }
+    output.downcast_ref::<String>().cloned().unwrap_or_default()
 }
 
 impl VectorEnv for AnyNativeVectorEnv {

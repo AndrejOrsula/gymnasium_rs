@@ -14,7 +14,7 @@ concurrency:
   cancel-in-progress: true
 
 env:
-  MSRV: "1.83"
+  MSRV: "1.88"
   PYTHON_VERSION: "3.10"
   GYMNASIUM_VERSION: "1.3.0"
   CARGO_TERM_COLOR: always

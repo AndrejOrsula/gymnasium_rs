@@ -50,4 +50,15 @@ where
     fn as_slice_mut(&mut self) -> Option<&mut [T]> {
         self.as_slice_memory_order_mut()
     }
+
+    fn to_vec(&self) -> Result<Vec<T>> {
+        if ndarray::Array::is_standard_layout(self) {
+            let values = self
+                .as_slice_memory_order()
+                .expect("standard-layout ndarray tensor must expose a memory-order slice");
+            Ok(values.to_vec())
+        } else {
+            Ok(self.iter().cloned().collect())
+        }
+    }
 }

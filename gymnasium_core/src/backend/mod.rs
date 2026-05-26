@@ -68,10 +68,19 @@ where
 
     fn ensure_contiguous(&mut self) -> Result<()>;
 
+    /// Returns a borrowed contiguous view when this backend can expose one.
+    ///
+    /// This is an optional fast path. Callers that need owned values should use
+    /// `to_vec`, because backends may need to copy or repack non-contiguous
+    /// layouts before exporting values.
     fn as_slice(&self) -> Option<&[T]>;
 
     fn as_slice_mut(&mut self) -> Option<&mut [T]>;
 
+    /// Exports tensor values as an owned vector in logical shape order.
+    ///
+    /// Implementations may copy or repack backend storage. The default
+    /// implementation only works for backends that expose `as_slice`.
     fn to_vec(&self) -> Result<Vec<T>> {
         self.as_slice().map(ToOwned::to_owned).ok_or_else(|| {
             GymnasiumError::TypeError(format!(

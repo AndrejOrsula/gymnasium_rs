@@ -3,8 +3,8 @@
 use std::{cell::RefCell, rc::Rc};
 
 use gymnasium_core::{
-    space::BoxSpace, Env, EnvConfig, GymnasiumError, GymnasiumResult, RenderMode, RenderOutput,
-    ResetReturn, StepReturn, WrappedEnv, Wrapper,
+    space::BoxSpace, Env, EnvConfig, GymnasiumError, GymnasiumResult, RenderFrame, RenderMode,
+    RenderOutput, ResetReturn, StepReturn, WrappedEnv, Wrapper,
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -339,4 +339,21 @@ fn default_render_and_close_are_successful_noops() {
     let _render = env.render().unwrap();
     env.close().unwrap();
     assert_eq!(TestEnvConfig.render_mode(), RenderMode::None);
+}
+
+#[test]
+fn render_frame_covers_core_non_gui_outputs() {
+    let none = RenderFrame::None;
+    let text = RenderFrame::text("cart=stable");
+    let rgb = RenderFrame::rgb_array(vec![255, 0, 0, 0, 255, 0], 2, 1).unwrap();
+
+    fn accepts_render_output(output: &dyn RenderOutput) -> bool {
+        output.as_any().is::<RenderFrame>()
+    }
+
+    assert!(none.is_none());
+    assert_eq!(text.as_text(), Some("cart=stable"));
+    assert_eq!(rgb.rgb_shape(), Some((2, 1, 3)));
+    assert!(accepts_render_output(&text));
+    assert!(RenderFrame::rgb_array(vec![0, 1], 1, 1).is_err());
 }

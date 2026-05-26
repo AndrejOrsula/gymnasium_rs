@@ -4,6 +4,10 @@
 pub mod catalog;
 #[cfg(feature = "ndarray")]
 pub mod classic_control;
+#[cfg(feature = "ndarray")]
+pub mod preview;
+#[cfg(all(feature = "ndarray", feature = "dataset"))]
+pub mod rollout;
 
 #[cfg(feature = "ratatui")]
 pub mod ratatui;
@@ -12,11 +16,6 @@ pub mod ratatui;
 pub use catalog::{
     AnyNativeEnv, AnyNativeVectorEnv, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind,
     NativeVectorEnvConfig,
-};
-#[cfg(all(feature = "ndarray", feature = "dataset"))]
-pub use catalog::{
-    NativeRecordedRollout, NativeRecordedStep, NativeRecordedVectorRollout,
-    NativeRecordedVectorStep, NativeRolloutConfig, NativeVectorRolloutConfig,
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::{
@@ -28,6 +27,14 @@ pub use classic_control::{
         MOUNTAIN_CAR_MAX_EPISODE_STEPS,
     },
     DiscreteAction, Observation,
+};
+#[cfg(feature = "ndarray")]
+pub use preview::{NativeTextFrame, NativeTextPreview, NativeTextPreviewConfig};
+#[cfg(all(feature = "ndarray", feature = "dataset"))]
+pub use rollout::{
+    NativeRecordedRollout, NativeRecordedStep, NativeRecordedVectorRollout,
+    NativeRecordedVectorStep, NativeRolloutConfig, NativeRolloutRecorder,
+    NativeVectorRolloutConfig,
 };
 
 #[cfg(feature = "ndarray")]

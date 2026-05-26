@@ -2,8 +2,9 @@
 
 use gymnasium_core::{
     space::{
-        AlphanumericSpace, BoxBounds, BoxSpace, DiscreteSpace, MultiBinarySpace,
-        MultiDiscreteSpace, SpaceCheckIssue, SpaceSampleUniform,
+        AlphanumericSpace, BoxBounds, BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform,
+        MultiBinarySpace, MultiDiscreteSpace, SpaceCheckIssue, SpaceSampleUniform, TextSpace,
+        TupleSpace,
     },
     Space,
 };
@@ -239,4 +240,94 @@ fn alphanumeric_space_check_reports_length_and_invalid_character() {
         space.check(&array_u8(&[3], b"a-1".to_vec())).issue(),
         Some(&SpaceCheckIssue::InvalidValue { index: 1 })
     );
+}
+
+#[test]
+fn text_space_alias_uses_alphanumeric_text_contract() {
+    let space = TextSpace::<u8>::new_at(1, 2).unwrap();
+
+    assert_eq!(space.shape(), &[2]);
+    assert!(space.contains(&array_u8(&[2], b"a9".to_vec())));
+    assert_eq!(
+        space.check(&array_u8(&[2], b"a-".to_vec())).issue(),
+        Some(&SpaceCheckIssue::InvalidValue { index: 1 })
+    );
+}
+
+#[test]
+fn tuple_space_checks_flattened_members_in_order() {
+    let space = TupleSpace::<f32, ArrayF32>::new(vec![
+        DynSpaceSampleUniform(Box::new(
+            BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap(),
+        )),
+        DynSpaceSampleUniform(Box::new(
+            BoxSpace::new_identical_bounds(vec![1], 10.0, 20.0).unwrap(),
+        )),
+    ])
+    .unwrap();
+
+    assert_eq!(space.shape(), &[3]);
+    assert_eq!(space.len(), 2);
+    assert!(space.contains(&array_f32(&[3], vec![0.0, 0.5, 15.0])));
+    assert_eq!(
+        space.check(&array_f32(&[3], vec![0.0, 0.5, 25.0])).issue(),
+        Some(&SpaceCheckIssue::Nested {
+            path: "[1]".to_string(),
+            issue: Box::new(SpaceCheckIssue::OutOfBounds { index: 0 }),
+        })
+    );
+    assert_eq!(
+        space.check(&array_f32(&[2], vec![0.0, 0.5])).issue(),
+        Some(&SpaceCheckIssue::WrongShape {
+            expected: vec![3],
+            actual: vec![2],
+        })
+    );
+}
+
+#[test]
+fn dict_space_keeps_insertion_order_for_keys_and_validation() {
+    let space = DictSpace::<f32, ArrayF32>::new(vec![
+        (
+            "velocity".to_string(),
+            DynSpaceSampleUniform(Box::new(
+                BoxSpace::new_identical_bounds(vec![1], -5.0, 5.0).unwrap(),
+            )),
+        ),
+        (
+            "position".to_string(),
+            DynSpaceSampleUniform(Box::new(
+                BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap(),
+            )),
+        ),
+    ])
+    .unwrap();
+
+    assert_eq!(space.shape(), &[3]);
+    assert_eq!(
+        space.keys().collect::<Vec<_>>(),
+        vec!["velocity", "position"]
+    );
+    assert!(space.contains(&array_f32(&[3], vec![2.0, -0.5, 0.5])));
+    assert_eq!(
+        space.check(&array_f32(&[3], vec![2.0, -0.5, 1.5])).issue(),
+        Some(&SpaceCheckIssue::Nested {
+            path: "position".to_string(),
+            issue: Box::new(SpaceCheckIssue::OutOfBounds { index: 1 }),
+        })
+    );
+}
+
+#[test]
+fn composite_spaces_sample_flattened_values() {
+    let space = TupleSpace::<usize, ArrayUsize>::new(vec![
+        DynSpaceSampleUniform(Box::new(DiscreteSpace::new(3).unwrap())),
+        DynSpaceSampleUniform(Box::new(DiscreteSpace::new_at(2, 5).unwrap())),
+    ])
+    .unwrap();
+
+    let sample: ArrayUsize = space.sample_seeded(29).unwrap();
+
+    assert_eq!(sample.shape(), &[2]);
+    assert!(space.contains(&sample));
 }

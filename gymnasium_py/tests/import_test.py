@@ -112,6 +112,84 @@ def test_rust_cart_pole_vector_env_matches_gymnasium_vector_contract():
     envs.close()
 
 
+def test_rust_vector_next_step_terminal_info_matches_latest_gymnasium_contract():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    envs = gymnasium_rs.make_vec(
+        "rs/classic_control/cart_pole",
+        num_envs=2,
+        seed=11,
+        auto_reset_mode=gym.vector.AutoresetMode.NEXT_STEP,
+    )
+    envs.reset()
+
+    try:
+        for _ in range(1_000):
+            (
+                observations,
+                rewards,
+                terminations,
+                truncations,
+                infos,
+            ) = envs.step(np.ones(envs.num_envs, dtype=np.int64))
+            if np.any(np.logical_or(terminations, truncations)):
+                break
+        else:
+            pytest.fail("CartPole did not terminate under repeated action 1")
+
+        assert observations.shape == (2, 4)
+        assert rewards.shape == (2,)
+        assert "final_obs" not in infos
+        assert "_final_obs" not in infos
+        assert "final_info" not in infos
+        assert "_final_info" not in infos
+    finally:
+        envs.close()
+
+
+def test_rust_vector_same_step_terminal_info_matches_latest_gymnasium_contract():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    envs = gymnasium_rs.make_vec(
+        "rs/classic_control/cart_pole",
+        num_envs=2,
+        seed=11,
+        auto_reset_mode=gym.vector.AutoresetMode.SAME_STEP,
+    )
+    envs.reset()
+
+    try:
+        for _ in range(1_000):
+            (
+                observations,
+                rewards,
+                terminations,
+                truncations,
+                infos,
+            ) = envs.step(np.ones(envs.num_envs, dtype=np.int64))
+            if np.any(np.logical_or(terminations, truncations)):
+                break
+        else:
+            pytest.fail("CartPole did not terminate under repeated action 1")
+
+        done = np.logical_or(terminations, truncations)
+        assert observations.shape == (2, 4)
+        assert rewards.shape == (2,)
+        assert np.array_equal(infos["_final_obs"], done)
+        assert np.array_equal(infos["_final_info"], done)
+        assert isinstance(infos["final_info"], dict)
+        for final_observation, is_done in zip(infos["final_obs"], done, strict=True):
+            if is_done:
+                assert final_observation.shape == (4,)
+                assert final_observation.dtype == np.float32
+            else:
+                assert final_observation is None
+    finally:
+        envs.close()
+
+
 def test_vector_invalid_action_shape_becomes_python_value_error():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")

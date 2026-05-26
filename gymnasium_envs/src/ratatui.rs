@@ -5,6 +5,9 @@ use ratatui::{
     widgets::{Block, Borders, Paragraph, Widget},
 };
 
+#[cfg(feature = "ndarray")]
+use crate::NativeTextFrame;
+
 /// A focused environment tile for terminal viewers.
 #[derive(Clone, Debug)]
 pub struct EnvTile<'a> {
@@ -64,6 +67,16 @@ impl<'a> EnvGrid<'a> {
             tiles: tiles.into_iter().collect(),
             focused_index: None,
         }
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[must_use]
+    pub fn from_native_text_frames(frames: &'a [NativeTextFrame]) -> Self {
+        Self::new(
+            frames
+                .iter()
+                .map(|frame| EnvTile::new(frame.title(), frame.text()).focused(frame.focused())),
+        )
     }
 
     #[must_use]

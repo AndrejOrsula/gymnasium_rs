@@ -1,4 +1,4 @@
-ARG RUST_VERSION="1.75"
+ARG RUST_VERSION="1.88"
 FROM rust:${RUST_VERSION}
 
 ### Use bash as the default shell
@@ -15,8 +15,8 @@ RUN apt-get update && \
     rm -rf /var/lib/apt/lists/*
 
 ### Install Gymnasium
-ARG GYMNASIUM_VERSION="0.29.1"
-RUN python3 -m pip install --break-system-packages --no-cache-dir "gymnasium[all]==${GYMNASIUM_VERSION}"
+ARG GYMNASIUM_VERSION="1.3.0"
+RUN python3 -m pip install --break-system-packages --no-cache-dir "gymnasium==${GYMNASIUM_VERSION}"
 
 ### Copy the source
 COPY . "${WORKSPACE}"
