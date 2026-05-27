@@ -4,7 +4,7 @@ use crate::{backend::TensorLike, GymnasiumError, Result};
 #[derive(Clone)]
 pub struct DiscreteSpace {
     range: std::ops::Range<usize>,
-    dist: rand::distributions::Uniform<usize>,
+    dist: rand::distr::Uniform<usize>,
 }
 
 impl<T> Space<usize, T> for DiscreteSpace
@@ -59,7 +59,7 @@ where
     T: TensorLike<usize>,
 {
     fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
-        let value = rand::distributions::Distribution::sample(&self.dist, rng);
+        let value = rand::distr::Distribution::sample(&self.dist, rng);
         T::from_vec(vec![value])
     }
 }
@@ -89,7 +89,7 @@ impl DiscreteSpace {
         let end = start + n;
         Ok(Self {
             range: std::ops::Range { start, end },
-            dist: rand::distributions::Uniform::new(start, end),
+            dist: make_uniform(start, end)?,
         })
     }
 
@@ -106,7 +106,7 @@ impl DiscreteSpace {
             )));
         }
 
-        let dist = rand::distributions::Uniform::new(range.start, range.end);
+        let dist = make_uniform(range.start, range.end)?;
         Ok(Self { range, dist })
     }
 
@@ -122,6 +122,14 @@ impl DiscreteSpace {
     pub fn shape(&self) -> &[usize] {
         &[1]
     }
+}
+
+fn make_uniform(start: usize, end: usize) -> Result<rand::distr::Uniform<usize>> {
+    rand::distr::Uniform::new(start, end).map_err(|err| {
+        GymnasiumError::SpaceError(format!(
+            "Discrete space cannot create sampling distribution: {err}"
+        ))
+    })
 }
 
 impl TryFrom<std::ops::Range<usize>> for DiscreteSpace {

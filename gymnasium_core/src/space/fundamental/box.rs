@@ -3,13 +3,13 @@ use crate::{
     backend::{DType, TensorLike},
     GymnasiumError, Result,
 };
-use std::{any::Any, ops::Range};
+use std::any::Any;
 
 #[derive(Clone)]
 pub struct BoxSpace<V>
 where
-    V: DType + rand::distributions::uniform::SampleUniform,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + rand::distr::uniform::SampleUniform,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     shape: Vec<usize>,
     bounds: BoxBounds<V>,
@@ -19,8 +19,8 @@ where
 impl<T, V> Space<V, T> for BoxSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distributions::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn shape(&self) -> &[usize] {
         &self.shape
@@ -80,8 +80,8 @@ where
 impl<T, V> SpaceSampleUniform<V, T> for BoxSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distributions::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
         match &self.dist {
@@ -89,7 +89,7 @@ where
                 let dist = dist.as_ref().map_err(|err| {
                     GymnasiumError::SpaceError(format!("Box space cannot be sampled: {err}"))
                 })?;
-                let data = rand::distributions::Distribution::sample_iter(dist, rng)
+                let data = rand::distr::Distribution::sample_iter(dist, rng)
                     .take(num_elements(&self.shape)?)
                     .collect::<Vec<V>>();
                 T::from_shape_vec(self.shape.as_slice(), data)
@@ -104,7 +104,7 @@ where
                                     "Box space cannot be sampled: {err}"
                                 )))
                             },
-                            |dist| Ok(rand::distributions::Distribution::sample(dist, rng)),
+                            |dist| Ok(rand::distr::Distribution::sample(dist, rng)),
                         )
                     })
                     .collect::<Result<Vec<V>>>()?;
@@ -116,13 +116,8 @@ where
 
 impl<V> BoxSpace<V>
 where
-    V: DType
-        + rand::distributions::uniform::SampleUniform
-        + std::cmp::PartialOrd
-        + std::fmt::Debug
-        + Copy,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
-    rand::distributions::Uniform<V>: From<Range<V>>,
+    V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug + Copy,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     pub fn new(shape: Vec<usize>, bounds: BoxBounds<V>) -> Result<Self> {
         bounds.validate()?;
@@ -177,16 +172,13 @@ where
 
 fn make_uniform<V>(low: V, high: V) -> UniformResult<V>
 where
-    V: DType + rand::distributions::uniform::SampleUniform + std::fmt::Debug,
-    rand::distributions::Uniform<V>: From<Range<V>>,
+    V: DType + rand::distr::uniform::SampleUniform + std::fmt::Debug,
 {
     if has_non_finite_float_bound(&low, &high) {
         return Err(format!("bounds {low:?}..{high:?} are not finite"));
     }
 
-    Ok(rand::distributions::Uniform::from(
-        low.clone()..high.clone(),
-    ))
+    rand::distr::Uniform::new(low, high).map_err(|err| err.to_string())
 }
 
 fn has_non_finite_float_bound<V>(low: &V, high: &V) -> bool
@@ -260,23 +252,23 @@ impl<V> BoxBounds<V> {
 #[derive(Clone)]
 enum BoxDistribution<V>
 where
-    V: DType + rand::distributions::uniform::SampleUniform,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + rand::distr::uniform::SampleUniform,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     Identical(UniformResult<V>),
     Independent(Vec<UniformResult<V>>),
 }
 
-type UniformResult<V> = std::result::Result<rand::distributions::Uniform<V>, String>;
+type UniformResult<V> = std::result::Result<rand::distr::Uniform<V>, String>;
 
 impl<V> std::fmt::Debug for BoxSpace<V>
 where
     V: DType
-        + rand::distributions::uniform::SampleUniform
+        + rand::distr::uniform::SampleUniform
         + std::cmp::PartialOrd
         + num_traits::ConstZero
         + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(

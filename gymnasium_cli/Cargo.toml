@@ -16,10 +16,11 @@ gymnasium = { workspace = true }
 
 clap = { workspace = true }
 rand = { workspace = true, optional = true }
-ratatui = { workspace = true, optional = true }
+ratatui = { workspace = true, optional = true, features = ["crossterm"] }
 serde = { workspace = true, optional = true }
 
 [dev-dependencies]
+portable-pty = { workspace = true }
 # assert_cmd = { workspace = true }
 # predicates = { workspace = true }
 
@@ -27,7 +28,7 @@ serde = { workspace = true, optional = true }
 default = ["envs"]
 envs = ["dep:rand", "gymnasium/envs"]
 dataset = ["envs", "dep:serde", "gymnasium/dataset"]
-python = ["gymnasium/python"]
+python = ["dep:rand", "gymnasium/python"]
 arrow = ["dataset", "gymnasium/arrow"]
 ratatui = ["envs", "dep:ratatui", "gymnasium/ratatui"]
 

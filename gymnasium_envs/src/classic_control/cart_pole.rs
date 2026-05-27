@@ -148,10 +148,10 @@ impl CartPoleEnv {
         let low = self.cfg.reset_low;
         let high = self.cfg.reset_high;
         CartPoleState::new(
-            self.rng.gen_range(low..high),
-            self.rng.gen_range(low..high),
-            self.rng.gen_range(low..high),
-            self.rng.gen_range(low..high),
+            self.rng.random_range(low..high),
+            self.rng.random_range(low..high),
+            self.rng.random_range(low..high),
+            self.rng.random_range(low..high),
         )
     }
 
@@ -222,7 +222,7 @@ impl Env for CartPoleEnv {
         Ok(Self {
             rng: cfg
                 .seed
-                .map_or_else(SmallRng::from_entropy, SmallRng::seed_from_u64),
+                .map_or_else(SmallRng::from_os_rng, SmallRng::seed_from_u64),
             cfg,
             action_space: DiscreteSpace::new(2)?,
             observation_space,

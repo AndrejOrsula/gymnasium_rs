@@ -42,7 +42,7 @@ num-traits = { version = "0.2" }
 proc-macro2 = { version = "1" }
 pyo3 = { version = "0.28.3", default-features = false, features = ["macros"] }
 quote = { version = "1" }
-rand = { version = "0.8", features = ["small_rng"] }
+rand = { version = "0.9", features = ["small_rng"] }
 ratatui = { version = "0.30.0", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150" }
@@ -52,10 +52,13 @@ thiserror = { version = "2.0" }
 arrow-array = { version = "58.3.0" }
 arrow-ipc = { version = "58.3.0" }
 arrow-schema = { version = "58.3.0" }
+burn = { version = "0.18.0", default-features = false, features = ["std"] }
+burn-ndarray = { version = "0.18.0", default-features = false, features = ["std"] }
 candle-core = { version = "0.10.2" }
 dfdx = { version = "0.13" }
 ndarray = { version = "0.17" }
 numpy = { version = "0.28.0", default-features = false }
+portable-pty = { version = "0.9.0" }
 
 # assert_cmd = { version = "2" }
 # predicates = { version = "3" }

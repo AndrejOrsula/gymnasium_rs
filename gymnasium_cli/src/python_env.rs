@@ -1,0 +1,158 @@
+use gymnasium::{
+    space::SpaceSampleUniform, Env, EnvCheckOptions, GymnasiumError, GymnasiumResult, RenderMode,
+};
+
+use crate::{formatting::summarize_tensor, CliResult};
+
+pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> {
+    let cfg = gymnasium::PythonEnvConfig {
+        env_id: env_id.to_string(),
+        seed: Some(seed),
+        render_mode: RenderMode::None,
+    };
+    match gymnasium::PythonEnv::<f32>::new(cfg) {
+        Ok(mut env) => {
+            check_env_instance(env_id, seed, strict, &mut env)?;
+            env.close()?;
+        }
+        Err(err) if is_discrete_action_space_error(&err) => {
+            let mut env =
+                gymnasium::PythonDiscreteActionEnv::<f32>::new(gymnasium::PythonEnvConfig {
+                    env_id: env_id.to_string(),
+                    seed: Some(seed),
+                    render_mode: RenderMode::None,
+                })?;
+            check_env_instance(env_id, seed, strict, &mut env)?;
+            env.close()?;
+        }
+        Err(err) => return Err(err.into()),
+    }
+
+    Ok(())
+}
+
+fn check_env_instance<E>(env_id: &str, seed: u64, strict: bool, env: &mut E) -> CliResult<()>
+where
+    E: Env<RewardType = f32, Config = gymnasium::PythonEnvConfig>,
+    E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
+{
+    let options = if strict {
+        EnvCheckOptions::strict()
+    } else {
+        EnvCheckOptions::warning()
+    }
+    .with_seed(seed);
+    let report = gymnasium::check_env(env, options)?;
+
+    println!("env_id: {env_id}");
+    println!(
+        "check: {}",
+        if report.is_ok() { "ok" } else { "issues-found" }
+    );
+    println!("issues: {}", report.issues().len());
+    for issue in report.issues() {
+        println!("issue: {issue}");
+    }
+    Ok(())
+}
+
+pub(super) fn rollout(
+    env_id: &str,
+    steps: u64,
+    seed: u64,
+    render_mode: RenderMode,
+) -> CliResult<()> {
+    let cfg = gymnasium::PythonEnvConfig {
+        env_id: env_id.to_string(),
+        seed: Some(seed),
+        render_mode: render_mode.clone(),
+    };
+    match gymnasium::PythonEnv::<f32>::new(cfg) {
+        Ok(mut env) => {
+            rollout_instance::<gymnasium::PythonEnv<f32>, f32>(env_id, steps, seed, &mut env)?;
+            env.close()?;
+        }
+        Err(err) if is_discrete_action_space_error(&err) => {
+            let mut env =
+                gymnasium::PythonDiscreteActionEnv::<f32>::new(gymnasium::PythonEnvConfig {
+                    env_id: env_id.to_string(),
+                    seed: Some(seed),
+                    render_mode,
+                })?;
+            rollout_instance::<gymnasium::PythonDiscreteActionEnv<f32>, f32>(
+                env_id, steps, seed, &mut env,
+            )?;
+            env.close()?;
+        }
+        Err(err) => return Err(err.into()),
+    }
+
+    Ok(())
+}
+
+fn rollout_instance<E, T>(env_id: &str, steps: u64, seed: u64, env: &mut E) -> CliResult<()>
+where
+    E: Env<DType = T, RewardType = f32, Config = gymnasium::PythonEnvConfig>,
+    E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
+    T: gymnasium::DType + std::fmt::Debug,
+{
+    use rand::SeedableRng;
+
+    let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
+
+    let reset = env.reset()?;
+    println!("env_id: {env_id}");
+    println!(
+        "reset: {}",
+        summarize_tensor::<T, E::TensorLike>(&reset.observation,)
+    );
+    render_text_if_available(env)?;
+
+    for step_index in 1..=steps {
+        let action = env.action_space().sample(&mut rng)?;
+        let step = env.step(action)?;
+        println!(
+            "step={step_index} reward={} terminated={} truncated={} observation={}",
+            step.reward,
+            step.terminated,
+            step.truncated,
+            summarize_tensor::<T, E::TensorLike>(&step.observation,)
+        );
+        render_text_if_available(env)?;
+
+        if step.terminated || step.truncated {
+            break;
+        }
+    }
+    Ok(())
+}
+
+fn render_text_if_available<E: Env>(env: &mut E) -> GymnasiumResult<()> {
+    let output = env.render()?;
+    if let Some(text) = output.as_ref().as_any().downcast_ref::<String>() {
+        if !text.is_empty() {
+            println!("{text}");
+        }
+    }
+    Ok(())
+}
+
+fn is_discrete_action_space_error(err: &GymnasiumError) -> bool {
+    err.to_string()
+        .contains("Discrete Python spaces need typed integer action support")
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn classifies_discrete_action_space_fallback_error() {
+        let err = GymnasiumError::TypeError(
+            "Discrete Python spaces need typed integer action support before they can be used"
+                .to_string(),
+        );
+
+        assert!(is_discrete_action_space_error(&err));
+    }
+}

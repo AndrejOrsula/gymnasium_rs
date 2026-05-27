@@ -10,21 +10,21 @@ use crate::{
 #[derive(Clone)]
 pub struct MultiDiscreteSpace<V>
 where
-    V: DType + rand::distributions::uniform::SampleUniform,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + rand::distr::uniform::SampleUniform,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     shape: Vec<usize>,
     nvec: Vec<V>,
     start: Vec<V>,
     end: Vec<V>,
-    dist: Vec<rand::distributions::Uniform<V>>,
+    dist: Vec<rand::distr::Uniform<V>>,
 }
 
 impl<T, V> Space<V, T> for MultiDiscreteSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distributions::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn shape(&self) -> &[usize] {
         &self.shape
@@ -74,14 +74,14 @@ where
 impl<T, V> SpaceSampleUniform<V, T> for MultiDiscreteSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distributions::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
         let data = self
             .dist
             .iter()
-            .map(|dist| rand::distributions::Distribution::sample(dist, rng))
+            .map(|dist| rand::distr::Distribution::sample(dist, rng))
             .collect::<Vec<V>>();
         T::from_shape_vec(self.shape.as_slice(), data)
     }
@@ -89,8 +89,8 @@ where
 
 impl<V> MultiDiscreteSpace<V>
 where
-    V: DType + rand::distributions::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     pub fn new(nvec: Vec<V>) -> Result<Self> {
         Self::new_at(nvec.clone(), vec![V::zero(); nvec.len()])
@@ -119,8 +119,13 @@ where
         let dist = start
             .iter()
             .zip(end.iter())
-            .map(|(start, end)| rand::distributions::Uniform::new(*start, *end))
-            .collect::<Vec<_>>();
+            .map(|(start, end)| rand::distr::Uniform::new(*start, *end))
+            .collect::<std::result::Result<Vec<_>, _>>()
+            .map_err(|err| {
+                GymnasiumError::SpaceError(format!(
+                    "MultiDiscrete space cannot create sampling distribution: {err}"
+                ))
+            })?;
 
         Ok(Self {
             shape,
@@ -205,8 +210,8 @@ fn num_elements(shape: &[usize]) -> Result<usize> {
 
 impl<V> std::fmt::Debug for MultiDiscreteSpace<V>
 where
-    V: DType + rand::distributions::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(

@@ -7,12 +7,12 @@ use crate::{
 #[derive(Clone)]
 pub struct AlphanumericSpace<V>
 where
-    V: DType + rand::distributions::uniform::SampleUniform,
+    V: DType + rand::distr::uniform::SampleUniform,
 {
     _type: std::marker::PhantomData<V>,
     len_range: std::ops::RangeInclusive<usize>,
-    dist_len: rand::distributions::Uniform<usize>,
-    dist_char: rand::distributions::Alphanumeric,
+    dist_len: rand::distr::Uniform<usize>,
+    dist_char: rand::distr::Alphanumeric,
     shape: [usize; 1],
 }
 
@@ -22,7 +22,7 @@ pub type TextSpace<V> = AlphanumericSpace<V>;
 impl<T, V> Space<V, T> for AlphanumericSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distributions::uniform::SampleUniform + Into<u8> + Copy,
+    V: DType + rand::distr::uniform::SampleUniform + Into<u8> + Copy,
 {
     fn shape(&self) -> &[usize] {
         &self.shape
@@ -76,11 +76,11 @@ where
 impl<T, V> SpaceSampleUniform<V, T> for AlphanumericSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distributions::uniform::SampleUniform + Into<u8> + From<u8> + Copy,
+    V: DType + rand::distr::uniform::SampleUniform + Into<u8> + From<u8> + Copy,
 {
     fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
-        let len = rand::distributions::Distribution::sample(&self.dist_len, rng);
-        let data = rand::distributions::Distribution::sample_iter(&self.dist_char, rng)
+        let len = rand::distr::Distribution::sample(&self.dist_len, rng);
+        let data = rand::distr::Distribution::sample_iter(&self.dist_char, rng)
             .take(len)
             .map(std::convert::Into::into)
             .collect::<Vec<V>>();
@@ -90,7 +90,7 @@ where
 
 impl<V> AlphanumericSpace<V>
 where
-    V: DType + rand::distributions::uniform::SampleUniform,
+    V: DType + rand::distr::uniform::SampleUniform,
 {
     pub fn new(max_len: usize) -> Result<Self> {
         if max_len == 0 {
@@ -102,8 +102,8 @@ where
         Ok(Self {
             _type: std::marker::PhantomData,
             len_range: 1..=max_len,
-            dist_len: rand::distributions::Uniform::new_inclusive(1, max_len),
-            dist_char: rand::distributions::Alphanumeric,
+            dist_len: make_len_distribution(1, max_len)?,
+            dist_char: rand::distr::Alphanumeric,
             shape: [max_len],
         })
     }
@@ -133,8 +133,8 @@ where
         Ok(Self {
             _type: std::marker::PhantomData,
             len_range: min_len..=max_len,
-            dist_len: rand::distributions::Uniform::new_inclusive(min_len, max_len),
-            dist_char: rand::distributions::Alphanumeric,
+            dist_len: make_len_distribution(min_len, max_len)?,
+            dist_char: rand::distr::Alphanumeric,
             shape: [max_len],
         })
     }
@@ -161,13 +161,13 @@ where
         }
 
         let max_len = range.end - 1;
-        let dist_len = rand::distributions::Uniform::new_inclusive(range.start, max_len);
+        let dist_len = make_len_distribution(range.start, max_len)?;
         let shape = [max_len];
         Ok(Self {
             _type: std::marker::PhantomData,
             len_range: range.start..=max_len,
             dist_len,
-            dist_char: rand::distributions::Alphanumeric,
+            dist_char: rand::distr::Alphanumeric,
             shape,
         })
     }
@@ -188,10 +188,18 @@ where
     }
 }
 
+fn make_len_distribution(start: usize, end: usize) -> Result<rand::distr::Uniform<usize>> {
+    rand::distr::Uniform::new_inclusive(start, end).map_err(|err| {
+        GymnasiumError::SpaceError(format!(
+            "Alphanumeric space cannot create length distribution: {err}"
+        ))
+    })
+}
+
 impl<V> std::fmt::Debug for AlphanumericSpace<V>
 where
     V: DType
-        + rand::distributions::uniform::SampleUniform
+        + rand::distr::uniform::SampleUniform
         + num_traits::PrimInt
         + num_traits::ConstZero
         + std::fmt::Debug,

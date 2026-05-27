@@ -5,7 +5,7 @@ use crate::{backend::TensorLike, GymnasiumError, Result};
 #[derive(Clone, Debug)]
 pub struct MultiBinarySpace {
     shape: Vec<usize>,
-    dist: rand::distributions::Uniform<u8>,
+    dist: rand::distr::Uniform<u8>,
 }
 
 impl<T> Space<u8, T> for MultiBinarySpace
@@ -61,7 +61,7 @@ where
     T: TensorLike<u8>,
 {
     fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
-        let data = rand::distributions::Distribution::sample_iter(&self.dist, rng)
+        let data = rand::distr::Distribution::sample_iter(&self.dist, rng)
             .take(self.num_elements())
             .collect::<Vec<u8>>();
         T::from_shape_vec(self.shape.as_slice(), data)
@@ -79,7 +79,11 @@ impl MultiBinarySpace {
 
         Ok(Self {
             shape,
-            dist: rand::distributions::Uniform::new(0, 2),
+            dist: rand::distr::Uniform::new(0, 2).map_err(|err| {
+                GymnasiumError::SpaceError(format!(
+                    "MultiBinary space cannot create sampling distribution: {err}"
+                ))
+            })?,
         })
     }
 

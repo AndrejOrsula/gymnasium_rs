@@ -33,6 +33,10 @@ fn docker_arg(contents: &str, key: &str) -> String {
         .unwrap_or_else(|| panic!("{key} should be configured"))
 }
 
+fn normalize_whitespace(value: &str) -> String {
+    value.split_whitespace().collect::<Vec<_>>().join(" ")
+}
+
 #[test]
 fn docker_defaults_follow_workspace_release_policy() {
     let root = workspace_root();
@@ -59,4 +63,25 @@ fn docker_defaults_follow_workspace_release_policy() {
         ci_gymnasium,
         "Docker Gymnasium default should match the GitHub Actions Python smoke"
     );
+}
+
+#[test]
+fn readme_documents_python_backend_selection() {
+    let root = workspace_root();
+    let readme = std::fs::read_to_string(root.join("README.md")).expect("README.md should exist");
+    let readme = normalize_whitespace(&readme);
+
+    for required in [
+        "PythonEnv",
+        "PythonDiscreteActionEnv",
+        "Box action",
+        "Discrete action",
+        "without the Rust NumPy feature",
+        "NumPy array tensors",
+    ] {
+        assert!(
+            readme.contains(required),
+            "README backend section should document {required}"
+        );
+    }
 }

@@ -27,6 +27,8 @@ numpy = { workspace = true, optional = true }
 arrow-array = { workspace = true, optional = true }
 arrow-ipc = { workspace = true, optional = true }
 arrow-schema = { workspace = true, optional = true }
+burn = { workspace = true, optional = true }
+burn-ndarray = { workspace = true, optional = true }
 candle-core = { workspace = true, optional = true }
 dfdx = { workspace = true, optional = true }
 
@@ -41,7 +43,7 @@ gymnasium_sys = ["dep:gymnasium_sys", "gymnasium_sys/python"]
 # Dataset and Arrow remain off the default environment stepping path.
 dataset = ["serde", "dep:serde_json"]
 arrow = ["dataset", "dep:arrow-array", "dep:arrow-ipc", "dep:arrow-schema"]
-burn = []
+burn = ["dep:burn", "dep:burn-ndarray"]
 envs = []
 ratatui = []
 serde = ["dep:serde"]

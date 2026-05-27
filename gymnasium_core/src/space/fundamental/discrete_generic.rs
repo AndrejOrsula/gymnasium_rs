@@ -8,18 +8,18 @@ use crate::{
 #[derive(Clone)]
 pub struct DiscreteSpace<V>
 where
-    V: DType + rand::distributions::uniform::SampleUniform,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + rand::distr::uniform::SampleUniform,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     range: std::ops::Range<V>,
-    dist: rand::distributions::Uniform<V>,
+    dist: rand::distr::Uniform<V>,
 }
 
 impl<T, V> Space<V, T> for DiscreteSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distributions::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn shape(&self) -> &[usize] {
         &[1]
@@ -67,11 +67,11 @@ where
 impl<T, V> SpaceSampleUniform<V, T> for DiscreteSpace<V>
 where
     T: TensorLike<V>,
-    V: DType + rand::distributions::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
-        let value = rand::distributions::Distribution::sample(&self.dist, rng);
+        let value = rand::distr::Distribution::sample(&self.dist, rng);
         T::from_vec(vec![value])
     }
 }
@@ -79,11 +79,11 @@ where
 impl<V> DiscreteSpace<V>
 where
     V: DType
-        + rand::distributions::uniform::SampleUniform
+        + rand::distr::uniform::SampleUniform
         + num_traits::PrimInt
         + num_traits::ConstZero
         + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     pub fn new(n: V) -> Result<Self> {
         Self::new_at(V::ZERO, n)
@@ -109,7 +109,7 @@ where
         let end = start + n;
         Ok(Self {
             range: std::ops::Range { start, end },
-            dist: rand::distributions::Uniform::new(start, end),
+            dist: make_uniform(start, end)?,
         })
     }
 
@@ -126,7 +126,7 @@ where
             )));
         }
 
-        let dist = rand::distributions::Uniform::new(range.start, range.end);
+        let dist = make_uniform(range.start, range.end)?;
         Ok(Self { range, dist })
     }
 
@@ -139,14 +139,25 @@ where
     }
 }
 
+fn make_uniform<V>(start: V, end: V) -> Result<rand::distr::Uniform<V>>
+where
+    V: DType + rand::distr::uniform::SampleUniform + std::fmt::Debug,
+{
+    rand::distr::Uniform::new(start, end).map_err(|err| {
+        GymnasiumError::SpaceError(format!(
+            "Discrete space cannot create sampling distribution: {err}"
+        ))
+    })
+}
+
 impl<V> TryFrom<std::ops::Range<V>> for DiscreteSpace<V>
 where
     V: DType
-        + rand::distributions::uniform::SampleUniform
+        + rand::distr::uniform::SampleUniform
         + num_traits::PrimInt
         + num_traits::ConstZero
         + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     type Error = GymnasiumError;
     fn try_from(range: std::ops::Range<V>) -> Result<Self> {
@@ -157,11 +168,11 @@ where
 impl<V> std::fmt::Debug for DiscreteSpace<V>
 where
     V: DType
-        + rand::distributions::uniform::SampleUniform
+        + rand::distr::uniform::SampleUniform
         + num_traits::PrimInt
         + num_traits::ConstZero
         + std::fmt::Debug,
-    <V as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(

@@ -1,7 +1,7 @@
 use super::PyTensor;
 use crate::{
-    backend::TensorLike, space::BoxSpace, DynSpaceSampleUniform, Env, EnvConfig, GymnasiumError,
-    RenderMode, RenderOutput, ResetReturn, Result, Space, StepReturn,
+    backend::TensorLike, space::BoxSpace, space::DiscreteSpace, DynSpaceSampleUniform, Env,
+    EnvConfig, GymnasiumError, RenderMode, RenderOutput, ResetReturn, Result, Space, StepReturn,
 };
 use pyo3::{
     types::{IntoPyDict, PyAnyMethods, PyDict, PyTuple},
@@ -19,17 +19,28 @@ where
     pub dtype: std::marker::PhantomData<T>,
 }
 
+pub struct PythonDiscreteActionEnv<T>
+where
+    T: crate::DType + for<'py> IntoPyObject<'py> + for<'a, 'py> FromPyObject<'a, 'py>,
+{
+    pub cfg: PythonEnvConfig,
+    pub env: pyo3::Py<pyo3::types::PyAny>,
+    pub action_space: DiscreteSpace,
+    pub observation_space: DynSpaceSampleUniform<T, PyTensor<T>>,
+    pub dtype: std::marker::PhantomData<T>,
+}
+
 impl<T> Env for PythonEnv<T>
 where
     T: Copy
         + num_traits::FromPrimitive
-        + rand::distributions::uniform::SampleUniform
+        + rand::distr::uniform::SampleUniform
         + std::cmp::PartialOrd
         + std::fmt::Debug
         + for<'py> IntoPyObject<'py>
         + for<'a, 'py> FromPyObject<'a, 'py>
         + 'static,
-    <T as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     type DType = T;
     type TensorLike = PyTensor<T>;
@@ -204,6 +215,197 @@ where
     }
 }
 
+impl<T> Env for PythonDiscreteActionEnv<T>
+where
+    T: Copy
+        + num_traits::FromPrimitive
+        + rand::distr::uniform::SampleUniform
+        + std::cmp::PartialOrd
+        + std::fmt::Debug
+        + for<'py> IntoPyObject<'py>
+        + for<'a, 'py> FromPyObject<'a, 'py>
+        + 'static,
+    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+{
+    type DType = T;
+    type TensorLike = PyTensor<T>;
+    type ActionDType = usize;
+    type ActionTensorLike = PyTensor<usize>;
+    type Config = PythonEnvConfig;
+    type ActionSpace = DiscreteSpace;
+    type ObservationSpace = DynSpaceSampleUniform<Self::DType, Self::TensorLike>;
+    type RewardType = f32;
+    type InfoType = pyo3::Py<pyo3::types::PyDict>;
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        &self.action_space
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        &self.observation_space
+    }
+
+    fn new(cfg: Self::Config) -> Result<Self>
+    where
+        Self: Sized,
+    {
+        pyo3::Python::initialize();
+        pyo3::Python::attach(|py| {
+            let env = if cfg.render_mode == RenderMode::None {
+                gymnasium_sys::registration::make(py, &cfg.env_id, None, None, None)?
+            } else {
+                let kwargs = [("render_mode", cfg.render_mode.to_string_py())].into_py_dict(py)?;
+                gymnasium_sys::registration::make(py, &cfg.env_id, None, None, Some(kwargs))?
+            };
+
+            Self::from_bound_env(cfg, &env)
+        })
+    }
+
+    fn step(&mut self, action: Self::ActionTensorLike) -> Result<StepReturn<Self>>
+    where
+        Self: Sized,
+    {
+        let action_check = self.action_space.check(&action);
+        if let Some(issue) = action_check.issue() {
+            return Err(GymnasiumError::ValueError(format!(
+                "Action rejected by PythonDiscreteActionEnv action space: {issue}"
+            )));
+        }
+        let action_values = action.to_vec()?;
+        let action_value = *action_values.first().ok_or_else(|| {
+            GymnasiumError::ValueError(
+                "Discrete Python action tensor must contain one value".to_string(),
+            )
+        })?;
+
+        pyo3::Python::attach(|py| {
+            let env = self.env.bind(py);
+            let output = env.call_method1("step", (action_value,))?;
+            let output = output.cast_into::<PyTuple>().map_err(|err| {
+                GymnasiumError::TypeError(format!(
+                    "Python Gymnasium env.step did not return a tuple: {err}"
+                ))
+            })?;
+
+            let output_len = output.len()?;
+            if output_len != 5 {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Python Gymnasium env.step must return 5 values, got {}",
+                    output_len
+                )));
+            }
+
+            let observation = PyTensor::from_py_any(&output.get_item(0)?)?;
+            let reward = output.get_item(1)?.extract()?;
+            let terminated = output.get_item(2)?.extract()?;
+            let truncated = output.get_item(3)?.extract()?;
+            let info: pyo3::Bound<PyDict> = output.get_item(4)?.cast_into().map_err(|err| {
+                GymnasiumError::TypeError(format!(
+                    "Python Gymnasium step info is not a dict: {err}"
+                ))
+            })?;
+            let info = info.unbind();
+
+            let observation_check = self.observation_space.check(&observation);
+            if let Some(issue) = observation_check.issue() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Observation returned by PythonDiscreteActionEnv step was rejected by the \
+                     observation space: {issue}"
+                )));
+            }
+
+            Ok(StepReturn {
+                observation,
+                reward,
+                terminated,
+                truncated,
+                info,
+            })
+        })
+    }
+
+    fn reset(&mut self) -> Result<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        pyo3::Python::attach(|py| {
+            let env = self.env.bind(py);
+            let output = if let Some(seed) = self.cfg.seed {
+                let kwargs = [("seed", seed)].into_py_dict(py)?;
+                env.call_method("reset", (), Some(&kwargs))
+            } else {
+                env.call_method0("reset")
+            }?;
+            let output = output.cast_into::<PyTuple>().map_err(|err| {
+                GymnasiumError::TypeError(format!(
+                    "Python Gymnasium env.reset did not return a tuple: {err}"
+                ))
+            })?;
+
+            let output_len = output.len()?;
+            if output_len != 2 {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Python Gymnasium env.reset must return 2 values, got {}",
+                    output_len
+                )));
+            }
+
+            let observation = PyTensor::from_py_any(&output.get_item(0)?)?;
+            let info: pyo3::Bound<PyDict> = output.get_item(1)?.cast_into().map_err(|err| {
+                GymnasiumError::TypeError(format!(
+                    "Python Gymnasium reset info is not a dict: {err}"
+                ))
+            })?;
+            let info = info.unbind();
+
+            let observation_check = self.observation_space.check(&observation);
+            if let Some(issue) = observation_check.issue() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Observation returned by PythonDiscreteActionEnv reset was rejected by the \
+                     observation space: {issue}"
+                )));
+            }
+
+            Ok(ResetReturn { observation, info })
+        })
+    }
+
+    fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
+        match &self.cfg.render_mode {
+            RenderMode::Image => pyo3::Python::attach(|py| {
+                let env = self.env.bind(py);
+                let render_output = env.call_method0("render")?;
+                let render_output = PyTensor::<T>::from_py_any(&render_output)?;
+
+                Ok(Box::new(render_output) as Box<dyn RenderOutput>)
+            }),
+            RenderMode::Text => pyo3::Python::attach(|py| {
+                let env = self.env.bind(py);
+                let render_output = env.call_method0("render")?;
+                let render_output: String = render_output.extract()?;
+
+                Ok(Box::new(render_output) as Box<dyn RenderOutput>)
+            }),
+            RenderMode::Human | RenderMode::Other(_) => pyo3::Python::attach(|py| {
+                let env = self.env.bind(py);
+                let _render_output = env.call_method0("render")?;
+
+                Ok(Box::new(()) as Box<dyn RenderOutput>)
+            }),
+            RenderMode::None => Ok(Box::new(())),
+        }
+    }
+
+    fn close(&mut self) -> Result<()> {
+        pyo3::Python::attach(|py| {
+            let env = self.env.bind(py);
+            let _ = env.call_method0("close")?;
+            Ok(())
+        })
+    }
+}
+
 impl<T> PythonEnv<T>
 where
     T: crate::DType + for<'py> IntoPyObject<'py> + for<'a, 'py> FromPyObject<'a, 'py>,
@@ -212,11 +414,11 @@ where
     where
         T: Copy
             + num_traits::FromPrimitive
-            + rand::distributions::uniform::SampleUniform
+            + rand::distr::uniform::SampleUniform
             + std::cmp::PartialOrd
             + std::fmt::Debug
             + 'static,
-        <T as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+        <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     {
         pyo3::Python::attach(|py| Self::from_bound_env(cfg, env.bind(py)))
     }
@@ -228,11 +430,11 @@ where
     where
         T: Copy
             + num_traits::FromPrimitive
-            + rand::distributions::uniform::SampleUniform
+            + rand::distr::uniform::SampleUniform
             + std::cmp::PartialOrd
             + std::fmt::Debug
             + 'static,
-        <T as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+        <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     {
         let action_space = Self::extract_space(&env.getattr("action_space")?)?;
         let observation_space = Self::extract_space(&env.getattr("observation_space")?)?;
@@ -252,11 +454,11 @@ where
     where
         T: Copy
             + num_traits::FromPrimitive
-            + rand::distributions::uniform::SampleUniform
+            + rand::distr::uniform::SampleUniform
             + std::cmp::PartialOrd
             + std::fmt::Debug
             + 'static,
-        <T as rand::distributions::uniform::SampleUniform>::Sampler: Clone,
+        <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     {
         let space_name: String = space.getattr("__class__")?.getattr("__name__")?.extract()?;
 
@@ -320,6 +522,78 @@ where
             }
         })
     }
+}
+
+impl<T> PythonDiscreteActionEnv<T>
+where
+    T: crate::DType + for<'py> IntoPyObject<'py> + for<'a, 'py> FromPyObject<'a, 'py>,
+{
+    pub fn from_py_env(cfg: PythonEnvConfig, env: pyo3::Py<pyo3::types::PyAny>) -> Result<Self>
+    where
+        T: Copy
+            + num_traits::FromPrimitive
+            + rand::distr::uniform::SampleUniform
+            + std::cmp::PartialOrd
+            + std::fmt::Debug
+            + 'static,
+        <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    {
+        pyo3::Python::attach(|py| Self::from_bound_env(cfg, env.bind(py)))
+    }
+
+    fn from_bound_env<'py>(
+        cfg: PythonEnvConfig,
+        env: &'py pyo3::Bound<'py, pyo3::PyAny>,
+    ) -> Result<Self>
+    where
+        T: Copy
+            + num_traits::FromPrimitive
+            + rand::distr::uniform::SampleUniform
+            + std::cmp::PartialOrd
+            + std::fmt::Debug
+            + 'static,
+        <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    {
+        let action_space = Self::extract_action_space(&env.getattr("action_space")?)?;
+        let observation_space = PythonEnv::<T>::extract_space(&env.getattr("observation_space")?)?;
+
+        Ok(PythonDiscreteActionEnv {
+            cfg,
+            env: env.clone().unbind(),
+            action_space,
+            observation_space,
+            dtype: std::marker::PhantomData,
+        })
+    }
+
+    fn extract_action_space<'py>(
+        space: &'py pyo3::Bound<'py, pyo3::PyAny>,
+    ) -> Result<DiscreteSpace> {
+        let space_name: String = space.getattr("__class__")?.getattr("__name__")?.extract()?;
+
+        match space_name.as_str() {
+            "Discrete" => {
+                let n = space.getattr("n")?.extract::<usize>()?;
+                let start = extract_discrete_start(space)?;
+                DiscreteSpace::new_at(start, n)
+            }
+            _ => Err(GymnasiumError::SpaceError(format!(
+                "PythonDiscreteActionEnv requires a Discrete action space, got {space_name}"
+            ))),
+        }
+    }
+}
+
+fn extract_discrete_start<'py>(space: &'py pyo3::Bound<'py, pyo3::PyAny>) -> Result<usize> {
+    let Ok(start) = space.getattr("start") else {
+        return Ok(0);
+    };
+
+    start.extract::<usize>().map_err(|err| {
+        GymnasiumError::SpaceError(format!(
+            "Discrete action space start must be a non-negative usize: {err}"
+        ))
+    })
 }
 
 pub struct PythonEnvConfig {

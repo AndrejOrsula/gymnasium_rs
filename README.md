@@ -49,33 +49,44 @@ environments, spaces, vector batches, dataset records, and tests.
 
 Optional features keep heavier interop paths explicit:
 
-- `python` enables Python object interop through PyO3 without requiring the
-  Rust NumPy feature. `PythonEnv` uses object-backed `PyTensor` values for
-  spaces, observations, actions, render arrays, and info dictionaries.
+- `python` enables Python object interop through PyO3 without the Rust NumPy
+  feature. `PythonEnv` uses object-backed `PyTensor` values for
+  Box action spaces, observations, render arrays, and info dictionaries.
+  `PythonDiscreteActionEnv` uses the same observation path while accepting a
+  typed Discrete action tensor for Gymnasium environments such as CartPole.
 - `envs` enables Rust-native classic-control environments and lets the
   `gymnasium_rs` Python package expose them as thin `gymnasium.Env` and
   `gymnasium.vector.VectorEnv` wrappers. The Python layer delegates `reset`,
   `step`, `render`, `close`, autoreset handling, and space conversion to Rust.
 - `numpy` switches Python tensor exchange to NumPy array tensors and keeps the
-  same `PythonEnv` API; it also enables `python`.
+  same `PythonEnv` and `PythonDiscreteActionEnv` APIs; it also enables
+  `python`.
 - `candle` enables compile-tested Candle tensor conversion, metadata, value
   export, and basic space/batch checks. It is not a full training backend.
+- `burn` enables compile-tested Burn conversion support through a small dynamic
+  `BurnTensor` adapter plus explicit ranked Burn NdArray tensor conversion. It
+  covers metadata, value export, and basic space/batch checks, not a full
+  training backend.
 - `dataset` enables trajectory recorders for scalar and vector envs. The
   optional `arrow` feature adds an experimental Apache Arrow export schema for
   recorded batches plus lightweight IPC schema summaries; Arrow is an
   interchange/export path, not the env stepping tensor representation or a
   replay buffer.
-- `burn` is reserved for the same kind of basic conversion support once the
-  Burn adapter is implemented.
 
 Use `ndarray` for native Rust envs and default tests, plain Python objects for
 interop paths that should not depend on Rust NumPy bindings, and `numpy` when
 Rust code needs direct NumPy array tensors.
 
+For Python-backed environments, choose `PythonEnv<T>` when the Python env has a
+Box action space with the same dtype as the observation path. Choose
+`PythonDiscreteActionEnv<T>` when the Python env has a Discrete action space
+whose actions are representable as non-negative `usize` values; it keeps
+observations typed as `T` and actions typed as `usize`.
+
 The shared `TensorLike::from_tensor` method converts between enabled tensor
 backends with the same dtype by preserving shape and owned values. This is the
-intended bridge for ndarray, NumPy/Python, and Candle interop; backend features
-still opt in independently.
+intended bridge for ndarray, NumPy/Python, Candle, and Burn interop; backend
+features still opt in independently.
 
 Within the tensor interface, `to_vec()` is the owned-value export path. It may
 copy or repack non-contiguous backend storage while preserving logical shape

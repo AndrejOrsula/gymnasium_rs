@@ -134,7 +134,8 @@ impl MountainCarEnv {
 
     fn sample_initial_state(&mut self) -> MountainCarState {
         MountainCarState::new(
-            self.rng.gen_range(self.cfg.reset_low..self.cfg.reset_high),
+            self.rng
+                .random_range(self.cfg.reset_low..self.cfg.reset_high),
             0.0,
         )
     }
@@ -191,7 +192,7 @@ impl Env for MountainCarEnv {
         Ok(Self {
             rng: cfg
                 .seed
-                .map_or_else(SmallRng::from_entropy, SmallRng::seed_from_u64),
+                .map_or_else(SmallRng::from_os_rng, SmallRng::seed_from_u64),
             cfg,
             action_space: DiscreteSpace::new(3)?,
             observation_space: BoxSpace::new_independent_bounds(

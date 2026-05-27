@@ -4,6 +4,8 @@ use ::std::borrow::Cow;
 pub mod common;
 pub mod std;
 
+#[cfg(feature = "burn")]
+pub mod burn;
 #[cfg(feature = "candle")]
 pub mod candle;
 #[cfg(feature = "ndarray")]
@@ -102,5 +104,5 @@ pub trait Shape {}
 pub trait Rng: rand::Rng {}
 impl<R: rand::Rng> Rng for R {}
 
-pub trait Distribution<T>: rand::distributions::Distribution<T> {}
-impl<T, D: rand::distributions::Distribution<T>> Distribution<T> for D {}
+pub trait Distribution<T>: rand::distr::Distribution<T> {}
+impl<T, D: rand::distr::Distribution<T>> Distribution<T> for D {}

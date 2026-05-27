@@ -1,4 +1,6 @@
 use std::process::{Command, Output};
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+use std::time::{Duration, Instant};
 
 fn gymnasium(args: &[&str]) -> Output {
     Command::new(env!("CARGO_BIN_EXE_gymnasium"))
@@ -66,13 +68,88 @@ fn rollout_runs_against_native_alias() {
 }
 
 #[test]
-#[cfg(feature = "envs")]
+#[cfg(feature = "python")]
+fn check_runs_against_python_continuous_env_when_python_feature_is_enabled() {
+    if !python_gymnasium_available() {
+        eprintln!("Skipping Python CLI check smoke because Python Gymnasium is not installed");
+        return;
+    }
+
+    let output = gymnasium(&["check", "MountainCarContinuous-v0", "--seed", "3"]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let stdout = stdout(&output);
+    assert!(stdout.contains("env_id: MountainCarContinuous-v0"));
+    assert!(stdout.contains("check: issues-found"));
+    assert!(stdout.contains("issues:"));
+}
+
+#[test]
+#[cfg(feature = "python")]
+fn check_runs_against_python_discrete_env_when_python_feature_is_enabled() {
+    if !python_gymnasium_available() {
+        eprintln!("Skipping Python CLI check smoke because Python Gymnasium is not installed");
+        return;
+    }
+
+    let output = gymnasium(&["check", "CartPole-v1", "--seed", "3"]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let stdout = stdout(&output);
+    assert!(stdout.contains("env_id: CartPole-v1"));
+    assert!(stdout.contains("check: issues-found"));
+    assert!(stdout.contains("issues:"));
+}
+
+#[test]
+#[cfg(feature = "python")]
+fn rollout_runs_against_python_continuous_env_when_python_feature_is_enabled() {
+    if !python_gymnasium_available() {
+        eprintln!("Skipping Python CLI rollout smoke because Python Gymnasium is not installed");
+        return;
+    }
+
+    let output = gymnasium(&[
+        "rollout",
+        "MountainCarContinuous-v0",
+        "--steps",
+        "2",
+        "--seed",
+        "3",
+    ]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let stdout = stdout(&output);
+    assert!(stdout.contains("env_id: MountainCarContinuous-v0"));
+    assert!(stdout.contains("reset: shape=[2]"));
+    assert!(stdout.contains("step=1"));
+}
+
+#[test]
+#[cfg(feature = "python")]
+fn rollout_runs_against_python_discrete_env_when_python_feature_is_enabled() {
+    if !python_gymnasium_available() {
+        eprintln!("Skipping Python CLI rollout smoke because Python Gymnasium is not installed");
+        return;
+    }
+
+    let output = gymnasium(&["rollout", "CartPole-v1", "--steps", "1"]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let stdout = stdout(&output);
+    assert!(stdout.contains("env_id: CartPole-v1"));
+    assert!(stdout.contains("reset: shape=[4]"));
+    assert!(stdout.contains("step=1"));
+}
+
+#[test]
+#[cfg(not(feature = "python"))]
 fn python_ids_have_explicit_unsupported_diagnostic() {
     let output = gymnasium(&["rollout", "CartPole-v1", "--steps", "1"]);
 
     assert!(!output.status.success(), "stdout: {}", stdout(&output));
     assert!(
-        stderr(&output).contains("Python/Gymnasium environment IDs like 'CartPole-v1'"),
+        stderr(&output).contains("Python/Gymnasium environment IDs like 'CartPole-v1' require rebuilding the CLI with the python feature"),
         "stderr: {}",
         stderr(&output)
     );
@@ -304,6 +381,66 @@ fn view_renders_headless_ratatui_grid() {
     assert!(stdout.contains("CartPole x="));
 }
 
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+fn interactive_view_exits_after_quit_key_under_pty() {
+    use portable_pty::{native_pty_system, CommandBuilder, PtySize};
+    use std::io::Write;
+
+    let pty_system = native_pty_system();
+    let pair = pty_system
+        .openpty(PtySize {
+            rows: 16,
+            cols: 80,
+            pixel_width: 0,
+            pixel_height: 0,
+        })
+        .expect("failed to create PTY");
+    let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_gymnasium"));
+    command.args([
+        "view",
+        "rs/classic_control/cart_pole",
+        "--interactive",
+        "--count",
+        "2",
+        "--seed",
+        "3",
+    ]);
+    let mut child = pair
+        .slave
+        .spawn_command(command)
+        .expect("failed to spawn gymnasium under PTY");
+
+    let mut writer = pair
+        .master
+        .take_writer()
+        .expect("failed to open PTY writer");
+    writer.write_all(b"q").expect("failed to send quit key");
+    writer.flush().expect("failed to flush quit key");
+
+    let status = wait_for_child_exit(&mut child, Duration::from_secs(5));
+    assert!(status.success(), "interactive view exit status: {status}");
+}
+
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+fn wait_for_child_exit(
+    child: &mut Box<dyn portable_pty::Child + Send + Sync>,
+    timeout: Duration,
+) -> portable_pty::ExitStatus {
+    let deadline = Instant::now() + timeout;
+    while Instant::now() < deadline {
+        if let Some(status) = child.try_wait().expect("failed to poll child process") {
+            return status;
+        }
+        std::thread::sleep(Duration::from_millis(25));
+    }
+
+    child
+        .kill()
+        .expect("failed to kill timed-out interactive view");
+    panic!("interactive view did not exit within {timeout:?}");
+}
+
 #[cfg(any(feature = "dataset", feature = "arrow"))]
 fn temp_path(prefix: &str, extension: &str) -> std::path::PathBuf {
     let nanos = std::time::SystemTime::now()
@@ -314,4 +451,13 @@ fn temp_path(prefix: &str, extension: &str) -> std::path::PathBuf {
         "{prefix}-{}-{nanos}.{extension}",
         std::process::id()
     ))
+}
+
+#[cfg(feature = "python")]
+fn python_gymnasium_available() -> bool {
+    Command::new("python3")
+        .arg("-c")
+        .arg("import gymnasium")
+        .status()
+        .is_ok_and(|status| status.success())
 }

@@ -1,10 +1,20 @@
-#[cfg(any(feature = "candle", feature = "ndarray"))]
+#[cfg(any(feature = "burn", feature = "candle", feature = "ndarray"))]
 use gymnasium_core::space::BoxSpace;
-#[cfg(any(feature = "candle", feature = "ndarray", feature = "numpy"))]
+#[cfg(any(
+    feature = "burn",
+    feature = "candle",
+    feature = "ndarray",
+    feature = "numpy"
+))]
 use gymnasium_core::Space;
-#[cfg(any(feature = "candle", feature = "ndarray"))]
+#[cfg(any(feature = "burn", feature = "candle", feature = "ndarray"))]
 use gymnasium_core::{batch_tensors, split_batched_tensor};
-#[cfg(any(feature = "candle", feature = "ndarray", feature = "numpy"))]
+#[cfg(any(
+    feature = "burn",
+    feature = "candle",
+    feature = "ndarray",
+    feature = "numpy"
+))]
 use gymnasium_core::{BackendKind, DeviceKind, TensorLike};
 
 #[cfg(feature = "ndarray")]
@@ -144,6 +154,91 @@ fn candle_spaces_and_batches_can_use_owned_value_export() {
     assert_eq!(
         <candle_core::Tensor as TensorLike<f32>>::to_vec(&split[1]).unwrap(),
         <candle_core::Tensor as TensorLike<f32>>::to_vec(&second).unwrap()
+    );
+}
+
+#[cfg(feature = "burn")]
+#[test]
+fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
+    type BurnTensor = gymnasium_core::BurnTensor<f32>;
+    type RankedBurnTensor2 = burn::tensor::Tensor<burn_ndarray::NdArray<f32>, 2>;
+
+    let mut tensor =
+        <BurnTensor as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+
+    assert_eq!(
+        <BurnTensor as TensorLike<f32>>::shape(&tensor).as_ref(),
+        &[2, 2]
+    );
+    assert_eq!(tensor.to_vec().unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
+
+    let metadata = tensor.metadata();
+    assert_eq!(metadata.backend, BackendKind::Burn);
+    assert_eq!(metadata.device, DeviceKind::Cpu);
+    assert_eq!(metadata.shape, vec![2, 2]);
+    assert!(metadata.is_contiguous);
+
+    <BurnTensor as TensorLike<f32>>::ensure_contiguous(&mut tensor).unwrap();
+    assert!(<BurnTensor as TensorLike<f32>>::as_slice(&tensor).is_none());
+    assert!(<BurnTensor as TensorLike<f32>>::as_slice_mut(&mut tensor).is_none());
+
+    let ranked: RankedBurnTensor2 = tensor.clone().into_ranked().unwrap();
+    assert_eq!(
+        <RankedBurnTensor2 as TensorLike<f32>>::shape(&ranked).as_ref(),
+        &[2, 2]
+    );
+    assert_eq!(
+        <RankedBurnTensor2 as TensorLike<f32>>::to_vec(&ranked).unwrap(),
+        vec![1.0, 2.0, 3.0, 4.0]
+    );
+    let dynamic_roundtrip = BurnTensor::from_ranked(ranked);
+    assert_eq!(
+        dynamic_roundtrip.to_vec().unwrap(),
+        tensor.to_vec().unwrap()
+    );
+
+    let space: BoxSpace<f32> = BoxSpace::new_identical_bounds(vec![2], -2.0, 2.0).unwrap();
+    let first = <BurnTensor as TensorLike<f32>>::from_shape_vec(&[2], vec![-0.5, 0.25]).unwrap();
+    let second = <BurnTensor as TensorLike<f32>>::from_shape_vec(&[2], vec![0.75, 1.25]).unwrap();
+    assert!(space.contains(&first));
+    assert!(space.contains(&second));
+
+    let batch = batch_tensors::<f32, BurnTensor>([&first, &second]).unwrap();
+    assert_eq!(
+        <BurnTensor as TensorLike<f32>>::shape(&batch).as_ref(),
+        &[2, 2]
+    );
+    assert_eq!(batch.to_vec().unwrap(), vec![-0.5, 0.25, 0.75, 1.25]);
+
+    let split = split_batched_tensor::<f32, BurnTensor>(&batch, 2, &[2]).unwrap();
+    assert_eq!(split[0].to_vec().unwrap(), first.to_vec().unwrap());
+    assert_eq!(split[1].to_vec().unwrap(), second.to_vec().unwrap());
+}
+
+#[cfg(all(feature = "ndarray", feature = "burn"))]
+#[test]
+fn tensorlike_from_tensor_converts_ndarray_burn_and_repacks_layout() {
+    type BurnTensor = gymnasium_core::BurnTensor<f32>;
+
+    let source: ArrayF32 =
+        ndarray::Array::from_shape_vec(ndarray::IxDyn(&[2, 3]), vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
+            .unwrap()
+            .reversed_axes();
+
+    assert!(!<ArrayF32 as TensorLike<f32>>::is_contiguous(&source));
+
+    let burn = BurnTensor::from_tensor(source).unwrap();
+
+    assert_eq!(burn.metadata().backend, BackendKind::Burn);
+    assert_eq!(burn.metadata().device, DeviceKind::Cpu);
+    assert_eq!(burn.shape().as_ref(), &[3, 2]);
+    assert_eq!(burn.to_vec().unwrap(), vec![0.0, 3.0, 1.0, 4.0, 2.0, 5.0]);
+
+    let roundtrip = <ArrayF32 as TensorLike<f32>>::from_tensor(burn).unwrap();
+    assert_eq!(roundtrip.shape(), &[3, 2]);
+    assert_eq!(
+        roundtrip.to_vec().unwrap(),
+        vec![0.0, 3.0, 1.0, 4.0, 2.0, 5.0]
     );
 }
 
@@ -377,6 +472,226 @@ fn python_gymnasium_env_observations_use_numpy_conversion() {
     });
 }
 
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_discrete_action_env_passes_scalar_int_to_python_step() {
+    use gymnasium_core::{Env, PythonDiscreteActionEnv, PythonEnvConfig, RenderMode, TensorLike};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    type PyArrayUsize = pyo3::Py<numpy::PyArray<usize, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Discrete = type("Discrete", (), {})
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Discrete()
+        self.action_space.n = np.int64(3)
+        self.action_space.start = np.int64(1)
+        self.observation_space = Box()
+        self.observation_space.shape = (2,)
+        self.observation_space.low = np.array([-10.0, -10.0], dtype=np.float32)
+        self.observation_space.high = np.array([10.0, 10.0], dtype=np.float32)
+        self.last_action = None
+        self.last_action_type = None
+
+    def reset(self, seed=None):
+        self.seed = seed
+        return np.array([0.0, 0.5], dtype=np.float32), {"seed": seed}
+
+    def step(self, action):
+        self.last_action = action
+        self.last_action_type = type(action).__name__
+        return np.array([float(action), 0.25], dtype=np.float32), 1.5, False, False, {"action": action}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonDiscreteActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "positive-numpy-discrete".to_string(),
+                seed: Some(13),
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        let reset = env.reset().unwrap();
+        assert_eq!(reset.observation.to_vec().unwrap(), vec![0.0, 0.5]);
+
+        let action = <PyArrayUsize as TensorLike<usize>>::from_vec(vec![2]).unwrap();
+        let step = env.step(action).unwrap();
+
+        assert_eq!(step.observation.to_vec().unwrap(), vec![2.0, 0.25]);
+
+        let py_env = env.env.bind(py);
+        let last_action: usize = py_env.getattr("last_action").unwrap().extract().unwrap();
+        let last_action_type: String = py_env
+            .getattr("last_action_type")
+            .unwrap()
+            .extract()
+            .unwrap();
+        assert_eq!(last_action, 2);
+        assert_eq!(last_action_type, "int");
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_discrete_action_env_rejects_negative_start() {
+    use gymnasium_core::{PythonDiscreteActionEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Discrete = type("Discrete", (), {})
+Box = type("Box", (), {})
+
+action_space = Discrete()
+action_space.n = 3
+action_space.start = -1
+
+observation_space = Box()
+observation_space.shape = (2,)
+observation_space.low = np.array([-1.0, -1.0], dtype=np.float32)
+observation_space.high = np.array([1.0, 1.0], dtype=np.float32)
+
+Env = type("Env", (), {})
+env = Env()
+env.action_space = action_space
+env.observation_space = observation_space
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonDiscreteActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "negative-start-discrete".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => {
+                panic!("negative Discrete action starts cannot be represented as usize actions")
+            }
+            Err(err) => err,
+        };
+
+        assert!(
+            err.to_string()
+                .contains("Discrete action space start must be a non-negative usize"),
+            "unexpected error: {err}"
+        );
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_env_accepts_noncontiguous_box_bounds() {
+    use gymnasium_core::{
+        space::SpaceSampleUniform, Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        bounds = np.array(
+            [[-1.0, -10.0], [1.0, 10.0], [-0.5, -5.0], [0.5, 5.0]],
+            dtype=np.float32,
+        )
+        self.action_space = Box()
+        self.action_space.shape = (2,)
+        self.action_space.low = bounds[0::2, 0]
+        self.action_space.high = bounds[1::2, 0]
+        self.observation_space = Box()
+        self.observation_space.shape = (2,)
+        self.observation_space.low = bounds[0::2, 1]
+        self.observation_space.high = bounds[1::2, 1]
+
+    def reset(self, seed=None):
+        return np.array([-10.0, -5.0], dtype=np.float32), {"seed": seed}
+
+    def step(self, action):
+        return np.array([10.0, 5.0], dtype=np.float32), 0.0, False, False, {}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "noncontiguous-box-bounds".to_string(),
+                seed: Some(3),
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        let reset = env.reset().unwrap();
+        assert_eq!(reset.observation.to_vec().unwrap(), vec![-10.0, -5.0]);
+
+        let action = env.action_space().sample_seeded(5).unwrap();
+        assert!(env.action_space().contains(&action));
+
+        let step = env.step(action).unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![10.0, 5.0]);
+    });
+}
+
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 #[test]
 fn python_object_tensor_converts_lists_and_numpy_protocol_without_numpy_feature() {
@@ -458,6 +773,159 @@ fn python_gymnasium_env_runs_without_numpy_rust_feature() {
         assert!(env.observation_space().contains(&step.observation));
 
         env.close().unwrap();
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_discrete_action_env_passes_scalar_int_to_python_step() {
+    use gymnasium_core::{
+        Env, PyTensor, PythonDiscreteActionEnv, PythonEnvConfig, RenderMode, TensorLike,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        if py.import("numpy").is_err() {
+            eprintln!(
+                "Skipping Python object Discrete metadata smoke because Python NumPy is not \
+                 installed"
+            );
+            return;
+        }
+
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Discrete = type("Discrete", (), {})
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Discrete()
+        self.action_space.n = np.int64(3)
+        self.action_space.start = np.int64(1)
+        self.observation_space = Box()
+        self.observation_space.shape = (2,)
+        self.observation_space.low = [-10.0, -10.0]
+        self.observation_space.high = [10.0, 10.0]
+        self.last_action = None
+        self.last_action_type = None
+
+    def reset(self, seed=None):
+        self.seed = seed
+        return [0.0, 0.5], {"seed": seed}
+
+    def step(self, action):
+        self.last_action = action
+        self.last_action_type = type(action).__name__
+        return [float(action), 0.25], 1.5, False, False, {"action": action}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonDiscreteActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "positive-object-discrete".to_string(),
+                seed: Some(13),
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        let reset = env.reset().unwrap();
+        assert_eq!(reset.observation.to_vec().unwrap(), vec![0.0, 0.5]);
+
+        let action = <PyTensor<usize> as TensorLike<usize>>::from_vec(vec![2]).unwrap();
+        let step = env.step(action).unwrap();
+
+        assert_eq!(step.observation.to_vec().unwrap(), vec![2.0, 0.25]);
+
+        let py_env = env.env.bind(py);
+        let last_action: usize = py_env.getattr("last_action").unwrap().extract().unwrap();
+        let last_action_type: String = py_env
+            .getattr("last_action_type")
+            .unwrap()
+            .extract()
+            .unwrap();
+        assert_eq!(last_action, 2);
+        assert_eq!(last_action_type, "int");
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_discrete_action_env_rejects_negative_start() {
+    use gymnasium_core::{PythonDiscreteActionEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+Discrete = type("Discrete", (), {})
+Box = type("Box", (), {})
+
+action_space = Discrete()
+action_space.n = 3
+action_space.start = -1
+
+observation_space = Box()
+observation_space.shape = (2,)
+observation_space.low = [-1.0, -1.0]
+observation_space.high = [1.0, 1.0]
+
+Env = type("Env", (), {})
+env = Env()
+env.action_space = action_space
+env.observation_space = observation_space
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonDiscreteActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "negative-start-discrete".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => {
+                panic!("negative Discrete action starts cannot be represented as usize actions")
+            }
+            Err(err) => err,
+        };
+
+        assert!(
+            err.to_string()
+                .contains("Discrete action space start must be a non-negative usize"),
+            "unexpected error: {err}"
+        );
     });
 }
 

@@ -14,6 +14,8 @@ pub mod wrappers;
 //     pub use crate::{Env, GymnasiumError, GymnasiumResult, Space};
 // }
 
+#[cfg(feature = "burn")]
+pub use backend::burn::BurnTensor;
 pub use backend::{BackendKind, DType, DeviceKind, TensorLike, TensorMetadata};
 #[cfg(all(feature = "dataset", feature = "arrow"))]
 pub use dataset::{summarize_arrow_ipc, ArrowColumnSummary, ArrowIpcSummary};
@@ -44,6 +46,8 @@ pub use utils::{error::GymnasiumError, result::GymnasiumResult};
 pub use wrappers::{clipping::ActionClipping, time_limit::TimeLimit, WrappedEnv, Wrapper};
 
 #[cfg(feature = "python")]
-pub use backend::python::{PyObject, PyTensor, PythonEnv, PythonEnvConfig};
+pub use backend::python::{
+    PyObject, PyTensor, PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig,
+};
 
 pub(crate) use utils::result::Result;
