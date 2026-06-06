@@ -52,8 +52,8 @@ thiserror = { version = "2.0" }
 arrow-array = { version = "58.3.0" }
 arrow-ipc = { version = "58.3.0" }
 arrow-schema = { version = "58.3.0" }
-burn = { version = "0.18.0", default-features = false, features = ["std"] }
-burn-ndarray = { version = "0.18.0", default-features = false, features = ["std"] }
+burn = { version = "0.21.0", default-features = false, features = ["std"] }
+burn-ndarray = { version = "0.21.0", default-features = false, features = ["std"] }
 candle-core = { version = "0.10.2" }
 dfdx = { version = "0.13" }
 ndarray = { version = "0.17" }
