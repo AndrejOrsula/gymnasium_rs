@@ -621,6 +621,316 @@ env.observation_space = observation_space
 
 #[cfg(feature = "numpy")]
 #[test]
+fn python_numpy_integer_action_envs_accept_real_gymnasium_spaces() {
+    use gymnasium_core::{
+        Env, PythonEnvConfig, PythonMultiBinaryActionEnv, PythonMultiDiscreteActionEnv, RenderMode,
+        TensorLike,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    type PyArrayU8 = pyo3::Py<numpy::PyArray<u8, numpy::IxDyn>>;
+    type PyArrayUsize = pyo3::Py<numpy::PyArray<usize, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        if py.import("gymnasium").is_err() || py.import("numpy").is_err() {
+            eprintln!("Skipping Python NumPy integer action smoke because gymnasium/numpy is not installed");
+            return;
+        }
+
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import gymnasium as gym
+import numpy as np
+
+class MultiBinaryEnv:
+    def __init__(self):
+        self.action_space = gym.spaces.MultiBinary((2, 2))
+        self.observation_space = gym.spaces.Box(
+            low=np.array([-10.0, -10.0], dtype=np.float32),
+            high=np.array([10.0, 10.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+        self.last_action = None
+
+    def reset(self, seed=None):
+        return np.array([0.0, 0.5], dtype=np.float32), {"seed": seed}
+
+    def step(self, action):
+        self.last_action = action
+        return np.array([float(action[0][0]), float(action[1][1])], dtype=np.float32), 0.0, False, False, {}
+
+class MultiDiscreteEnv:
+    def __init__(self):
+        self.action_space = gym.spaces.MultiDiscrete(
+            np.array([[3, 2], [4, 5]], dtype=np.int64),
+            start=np.array([[1, 5], [0, 2]], dtype=np.int64),
+        )
+        self.observation_space = gym.spaces.Box(
+            low=np.array([-10.0, -10.0], dtype=np.float32),
+            high=np.array([10.0, 10.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+        self.last_action = None
+
+    def reset(self, seed=None):
+        return np.array([0.0, 0.5], dtype=np.float32), {"seed": seed}
+
+    def step(self, action):
+        self.last_action = action
+        return np.array([float(action[0][0]), float(action[1][1])], dtype=np.float32), 0.0, False, False, {}
+
+multibinary_env = MultiBinaryEnv()
+multidiscrete_env = MultiDiscreteEnv()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let multibinary_object = locals
+            .get_item("multibinary_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let mut multibinary_env = PythonMultiBinaryActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "real-gymnasium-multibinary".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            multibinary_object,
+        )
+        .unwrap();
+        let action =
+            <PyArrayU8 as TensorLike<u8>>::from_shape_vec(&[2, 2], vec![1, 0, 0, 1]).unwrap();
+        let step = multibinary_env.step(action).unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![1.0, 1.0]);
+        let last_action = multibinary_env
+            .env
+            .bind(py)
+            .getattr("last_action")
+            .unwrap()
+            .call_method0("tolist")
+            .unwrap()
+            .extract::<Vec<Vec<u8>>>()
+            .unwrap();
+        assert_eq!(last_action, vec![vec![1, 0], vec![0, 1]]);
+
+        let multidiscrete_object = locals
+            .get_item("multidiscrete_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let mut multidiscrete_env = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "real-gymnasium-multidiscrete".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            multidiscrete_object,
+        )
+        .unwrap();
+        let action =
+            <PyArrayUsize as TensorLike<usize>>::from_shape_vec(&[2, 2], vec![2, 6, 3, 4]).unwrap();
+        let step = multidiscrete_env.step(action).unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![2.0, 4.0]);
+        let last_action = multidiscrete_env
+            .env
+            .bind(py)
+            .getattr("last_action")
+            .unwrap()
+            .call_method0("tolist")
+            .unwrap()
+            .extract::<Vec<Vec<usize>>>()
+            .unwrap();
+        assert_eq!(last_action, vec![vec![2, 6], vec![3, 4]]);
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_multibinary_action_env_passes_array_to_python_step() {
+    use gymnasium_core::{
+        Env, PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode, TensorLike,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    type PyArrayU8 = pyo3::Py<numpy::PyArray<u8, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+MultiBinary = type("MultiBinary", (), {})
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = MultiBinary()
+        self.action_space.n = (2, 2)
+        self.action_space.shape = (2, 2)
+        self.observation_space = Box()
+        self.observation_space.shape = (2,)
+        self.observation_space.low = np.array([-10.0, -10.0], dtype=np.float32)
+        self.observation_space.high = np.array([10.0, 10.0], dtype=np.float32)
+        self.last_action = None
+
+    def reset(self, seed=None):
+        return np.array([0.0, 0.5], dtype=np.float32), {"seed": seed}
+
+    def step(self, action):
+        self.last_action = action
+        return np.array([float(action[0][0]), float(action[1][1])], dtype=np.float32), 0.0, False, False, {}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonMultiBinaryActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "positive-numpy-multibinary".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        let reset = env.reset().unwrap();
+        assert_eq!(reset.observation.to_vec().unwrap(), vec![0.0, 0.5]);
+
+        let action =
+            <PyArrayU8 as TensorLike<u8>>::from_shape_vec(&[2, 2], vec![1, 0, 0, 1]).unwrap();
+        let step = env.step(action).unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![1.0, 1.0]);
+
+        let last_action = env
+            .env
+            .bind(py)
+            .getattr("last_action")
+            .unwrap()
+            .call_method0("tolist")
+            .unwrap()
+            .extract::<Vec<Vec<u8>>>()
+            .unwrap();
+        assert_eq!(last_action, vec![vec![1, 0], vec![0, 1]]);
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_multidiscrete_action_env_passes_array_to_python_step() {
+    use gymnasium_core::{
+        Env, PythonEnvConfig, PythonMultiDiscreteActionEnv, RenderMode, TensorLike,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods, PyListMethods},
+    };
+
+    type PyArrayUsize = pyo3::Py<numpy::PyArray<usize, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+MultiDiscrete = type("MultiDiscrete", (), {})
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = MultiDiscrete()
+        self.action_space.nvec = np.array([3, 2], dtype=np.int64)
+        self.action_space.start = np.array([1, 5], dtype=np.int64)
+        self.action_space.shape = (2,)
+        self.observation_space = Box()
+        self.observation_space.shape = (2,)
+        self.observation_space.low = np.array([-10.0, -10.0], dtype=np.float32)
+        self.observation_space.high = np.array([10.0, 10.0], dtype=np.float32)
+        self.last_action = None
+
+    def reset(self, seed=None):
+        return np.array([0.0, 0.5], dtype=np.float32), {"seed": seed}
+
+    def step(self, action):
+        self.last_action = action
+        return np.array([float(action[0]), float(action[1])], dtype=np.float32), 0.0, False, False, {}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "positive-numpy-multidiscrete".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        let reset = env.reset().unwrap();
+        assert_eq!(reset.observation.to_vec().unwrap(), vec![0.0, 0.5]);
+
+        let action = <PyArrayUsize as TensorLike<usize>>::from_vec(vec![2, 6]).unwrap();
+        let step = env.step(action).unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![2.0, 6.0]);
+
+        let last_action = env
+            .env
+            .bind(py)
+            .getattr("last_action")
+            .unwrap()
+            .call_method0("tolist")
+            .unwrap()
+            .cast_into::<pyo3::types::PyList>()
+            .unwrap();
+        assert_eq!(last_action.len(), 2);
+        assert_eq!(
+            last_action.get_item(0).unwrap().extract::<usize>().unwrap(),
+            2
+        );
+        assert_eq!(
+            last_action.get_item(1).unwrap().extract::<usize>().unwrap(),
+            6
+        );
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
 fn python_numpy_env_accepts_noncontiguous_box_bounds() {
     use gymnasium_core::{
         space::SpaceSampleUniform, Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike,
@@ -689,6 +999,480 @@ env = Env()
 
         let step = env.step(action).unwrap();
         assert_eq!(step.observation.to_vec().unwrap(), vec![10.0, 5.0]);
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_env_reports_box_bound_conversion_context() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = [-1.0]
+        self.action_space.high = np.array([1.0], dtype=np.float32)
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = np.array([-10.0], dtype=np.float32)
+        self.observation_space.high = np.array([10.0], dtype=np.float32)
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "numpy-box-bound-context".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => panic!("NumPy backend should reject non-NumPy Box.low values"),
+            Err(err) => err,
+        };
+
+        let message = err.to_string();
+        assert!(
+            message.contains("action_space"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains("NumPy Box.low"),
+            "unexpected error: {message}"
+        );
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_env_rejects_box_bounds_that_do_not_match_shape() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (2, 2)
+        self.action_space.low = np.array([-1.0, -1.0, -1.0], dtype=np.float32)
+        self.action_space.high = np.array([1.0, 1.0, 1.0], dtype=np.float32)
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = np.array([-10.0], dtype=np.float32)
+        self.observation_space.high = np.array([10.0], dtype=np.float32)
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "numpy-box-bound-shape-mismatch".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => panic!("NumPy backend should reject Box bounds that do not match shape"),
+            Err(err) => err,
+        };
+
+        let message = err.to_string();
+        assert!(
+            message.contains("action_space"),
+            "unexpected error: {message}"
+        );
+        assert!(message.contains("Box.shape"), "unexpected error: {message}");
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_env_reports_observation_box_shape_context() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = np.array([-1.0], dtype=np.float32)
+        self.action_space.high = np.array([1.0], dtype=np.float32)
+        self.observation_space = Box()
+        self.observation_space.shape = (2, 2)
+        self.observation_space.low = np.array([-10.0, -10.0, -10.0], dtype=np.float32)
+        self.observation_space.high = np.array([10.0, 10.0, 10.0], dtype=np.float32)
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "numpy-observation-box-shape-context".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => {
+                panic!("NumPy backend should reject observation Box bounds that do not match shape")
+            }
+            Err(err) => err,
+        };
+
+        let message = err.to_string();
+        assert!(
+            message.contains("observation_space"),
+            "unexpected error: {message}"
+        );
+        assert!(message.contains("Box.shape"), "unexpected error: {message}");
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_env_reports_observation_box_low_attr_context() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = np.array([-1.0], dtype=np.float32)
+        self.action_space.high = np.array([1.0], dtype=np.float32)
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.high = np.array([10.0], dtype=np.float32)
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "numpy-observation-box-low-attr-context".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => panic!("NumPy backend should reject observation Box without low"),
+            Err(err) => err,
+        };
+
+        let message = err.to_string();
+        assert!(
+            message.contains("observation_space"),
+            "unexpected error: {message}"
+        );
+        assert!(message.contains("Box.low"), "unexpected error: {message}");
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_env_reports_missing_observation_space_context() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = np.array([-1.0], dtype=np.float32)
+        self.action_space.high = np.array([1.0], dtype=np.float32)
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "numpy-missing-observation-space-context".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => panic!("NumPy backend should reject env without observation_space"),
+            Err(err) => err,
+        };
+
+        let message = err.to_string();
+        assert!(
+            message.contains("observation_space"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains("Python env"),
+            "unexpected error: {message}"
+        );
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_env_accepts_subclassed_box_spaces() {
+    use gymnasium_core::{
+        space::SpaceSampleUniform, Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class MyBox(Box):
+    pass
+
+class Env:
+    def __init__(self):
+        self.action_space = MyBox()
+        self.action_space.shape = (1,)
+        self.action_space.low = np.array([-1.0], dtype=np.float32)
+        self.action_space.high = np.array([1.0], dtype=np.float32)
+        self.observation_space = MyBox()
+        self.observation_space.shape = (2,)
+        self.observation_space.low = np.array([-10.0, -5.0], dtype=np.float32)
+        self.observation_space.high = np.array([10.0, 5.0], dtype=np.float32)
+
+    def reset(self, seed=None):
+        return np.array([0.0, 0.5], dtype=np.float32), {"seed": seed}
+
+    def step(self, action):
+        return np.array([1.0, -0.5], dtype=np.float32), 0.0, False, False, {}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "subclassed-box-spaces".to_string(),
+                seed: Some(5),
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        let reset = env.reset().unwrap();
+        assert_eq!(reset.observation.to_vec().unwrap(), vec![0.0, 0.5]);
+
+        let action = env.action_space().sample_seeded(17).unwrap();
+        let step = env.step(action).unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![1.0, -0.5]);
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_env_reports_typed_integer_action_adapter_for_multibinary_and_multidiscrete() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+MultiBinary = type("MultiBinary", (), {})
+MultiDiscrete = type("MultiDiscrete", (), {})
+
+class BaseEnv:
+    def __init__(self):
+        self.observation_space = Box()
+        self.observation_space.shape = (2,)
+        self.observation_space.low = np.array([-10.0, -10.0], dtype=np.float32)
+        self.observation_space.high = np.array([10.0, 10.0], dtype=np.float32)
+
+class MultiBinaryEnv(BaseEnv):
+    def __init__(self):
+        super().__init__()
+        self.action_space = MultiBinary()
+        self.action_space.n = (2, 2)
+
+class MultiDiscreteEnv(BaseEnv):
+    def __init__(self):
+        super().__init__()
+        self.action_space = MultiDiscrete()
+        self.action_space.nvec = np.array([3, 2], dtype=np.int64)
+
+multibinary_env = MultiBinaryEnv()
+multidiscrete_env = MultiDiscreteEnv()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let multibinary_env = locals
+            .get_item("multibinary_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "multibinary-as-box-env".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            multibinary_env,
+        ) {
+            Ok(_) => panic!("MultiBinary action space should require a typed integer adapter"),
+            Err(err) => err,
+        };
+        assert!(
+            err.to_string()
+                .contains("MultiBinary Python spaces need typed integer action support"),
+            "unexpected error: {err}"
+        );
+
+        let multidiscrete_env = locals
+            .get_item("multidiscrete_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "multidiscrete-as-box-env".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            multidiscrete_env,
+        ) {
+            Ok(_) => panic!("MultiDiscrete action space should require a typed integer adapter"),
+            Err(err) => err,
+        };
+        assert!(
+            err.to_string()
+                .contains("MultiDiscrete Python spaces need typed integer action support"),
+            "unexpected error: {err}"
+        );
     });
 }
 
@@ -924,6 +1708,769 @@ env.observation_space = observation_space
         assert!(
             err.to_string()
                 .contains("Discrete action space start must be a non-negative usize"),
+            "unexpected error: {err}"
+        );
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_env_reports_box_bound_conversion_context() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = ["bad"]
+        self.action_space.high = [1.0]
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = [-10.0]
+        self.observation_space.high = [10.0]
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-box-bound-context".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => panic!("Python object backend should reject non-f32 Box.low values"),
+            Err(err) => err,
+        };
+
+        let message = err.to_string();
+        assert!(
+            message.contains("action_space"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains("Python object Box.low"),
+            "unexpected error: {message}"
+        );
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_env_rejects_box_bounds_that_do_not_match_shape() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (2, 2)
+        self.action_space.low = [-1.0, -1.0, -1.0]
+        self.action_space.high = [1.0, 1.0, 1.0]
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = [-10.0]
+        self.observation_space.high = [10.0]
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-box-bound-shape-mismatch".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => {
+                panic!("Python object backend should reject Box bounds that do not match shape")
+            }
+            Err(err) => err,
+        };
+
+        let message = err.to_string();
+        assert!(
+            message.contains("action_space"),
+            "unexpected error: {message}"
+        );
+        assert!(message.contains("Box.shape"), "unexpected error: {message}");
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_env_reports_observation_box_shape_context() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = [-1.0]
+        self.action_space.high = [1.0]
+        self.observation_space = Box()
+        self.observation_space.shape = (2, 2)
+        self.observation_space.low = [-10.0, -10.0, -10.0]
+        self.observation_space.high = [10.0, 10.0, 10.0]
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-observation-box-shape-context".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => {
+                panic!(
+                    "Python object backend should reject observation Box bounds that do not match \
+                     shape"
+                )
+            }
+            Err(err) => err,
+        };
+
+        let message = err.to_string();
+        assert!(
+            message.contains("observation_space"),
+            "unexpected error: {message}"
+        );
+        assert!(message.contains("Box.shape"), "unexpected error: {message}");
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_env_reports_observation_box_low_attr_context() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = [-1.0]
+        self.action_space.high = [1.0]
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.high = [10.0]
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-observation-box-low-attr-context".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => panic!("Python object backend should reject observation Box without low"),
+            Err(err) => err,
+        };
+
+        let message = err.to_string();
+        assert!(
+            message.contains("observation_space"),
+            "unexpected error: {message}"
+        );
+        assert!(message.contains("Box.low"), "unexpected error: {message}");
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_env_reports_missing_observation_space_context() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = [-1.0]
+        self.action_space.high = [1.0]
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-missing-observation-space-context".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => panic!("Python object backend should reject env without observation_space"),
+            Err(err) => err,
+        };
+
+        let message = err.to_string();
+        assert!(
+            message.contains("observation_space"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains("Python env"),
+            "unexpected error: {message}"
+        );
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_discrete_action_env_accepts_subclassed_spaces() {
+    use gymnasium_core::{
+        Env, PyTensor, PythonDiscreteActionEnv, PythonEnvConfig, RenderMode, TensorLike,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+Discrete = type("Discrete", (), {})
+Box = type("Box", (), {})
+
+class MyDiscrete(Discrete):
+    pass
+
+class MyBox(Box):
+    pass
+
+class Env:
+    def __init__(self):
+        self.action_space = MyDiscrete()
+        self.action_space.n = 3
+        self.action_space.start = 1
+        self.observation_space = MyBox()
+        self.observation_space.shape = (2,)
+        self.observation_space.low = [-10.0, -10.0]
+        self.observation_space.high = [10.0, 10.0]
+        self.last_action = None
+
+    def reset(self, seed=None):
+        return [0.0, 0.5], {"seed": seed}
+
+    def step(self, action):
+        self.last_action = action
+        return [float(action), -0.5], 0.0, False, False, {}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonDiscreteActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "subclassed-discrete-box-spaces".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        let reset = env.reset().unwrap();
+        assert_eq!(reset.observation.to_vec().unwrap(), vec![0.0, 0.5]);
+
+        let action = <PyTensor<usize> as TensorLike<usize>>::from_vec(vec![2]).unwrap();
+        let step = env.step(action).unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![2.0, -0.5]);
+
+        let last_action: usize = env
+            .env
+            .bind(py)
+            .getattr("last_action")
+            .unwrap()
+            .extract()
+            .unwrap();
+        assert_eq!(last_action, 2);
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_integer_action_envs_accept_real_gymnasium_spaces() {
+    use gymnasium_core::{
+        Env, PyTensor, PythonEnvConfig, PythonMultiBinaryActionEnv, PythonMultiDiscreteActionEnv,
+        RenderMode, TensorLike,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        if py.import("gymnasium").is_err() || py.import("numpy").is_err() {
+            eprintln!("Skipping Python object integer action smoke because gymnasium/numpy is not installed");
+            return;
+        }
+
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import gymnasium as gym
+import numpy as np
+
+class MultiBinaryEnv:
+    def __init__(self):
+        self.action_space = gym.spaces.MultiBinary((2, 2))
+        self.observation_space = gym.spaces.Box(
+            low=np.array([-10.0, -10.0], dtype=np.float32),
+            high=np.array([10.0, 10.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+        self.last_action = None
+
+    def reset(self, seed=None):
+        return [0.0, 0.5], {"seed": seed}
+
+    def step(self, action):
+        self.last_action = action
+        return [float(action[0][0]), float(action[1][1])], 0.0, False, False, {}
+
+class MultiDiscreteEnv:
+    def __init__(self):
+        self.action_space = gym.spaces.MultiDiscrete(
+            np.array([[3, 2], [4, 5]], dtype=np.int64),
+            start=np.array([[1, 5], [0, 2]], dtype=np.int64),
+        )
+        self.observation_space = gym.spaces.Box(
+            low=np.array([-10.0, -10.0], dtype=np.float32),
+            high=np.array([10.0, 10.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+        self.last_action = None
+
+    def reset(self, seed=None):
+        return [0.0, 0.5], {"seed": seed}
+
+    def step(self, action):
+        self.last_action = action
+        return [float(action[0][0]), float(action[1][1])], 0.0, False, False, {}
+
+multibinary_env = MultiBinaryEnv()
+multidiscrete_env = MultiDiscreteEnv()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let multibinary_object = locals
+            .get_item("multibinary_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let mut multibinary_env = PythonMultiBinaryActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "real-gymnasium-object-multibinary".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            multibinary_object,
+        )
+        .unwrap();
+        let action =
+            <PyTensor<u8> as TensorLike<u8>>::from_shape_vec(&[2, 2], vec![1, 0, 0, 1]).unwrap();
+        let step = multibinary_env.step(action).unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![1.0, 1.0]);
+        let last_action = multibinary_env
+            .env
+            .bind(py)
+            .getattr("last_action")
+            .unwrap()
+            .extract::<Vec<Vec<u8>>>()
+            .unwrap();
+        assert_eq!(last_action, vec![vec![1, 0], vec![0, 1]]);
+
+        let multidiscrete_object = locals
+            .get_item("multidiscrete_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let mut multidiscrete_env = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "real-gymnasium-object-multidiscrete".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            multidiscrete_object,
+        )
+        .unwrap();
+        let action =
+            <PyTensor<usize> as TensorLike<usize>>::from_shape_vec(&[2, 2], vec![2, 6, 3, 4])
+                .unwrap();
+        let step = multidiscrete_env.step(action).unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![2.0, 4.0]);
+        let last_action = multidiscrete_env
+            .env
+            .bind(py)
+            .getattr("last_action")
+            .unwrap()
+            .extract::<Vec<Vec<usize>>>()
+            .unwrap();
+        assert_eq!(last_action, vec![vec![2, 6], vec![3, 4]]);
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_multibinary_action_env_passes_vector_to_python_step() {
+    use gymnasium_core::{
+        Env, PyTensor, PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode, TensorLike,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+MultiBinary = type("MultiBinary", (), {})
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = MultiBinary()
+        self.action_space.n = (2, 2)
+        self.action_space.shape = (2, 2)
+        self.observation_space = Box()
+        self.observation_space.shape = (2,)
+        self.observation_space.low = [-10.0, -10.0]
+        self.observation_space.high = [10.0, 10.0]
+        self.last_action = None
+
+    def reset(self, seed=None):
+        return [0.0, 0.5], {"seed": seed}
+
+    def step(self, action):
+        self.last_action = action
+        return [float(action[0][0]), float(action[1][1])], 0.0, False, False, {}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonMultiBinaryActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "positive-object-multibinary".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        let reset = env.reset().unwrap();
+        assert_eq!(reset.observation.to_vec().unwrap(), vec![0.0, 0.5]);
+
+        let action =
+            <PyTensor<u8> as TensorLike<u8>>::from_shape_vec(&[2, 2], vec![1, 0, 0, 1]).unwrap();
+        let step = env.step(action).unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![1.0, 1.0]);
+
+        let last_action = env
+            .env
+            .bind(py)
+            .getattr("last_action")
+            .unwrap()
+            .extract::<Vec<Vec<u8>>>()
+            .unwrap();
+        assert_eq!(last_action, vec![vec![1, 0], vec![0, 1]]);
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_multidiscrete_action_env_passes_vector_to_python_step() {
+    use gymnasium_core::{
+        Env, PyTensor, PythonEnvConfig, PythonMultiDiscreteActionEnv, RenderMode, TensorLike,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+MultiDiscrete = type("MultiDiscrete", (), {})
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = MultiDiscrete()
+        self.action_space.nvec = [3, 2]
+        self.action_space.start = [1, 5]
+        self.action_space.shape = (2,)
+        self.observation_space = Box()
+        self.observation_space.shape = (2,)
+        self.observation_space.low = [-10.0, -10.0]
+        self.observation_space.high = [10.0, 10.0]
+        self.last_action = None
+
+    def reset(self, seed=None):
+        return [0.0, 0.5], {"seed": seed}
+
+    def step(self, action):
+        self.last_action = action
+        return [float(action[0]), float(action[1])], 0.0, False, False, {}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "positive-object-multidiscrete".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        let reset = env.reset().unwrap();
+        assert_eq!(reset.observation.to_vec().unwrap(), vec![0.0, 0.5]);
+
+        let action = <PyTensor<usize> as TensorLike<usize>>::from_vec(vec![2, 6]).unwrap();
+        let step = env.step(action).unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![2.0, 6.0]);
+
+        let last_action = env
+            .env
+            .bind(py)
+            .getattr("last_action")
+            .unwrap()
+            .extract::<Vec<usize>>()
+            .unwrap();
+        assert_eq!(last_action, vec![2, 6]);
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_env_reports_typed_integer_action_adapter_for_multibinary_and_multidiscrete() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+Box = type("Box", (), {})
+MultiBinary = type("MultiBinary", (), {})
+MultiDiscrete = type("MultiDiscrete", (), {})
+
+class BaseEnv:
+    def __init__(self):
+        self.observation_space = Box()
+        self.observation_space.shape = (2,)
+        self.observation_space.low = [-10.0, -10.0]
+        self.observation_space.high = [10.0, 10.0]
+
+class MultiBinaryEnv(BaseEnv):
+    def __init__(self):
+        super().__init__()
+        self.action_space = MultiBinary()
+        self.action_space.n = (2, 2)
+
+class MultiDiscreteEnv(BaseEnv):
+    def __init__(self):
+        super().__init__()
+        self.action_space = MultiDiscrete()
+        self.action_space.nvec = [3, 2]
+
+multibinary_env = MultiBinaryEnv()
+multidiscrete_env = MultiDiscreteEnv()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let multibinary_env = locals
+            .get_item("multibinary_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-multibinary-as-box-env".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            multibinary_env,
+        ) {
+            Ok(_) => panic!("MultiBinary action space should require a typed integer adapter"),
+            Err(err) => err,
+        };
+        assert!(
+            err.to_string()
+                .contains("MultiBinary Python spaces need typed integer action support"),
+            "unexpected error: {err}"
+        );
+
+        let multidiscrete_env = locals
+            .get_item("multidiscrete_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-multidiscrete-as-box-env".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            multidiscrete_env,
+        ) {
+            Ok(_) => panic!("MultiDiscrete action space should require a typed integer adapter"),
+            Err(err) => err,
+        };
+        assert!(
+            err.to_string()
+                .contains("MultiDiscrete Python spaces need typed integer action support"),
             "unexpected error: {err}"
         );
     });

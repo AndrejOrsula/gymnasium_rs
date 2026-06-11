@@ -54,13 +54,16 @@ Optional features keep heavier interop paths explicit:
   Box action spaces, observations, render arrays, and info dictionaries.
   `PythonDiscreteActionEnv` uses the same observation path while accepting a
   typed Discrete action tensor for Gymnasium environments such as CartPole.
+  `PythonMultiBinaryActionEnv` does the same for `MultiBinary` action tensors.
+  `PythonMultiDiscreteActionEnv` does the same for `MultiDiscrete` action
+  tensors.
 - `envs` enables Rust-native classic-control environments and lets the
   `gymnasium_rs` Python package expose them as thin `gymnasium.Env` and
   `gymnasium.vector.VectorEnv` wrappers. The Python layer delegates `reset`,
   `step`, `render`, `close`, autoreset handling, and space conversion to Rust.
 - `numpy` switches Python tensor exchange to NumPy array tensors and keeps the
-  same `PythonEnv` and `PythonDiscreteActionEnv` APIs; it also enables
-  `python`.
+  same `PythonEnv`, `PythonDiscreteActionEnv`, `PythonMultiBinaryActionEnv`,
+  and `PythonMultiDiscreteActionEnv` APIs; it also enables `python`.
 - `candle` enables compile-tested Candle tensor conversion, metadata, value
   export, and basic space/batch checks. It is not a full training backend.
 - `burn` enables compile-tested Burn conversion support through a small dynamic
@@ -81,7 +84,14 @@ For Python-backed environments, choose `PythonEnv<T>` when the Python env has a
 Box action space with the same dtype as the observation path. Choose
 `PythonDiscreteActionEnv<T>` when the Python env has a Discrete action space
 whose actions are representable as non-negative `usize` values; it keeps
-observations typed as `T` and actions typed as `usize`.
+observations typed as `T` and actions typed as `usize`. Choose
+`PythonMultiBinaryActionEnv<T>` when the Python env has a `MultiBinary` action
+space; it keeps observations typed as `T` and actions typed as `u8` tensors
+with the `MultiBinary` shape. Choose
+`PythonMultiDiscreteActionEnv<T>` when the Python env has a `MultiDiscrete`
+action space with non-negative `nvec` and `start` values; it keeps observations
+typed as `T` and actions typed as `usize` tensors with the `MultiDiscrete`
+shape.
 
 The shared `TensorLike::from_tensor` method converts between enabled tensor
 backends with the same dtype by preserving shape and owned values. This is the

@@ -1,0 +1,410 @@
+use crate::{
+    space::{BoxSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace},
+    GymnasiumError, Result,
+};
+use pyo3::{
+    types::{PyAnyMethods, PyList, PyListMethods, PyTuple, PyTupleMethods},
+    Bound, PyAny,
+};
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum PythonSpaceKind {
+    Box,
+    Discrete,
+    MultiBinary,
+    MultiDiscrete,
+}
+
+impl PythonSpaceKind {
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Box => "Box",
+            Self::Discrete => "Discrete",
+            Self::MultiBinary => "MultiBinary",
+            Self::MultiDiscrete => "MultiDiscrete",
+        }
+    }
+}
+
+pub(crate) struct PythonSpaceClass {
+    pub(crate) name: String,
+    pub(crate) kind: Option<PythonSpaceKind>,
+}
+
+pub(crate) fn typed_integer_space_error(space_kind: PythonSpaceKind) -> GymnasiumError {
+    GymnasiumError::SpaceError(format!(
+        "{} Python spaces need typed integer action support before they can be represented by \
+         PythonEnv<T>",
+        space_kind.name()
+    ))
+}
+
+pub(crate) fn classify_space(space: &Bound<'_, PyAny>) -> Result<PythonSpaceClass> {
+    let class = space.getattr("__class__")?;
+    let name = class.getattr("__name__")?.extract::<String>()?;
+    let mro = class
+        .getattr("__mro__")?
+        .cast_into::<PyTuple>()
+        .map_err(|err| GymnasiumError::TypeError(err.to_string()))?;
+
+    let mut kind = None;
+    for index in 0..mro.len() {
+        let base_name = mro
+            .get_item(index)?
+            .getattr("__name__")?
+            .extract::<String>()?;
+        kind = match base_name.as_str() {
+            "Box" => Some(PythonSpaceKind::Box),
+            "Discrete" => Some(PythonSpaceKind::Discrete),
+            "MultiBinary" => Some(PythonSpaceKind::MultiBinary),
+            "MultiDiscrete" => Some(PythonSpaceKind::MultiDiscrete),
+            _ => kind,
+        };
+        if kind.is_some() {
+            break;
+        }
+    }
+
+    Ok(PythonSpaceClass { name, kind })
+}
+
+pub(crate) fn extract_python_env_space<'py>(
+    env: &'py Bound<'py, PyAny>,
+    space_label: &str,
+) -> Result<Bound<'py, PyAny>> {
+    env.getattr(space_label).map_err(|err| {
+        GymnasiumError::SpaceError(format!(
+            "Python env is missing or exposes invalid {space_label}: {err}"
+        ))
+    })
+}
+
+pub(crate) fn extract_discrete_space(
+    space: &Bound<'_, PyAny>,
+    adapter_name: &str,
+) -> Result<DiscreteSpace> {
+    let space_class = classify_space(space)?;
+
+    match space_class.kind {
+        Some(PythonSpaceKind::Discrete) => {
+            let n = space.getattr("n")?.extract::<usize>()?;
+            let start = extract_discrete_start(space)?;
+            DiscreteSpace::new_at(start, n)
+        }
+        _ => Err(GymnasiumError::SpaceError(format!(
+            "{adapter_name} requires a Discrete action space, got {}",
+            space_class.name
+        ))),
+    }
+}
+
+pub(crate) fn extract_multibinary_space(
+    space: &Bound<'_, PyAny>,
+    adapter_name: &str,
+) -> Result<MultiBinarySpace> {
+    let space_class = classify_space(space)?;
+
+    match space_class.kind {
+        Some(PythonSpaceKind::MultiBinary) => {
+            let n = space.getattr("n")?;
+            if let Ok(n) = n.extract::<usize>() {
+                MultiBinarySpace::flat(n)
+            } else {
+                let n = extract_usize_array(&n, "MultiBinary.n")?;
+                MultiBinarySpace::new(n.values)
+            }
+        }
+        _ => Err(GymnasiumError::SpaceError(format!(
+            "{adapter_name} requires a MultiBinary action space, got {}",
+            space_class.name
+        ))),
+    }
+}
+
+pub(crate) fn extract_multidiscrete_space(
+    space: &Bound<'_, PyAny>,
+    adapter_name: &str,
+) -> Result<MultiDiscreteSpace<usize>> {
+    let space_class = classify_space(space)?;
+
+    match space_class.kind {
+        Some(PythonSpaceKind::MultiDiscrete) => {
+            let nvec = extract_usize_array(&space.getattr("nvec")?, "MultiDiscrete.nvec")?;
+            let start = if let Ok(start) = space.getattr("start") {
+                extract_usize_array(&start, "MultiDiscrete.start")?
+            } else {
+                PythonUsizeArray {
+                    shape: nvec.shape.clone(),
+                    values: vec![0; nvec.values.len()],
+                }
+            };
+
+            if start.shape != nvec.shape {
+                return Err(GymnasiumError::SpaceError(format!(
+                    "MultiDiscrete start shape must match nvec shape ({:?} != {:?})",
+                    start.shape, nvec.shape
+                )));
+            }
+
+            MultiDiscreteSpace::new_at_with_shape(nvec.shape, nvec.values, start.values)
+        }
+        _ => Err(GymnasiumError::SpaceError(format!(
+            "{adapter_name} requires a MultiDiscrete action space, got {}",
+            space_class.name
+        ))),
+    }
+}
+
+pub(crate) fn extract_box_space<T, F>(
+    space: &Bound<'_, PyAny>,
+    space_label: &str,
+    extract_bounds: F,
+) -> Result<BoxSpace<T>>
+where
+    T: crate::DType
+        + Copy
+        + rand::distr::uniform::SampleUniform
+        + std::cmp::PartialOrd
+        + std::fmt::Debug,
+    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+    F: FnOnce(&Bound<'_, PyAny>, &Bound<'_, PyAny>) -> Result<(Vec<T>, Vec<T>)>,
+{
+    let space_class = classify_space(space)?;
+
+    match space_class.kind {
+        Some(PythonSpaceKind::Box) => {
+            let shape = extract_python_box_shape(space, space_label)?;
+            let low = get_python_box_attr(space, space_label, "low")?;
+            let high = get_python_box_attr(space, space_label, "high")?;
+            let (low_values, high_values) = extract_bounds(&low, &high)
+                .map_err(|err| with_python_space_context(err, space_label))?;
+
+            box_space_from_bounds(shape, low_values, high_values)
+                .map_err(|err| with_python_space_context(err, space_label))
+        }
+        Some(PythonSpaceKind::Discrete) => Err(with_python_space_context(
+            typed_integer_space_error(PythonSpaceKind::Discrete),
+            space_label,
+        )),
+        Some(PythonSpaceKind::MultiBinary) => Err(with_python_space_context(
+            typed_integer_space_error(PythonSpaceKind::MultiBinary),
+            space_label,
+        )),
+        Some(PythonSpaceKind::MultiDiscrete) => Err(with_python_space_context(
+            typed_integer_space_error(PythonSpaceKind::MultiDiscrete),
+            space_label,
+        )),
+        _ => Err(GymnasiumError::SpaceError(format!(
+            "{space_label}: Unsupported Python space: {}",
+            space_class.name
+        ))),
+    }
+}
+
+fn extract_python_box_shape(space: &Bound<'_, PyAny>, space_label: &str) -> Result<Vec<usize>> {
+    let shape = get_python_box_attr(space, space_label, "shape")?;
+    shape.extract::<Vec<usize>>().map_err(|err| {
+        GymnasiumError::SpaceError(format!("{space_label}.Box.shape is invalid: {err}"))
+    })
+}
+
+fn get_python_box_attr<'py>(
+    space: &'py Bound<'py, PyAny>,
+    space_label: &str,
+    attr_name: &str,
+) -> Result<Bound<'py, PyAny>> {
+    space.getattr(attr_name).map_err(|err| {
+        GymnasiumError::SpaceError(format!(
+            "{space_label}.Box.{attr_name} is unavailable: {err}"
+        ))
+    })
+}
+
+fn with_python_space_context(err: GymnasiumError, space_label: &str) -> GymnasiumError {
+    match err {
+        GymnasiumError::SpaceError(message) => {
+            GymnasiumError::SpaceError(format!("{space_label}: {message}"))
+        }
+        GymnasiumError::TypeError(message) => {
+            GymnasiumError::TypeError(format!("{space_label}: {message}"))
+        }
+        err => GymnasiumError::SpaceError(format!("{space_label}: {err}")),
+    }
+}
+
+pub(crate) fn box_space_from_bounds<T>(
+    shape: Vec<usize>,
+    low_values: Vec<T>,
+    high_values: Vec<T>,
+) -> Result<BoxSpace<T>>
+where
+    T: crate::DType
+        + Copy
+        + rand::distr::uniform::SampleUniform
+        + std::cmp::PartialOrd
+        + std::fmt::Debug,
+    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+{
+    if low_values.is_empty() || high_values.is_empty() {
+        return Err(GymnasiumError::SpaceError(
+            "Box.low and Box.high must contain at least one element".to_string(),
+        ));
+    }
+
+    if low_values.len() != high_values.len() {
+        return Err(GymnasiumError::SpaceError(format!(
+            "Box.low and Box.high must have the same element count ({} != {})",
+            low_values.len(),
+            high_values.len()
+        )));
+    }
+
+    let expected_elements = num_elements(&shape)?;
+    if low_values.len() != 1 && low_values.len() != expected_elements {
+        return Err(GymnasiumError::SpaceError(format!(
+            "Box.low and Box.high element count must be 1 or match Box.shape {shape:?} \
+             ({expected_elements} elements), got {}",
+            low_values.len()
+        )));
+    }
+
+    let first_low = low_values[0];
+    let first_high = high_values[0];
+    let all_identical = low_values
+        .iter()
+        .zip(high_values.iter())
+        .all(|(&low, &high)| low == first_low && high == first_high);
+
+    if all_identical {
+        BoxSpace::new_identical_bounds(shape, first_low, first_high)
+    } else {
+        let bounds = low_values
+            .iter()
+            .zip(high_values.iter())
+            .map(|(&low, &high)| (low, high))
+            .collect::<Vec<_>>();
+        BoxSpace::new_independent_bounds(shape, bounds)
+    }
+}
+
+fn extract_discrete_start(space: &Bound<'_, PyAny>) -> Result<usize> {
+    let Ok(start) = space.getattr("start") else {
+        return Ok(0);
+    };
+
+    start.extract::<usize>().map_err(|err| {
+        GymnasiumError::SpaceError(format!(
+            "Discrete action space start must be a non-negative usize: {err}"
+        ))
+    })
+}
+
+struct PythonUsizeArray {
+    shape: Vec<usize>,
+    values: Vec<usize>,
+}
+
+fn extract_usize_array(object: &Bound<'_, PyAny>, label: &str) -> Result<PythonUsizeArray> {
+    let converted = if object.hasattr("tolist")? {
+        object.call_method0("tolist")?
+    } else {
+        object.clone()
+    };
+
+    let shape = infer_usize_shape(&converted, label)?;
+    let mut values = Vec::new();
+    flatten_usize_values(&converted, label, &mut values)?;
+    let expected = num_elements(&shape)?;
+    if values.len() != expected {
+        return Err(GymnasiumError::TypeError(format!(
+            "{label} shape {shape:?} implies {expected} elements but conversion found {}",
+            values.len()
+        )));
+    }
+
+    Ok(PythonUsizeArray { shape, values })
+}
+
+fn infer_usize_shape(object: &Bound<'_, PyAny>, label: &str) -> Result<Vec<usize>> {
+    if object.extract::<usize>().is_ok() {
+        return Ok(Vec::new());
+    }
+
+    if let Ok(list) = object.cast::<PyList>() {
+        return infer_usize_sequence_shape(list.len(), |index| list.get_item(index), label);
+    }
+
+    if let Ok(tuple) = object.cast::<PyTuple>() {
+        return infer_usize_sequence_shape(tuple.len(), |index| tuple.get_item(index), label);
+    }
+
+    Err(GymnasiumError::TypeError(format!(
+        "{label} must be a non-negative integer or nested sequence of non-negative integers"
+    )))
+}
+
+fn infer_usize_sequence_shape<'py, F>(len: usize, mut item: F, label: &str) -> Result<Vec<usize>>
+where
+    F: FnMut(usize) -> pyo3::PyResult<Bound<'py, PyAny>>,
+{
+    if len == 0 {
+        return Ok(vec![0]);
+    }
+
+    let first = item(0)?;
+    let child_shape = infer_usize_shape(&first, label)?;
+    for index in 1..len {
+        let next = item(index)?;
+        let next_shape = infer_usize_shape(&next, label)?;
+        if next_shape != child_shape {
+            return Err(GymnasiumError::TypeError(format!(
+                "{label} has ragged shape: first child {child_shape:?}, child {index} \
+                 {next_shape:?}"
+            )));
+        }
+    }
+
+    let mut shape = Vec::with_capacity(child_shape.len() + 1);
+    shape.push(len);
+    shape.extend(child_shape);
+    Ok(shape)
+}
+
+fn flatten_usize_values(
+    object: &Bound<'_, PyAny>,
+    label: &str,
+    values: &mut Vec<usize>,
+) -> Result<()> {
+    if let Ok(value) = object.extract::<usize>() {
+        values.push(value);
+        return Ok(());
+    }
+
+    if let Ok(list) = object.cast::<PyList>() {
+        for index in 0..list.len() {
+            flatten_usize_values(&list.get_item(index)?, label, values)?;
+        }
+        return Ok(());
+    }
+
+    if let Ok(tuple) = object.cast::<PyTuple>() {
+        for index in 0..tuple.len() {
+            flatten_usize_values(&tuple.get_item(index)?, label, values)?;
+        }
+        return Ok(());
+    }
+
+    Err(GymnasiumError::TypeError(format!(
+        "{label} must contain only non-negative integers"
+    )))
+}
+
+fn num_elements(shape: &[usize]) -> Result<usize> {
+    shape.iter().try_fold(1_usize, |num_elements, dim| {
+        num_elements.checked_mul(*dim).ok_or_else(|| {
+            GymnasiumError::SpaceError(format!(
+                "Python space shape element count overflows usize ({shape:?})"
+            ))
+        })
+    })
+}

@@ -48,6 +48,7 @@ pub use wrappers::{clipping::ActionClipping, time_limit::TimeLimit, WrappedEnv, 
 #[cfg(feature = "python")]
 pub use backend::python::{
     PyObject, PyTensor, PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig,
+    PythonMultiBinaryActionEnv, PythonMultiDiscreteActionEnv,
 };
 
 pub(crate) use utils::result::Result;
