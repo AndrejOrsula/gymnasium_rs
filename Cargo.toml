@@ -37,7 +37,7 @@ gymnasium_derive = { path = "gymnasium_derive", version = "0.0.1" }
 gymnasium_sys = { path = "gymnasium_sys", version = "0.0.1" }
 
 clap = { version = "4.6", features = ["derive"] }
-itertools = { version = "0.14" }
+itertools = { version = "0.15" }
 num-traits = { version = "0.2" }
 proc-macro2 = { version = "1" }
 pyo3 = { version = "0.28.3", default-features = false, features = ["macros"] }
@@ -49,9 +49,9 @@ serde_json = { version = "1.0.150" }
 syn = { version = "2" }
 thiserror = { version = "2.0" }
 
-arrow-array = { version = "58.3.0" }
-arrow-ipc = { version = "58.3.0" }
-arrow-schema = { version = "58.3.0" }
+arrow-array = { version = "59.0.0" }
+arrow-ipc = { version = "59.0.0" }
+arrow-schema = { version = "59.0.0" }
 burn = { version = "0.21.0", default-features = false, features = ["std"] }
 burn-ndarray = { version = "0.21.0", default-features = false, features = ["std"] }
 candle-core = { version = "0.10.2" }
