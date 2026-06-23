@@ -27,20 +27,20 @@ license = "MIT OR Apache-2.0"
 readme = "README.md"
 repository = "https://github.com/AndrejOrsula/gymnasium_rs"
 rust-version = "1.88"
-version = "0.0.1"
+version = "0.1.0"
 
 [workspace.dependencies]
-gymnasium = { path = "gymnasium", version = "0.0.1", default-features = false }
-gymnasium_core = { path = "gymnasium_core", version = "0.0.1", default-features = false }
-gymnasium_envs = { path = "gymnasium_envs", version = "0.0.1", default-features = false }
-gymnasium_derive = { path = "gymnasium_derive", version = "0.0.1" }
-gymnasium_sys = { path = "gymnasium_sys", version = "0.0.1" }
+gymnasium = { path = "gymnasium", version = "0.1.0", default-features = false }
+gymnasium_core = { path = "gymnasium_core", version = "0.1.0", default-features = false }
+gymnasium_envs = { path = "gymnasium_envs", version = "0.1.0", default-features = false }
+gymnasium_derive = { path = "gymnasium_derive", version = "0.1.0" }
+gymnasium_sys = { path = "gymnasium_sys", version = "0.1.0" }
 
 clap = { version = "4.6", features = ["derive"] }
 itertools = { version = "0.15" }
 num-traits = { version = "0.2" }
 proc-macro2 = { version = "1" }
-pyo3 = { version = "0.28.3", default-features = false, features = ["macros"] }
+pyo3 = { version = "0.29.0", default-features = false, features = ["macros"] }
 quote = { version = "1" }
 rand = { version = "0.9", features = ["small_rng"] }
 ratatui = { version = "0.30.0", default-features = false }
@@ -57,7 +57,7 @@ burn-ndarray = { version = "0.21.0", default-features = false, features = ["std"
 candle-core = { version = "0.10.2" }
 dfdx = { version = "0.13" }
 ndarray = { version = "0.17" }
-numpy = { version = "0.28.0", default-features = false }
+numpy = { version = "0.29.0", default-features = false }
 portable-pty = { version = "0.9.0" }
 
 # assert_cmd = { version = "2" }

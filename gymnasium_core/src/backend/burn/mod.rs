@@ -15,6 +15,7 @@ where
 impl<T> BurnTensor<T>
 where
     T: DType + ::burn::tensor::Element + ::burn_ndarray::FloatNdArrayElement,
+    ::burn_ndarray::NdArrayTensor: From<::burn_ndarray::SharedArray<T>>,
 {
     #[must_use]
     pub fn as_data(&self) -> &::burn::tensor::TensorData {
@@ -105,6 +106,7 @@ where
 impl<T, const D: usize> TensorLike<T> for ::burn::tensor::Tensor<::burn_ndarray::NdArray<T>, D>
 where
     T: DType + ::burn::tensor::Element + ::burn_ndarray::FloatNdArrayElement,
+    ::burn_ndarray::NdArrayTensor: From<::burn_ndarray::SharedArray<T>>,
 {
     fn backend(&self) -> BackendKind {
         BackendKind::Burn
@@ -115,7 +117,7 @@ where
     }
 
     fn shape(&self) -> Cow<'_, [usize]> {
-        Cow::Owned(::burn::tensor::Tensor::shape(self).dims)
+        Cow::Owned(::burn::tensor::Tensor::shape(self).dims::<D>().to_vec())
     }
 
     fn from_shape_vec(shape: &[usize], data: Vec<T>) -> Result<Self>

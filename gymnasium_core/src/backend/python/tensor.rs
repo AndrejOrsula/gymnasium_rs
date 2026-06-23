@@ -26,14 +26,32 @@ impl<T: DType> PyTensor<T> {
     where
         T: for<'a> FromPyObject<'a, 'py>,
     {
-        let converted = if object.hasattr("tolist")? {
-            object.call_method0("tolist")?
+        let converted = if object.hasattr("tolist").map_err(|err| {
+            GymnasiumError::TypeError(format!(
+                "Python object tolist availability check failed: {err}"
+            ))
+        })? {
+            object.call_method0("tolist").map_err(|err| {
+                GymnasiumError::TypeError(format!("Python object tolist() failed: {err}"))
+            })?
         } else {
             object.clone()
         };
 
-        let shape = if object.hasattr("shape")? {
-            object.getattr("shape")?.extract::<Vec<usize>>()?
+        let shape = if object.hasattr("shape").map_err(|err| {
+            GymnasiumError::TypeError(format!(
+                "Python object shape availability check failed: {err}"
+            ))
+        })? {
+            object
+                .getattr("shape")
+                .map_err(|err| {
+                    GymnasiumError::TypeError(format!("Python object shape access failed: {err}"))
+                })?
+                .extract::<Vec<usize>>()
+                .map_err(|err| {
+                    GymnasiumError::TypeError(format!("Python object shape is invalid: {err}"))
+                })?
         } else {
             infer_shape::<T>(&converted)?
         };
@@ -53,6 +71,17 @@ impl<T: DType> PyTensor<T> {
             shape,
             dtype: PhantomData,
         })
+    }
+
+    #[cfg(all(feature = "python", not(feature = "numpy")))]
+    pub(crate) fn from_py_any_with_context<'py>(
+        object: &Bound<'py, PyAny>,
+        context: &str,
+    ) -> Result<Self>
+    where
+        T: for<'a> FromPyObject<'a, 'py>,
+    {
+        Self::from_py_any(object).map_err(|err| with_python_tensor_context(err, context))
     }
 
     pub fn as_py_any<'py>(&self, py: Python<'py>) -> &Bound<'py, PyAny> {
@@ -122,8 +151,14 @@ where
     fn to_vec(&self) -> Result<Vec<T>> {
         Python::attach(|py| {
             let object = self.object.bind(py);
-            let converted = if object.hasattr("tolist")? {
-                object.call_method0("tolist")?
+            let converted = if object.hasattr("tolist").map_err(|err| {
+                GymnasiumError::TypeError(format!(
+                    "Python tensor tolist availability check failed: {err}"
+                ))
+            })? {
+                object.call_method0("tolist").map_err(|err| {
+                    GymnasiumError::TypeError(format!("Python tensor tolist() failed: {err}"))
+                })?
             } else {
                 object.clone()
             };
@@ -139,6 +174,19 @@ where
             }
             Ok(values)
         })
+    }
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+fn with_python_tensor_context(err: GymnasiumError, context: &str) -> GymnasiumError {
+    match err {
+        GymnasiumError::TypeError(message) => {
+            GymnasiumError::TypeError(format!("{context}: {message}"))
+        }
+        GymnasiumError::ValueError(message) => {
+            GymnasiumError::ValueError(format!("{context}: {message}"))
+        }
+        err => GymnasiumError::TypeError(format!("{context}: {err}")),
     }
 }
 

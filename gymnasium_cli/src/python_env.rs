@@ -198,6 +198,12 @@ enum PythonActionSpaceFallback {
 
 fn classify_integer_action_space_error(err: &GymnasiumError) -> Option<PythonActionSpaceFallback> {
     let message = err.to_string();
+    let message = message
+        .strip_prefix("Invalid space: ")
+        .or_else(|| message.strip_prefix("Type error: "))
+        .unwrap_or(&message);
+    let message = message.strip_prefix("action_space: ")?;
+
     if message.contains("MultiBinary Python spaces need typed integer action support")
         || message.contains("Unsupported Python space: MultiBinary")
     {
@@ -220,7 +226,7 @@ mod tests {
     #[test]
     fn classifies_discrete_action_space_fallback_error() {
         let err = GymnasiumError::TypeError(
-            "Discrete Python spaces need typed integer action support before they can be used"
+            "action_space: Discrete Python spaces need typed integer action support before they can be used"
                 .to_string(),
         );
 
@@ -233,7 +239,7 @@ mod tests {
     #[test]
     fn classifies_multidiscrete_action_space_fallback_error() {
         let err = GymnasiumError::SpaceError(
-            "MultiDiscrete Python spaces need typed integer action support before they can be used"
+            "action_space: MultiDiscrete Python spaces need typed integer action support before they can be used"
                 .to_string(),
         );
 
@@ -246,7 +252,7 @@ mod tests {
     #[test]
     fn classifies_multibinary_action_space_fallback_error() {
         let err = GymnasiumError::SpaceError(
-            "MultiBinary Python spaces need typed integer action support before they can be used"
+            "action_space: MultiBinary Python spaces need typed integer action support before they can be used"
                 .to_string(),
         );
 
@@ -254,5 +260,19 @@ mod tests {
             classify_integer_action_space_error(&err),
             Some(PythonActionSpaceFallback::MultiBinary)
         );
+    }
+
+    #[test]
+    fn ignores_integer_observation_space_errors_for_action_fallback() {
+        for message in [
+            "observation_space: Discrete Python spaces need typed integer action support before they can be used",
+            "observation_space: MultiBinary Python spaces need typed integer action support before they can be used",
+            "observation_space: MultiDiscrete Python spaces need typed integer action support before they can be used",
+            "observation_space: Unsupported Python space: MultiDiscrete",
+        ] {
+            let err = GymnasiumError::SpaceError(message.to_string());
+
+            assert_eq!(classify_integer_action_space_error(&err), None);
+        }
     }
 }

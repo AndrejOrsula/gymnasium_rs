@@ -9,6 +9,24 @@ fn gymnasium(args: &[&str]) -> Output {
         .expect("failed to run gymnasium CLI")
 }
 
+#[cfg(feature = "python")]
+fn gymnasium_with_pythonpath(args: &[&str], python_path: &std::path::Path) -> Output {
+    let paths = std::iter::once(python_path.to_path_buf())
+        .chain(
+            std::env::var_os("PYTHONPATH")
+                .into_iter()
+                .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>()),
+        )
+        .collect::<Vec<_>>();
+    let python_path = std::env::join_paths(paths).expect("failed to build PYTHONPATH");
+
+    Command::new(env!("CARGO_BIN_EXE_gymnasium"))
+        .args(args)
+        .env("PYTHONPATH", python_path)
+        .output()
+        .expect("failed to run gymnasium CLI")
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
@@ -99,6 +117,65 @@ fn check_runs_against_python_discrete_env_when_python_feature_is_enabled() {
     assert!(stdout.contains("env_id: CartPole-v1"));
     assert!(stdout.contains("check: issues-found"));
     assert!(stdout.contains("issues:"));
+}
+
+#[test]
+#[cfg(feature = "python")]
+fn check_reports_python_observation_space_errors_without_action_fallback() {
+    if !python_gymnasium_available() {
+        eprintln!("Skipping Python CLI diagnostic smoke because Python Gymnasium is not installed");
+        return;
+    }
+
+    let module_name = unique_python_module_name("gymnasium_cli_bad_observation");
+    let module_dir = write_python_module(
+        &module_name,
+        r#"
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+class BadObservationEnv(gym.Env):
+    metadata = {"render_modes": []}
+
+    def __init__(self, render_mode=None):
+        self.action_space = spaces.Box(
+            low=np.array([-1.0], dtype=np.float32),
+            high=np.array([1.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+        self.observation_space = spaces.MultiDiscrete([2, 3])
+
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        return [0, 0], {}
+
+    def step(self, action):
+        return [0, 0], 0.0, False, False, {}
+
+gym.register(
+    id="BadObservation-v0",
+    entry_point=BadObservationEnv,
+    disable_env_checker=True,
+)
+"#,
+    );
+    let env_id = format!("{module_name}:BadObservation-v0");
+
+    let output = gymnasium_with_pythonpath(&["check", &env_id, "--seed", "3"], &module_dir);
+
+    std::fs::remove_dir_all(module_dir).unwrap();
+    assert!(!output.status.success(), "stdout: {}", stdout(&output));
+    let stderr = stderr(&output);
+    assert!(stderr.contains("observation_space"), "stderr: {stderr}");
+    assert!(
+        stderr.contains("MultiDiscrete Python spaces need typed integer action support"),
+        "stderr: {stderr}"
+    );
+    assert!(
+        !stderr.contains("PythonMultiDiscreteActionEnv requires a MultiDiscrete action space"),
+        "stderr should not hide the observation-space error behind action fallback: {stderr}"
+    );
 }
 
 #[test]
@@ -460,4 +537,21 @@ fn python_gymnasium_available() -> bool {
         .arg("import gymnasium")
         .status()
         .is_ok_and(|status| status.success())
+}
+
+#[cfg(feature = "python")]
+fn unique_python_module_name(prefix: &str) -> String {
+    let nanos = std::time::SystemTime::now()
+        .duration_since(std::time::UNIX_EPOCH)
+        .unwrap()
+        .as_nanos();
+    format!("{prefix}_{}_{}", std::process::id(), nanos)
+}
+
+#[cfg(feature = "python")]
+fn write_python_module(module_name: &str, source: &str) -> std::path::PathBuf {
+    let dir = std::env::temp_dir().join(module_name);
+    std::fs::create_dir_all(&dir).unwrap();
+    std::fs::write(dir.join(format!("{module_name}.py")), source).unwrap();
+    dir
 }

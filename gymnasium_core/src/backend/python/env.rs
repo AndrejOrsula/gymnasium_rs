@@ -14,6 +14,9 @@ use crate::{
 };
 use pyo3::types::PyAnyMethods;
 
+type NumpyTensor<T> = pyo3::Py<numpy::PyArray<T, numpy::IxDyn>>;
+type NumpyDynSpace<T> = DynSpaceSampleUniform<T, NumpyTensor<T>>;
+
 pub struct PythonEnv<T: ::numpy::Element + Clone + 'static> {
     pub cfg: PythonEnvConfig,
     pub env: pyo3::Py<pyo3::types::PyAny>,
@@ -132,12 +135,14 @@ where
 fn render_numpy_env<T>(
     env: &pyo3::Py<pyo3::types::PyAny>,
     render_mode: &RenderMode,
+    adapter_name: &str,
 ) -> Result<Box<dyn RenderOutput>>
 where
     T: numpy::Element + 'static,
 {
     render_env_output(env, render_mode, |render_output| {
-        let render_output = extract_numpy_value::<T>(render_output, "render output")?;
+        let render_output =
+            extract_numpy_value::<T>(render_output, &format!("{adapter_name} render output"))?;
         Ok(Box::new(render_output) as Box<dyn RenderOutput>)
     })
 }
@@ -145,10 +150,7 @@ where
 fn extract_numpy_adapter_spaces<T, A, F>(
     env: &pyo3::Bound<'_, pyo3::PyAny>,
     extract_action_space: F,
-) -> Result<(
-    A,
-    DynSpaceSampleUniform<T, pyo3::Py<numpy::PyArray<T, numpy::IxDyn>>>,
-)>
+) -> Result<(A, NumpyDynSpace<T>)>
 where
     T: Copy
         + num_traits::FromPrimitive
@@ -158,9 +160,12 @@ where
         + std::fmt::Debug
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
-    F: FnOnce(&pyo3::Bound<'_, pyo3::PyAny>) -> Result<A>,
+    F: FnOnce(&pyo3::Bound<'_, pyo3::PyAny>, &str) -> Result<A>,
 {
-    let action_space = extract_action_space(&extract_python_env_space(env, "action_space")?)?;
+    let action_space = extract_action_space(
+        &extract_python_env_space(env, "action_space")?,
+        "action_space",
+    )?;
     let observation_space = PythonEnv::<T>::extract_space(
         &extract_python_env_space(env, "observation_space")?,
         "observation_space",
@@ -259,7 +264,7 @@ where
     }
 
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        render_numpy_env::<T>(&self.env, &self.cfg.render_mode)
+        render_numpy_env::<T>(&self.env, &self.cfg.render_mode, "PythonEnv")
     }
 
     fn close(&mut self) -> Result<()> {
@@ -362,7 +367,11 @@ where
     }
 
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        render_numpy_env::<T>(&self.env, &self.cfg.render_mode)
+        render_numpy_env::<T>(
+            &self.env,
+            &self.cfg.render_mode,
+            "PythonMultiBinaryActionEnv",
+        )
     }
 
     fn close(&mut self) -> Result<()> {
@@ -471,7 +480,7 @@ where
     }
 
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        render_numpy_env::<T>(&self.env, &self.cfg.render_mode)
+        render_numpy_env::<T>(&self.env, &self.cfg.render_mode, "PythonDiscreteActionEnv")
     }
 
     fn close(&mut self) -> Result<()> {
@@ -574,7 +583,11 @@ where
     }
 
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        render_numpy_env::<T>(&self.env, &self.cfg.render_mode)
+        render_numpy_env::<T>(
+            &self.env,
+            &self.cfg.render_mode,
+            "PythonMultiDiscreteActionEnv",
+        )
     }
 
     fn close(&mut self) -> Result<()> {
@@ -685,8 +698,11 @@ impl<T: numpy::Element + Clone + 'static> PythonDiscreteActionEnv<T> {
         })
     }
 
-    fn extract_action_space(space: &pyo3::Bound<'_, pyo3::PyAny>) -> Result<DiscreteSpace> {
-        extract_discrete_space(space, "PythonDiscreteActionEnv")
+    fn extract_action_space(
+        space: &pyo3::Bound<'_, pyo3::PyAny>,
+        space_label: &str,
+    ) -> Result<DiscreteSpace> {
+        extract_discrete_space(space, space_label, "PythonDiscreteActionEnv")
     }
 }
 
@@ -729,8 +745,11 @@ impl<T: numpy::Element + Clone + 'static> PythonMultiBinaryActionEnv<T> {
         })
     }
 
-    fn extract_action_space(space: &pyo3::Bound<'_, pyo3::PyAny>) -> Result<MultiBinarySpace> {
-        extract_multibinary_space(space, "PythonMultiBinaryActionEnv")
+    fn extract_action_space(
+        space: &pyo3::Bound<'_, pyo3::PyAny>,
+        space_label: &str,
+    ) -> Result<MultiBinarySpace> {
+        extract_multibinary_space(space, space_label, "PythonMultiBinaryActionEnv")
     }
 }
 
@@ -775,8 +794,9 @@ impl<T: numpy::Element + Clone + 'static> PythonMultiDiscreteActionEnv<T> {
 
     fn extract_action_space(
         space: &pyo3::Bound<'_, pyo3::PyAny>,
+        space_label: &str,
     ) -> Result<MultiDiscreteSpace<usize>> {
-        extract_multidiscrete_space(space, "PythonMultiDiscreteActionEnv")
+        extract_multidiscrete_space(space, space_label, "PythonMultiDiscreteActionEnv")
     }
 }
 

@@ -2,7 +2,7 @@
 name = "gymnasium_derive"
 authors.workspace = true
 categories.workspace = true
-description = "Procedural derive macros for gymnasium"
+description = "Procedural derive macros for gymnasium_rs traits"
 edition.workspace = true
 keywords.workspace = true
 license.workspace = true

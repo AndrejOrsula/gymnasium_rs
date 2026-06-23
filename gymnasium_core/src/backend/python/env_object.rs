@@ -64,12 +64,16 @@ where
 fn render_tensor_env<T>(
     env: &pyo3::Py<pyo3::types::PyAny>,
     render_mode: &RenderMode,
+    adapter_name: &str,
 ) -> Result<Box<dyn RenderOutput>>
 where
     T: crate::DType + for<'py> IntoPyObject<'py> + for<'a, 'py> FromPyObject<'a, 'py> + 'static,
 {
     render_env_output(env, render_mode, |render_output| {
-        let render_output = PyTensor::<T>::from_py_any(&render_output)?;
+        let render_output = PyTensor::<T>::from_py_any_with_context(
+            &render_output,
+            &format!("{adapter_name} render output"),
+        )?;
         Ok(Box::new(render_output) as Box<dyn RenderOutput>)
     })
 }
@@ -77,11 +81,12 @@ where
 fn extract_tensor_tuple_item<T>(
     output: &pyo3::Bound<'_, pyo3::types::PyTuple>,
     index: usize,
+    context: &str,
 ) -> Result<PyTensor<T>>
 where
     T: crate::DType + for<'py> IntoPyObject<'py> + for<'a, 'py> FromPyObject<'a, 'py>,
 {
-    PyTensor::from_py_any(&output.get_item(index)?)
+    PyTensor::from_py_any_with_context(&output.get_item(index)?, context)
 }
 
 fn extract_tensor_box_bound_values<T>(
@@ -130,6 +135,21 @@ where
     Ok(())
 }
 
+fn with_step_action_context(err: GymnasiumError, context: &str) -> GymnasiumError {
+    match err {
+        GymnasiumError::SpaceError(message) => {
+            GymnasiumError::SpaceError(format!("{context}: {message}"))
+        }
+        GymnasiumError::TypeError(message) => {
+            GymnasiumError::TypeError(format!("{context}: {message}"))
+        }
+        GymnasiumError::ValueError(message) => {
+            GymnasiumError::ValueError(format!("{context}: {message}"))
+        }
+        err => GymnasiumError::ValueError(format!("{context}: {err}")),
+    }
+}
+
 fn extract_tensor_adapter_spaces<T, A, F>(
     env: &pyo3::Bound<'_, pyo3::PyAny>,
     extract_action_space: F,
@@ -144,9 +164,12 @@ where
         + for<'a, 'py> FromPyObject<'a, 'py>
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
-    F: FnOnce(&pyo3::Bound<'_, pyo3::PyAny>) -> Result<A>,
+    F: FnOnce(&pyo3::Bound<'_, pyo3::PyAny>, &str) -> Result<A>,
 {
-    let action_space = extract_action_space(&extract_python_env_space(env, "action_space")?)?;
+    let action_space = extract_action_space(
+        &extract_python_env_space(env, "action_space")?,
+        "action_space",
+    )?;
     let observation_space = PythonEnv::<T>::extract_space(
         &extract_python_env_space(env, "observation_space")?,
         "observation_space",
@@ -200,14 +223,15 @@ where
     where
         Self: Sized,
     {
-        validate_python_action(&self.action_space, &action, "PythonEnv")?;
+        validate_python_action(&self.action_space, &action, "PythonEnv")
+            .map_err(|err| with_step_action_context(err, "PythonEnv step action"))?;
 
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
             let output = env.call_method1("step", (action.as_py_any(py),))?;
             let output = expect_step_output(output)?;
 
-            let observation = extract_tensor_tuple_item(&output, 0)?;
+            let observation = extract_tensor_tuple_item(&output, 0, "PythonEnv step observation")?;
             let (reward, terminated, truncated, info) = extract_step_metadata(&output)?;
 
             validate_tensor_observation(
@@ -235,7 +259,7 @@ where
             let env = self.env.bind(py);
             let output = call_reset(env, self.cfg.seed)?;
 
-            let observation = extract_tensor_tuple_item(&output, 0)?;
+            let observation = extract_tensor_tuple_item(&output, 0, "PythonEnv reset observation")?;
             let info = extract_reset_info(&output)?;
 
             validate_tensor_observation(
@@ -250,7 +274,7 @@ where
     }
 
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        render_tensor_env::<T>(&self.env, &self.cfg.render_mode)
+        render_tensor_env::<T>(&self.env, &self.cfg.render_mode, "PythonEnv")
     }
 
     fn close(&mut self) -> Result<()> {
@@ -303,11 +327,18 @@ where
     where
         Self: Sized,
     {
-        validate_python_action(&self.action_space, &action, "PythonDiscreteActionEnv")?;
-        let action_values = action.to_vec()?;
+        let action_context = "PythonDiscreteActionEnv step action";
+        validate_python_action(&self.action_space, &action, "PythonDiscreteActionEnv")
+            .map_err(|err| with_step_action_context(err, action_context))?;
+        let action_values = action
+            .to_vec()
+            .map_err(|err| with_step_action_context(err, action_context))?;
         let action_value = *action_values.first().ok_or_else(|| {
-            GymnasiumError::ValueError(
-                "Discrete Python action tensor must contain one value".to_string(),
+            with_step_action_context(
+                GymnasiumError::ValueError(
+                    "Discrete Python action tensor must contain one value".to_string(),
+                ),
+                action_context,
             )
         })?;
 
@@ -316,7 +347,8 @@ where
             let output = env.call_method1("step", (action_value,))?;
             let output = expect_step_output(output)?;
 
-            let observation = extract_tensor_tuple_item(&output, 0)?;
+            let observation =
+                extract_tensor_tuple_item(&output, 0, "PythonDiscreteActionEnv step observation")?;
             let (reward, terminated, truncated, info) = extract_step_metadata(&output)?;
 
             validate_tensor_observation(
@@ -344,7 +376,8 @@ where
             let env = self.env.bind(py);
             let output = call_reset(env, self.cfg.seed)?;
 
-            let observation = extract_tensor_tuple_item(&output, 0)?;
+            let observation =
+                extract_tensor_tuple_item(&output, 0, "PythonDiscreteActionEnv reset observation")?;
             let info = extract_reset_info(&output)?;
 
             validate_tensor_observation(
@@ -359,7 +392,7 @@ where
     }
 
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        render_tensor_env::<T>(&self.env, &self.cfg.render_mode)
+        render_tensor_env::<T>(&self.env, &self.cfg.render_mode, "PythonDiscreteActionEnv")
     }
 
     fn close(&mut self) -> Result<()> {
@@ -412,14 +445,21 @@ where
     where
         Self: Sized,
     {
-        validate_python_action(&self.action_space, &action, "PythonMultiDiscreteActionEnv")?;
+        validate_python_action(&self.action_space, &action, "PythonMultiDiscreteActionEnv")
+            .map_err(|err| {
+                with_step_action_context(err, "PythonMultiDiscreteActionEnv step action")
+            })?;
 
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
             let output = env.call_method1("step", (action.as_py_any(py),))?;
             let output = expect_step_output(output)?;
 
-            let observation = extract_tensor_tuple_item(&output, 0)?;
+            let observation = extract_tensor_tuple_item(
+                &output,
+                0,
+                "PythonMultiDiscreteActionEnv step observation",
+            )?;
             let (reward, terminated, truncated, info) = extract_step_metadata(&output)?;
 
             validate_tensor_observation(
@@ -447,7 +487,11 @@ where
             let env = self.env.bind(py);
             let output = call_reset(env, self.cfg.seed)?;
 
-            let observation = extract_tensor_tuple_item(&output, 0)?;
+            let observation = extract_tensor_tuple_item(
+                &output,
+                0,
+                "PythonMultiDiscreteActionEnv reset observation",
+            )?;
             let info = extract_reset_info(&output)?;
 
             validate_tensor_observation(
@@ -462,7 +506,11 @@ where
     }
 
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        render_tensor_env::<T>(&self.env, &self.cfg.render_mode)
+        render_tensor_env::<T>(
+            &self.env,
+            &self.cfg.render_mode,
+            "PythonMultiDiscreteActionEnv",
+        )
     }
 
     fn close(&mut self) -> Result<()> {
@@ -515,14 +563,20 @@ where
     where
         Self: Sized,
     {
-        validate_python_action(&self.action_space, &action, "PythonMultiBinaryActionEnv")?;
+        validate_python_action(&self.action_space, &action, "PythonMultiBinaryActionEnv").map_err(
+            |err| with_step_action_context(err, "PythonMultiBinaryActionEnv step action"),
+        )?;
 
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
             let output = env.call_method1("step", (action.as_py_any(py),))?;
             let output = expect_step_output(output)?;
 
-            let observation = extract_tensor_tuple_item(&output, 0)?;
+            let observation = extract_tensor_tuple_item(
+                &output,
+                0,
+                "PythonMultiBinaryActionEnv step observation",
+            )?;
             let (reward, terminated, truncated, info) = extract_step_metadata(&output)?;
 
             validate_tensor_observation(
@@ -550,7 +604,11 @@ where
             let env = self.env.bind(py);
             let output = call_reset(env, self.cfg.seed)?;
 
-            let observation = extract_tensor_tuple_item(&output, 0)?;
+            let observation = extract_tensor_tuple_item(
+                &output,
+                0,
+                "PythonMultiBinaryActionEnv reset observation",
+            )?;
             let info = extract_reset_info(&output)?;
 
             validate_tensor_observation(
@@ -565,7 +623,11 @@ where
     }
 
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        render_tensor_env::<T>(&self.env, &self.cfg.render_mode)
+        render_tensor_env::<T>(
+            &self.env,
+            &self.cfg.render_mode,
+            "PythonMultiBinaryActionEnv",
+        )
     }
 
     fn close(&mut self) -> Result<()> {
@@ -682,8 +744,11 @@ where
         })
     }
 
-    fn extract_action_space(space: &pyo3::Bound<'_, pyo3::PyAny>) -> Result<DiscreteSpace> {
-        extract_discrete_space(space, "PythonDiscreteActionEnv")
+    fn extract_action_space(
+        space: &pyo3::Bound<'_, pyo3::PyAny>,
+        space_label: &str,
+    ) -> Result<DiscreteSpace> {
+        extract_discrete_space(space, space_label, "PythonDiscreteActionEnv")
     }
 }
 
@@ -729,8 +794,11 @@ where
         })
     }
 
-    fn extract_action_space(space: &pyo3::Bound<'_, pyo3::PyAny>) -> Result<MultiBinarySpace> {
-        extract_multibinary_space(space, "PythonMultiBinaryActionEnv")
+    fn extract_action_space(
+        space: &pyo3::Bound<'_, pyo3::PyAny>,
+        space_label: &str,
+    ) -> Result<MultiBinarySpace> {
+        extract_multibinary_space(space, space_label, "PythonMultiBinaryActionEnv")
     }
 }
 
@@ -778,8 +846,9 @@ where
 
     fn extract_action_space(
         space: &pyo3::Bound<'_, pyo3::PyAny>,
+        space_label: &str,
     ) -> Result<MultiDiscreteSpace<usize>> {
-        extract_multidiscrete_space(space, "PythonMultiDiscreteActionEnv")
+        extract_multidiscrete_space(space, space_label, "PythonMultiDiscreteActionEnv")
     }
 }
 

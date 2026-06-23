@@ -16,28 +16,22 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
         build_features.push_str(",numpy");
     }
 
+    let build_target_dir = TestTempDir::fresh("gymnasium_rs_pytest_target")?;
+
     let build_output = std::process::Command::new("cargo")
         .args(["build", "-p", "gymnasium_py", "--features", &build_features])
         .current_dir(workspace_dir)
+        .env("CARGO_TARGET_DIR", build_target_dir.path())
         .output()?;
     println!("{}", std::str::from_utf8(&build_output.stdout)?);
     eprintln!("{}", std::str::from_utf8(&build_output.stderr)?);
     assert!(build_output.status.success());
 
-    let target_debug = std::env::current_exe()?
-        .parent()
-        .and_then(std::path::Path::parent)
-        .ok_or("pytest test executable is not under target/debug/deps")?
-        .to_path_buf();
+    let target_debug = build_target_dir.path().join("debug");
     let source_extension = target_debug.join(extension_library_name());
 
-    let python_path =
-        std::env::temp_dir().join(format!("gymnasium_rs_pytest_{}", std::process::id()));
-    if python_path.exists() {
-        std::fs::remove_dir_all(&python_path)?;
-    }
-    std::fs::create_dir_all(&python_path)?;
-    let package_path = python_path.join("gymnasium_rs");
+    let python_path = TestTempDir::fresh("gymnasium_rs_pytest")?;
+    let package_path = python_path.path().join("gymnasium_rs");
     std::fs::create_dir_all(&package_path)?;
     std::fs::copy(
         manifest_dir
@@ -48,7 +42,7 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
     )?;
     std::fs::copy(source_extension, package_path.join(python_module_name()))?;
 
-    let mut pythonpath = std::ffi::OsString::from(&python_path);
+    let mut pythonpath = python_path.path().as_os_str().to_os_string();
     if let Some(existing) = std::env::var_os("PYTHONPATH") {
         pythonpath.push(if cfg!(windows) { ";" } else { ":" });
         pythonpath.push(existing);
@@ -66,6 +60,31 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
     assert!(output.status.success());
 
     Ok(())
+}
+
+struct TestTempDir {
+    path: std::path::PathBuf,
+}
+
+impl TestTempDir {
+    fn fresh(prefix: &str) -> std::io::Result<Self> {
+        let path = std::env::temp_dir().join(format!("{prefix}_{}", std::process::id()));
+        if path.exists() {
+            std::fs::remove_dir_all(&path)?;
+        }
+        std::fs::create_dir_all(&path)?;
+        Ok(Self { path })
+    }
+
+    fn path(&self) -> &std::path::Path {
+        &self.path
+    }
+}
+
+impl Drop for TestTempDir {
+    fn drop(&mut self) {
+        let _ = std::fs::remove_dir_all(&self.path);
+    }
 }
 
 #[cfg(target_os = "windows")]

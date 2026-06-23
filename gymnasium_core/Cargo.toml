@@ -2,7 +2,7 @@
 name = "gymnasium_core"
 authors.workspace = true
 categories.workspace = true
-description.workspace = true
+description = "Core environment, space, vector, dataset, and backend APIs for gymnasium_rs"
 edition.workspace = true
 keywords.workspace = true
 license.workspace = true

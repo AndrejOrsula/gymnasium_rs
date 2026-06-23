@@ -2,7 +2,7 @@
 name = "gymnasium_py"
 authors.workspace = true
 categories.workspace = true
-description.workspace = true
+description = "Python extension module for Rust-backed gymnasium_rs environments"
 edition.workspace = true
 keywords.workspace = true
 license.workspace = true

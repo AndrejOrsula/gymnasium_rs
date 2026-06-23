@@ -2,7 +2,7 @@
 name = "gymnasium_sys"
 authors.workspace = true
 categories.workspace = true
-description.workspace = true
+description = "Generated PyO3 bindings for selected Gymnasium registration APIs"
 edition.workspace = true
 keywords.workspace = true
 license.workspace = true

@@ -3,6 +3,7 @@ use crate::{
     GymnasiumError, Result,
 };
 use pyo3::{
+    exceptions::PyAttributeError,
     types::{PyAnyMethods, PyList, PyListMethods, PyTuple, PyTupleMethods},
     Bound, PyAny,
 };
@@ -39,7 +40,15 @@ pub(crate) fn typed_integer_space_error(space_kind: PythonSpaceKind) -> Gymnasiu
     ))
 }
 
-pub(crate) fn classify_space(space: &Bound<'_, PyAny>) -> Result<PythonSpaceClass> {
+pub(crate) fn classify_space(
+    space: &Bound<'_, PyAny>,
+    space_label: &str,
+) -> Result<PythonSpaceClass> {
+    classify_space_inner(space)
+        .map_err(|err| with_python_space_classification_context(err, space_label))
+}
+
+fn classify_space_inner(space: &Bound<'_, PyAny>) -> Result<PythonSpaceClass> {
     let class = space.getattr("__class__")?;
     let name = class.getattr("__name__")?.extract::<String>()?;
     let mro = class
@@ -81,18 +90,19 @@ pub(crate) fn extract_python_env_space<'py>(
 
 pub(crate) fn extract_discrete_space(
     space: &Bound<'_, PyAny>,
+    space_label: &str,
     adapter_name: &str,
 ) -> Result<DiscreteSpace> {
-    let space_class = classify_space(space)?;
+    let space_class = classify_space(space, space_label)?;
 
     match space_class.kind {
         Some(PythonSpaceKind::Discrete) => {
-            let n = space.getattr("n")?.extract::<usize>()?;
-            let start = extract_discrete_start(space)?;
+            let n = extract_python_usize_attr(space, space_label, PythonSpaceKind::Discrete, "n")?;
+            let start = extract_discrete_start(space, space_label)?;
             DiscreteSpace::new_at(start, n)
         }
         _ => Err(GymnasiumError::SpaceError(format!(
-            "{adapter_name} requires a Discrete action space, got {}",
+            "{space_label}: {adapter_name} requires a Discrete action space, got {}",
             space_class.name
         ))),
     }
@@ -100,22 +110,24 @@ pub(crate) fn extract_discrete_space(
 
 pub(crate) fn extract_multibinary_space(
     space: &Bound<'_, PyAny>,
+    space_label: &str,
     adapter_name: &str,
 ) -> Result<MultiBinarySpace> {
-    let space_class = classify_space(space)?;
+    let space_class = classify_space(space, space_label)?;
 
     match space_class.kind {
         Some(PythonSpaceKind::MultiBinary) => {
-            let n = space.getattr("n")?;
+            let n = get_python_space_attr(space, space_label, PythonSpaceKind::MultiBinary, "n")?;
             if let Ok(n) = n.extract::<usize>() {
                 MultiBinarySpace::flat(n)
             } else {
-                let n = extract_usize_array(&n, "MultiBinary.n")?;
+                let n = extract_usize_array(&n, "MultiBinary.n")
+                    .map_err(|err| with_python_space_context(err, space_label))?;
                 MultiBinarySpace::new(n.values)
             }
         }
         _ => Err(GymnasiumError::SpaceError(format!(
-            "{adapter_name} requires a MultiBinary action space, got {}",
+            "{space_label}: {adapter_name} requires a MultiBinary action space, got {}",
             space_class.name
         ))),
     }
@@ -123,25 +135,35 @@ pub(crate) fn extract_multibinary_space(
 
 pub(crate) fn extract_multidiscrete_space(
     space: &Bound<'_, PyAny>,
+    space_label: &str,
     adapter_name: &str,
 ) -> Result<MultiDiscreteSpace<usize>> {
-    let space_class = classify_space(space)?;
+    let space_class = classify_space(space, space_label)?;
 
     match space_class.kind {
         Some(PythonSpaceKind::MultiDiscrete) => {
-            let nvec = extract_usize_array(&space.getattr("nvec")?, "MultiDiscrete.nvec")?;
-            let start = if let Ok(start) = space.getattr("start") {
-                extract_usize_array(&start, "MultiDiscrete.start")?
-            } else {
-                PythonUsizeArray {
+            let nvec = extract_usize_array(
+                &get_python_space_attr(space, space_label, PythonSpaceKind::MultiDiscrete, "nvec")?,
+                "MultiDiscrete.nvec",
+            )
+            .map_err(|err| with_python_space_context(err, space_label))?;
+            let start = match get_optional_python_space_attr(
+                space,
+                space_label,
+                PythonSpaceKind::MultiDiscrete,
+                "start",
+            )? {
+                Some(start) => extract_usize_array(&start, "MultiDiscrete.start")
+                    .map_err(|err| with_python_space_context(err, space_label))?,
+                None => PythonUsizeArray {
                     shape: nvec.shape.clone(),
                     values: vec![0; nvec.values.len()],
-                }
+                },
             };
 
             if start.shape != nvec.shape {
                 return Err(GymnasiumError::SpaceError(format!(
-                    "MultiDiscrete start shape must match nvec shape ({:?} != {:?})",
+                    "{space_label}: MultiDiscrete start shape must match nvec shape ({:?} != {:?})",
                     start.shape, nvec.shape
                 )));
             }
@@ -149,7 +171,7 @@ pub(crate) fn extract_multidiscrete_space(
             MultiDiscreteSpace::new_at_with_shape(nvec.shape, nvec.values, start.values)
         }
         _ => Err(GymnasiumError::SpaceError(format!(
-            "{adapter_name} requires a MultiDiscrete action space, got {}",
+            "{space_label}: {adapter_name} requires a MultiDiscrete action space, got {}",
             space_class.name
         ))),
     }
@@ -169,7 +191,7 @@ where
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
     F: FnOnce(&Bound<'_, PyAny>, &Bound<'_, PyAny>) -> Result<(Vec<T>, Vec<T>)>,
 {
-    let space_class = classify_space(space)?;
+    let space_class = classify_space(space, space_label)?;
 
     match space_class.kind {
         Some(PythonSpaceKind::Box) => {
@@ -213,11 +235,37 @@ fn get_python_box_attr<'py>(
     space_label: &str,
     attr_name: &str,
 ) -> Result<Bound<'py, PyAny>> {
+    get_python_space_attr(space, space_label, PythonSpaceKind::Box, attr_name)
+}
+
+fn get_python_space_attr<'py>(
+    space: &'py Bound<'py, PyAny>,
+    space_label: &str,
+    space_kind: PythonSpaceKind,
+    attr_name: &str,
+) -> Result<Bound<'py, PyAny>> {
     space.getattr(attr_name).map_err(|err| {
         GymnasiumError::SpaceError(format!(
-            "{space_label}.Box.{attr_name} is unavailable: {err}"
+            "{space_label}.{}.{attr_name} is unavailable: {err}",
+            space_kind.name()
         ))
     })
+}
+
+fn get_optional_python_space_attr<'py>(
+    space: &'py Bound<'py, PyAny>,
+    space_label: &str,
+    space_kind: PythonSpaceKind,
+    attr_name: &str,
+) -> Result<Option<Bound<'py, PyAny>>> {
+    match space.getattr(attr_name) {
+        Ok(attr) => Ok(Some(attr)),
+        Err(err) if err.is_instance_of::<PyAttributeError>(space.py()) => Ok(None),
+        Err(err) => Err(GymnasiumError::SpaceError(format!(
+            "{space_label}.{}.{attr_name} is unavailable: {err}",
+            space_kind.name()
+        ))),
+    }
 }
 
 fn with_python_space_context(err: GymnasiumError, space_label: &str) -> GymnasiumError {
@@ -229,6 +277,23 @@ fn with_python_space_context(err: GymnasiumError, space_label: &str) -> Gymnasiu
             GymnasiumError::TypeError(format!("{space_label}: {message}"))
         }
         err => GymnasiumError::SpaceError(format!("{space_label}: {err}")),
+    }
+}
+
+fn with_python_space_classification_context(
+    err: GymnasiumError,
+    space_label: &str,
+) -> GymnasiumError {
+    match err {
+        GymnasiumError::SpaceError(message) => GymnasiumError::SpaceError(format!(
+            "{space_label}: Python space classification failed: {message}"
+        )),
+        GymnasiumError::TypeError(message) => GymnasiumError::TypeError(format!(
+            "{space_label}: Python space classification failed: {message}"
+        )),
+        err => GymnasiumError::SpaceError(format!(
+            "{space_label}: Python space classification failed: {err}"
+        )),
     }
 }
 
@@ -287,14 +352,32 @@ where
     }
 }
 
-fn extract_discrete_start(space: &Bound<'_, PyAny>) -> Result<usize> {
-    let Ok(start) = space.getattr("start") else {
+fn extract_python_usize_attr(
+    space: &Bound<'_, PyAny>,
+    space_label: &str,
+    space_kind: PythonSpaceKind,
+    attr_name: &str,
+) -> Result<usize> {
+    let attr = get_python_space_attr(space, space_label, space_kind, attr_name)?;
+    attr.extract::<usize>().map_err(|err| {
+        GymnasiumError::SpaceError(format!(
+            "{space_label}.{}.{attr_name} must be a non-negative usize: {err}",
+            space_kind.name()
+        ))
+    })
+}
+
+fn extract_discrete_start(space: &Bound<'_, PyAny>, space_label: &str) -> Result<usize> {
+    let Some(start) =
+        get_optional_python_space_attr(space, space_label, PythonSpaceKind::Discrete, "start")?
+    else {
         return Ok(0);
     };
 
     start.extract::<usize>().map_err(|err| {
         GymnasiumError::SpaceError(format!(
-            "Discrete action space start must be a non-negative usize: {err}"
+            "{space_label}.Discrete.start is invalid: Discrete action space start must be a \
+             non-negative usize: {err}"
         ))
     })
 }
@@ -305,8 +388,12 @@ struct PythonUsizeArray {
 }
 
 fn extract_usize_array(object: &Bound<'_, PyAny>, label: &str) -> Result<PythonUsizeArray> {
-    let converted = if object.hasattr("tolist")? {
-        object.call_method0("tolist")?
+    let converted = if object.hasattr("tolist").map_err(|err| {
+        GymnasiumError::TypeError(format!("{label}.tolist availability check failed: {err}"))
+    })? {
+        object
+            .call_method0("tolist")
+            .map_err(|err| GymnasiumError::TypeError(format!("{label}.tolist() failed: {err}")))?
     } else {
         object.clone()
     };

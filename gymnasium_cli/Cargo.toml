@@ -2,7 +2,7 @@
 name = "gymnasium_cli"
 authors.workspace = true
 categories.workspace = true
-description.workspace = true
+description = "Command-line tools for gymnasium_rs environments and datasets"
 edition.workspace = true
 keywords.workspace = true
 license.workspace = true
