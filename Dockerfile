@@ -1,4 +1,4 @@
-ARG RUST_VERSION="1.88"
+ARG RUST_VERSION="1.92"
 FROM rust:${RUST_VERSION}
 
 ### Use bash as the default shell

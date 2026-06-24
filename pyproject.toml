@@ -22,3 +22,8 @@ test = ["pytest"]
 features = ["python", "envs", "pyo3/extension-module"]
 manifest-path = "gymnasium_py/Cargo.toml"
 python-source = "gymnasium_py/python"
+
+[tool.isort]
+profile = "black"
+known_third_party = ["gymnasium", "numpy", "pytest"]
+known_first_party = ["gymnasium_rs"]

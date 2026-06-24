@@ -62,7 +62,9 @@ class RustVectorEnv(gym.vector.VectorEnv):
         *,
         seed: int | list[int | None] | None = None,
         render_mode: str | None = None,
-        auto_reset_mode: str | gym.vector.AutoresetMode = gym.vector.AutoresetMode.NEXT_STEP,
+        auto_reset_mode: (
+            str | gym.vector.AutoresetMode
+        ) = gym.vector.AutoresetMode.NEXT_STEP,
     ) -> None:
         super().__init__()
         self._inner = NativeVectorEnv(
@@ -136,7 +138,9 @@ def make_vec(
     num_envs: int,
     seed: int | list[int | None] | None = None,
     render_mode: str | None = None,
-    auto_reset_mode: str | gym.vector.AutoresetMode = gym.vector.AutoresetMode.NEXT_STEP,
+    auto_reset_mode: (
+        str | gym.vector.AutoresetMode
+    ) = gym.vector.AutoresetMode.NEXT_STEP,
 ) -> RustVectorEnv:
     return RustVectorEnv(
         env_id,
