@@ -30,7 +30,7 @@ arrow-schema = { workspace = true, optional = true }
 burn = { workspace = true, optional = true }
 burn-ndarray = { workspace = true, optional = true }
 candle-core = { workspace = true, optional = true }
-dfdx = { workspace = true, optional = true }
+cubecl = { workspace = true, optional = true }
 
 [features]
 default = ["ndarray"]
@@ -44,6 +44,7 @@ gymnasium_sys = ["dep:gymnasium_sys", "gymnasium_sys/python"]
 dataset = ["serde", "dep:serde_json"]
 arrow = ["dataset", "dep:arrow-array", "dep:arrow-ipc", "dep:arrow-schema"]
 burn = ["dep:burn", "dep:burn-ndarray"]
+cubecl-cpu = ["dep:cubecl"]
 envs = []
 ratatui = []
 serde = ["dep:serde"]

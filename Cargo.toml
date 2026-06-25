@@ -8,8 +8,6 @@ members = [
     "gymnasium_core",
     # Native environment implementations
     "gymnasium_envs",
-    # Derive macros
-    "gymnasium_derive",
     # Python module
     "gymnasium_py",
     # Rust FFI bindings
@@ -33,7 +31,6 @@ version = "0.1.0"
 gymnasium = { path = "gymnasium", version = "0.1.0", default-features = false }
 gymnasium_core = { path = "gymnasium_core", version = "0.1.0", default-features = false }
 gymnasium_envs = { path = "gymnasium_envs", version = "0.1.0", default-features = false }
-gymnasium_derive = { path = "gymnasium_derive", version = "0.1.0" }
 gymnasium_sys = { path = "gymnasium_sys", version = "0.1.0" }
 
 clap = { version = "4.6", features = ["derive"] }
@@ -54,8 +51,8 @@ arrow-ipc = { version = "59.0.0" }
 arrow-schema = { version = "59.0.0" }
 burn = { version = "0.21.0", default-features = false, features = ["std"] }
 burn-ndarray = { version = "0.21.0", default-features = false, features = ["std"] }
-candle-core = { version = "0.11.0" }
-dfdx = { version = "0.13" }
+candle-core = { version = "0.10.2" }
+cubecl = { version = "0.10.0", features = ["cpu"] }
 ndarray = { version = "0.17" }
 numpy = { version = "0.29.0", default-features = false }
 portable-pty = { version = "0.9.0" }

@@ -10,8 +10,6 @@ pub mod burn;
 pub mod candle;
 #[cfg(feature = "ndarray")]
 pub mod ndarray;
-// #[cfg(feature = "dfdx")]
-// pub mod dfdx;
 #[cfg(feature = "numpy")]
 pub mod numpy;
 #[cfg(feature = "python")]

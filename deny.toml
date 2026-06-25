@@ -34,14 +34,6 @@ exceptions = []
 [licenses.private]
 ignore = true
 
-[[licenses.clarify]]
-name = "dfdx-derives"
-expression = "MIT OR Apache-2.0"
-license-files = [
-    { path = "../LICENSE-APACHE", hash = 0xf4f7165 },
-    { path = "../LICENSE-MIT", hash = 0xf4f7165 },
-]
-
 # Considered when running `cargo deny check bans`
 # https://embarkstudios.github.io/cargo-deny/checks/bans/cfg.html
 [bans]
@@ -58,4 +50,4 @@ unknown-registry = "deny"
 unknown-git = "deny"
 
 [sources.allow-org]
-github = ["AndrejOrsula", "coreylowman"]
+github = ["AndrejOrsula"]

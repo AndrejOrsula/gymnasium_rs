@@ -13,7 +13,6 @@ version.workspace = true
 
 [dependencies]
 gymnasium_core = { workspace = true, default-features = false }
-gymnasium_derive = { workspace = true, optional = true }
 gymnasium_envs = { workspace = true, optional = true }
 
 # pyo3 = { workspace = true, optional = true }
@@ -23,7 +22,6 @@ rand = { workspace = true }
 
 [features]
 default = ["ndarray"]
-derive = ["dep:gymnasium_derive"]
 ndarray = ["gymnasium_core/ndarray"]
 python = ["gymnasium_core/python"]
 numpy = ["python", "gymnasium_core/numpy"]

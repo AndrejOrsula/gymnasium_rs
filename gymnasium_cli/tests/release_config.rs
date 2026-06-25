@@ -82,6 +82,7 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
         "rust-version = \"1.92\"",
         "burn = { version = \"0.21.0\"",
         "burn-ndarray = { version = \"0.21.0\"",
+        "cubecl = { version = \"0.10.0\"",
     ] {
         assert!(
             cargo_toml.contains(required),
@@ -162,10 +163,6 @@ fn crate_descriptions_are_publish_specific() {
         (
             "gymnasium_envs/Cargo.toml",
             "Native Rust environments for gymnasium_rs",
-        ),
-        (
-            "gymnasium_derive/Cargo.toml",
-            "Procedural derive macros for gymnasium_rs traits",
         ),
         (
             "gymnasium_sys/Cargo.toml",
