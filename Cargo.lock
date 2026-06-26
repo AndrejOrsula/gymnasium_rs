@@ -2599,6 +2599,7 @@ dependencies = [
 name = "gymnasium_envs"
 version = "0.1.0"
 dependencies = [
+ "cubecl",
  "gymnasium_core",
  "ndarray 0.17.2",
  "rand 0.9.4",

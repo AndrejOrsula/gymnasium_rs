@@ -12,6 +12,7 @@ rust-version.workspace = true
 version.workspace = true
 
 [dependencies]
+cubecl = { workspace = true, optional = true }
 gymnasium_core = { workspace = true, default-features = false }
 ndarray = { workspace = true, optional = true }
 rand = { workspace = true }
@@ -22,6 +23,8 @@ default = ["ndarray"]
 ndarray = ["dep:ndarray", "gymnasium_core/ndarray"]
 dataset = ["gymnasium_core/dataset"]
 ratatui = ["dep:ratatui"]
+# Opt-in CubeCL perf-tier envs (MLIR JIT). Implies ndarray (observation helpers).
+cubecl-cpu = ["dep:cubecl", "gymnasium_core/cubecl-cpu", "ndarray"]
 
 [[example]]
 name = "classic_control"

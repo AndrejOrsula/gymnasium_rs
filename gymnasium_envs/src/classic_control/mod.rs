@@ -1,6 +1,8 @@
 //! Classic-control environments with Gymnasium-compatible physics.
 
 pub mod cart_pole;
+#[cfg(feature = "cubecl-cpu")]
+pub mod cart_pole_cubecl;
 pub mod mountain_car;
 
 pub use cart_pole::{

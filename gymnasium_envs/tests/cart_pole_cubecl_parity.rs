@@ -1,0 +1,259 @@
+//! Parity, lane-independence, determinism and autoreset-invariant tests for the
+//! CubeCL CartPole. Only compiled/run under `--features cubecl-cpu`.
+#![cfg(feature = "cubecl-cpu")]
+
+use gymnasium_core::{
+    batch_tensors, check_vector_env, split_batched_tensor, Env, VectorAutoResetMode, VectorEnv,
+    VectorEnvCheckOptions, VectorResetOptions, VectorWorkerStepKind,
+};
+use gymnasium_envs::{
+    CartPoleConfig, CartPoleEnv, CartPoleState, CubeCartPoleVectorEnv, DiscreteAction, Observation,
+};
+
+const INIT: CartPoleState = CartPoleState::new(0.0, 0.0, 0.05, 0.0);
+
+fn batched_actions(values: &[usize]) -> DiscreteAction {
+    let singles: Vec<DiscreteAction> = values
+        .iter()
+        .map(|&a| CartPoleEnv::action(a).unwrap())
+        .collect();
+    batch_tensors::<usize, DiscreteAction>(singles.iter()).unwrap()
+}
+
+fn lane_obs(batched: &Observation, num_envs: usize) -> Vec<Vec<f32>> {
+    split_batched_tensor::<f32, Observation>(batched, num_envs, &[4])
+        .unwrap()
+        .iter()
+        .map(|o| o.as_slice_memory_order().unwrap().to_vec())
+        .collect()
+}
+
+/// The kernel's f64 physics must track the scalar oracle's f64 physics to <=1e-4
+/// across a full trajectory that ends in termination (only divergence: trig ULPs).
+#[test]
+fn cube_cart_pole_matches_scalar_trajectory_within_1e_4() {
+    let cfg = CartPoleConfig::default().with_initial_state(INIT);
+    let mut kernel =
+        CubeCartPoleVectorEnv::new(cfg.clone(), 1, VectorAutoResetMode::Disabled).unwrap();
+    let mut scalar = <CartPoleEnv as Env>::new(cfg).unwrap();
+    kernel.reset(VectorResetOptions::new()).unwrap();
+    scalar.reset().unwrap();
+
+    // Always push right: x grows monotonically and crosses the 2.4 threshold,
+    // guaranteeing termination within the horizon.
+    let mut terminated = false;
+    for i in 0..200usize {
+        let s = scalar.step(CartPoleEnv::action(1).unwrap()).unwrap();
+        let k = kernel.step(batched_actions(&[1])).unwrap();
+
+        let kobs = lane_obs(&k.observations, 1);
+        let sobs = s.observation.as_slice_memory_order().unwrap();
+        for (ka, sa) in kobs[0].iter().zip(sobs) {
+            assert!(
+                (ka - sa).abs() <= 1e-4,
+                "step {i}: kernel obs {ka} vs scalar obs {sa}"
+            );
+        }
+        assert_eq!(
+            k.terminations[0], s.terminated,
+            "step {i}: termination flag"
+        );
+
+        if s.terminated {
+            terminated = true;
+            break;
+        }
+    }
+    assert!(terminated, "trajectory should terminate within 200 steps");
+}
+
+/// Distinct per-lane action streams must produce distinct, independently-correct
+/// trajectories within one batched kernel launch.
+#[test]
+fn cube_cart_pole_lanes_are_independent() {
+    let cfg = CartPoleConfig::default().with_initial_state(INIT);
+    let mut kernel =
+        CubeCartPoleVectorEnv::new(cfg.clone(), 3, VectorAutoResetMode::Disabled).unwrap();
+    kernel.reset(VectorResetOptions::new()).unwrap();
+    let mut oracles: Vec<CartPoleEnv> = (0..3)
+        .map(|_| {
+            let mut e = <CartPoleEnv as Env>::new(cfg.clone()).unwrap();
+            e.reset().unwrap();
+            e
+        })
+        .collect();
+
+    // Three different action streams; 5 steps from theta=0.05 never terminates.
+    let seqs = [[1usize, 1, 1, 1, 1], [0, 0, 0, 0, 0], [1, 0, 1, 0, 1]];
+    let mut diverged = false;
+    for step_i in 0..5 {
+        let acts: Vec<usize> = (0..3).map(|w| seqs[w][step_i]).collect();
+        let k = kernel.step(batched_actions(&acts)).unwrap();
+        let kobs = lane_obs(&k.observations, 3);
+        for (w, oracle) in oracles.iter_mut().enumerate() {
+            let s = oracle
+                .step(CartPoleEnv::action(seqs[w][step_i]).unwrap())
+                .unwrap();
+            let sobs = s.observation.as_slice_memory_order().unwrap();
+            for (ka, sa) in kobs[w].iter().zip(sobs) {
+                assert!(
+                    (ka - sa).abs() <= 1e-4,
+                    "lane {w} step {step_i}: kernel {ka} vs scalar {sa}"
+                );
+            }
+        }
+        if kobs[0] != kobs[1] {
+            diverged = true;
+        }
+    }
+    assert!(diverged, "lanes with different actions must diverge");
+}
+
+/// Same seed + same actions reproduce bit-for-bit (host RNG + kernel both
+/// deterministic). Exact equality, not a tolerance.
+#[test]
+fn cube_cart_pole_is_run_to_run_deterministic() {
+    let run = || {
+        let cfg = CartPoleConfig::default().with_seed(7);
+        let mut env = CubeCartPoleVectorEnv::new(cfg, 4, VectorAutoResetMode::NextStep).unwrap();
+        env.reset(VectorResetOptions::new()).unwrap();
+        let mut trace: Vec<Vec<f32>> = Vec::new();
+        for i in 0usize..30 {
+            let acts = vec![i % 2, (i + 1) % 2, 1, 0];
+            let k = env.step(batched_actions(&acts)).unwrap();
+            trace.extend(lane_obs(&k.observations, 4));
+        }
+        trace
+    };
+    assert_eq!(run(), run());
+}
+
+/// NextStep autoreset invariant: the terminal reward+obs are delivered ON
+/// the terminating transition at t; the reset is deferred to t+1 (reward 0,
+/// auto_reset_mask set) and does not clobber t's emitted values.
+#[test]
+fn cube_cart_pole_nextstep_autoreset_delivers_terminal_then_reset() {
+    // x_new = 2.39 + 0.02*1.0 = 2.41 > 2.4 -> terminates in exactly one step.
+    let init = CartPoleState::new(2.39, 1.0, 0.0, 0.0);
+    let cfg = CartPoleConfig::default().with_initial_state(init);
+    let mut env = CubeCartPoleVectorEnv::new(cfg, 1, VectorAutoResetMode::NextStep).unwrap();
+    env.reset(VectorResetOptions::new()).unwrap();
+
+    // Step t: the terminating transition.
+    let t = env.step(batched_actions(&[1])).unwrap();
+    assert!(t.terminations[0], "x crosses 2.4 -> terminates at t");
+    assert_eq!(t.rewards[0], 1.0, "terminal reward delivered at t");
+    assert!(
+        t.final_observation_mask[0],
+        "final observation captured at t"
+    );
+    assert!(!t.auto_reset_mask[0], "NextStep defers the reset past t");
+    let tobs = lane_obs(&t.observations, 1);
+    assert!(
+        tobs[0][0] > 2.4,
+        "observations at t are the terminal obs (x>2.4)"
+    );
+
+    // Step t+1: the deferred reset, as a placeholder row.
+    let r = env.step(batched_actions(&[1])).unwrap();
+    assert!(r.auto_reset_mask[0], "reset performed at t+1");
+    assert_eq!(r.rewards[0], 0.0, "reset row carries reward 0");
+    assert!(!r.terminations[0], "reset row is not a termination");
+    let robs = lane_obs(&r.observations, 1);
+    assert!(
+        (robs[0][0] - 2.39).abs() <= 1e-4,
+        "reset obs returns to the fixed initial state, got x={}",
+        robs[0][0]
+    );
+}
+
+/// Trait-conformance: the core strict checker must pass for every auto-reset mode.
+#[test]
+fn cube_cart_pole_passes_strict_vector_checker() {
+    for mode in [
+        VectorAutoResetMode::NextStep,
+        VectorAutoResetMode::SameStep,
+        VectorAutoResetMode::Disabled,
+    ] {
+        let cfg = CartPoleConfig::default().with_seed(7);
+        let mut env = CubeCartPoleVectorEnv::new(cfg, 2, mode).unwrap();
+        let report =
+            check_vector_env(&mut env, VectorEnvCheckOptions::strict().with_seed(1)).unwrap();
+        assert!(report.is_ok(), "mode {mode:?}: {:?}", report.issues());
+    }
+}
+
+/// num_envs (100) exceeds CARTPOLE_CUBE_BLOCK (64), forcing a multi-cube grid.
+/// Every lane must execute: all share INIT + the same action, so each must match
+/// the scalar step (a non-executed lane would read stale `empty()` memory).
+#[test]
+fn cube_cart_pole_tiles_large_num_envs_across_cubes() {
+    let n = 100;
+    let cfg = CartPoleConfig::default().with_initial_state(INIT);
+    let mut kernel =
+        CubeCartPoleVectorEnv::new(cfg.clone(), n, VectorAutoResetMode::Disabled).unwrap();
+    kernel.reset(VectorResetOptions::new()).unwrap();
+    let mut scalar = <CartPoleEnv as Env>::new(cfg).unwrap();
+    scalar.reset().unwrap();
+
+    let k = kernel.step(batched_actions(&vec![1usize; n])).unwrap();
+    let s = scalar.step(CartPoleEnv::action(1).unwrap()).unwrap();
+    let sobs = s.observation.as_slice_memory_order().unwrap();
+    for (w, lane) in lane_obs(&k.observations, n).iter().enumerate() {
+        for (ka, sa) in lane.iter().zip(sobs) {
+            assert!(
+                (ka - sa).abs() <= 1e-4,
+                "lane {w} not executed / wrong: {ka} vs {sa}"
+            );
+        }
+    }
+}
+
+/// The classified per-worker step kinds match the contract at termination:
+/// NextStep -> terminating step is a Transition, the t+1 row is NextStepAutoReset;
+/// SameStep -> the terminating step itself is a SameStepAutoReset.
+#[test]
+fn cube_cart_pole_termination_worker_step_kinds() {
+    let init = CartPoleState::new(2.39, 1.0, 0.0, 0.0); // terminates in one step
+
+    let cfg = CartPoleConfig::default().with_initial_state(init);
+    let mut env = CubeCartPoleVectorEnv::new(cfg, 2, VectorAutoResetMode::NextStep).unwrap();
+    env.reset(VectorResetOptions::new()).unwrap();
+    let t = env.step(batched_actions(&[1, 1])).unwrap();
+    t.validate_worker_lengths(2).unwrap();
+    for w in 0..2 {
+        assert_eq!(
+            t.worker_step(w).unwrap().kind(),
+            VectorWorkerStepKind::Transition
+        );
+    }
+    let r = env.step(batched_actions(&[1, 1])).unwrap();
+    r.validate_worker_lengths(2).unwrap();
+    for w in 0..2 {
+        assert_eq!(
+            r.worker_step(w).unwrap().kind(),
+            VectorWorkerStepKind::NextStepAutoReset
+        );
+    }
+
+    let cfg = CartPoleConfig::default().with_initial_state(init);
+    let mut same = CubeCartPoleVectorEnv::new(cfg, 2, VectorAutoResetMode::SameStep).unwrap();
+    same.reset(VectorResetOptions::new()).unwrap();
+    let st = same.step(batched_actions(&[1, 1])).unwrap();
+    st.validate_worker_lengths(2).unwrap();
+    for w in 0..2 {
+        assert_eq!(
+            st.worker_step(w).unwrap().kind(),
+            VectorWorkerStepKind::SameStepAutoReset
+        );
+    }
+}
+
+/// An all-false reset mask is a contract error (matches SyncVectorEnv).
+#[test]
+fn cube_cart_pole_rejects_all_false_reset_mask() {
+    let cfg = CartPoleConfig::default().with_seed(1);
+    let mut env = CubeCartPoleVectorEnv::new(cfg, 2, VectorAutoResetMode::NextStep).unwrap();
+    let result = env.reset(VectorResetOptions::new().with_reset_mask(vec![false, false]));
+    assert!(result.is_err(), "all-false reset mask must be rejected");
+}

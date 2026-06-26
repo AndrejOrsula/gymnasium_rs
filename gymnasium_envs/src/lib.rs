@@ -17,6 +17,8 @@ pub use catalog::{
     AnyNativeEnv, AnyNativeVectorEnv, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind,
     NativeVectorEnvConfig,
 };
+#[cfg(feature = "cubecl-cpu")]
+pub use classic_control::cart_pole_cubecl::CubeCartPoleVectorEnv;
 #[cfg(feature = "ndarray")]
 pub use classic_control::{
     cart_pole::{

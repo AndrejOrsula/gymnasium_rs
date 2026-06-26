@@ -1,0 +1,556 @@
+//! CubeCL-backed batched CartPole — the opt-in perf-tier mirror of the scalar
+//! [`super::cart_pole::CartPoleEnv`].
+//!
+//! The `#[cube]` kernel performs ONLY the f64 physics step; termination, reward,
+//! observation narrowing (f64->f32) and NextStep autoreset are orchestrated
+//! host-side using the SAME constants as the scalar env, so those parts are
+//! bit-identical. Reset states are drawn host-side with the same `SmallRng` as
+//! the scalar env, so seeded runs reproduce exactly (run-to-run determinism is
+//! bit-exact).
+//!
+//! PARITY vs the scalar oracle is WITHIN-TOLERANCE, not bit-exact. The kernel's
+//! arithmetic mirrors the scalar integrator operation-for-operation (explicit
+//! Euler, identical f64 constants, no FMA contraction), so the SOLE divergence
+//! is the in-kernel `cos`/`sin` (an LLVM intrinsic vs the scalar's libm). On a
+//! libm-matching CPU it is effectively bit-identical, but CartPole is a chaotic
+//! inverted pendulum: any ULP-level trig difference compounds exponentially, so
+//! kernel and scalar trajectories may diverge over long (hundreds-of-step)
+//! horizons. That is expected dynamical sensitivity, not an integrator bug. Trig
+//! is kept in-kernel deliberately so the SAME kernel runs on a GPU backend later
+//! (single source); the parity test validates the within-tolerance regime.
+//!
+//! Like the bare scalar env, `step` never truncates: the CartPole-v1 500-step
+//! cap lives in the `EnvSpec`/TimeLimit wrapper, not here, so a balanced episode
+//! runs until a physical termination.
+//!
+//! First real `cubecl-cpu` use in the workspace; gated behind the `cubecl-cpu`
+//! feature so the default build never compiles or links cubecl. The launch tiles
+//! a fixed `CubeDim` block across a `CubeCount` grid (indexed by `ABSOLUTE_POS`
+//! with a length guard) so the cubecl-cpu thread count stays bounded regardless
+//! of `num_envs` and the kernel stays valid on capped-block GPU backends.
+
+use cubecl::cpu::CpuRuntime;
+use cubecl::prelude::*;
+use gymnasium_core::{
+    batch_tensors,
+    space::{BoxSpace, DiscreteSpace, Space},
+    split_batched_tensor, BatchSpace, GymnasiumError, GymnasiumResult, Info, RenderOutput,
+    VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn,
+    VectorStepReturn,
+};
+use rand::{rngs::SmallRng, Rng, SeedableRng};
+
+use super::cart_pole::{CartPoleConfig, CartPoleState};
+use super::{observation, DiscreteAction, Observation};
+
+// MUST mirror super::cart_pole exactly (the parity test is the drift guard).
+const X_THRESHOLD: f64 = 2.4;
+const THETA_THRESHOLD_RADIANS: f64 = 12.0 * 2.0 * std::f64::consts::PI / 360.0;
+
+/// Units per cube. cubecl-cpu maps one OS thread per unit, so a fixed block
+/// bounds the thread count regardless of `num_envs`; <=1024 keeps it valid on
+/// capped-block GPU backends. Lanes are tiled across a `CubeCount` grid.
+const CARTPOLE_CUBE_BLOCK: u32 = 64;
+
+/// Pure f64 CartPole physics step, one unit per environment.
+///
+/// Arithmetic + association mirror `CartPoleEnv::step` (explicit Euler: position
+/// uses the OLD velocity). Constants are f64 literals equal to the scalar env's
+/// compile-time-derived constants (`1.0+0.1==1.1`, `0.1*0.5==0.05` in f64).
+#[cube(launch)]
+#[allow(clippy::too_many_arguments)]
+fn cartpole_step_kernel(
+    in_x: &Array<f64>,
+    in_x_dot: &Array<f64>,
+    in_theta: &Array<f64>,
+    in_theta_dot: &Array<f64>,
+    in_action: &Array<u32>,
+    out_x: &mut Array<f64>,
+    out_x_dot: &mut Array<f64>,
+    out_theta: &mut Array<f64>,
+    out_theta_dot: &mut Array<f64>,
+) {
+    // Tiled launch: ABSOLUTE_POS is the global lane index across the CubeCount
+    // grid; lanes past num_envs (the block remainder) are guarded out.
+    if ABSOLUTE_POS < in_x.len() {
+        let idx = ABSOLUTE_POS;
+
+        let gravity = 9.8f64;
+        let masspole = 0.1f64;
+        let total_mass = 1.1f64;
+        let length = 0.5f64;
+        let polemass_length = 0.05f64;
+        let tau = 0.02f64;
+
+        let x = in_x[idx];
+        let x_dot = in_x_dot[idx];
+        let theta = in_theta[idx];
+        let theta_dot = in_theta_dot[idx];
+        let force = select(in_action[idx] == 1u32, 10.0f64, -10.0f64);
+
+        let costheta = theta.cos();
+        let sintheta = theta.sin();
+
+        let temp = (force + polemass_length * (theta_dot * theta_dot) * sintheta) / total_mass;
+        let thetaacc = (gravity * sintheta - costheta * temp)
+            / (length * (4.0f64 / 3.0f64 - masspole * (costheta * costheta) / total_mass));
+        let xacc = temp - polemass_length * thetaacc * costheta / total_mass;
+
+        out_x[idx] = x + tau * x_dot;
+        out_x_dot[idx] = x_dot + tau * xacc;
+        out_theta[idx] = theta + tau * theta_dot;
+        out_theta_dot[idx] = theta_dot + tau * thetaacc;
+    }
+}
+
+/// Batched CartPole whose per-step physics runs as a `cubecl-cpu` MLIR kernel.
+///
+/// State is held host-side (one `CartPoleState` per worker); each `step` packs
+/// the live workers into device arrays, launches one kernel over all lanes, and
+/// reads the next f64 state back. Single-cube launch: `num_envs` must fit one
+/// `CubeDim` (fine for the parity suite; large N would tile via `CubeCount`).
+pub struct CubeCartPoleVectorEnv {
+    cfg: CartPoleConfig,
+    action_space: DiscreteSpace,
+    observation_space: BoxSpace<f32>,
+    batched_action_space: BatchSpace<DiscreteSpace>,
+    batched_observation_space: BatchSpace<BoxSpace<f32>>,
+    auto_reset_mode: VectorAutoResetMode,
+    rng: SmallRng,
+    states: Vec<Option<CartPoleState>>,
+    done: Vec<bool>,
+    steps_beyond_terminated: Vec<Option<u64>>,
+    closed: bool,
+}
+
+impl CubeCartPoleVectorEnv {
+    pub fn new(
+        cfg: CartPoleConfig,
+        num_envs: usize,
+        auto_reset_mode: VectorAutoResetMode,
+    ) -> GymnasiumResult<Self> {
+        if num_envs == 0 {
+            return Err(GymnasiumError::InvalidConfigError(
+                "CubeCartPoleVectorEnv requires num_envs >= 1".to_string(),
+            ));
+        }
+        if cfg.reset_low >= cfg.reset_high {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "CartPole reset_low must be smaller than reset_high ({} >= {})",
+                cfg.reset_low, cfg.reset_high,
+            )));
+        }
+
+        let high = [
+            X_THRESHOLD * 2.0,
+            f64::INFINITY,
+            THETA_THRESHOLD_RADIANS * 2.0,
+            f64::INFINITY,
+        ];
+        let observation_space = BoxSpace::new_independent_bounds(
+            vec![4],
+            high.into_iter()
+                .map(|value| (-(value as f32), value as f32))
+                .collect(),
+        )?;
+        let action_space = DiscreteSpace::new(2)?;
+
+        Ok(Self {
+            rng: cfg
+                .seed
+                .map_or_else(SmallRng::from_os_rng, SmallRng::seed_from_u64),
+            batched_action_space: BatchSpace::new::<usize, DiscreteAction>(
+                action_space.clone(),
+                num_envs,
+            )?,
+            batched_observation_space: BatchSpace::new::<f32, Observation>(
+                observation_space.clone(),
+                num_envs,
+            )?,
+            action_space,
+            observation_space,
+            auto_reset_mode,
+            states: vec![None; num_envs],
+            done: vec![false; num_envs],
+            steps_beyond_terminated: vec![None; num_envs],
+            cfg,
+            closed: false,
+        })
+    }
+
+    fn ensure_open(&self, operation: &str) -> GymnasiumResult<()> {
+        if self.closed {
+            Err(GymnasiumError::EnvLifecycleError(format!(
+                "{operation} called after close"
+            )))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn reset_mask(&self, options: &VectorResetOptions) -> GymnasiumResult<Vec<bool>> {
+        match options.reset_mask() {
+            Some(mask) => {
+                if mask.len() != self.num_envs() {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "Reset mask must have length {}, got {}",
+                        self.num_envs(),
+                        mask.len()
+                    )));
+                }
+                if !mask.iter().any(|&should_reset| should_reset) {
+                    return Err(GymnasiumError::ValueError(
+                        "Reset mask must reset at least one worker".to_string(),
+                    ));
+                }
+                Ok(mask.to_vec())
+            }
+            None => Ok(vec![true; self.num_envs()]),
+        }
+    }
+
+    fn sample_initial_state(&mut self) -> CartPoleState {
+        let low = self.cfg.reset_low;
+        let high = self.cfg.reset_high;
+        CartPoleState::new(
+            self.rng.random_range(low..high),
+            self.rng.random_range(low..high),
+            self.rng.random_range(low..high),
+            self.rng.random_range(low..high),
+        )
+    }
+
+    fn reset_state(&mut self) -> CartPoleState {
+        self.cfg
+            .initial_state
+            .unwrap_or_else(|| self.sample_initial_state())
+    }
+
+    fn terminated(state: CartPoleState) -> bool {
+        state.x < -X_THRESHOLD
+            || state.x > X_THRESHOLD
+            || state.theta < -THETA_THRESHOLD_RADIANS
+            || state.theta > THETA_THRESHOLD_RADIANS
+    }
+
+    fn obs_of(state: CartPoleState) -> GymnasiumResult<Observation> {
+        observation([state.x, state.x_dot, state.theta, state.theta_dot])
+    }
+
+    /// Launch the physics kernel over all `n` lanes and read the next f64 state.
+    fn step_physics(
+        in_x: &[f64],
+        in_x_dot: &[f64],
+        in_theta: &[f64],
+        in_theta_dot: &[f64],
+        in_action: &[u32],
+    ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+        let n = in_x.len();
+        let client = CpuRuntime::client(&Default::default());
+
+        let h_x = client.create_from_slice(f64::as_bytes(in_x));
+        let h_x_dot = client.create_from_slice(f64::as_bytes(in_x_dot));
+        let h_theta = client.create_from_slice(f64::as_bytes(in_theta));
+        let h_theta_dot = client.create_from_slice(f64::as_bytes(in_theta_dot));
+        let h_action = client.create_from_slice(u32::as_bytes(in_action));
+
+        let bytes = n * core::mem::size_of::<f64>();
+        let o_x = client.empty(bytes);
+        let o_x_dot = client.empty(bytes);
+        let o_theta = client.empty(bytes);
+        let o_theta_dot = client.empty(bytes);
+
+        let block = (n as u32).min(CARTPOLE_CUBE_BLOCK).max(1);
+        let num_cubes = (n as u32).div_ceil(block);
+        unsafe {
+            cartpole_step_kernel::launch::<CpuRuntime>(
+                &client,
+                CubeCount::Static(num_cubes, 1, 1),
+                CubeDim::new_1d(block),
+                ArrayArg::from_raw_parts(h_x, n),
+                ArrayArg::from_raw_parts(h_x_dot, n),
+                ArrayArg::from_raw_parts(h_theta, n),
+                ArrayArg::from_raw_parts(h_theta_dot, n),
+                ArrayArg::from_raw_parts(h_action, n),
+                ArrayArg::from_raw_parts(o_x.clone(), n),
+                ArrayArg::from_raw_parts(o_x_dot.clone(), n),
+                ArrayArg::from_raw_parts(o_theta.clone(), n),
+                ArrayArg::from_raw_parts(o_theta_dot.clone(), n),
+            );
+        }
+
+        (
+            f64::from_bytes(&client.read_one_unchecked(o_x)).to_vec(),
+            f64::from_bytes(&client.read_one_unchecked(o_x_dot)).to_vec(),
+            f64::from_bytes(&client.read_one_unchecked(o_theta)).to_vec(),
+            f64::from_bytes(&client.read_one_unchecked(o_theta_dot)).to_vec(),
+        )
+    }
+
+    fn reward_for(&mut self, worker: usize, terminated: bool) -> f32 {
+        let sutton_barto = self.cfg.sutton_barto_reward;
+        if terminated {
+            // The `Some` arm mirrors the scalar env's "reward 0 after the terminal
+            // step" rule. Under the vector autoreset contract it is never taken (a
+            // done worker is reset or errored before being re-stepped), so a
+            // terminating step always sees `None`; kept for scalar fidelity.
+            if let Some(steps) = &mut self.steps_beyond_terminated[worker] {
+                *steps += 1;
+                if sutton_barto {
+                    -1.0
+                } else {
+                    0.0
+                }
+            } else {
+                self.steps_beyond_terminated[worker] = Some(0);
+                if sutton_barto {
+                    -1.0
+                } else {
+                    1.0
+                }
+            }
+        } else if sutton_barto {
+            0.0
+        } else {
+            1.0
+        }
+    }
+}
+
+impl VectorEnv for CubeCartPoleVectorEnv {
+    type DType = f32;
+    type TensorLike = Observation;
+    type BatchedTensorLike = Observation;
+    type ActionDType = usize;
+    type ActionTensorLike = DiscreteAction;
+    type BatchedActionTensorLike = DiscreteAction;
+    type ActionSpace = DiscreteSpace;
+    type ObservationSpace = BoxSpace<f32>;
+    type BatchedActionSpace = BatchSpace<DiscreteSpace>;
+    type BatchedObservationSpace = BatchSpace<BoxSpace<f32>>;
+    type RewardType = f32;
+
+    fn num_envs(&self) -> usize {
+        self.states.len()
+    }
+
+    fn auto_reset_mode(&self) -> VectorAutoResetMode {
+        self.auto_reset_mode
+    }
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        &self.action_space
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        &self.observation_space
+    }
+
+    fn batched_action_space(&self) -> &Self::BatchedActionSpace {
+        &self.batched_action_space
+    }
+
+    fn batched_observation_space(&self) -> &Self::BatchedObservationSpace {
+        &self.batched_observation_space
+    }
+
+    fn reset(&mut self, options: VectorResetOptions) -> GymnasiumResult<VectorResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        self.ensure_open("reset")?;
+        let reset_mask = self.reset_mask(&options)?;
+        let mut infos = Vec::with_capacity(self.num_envs());
+        let mut observations = Vec::with_capacity(self.num_envs());
+
+        for (worker_index, should_reset) in reset_mask.iter().copied().enumerate() {
+            if should_reset {
+                let state = self.reset_state();
+                self.states[worker_index] = Some(state);
+                self.done[worker_index] = false;
+                self.steps_beyond_terminated[worker_index] = None;
+                infos.push(Some(Info::new()));
+                observations.push(Self::obs_of(state)?);
+            } else {
+                let state = self.states[worker_index].ok_or_else(|| {
+                    GymnasiumError::EnvLifecycleError(format!(
+                        "worker {worker_index} has no cached observation"
+                    ))
+                })?;
+                infos.push(None);
+                observations.push(Self::obs_of(state)?);
+            }
+        }
+
+        Ok(VectorResetReturn {
+            observations: batch_tensors::<f32, Observation>(observations.iter())?,
+            infos: VectorInfo::from_optional_infos(self.num_envs(), infos)?,
+            reset_mask,
+        })
+    }
+
+    fn step(
+        &mut self,
+        actions: Self::BatchedActionTensorLike,
+    ) -> GymnasiumResult<VectorStepReturn<Self>>
+    where
+        Self: Sized,
+    {
+        self.ensure_open("step")?;
+        let num_envs = self.num_envs();
+        let actions = split_batched_tensor::<usize, DiscreteAction>(
+            &actions,
+            num_envs,
+            self.action_space.shape(),
+        )?;
+
+        // Pack live state + action for every lane (done lanes carry their terminal
+        // state; their physics output is ignored in favour of a reset).
+        let mut in_x = vec![0.0f64; num_envs];
+        let mut in_x_dot = vec![0.0f64; num_envs];
+        let mut in_theta = vec![0.0f64; num_envs];
+        let mut in_theta_dot = vec![0.0f64; num_envs];
+        let mut in_action = vec![0u32; num_envs];
+        for (worker_index, action) in actions.iter().enumerate() {
+            if let Some(issue) = self.action_space.check(action).issue() {
+                return Err(GymnasiumError::SpaceError(issue.to_string()));
+            }
+            let value = action.as_slice_memory_order().ok_or_else(|| {
+                GymnasiumError::ValueError("CartPole action must be contiguous".to_string())
+            })?[0];
+            in_action[worker_index] = value as u32;
+
+            // Pre-pass validation (atomicity): reject misuse BEFORE the kernel
+            // launch or any state mutation, mirroring SyncVectorEnv's pre-pass so
+            // a mid-batch error never leaves the env half-stepped.
+            if self.done[worker_index] {
+                if matches!(self.auto_reset_mode, VectorAutoResetMode::Disabled) {
+                    return Err(GymnasiumError::EnvLifecycleError(format!(
+                        "worker {worker_index} needs reset"
+                    )));
+                }
+            } else if self.states[worker_index].is_none() {
+                return Err(GymnasiumError::EnvLifecycleError(format!(
+                    "worker {worker_index} needs reset"
+                )));
+            }
+
+            if let Some(state) = self.states[worker_index] {
+                in_x[worker_index] = state.x;
+                in_x_dot[worker_index] = state.x_dot;
+                in_theta[worker_index] = state.theta;
+                in_theta_dot[worker_index] = state.theta_dot;
+            }
+        }
+
+        let (next_x, next_x_dot, next_theta, next_theta_dot) =
+            Self::step_physics(&in_x, &in_x_dot, &in_theta, &in_theta_dot, &in_action);
+
+        let mut observations = Vec::with_capacity(num_envs);
+        let mut infos = Vec::with_capacity(num_envs);
+        let mut final_infos = Vec::with_capacity(num_envs);
+        let mut rewards = Vec::with_capacity(num_envs);
+        let mut terminations = Vec::with_capacity(num_envs);
+        let mut truncations = Vec::with_capacity(num_envs);
+        let mut auto_reset_mask = vec![false; num_envs];
+        let mut final_observation_mask = vec![false; num_envs];
+        let mut final_observations = Vec::with_capacity(num_envs);
+
+        for worker_index in 0..num_envs {
+            if self.done[worker_index] {
+                match self.auto_reset_mode {
+                    VectorAutoResetMode::NextStep => {
+                        let state = self.reset_state();
+                        self.states[worker_index] = Some(state);
+                        self.done[worker_index] = false;
+                        self.steps_beyond_terminated[worker_index] = None;
+                        let obs = Self::obs_of(state)?;
+                        observations.push(obs.clone());
+                        final_observations.push(obs);
+                        infos.push(Some(Info::new()));
+                        final_infos.push(None);
+                        rewards.push(0.0);
+                        terminations.push(false);
+                        truncations.push(false);
+                        auto_reset_mask[worker_index] = true;
+                        continue;
+                    }
+                    // Disabled-done is rejected in the pre-pass; SameStep never
+                    // parks a worker as `done` (it resets inline at termination).
+                    VectorAutoResetMode::SameStep | VectorAutoResetMode::Disabled => {
+                        unreachable!("done worker under non-NextStep mode is pre-validated")
+                    }
+                }
+            }
+
+            // `states[worker_index]` is guaranteed `Some` by the pre-pass.
+            let next = CartPoleState::new(
+                next_x[worker_index],
+                next_x_dot[worker_index],
+                next_theta[worker_index],
+                next_theta_dot[worker_index],
+            );
+            let terminated = Self::terminated(next);
+            let reward = self.reward_for(worker_index, terminated);
+            let next_obs = Self::obs_of(next)?;
+            self.states[worker_index] = Some(next);
+
+            rewards.push(reward);
+            terminations.push(terminated);
+            truncations.push(false);
+
+            if terminated {
+                final_observation_mask[worker_index] = true;
+                final_observations.push(next_obs.clone());
+                final_infos.push(Some(Info::new()));
+                match self.auto_reset_mode {
+                    VectorAutoResetMode::NextStep | VectorAutoResetMode::Disabled => {
+                        observations.push(next_obs);
+                        infos.push(Some(Info::new()));
+                        self.done[worker_index] = true;
+                    }
+                    VectorAutoResetMode::SameStep => {
+                        let state = self.reset_state();
+                        self.states[worker_index] = Some(state);
+                        self.done[worker_index] = false;
+                        self.steps_beyond_terminated[worker_index] = None;
+                        observations.push(Self::obs_of(state)?);
+                        infos.push(Some(Info::new()));
+                        auto_reset_mask[worker_index] = true;
+                    }
+                }
+            } else {
+                observations.push(next_obs.clone());
+                final_observations.push(next_obs);
+                infos.push(Some(Info::new()));
+                final_infos.push(None);
+            }
+        }
+
+        Ok(VectorStepReturn {
+            observations: batch_tensors::<f32, Observation>(observations.iter())?,
+            rewards,
+            terminations,
+            truncations,
+            infos: VectorInfo::from_optional_infos(num_envs, infos)?,
+            auto_reset_mask,
+            final_observation_mask: final_observation_mask.clone(),
+            final_observations: final_observation_mask
+                .iter()
+                .any(|value| *value)
+                .then(|| batch_tensors::<f32, Observation>(final_observations.iter()))
+                .transpose()?,
+            final_infos: VectorInfo::from_optional_infos(num_envs, final_infos)?,
+        })
+    }
+
+    fn render(&mut self) -> GymnasiumResult<Vec<Box<dyn RenderOutput>>> {
+        self.ensure_open("render")?;
+        Ok(Vec::new())
+    }
+
+    fn close(&mut self) -> GymnasiumResult<()> {
+        self.closed = true;
+        Ok(())
+    }
+}
