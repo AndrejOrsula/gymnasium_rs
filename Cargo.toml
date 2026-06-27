@@ -54,7 +54,7 @@ arrow-ipc = { version = "59.0.0" }
 arrow-schema = { version = "59.0.0" }
 burn = { version = "0.21.0", default-features = false, features = ["std"] }
 burn-ndarray = { version = "0.21.0", default-features = false, features = ["std"] }
-candle-core = { version = "0.10.2" }
+candle-core = { version = "0.11.0" }
 dfdx = { version = "0.13" }
 ndarray = { version = "0.17" }
 numpy = { version = "0.29.0", default-features = false }
