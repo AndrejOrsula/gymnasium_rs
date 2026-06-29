@@ -10,7 +10,7 @@
 /// Root `__init__` of the gymnasium module setting the `__all__` of gymnasium modules.
 pub mod gymnasium {
     #[doc(hidden)]
-    pub const PYO3_BINDGEN_GENERATOR_VERSION: &str = "0.5.0";
+    pub const PYO3_BINDGEN_GENERATOR_VERSION: &str = "0.6.0";
     #[doc(hidden)]
     pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium";
     #[doc(hidden)]
@@ -18,7 +18,7 @@ pub mod gymnasium {
     /// Registers the internal gym envs then loads the env plugins for module using the entry point.
     pub mod envs {
         #[doc(hidden)]
-        pub const PYO3_BINDGEN_GENERATOR_VERSION: &str = "0.5.0";
+        pub const PYO3_BINDGEN_GENERATOR_VERSION: &str = "0.6.0";
         #[doc(hidden)]
         pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium.envs";
         #[doc(hidden)]
@@ -26,7 +26,7 @@ pub mod gymnasium {
         /// Functions for registering environments within gymnasium using public functions `make`, `register` and `spec`.
         pub mod registration {
             #[doc(hidden)]
-            pub const PYO3_BINDGEN_GENERATOR_VERSION: &str = "0.5.0";
+            pub const PYO3_BINDGEN_GENERATOR_VERSION: &str = "0.6.0";
             #[doc(hidden)]
             pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium.envs.registration";
             #[doc(hidden)]
@@ -83,16 +83,31 @@ pub mod gymnasium {
                     self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
-                    let enum_type = ::pyo3::types::PyAnyMethods::getattr(
-                        py
-                            .import(::pyo3::intern!(py, "gymnasium.envs.registration"))?
-                            .as_any(),
-                        ::pyo3::intern!(py, "VectorizeMode"),
-                    )?;
-                    ::pyo3::types::PyAnyMethods::getattr(
-                        enum_type.as_any(),
-                        self.as_py_name(),
-                    )
+                    let instance: ::pyo3::PyResult<
+                        ::pyo3::Bound<'py, ::pyo3::types::PyAny>,
+                    > = (|| {
+                        let enum_type = ::pyo3::types::PyAnyMethods::getattr(
+                            py
+                                .import(::pyo3::intern!(py, "gymnasium.envs.registration"))?
+                                .as_any(),
+                            ::pyo3::intern!(py, "VectorizeMode"),
+                        )?;
+                        ::pyo3::types::PyAnyMethods::getattr(
+                            enum_type.as_any(),
+                            self.as_py_name(),
+                        )
+                    })();
+                    match instance {
+                        ::std::result::Result::Ok(member) => {
+                            ::std::result::Result::Ok(member)
+                        }
+                        ::std::result::Result::Err(_) => {
+                            ::std::result::Result::Ok(
+                                ::pyo3::types::PyString::new(py, self.as_py_name())
+                                    .into_any(),
+                            )
+                        }
+                    }
                 }
             }
             #[automatically_derived]
@@ -100,27 +115,17 @@ pub mod gymnasium {
                 type Error = ::pyo3::PyErr;
                 fn extract(
                     obj: ::pyo3::Borrowed<'_, 'py, ::pyo3::types::PyAny>,
-                ) -> ::std::result::Result<Self, Self::Error> {
-                    let py = obj.py();
-                    let expected_type = ::pyo3::types::PyAnyMethods::getattr(
-                        py
-                            .import(::pyo3::intern!(py, "gymnasium.envs.registration"))?
-                            .as_any(),
-                        ::pyo3::intern!(py, "VectorizeMode"),
-                    )?;
-                    if !::pyo3::types::PyAnyMethods::is_instance(
-                        obj.as_any(),
-                        expected_type.as_any(),
-                    )? {
-                        return ::std::result::Result::Err(
-                            ::pyo3::exceptions::PyTypeError::new_err(
-                                ::std::format!(
-                                    "expected Python enum instance of '{}'",
-                                    "gymnasium.envs.registration.VectorizeMode"
-                                ),
-                            ),
-                        );
+                ) -> ::std::result::Result<Self, ::pyo3::PyErr> {
+                    if let ::std::result::Result::Ok(name) = ::pyo3::types::PyAnyMethods::extract::<
+                        ::std::string::String,
+                    >(obj.as_any()) {
+                        if let ::std::result::Result::Ok(value) = Self::from_py_name(
+                            &name,
+                        ) {
+                            return ::std::result::Result::Ok(value);
+                        }
                     }
+                    let py = obj.py();
                     let member_name: ::std::string::String = ::pyo3::types::PyAnyMethods::extract(
                         &::pyo3::types::PyAnyMethods::getattr(
                             obj.as_any(),
@@ -133,24 +138,30 @@ pub mod gymnasium {
             #[automatically_derived]
             impl<'py> ::pyo3::IntoPyObject<'py> for VectorizeMode {
                 type Target = ::pyo3::types::PyAny;
-                type Output = ::pyo3::Bound<'py, Self::Target>;
+                type Output = ::pyo3::Bound<'py, ::pyo3::types::PyAny>;
                 type Error = ::pyo3::PyErr;
                 fn into_pyobject(
                     self,
                     py: ::pyo3::marker::Python<'py>,
-                ) -> ::std::result::Result<Self::Output, Self::Error> {
+                ) -> ::std::result::Result<
+                    ::pyo3::Bound<'py, ::pyo3::types::PyAny>,
+                    ::pyo3::PyErr,
+                > {
                     self.into_py_any(py)
                 }
             }
             #[automatically_derived]
             impl<'a, 'py> ::pyo3::IntoPyObject<'py> for &'a VectorizeMode {
                 type Target = ::pyo3::types::PyAny;
-                type Output = ::pyo3::Bound<'py, Self::Target>;
+                type Output = ::pyo3::Bound<'py, ::pyo3::types::PyAny>;
                 type Error = ::pyo3::PyErr;
                 fn into_pyobject(
                     self,
                     py: ::pyo3::marker::Python<'py>,
-                ) -> ::std::result::Result<Self::Output, Self::Error> {
+                ) -> ::std::result::Result<
+                    ::pyo3::Bound<'py, ::pyo3::types::PyAny>,
+                    ::pyo3::PyErr,
+                > {
                     (*self).into_py_any(py)
                 }
             }
