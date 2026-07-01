@@ -21,6 +21,7 @@ pub use catalog::{
 pub use classic_control::cart_pole_cubecl::CubeCartPoleVectorEnv;
 #[cfg(feature = "ndarray")]
 pub use classic_control::{
+    acrobot::{AcrobotConfig, AcrobotEnv, AcrobotState, ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS},
     cart_pole::{
         CartPoleConfig, CartPoleEnv, CartPoleState, CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS,
     },

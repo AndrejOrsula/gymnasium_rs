@@ -338,6 +338,7 @@ impl Env for AnyNativeEnv {
         match &self.inner {
             AnyNativeEnvInner::CartPole(env) => env.action_space(),
             AnyNativeEnvInner::MountainCar(env) => env.action_space(),
+            AnyNativeEnvInner::Acrobot(env) => env.action_space(),
         }
     }
 
@@ -345,6 +346,7 @@ impl Env for AnyNativeEnv {
         match &self.inner {
             AnyNativeEnvInner::CartPole(env) => env.observation_space(),
             AnyNativeEnvInner::MountainCar(env) => env.observation_space(),
+            AnyNativeEnvInner::Acrobot(env) => env.observation_space(),
         }
     }
 
@@ -380,6 +382,16 @@ impl Env for AnyNativeEnv {
                     info: step.info,
                 })
             }
+            AnyNativeEnvInner::Acrobot(env) => {
+                let step = env.step(action)?;
+                Ok(StepReturn {
+                    observation: step.observation,
+                    reward: step.reward,
+                    terminated: step.terminated,
+                    truncated: step.truncated,
+                    info: step.info,
+                })
+            }
         }
     }
 
@@ -402,6 +414,13 @@ impl Env for AnyNativeEnv {
                     info: reset.info,
                 })
             }
+            AnyNativeEnvInner::Acrobot(env) => {
+                let reset = env.reset()?;
+                Ok(ResetReturn {
+                    observation: reset.observation,
+                    info: reset.info,
+                })
+            }
         }
     }
 
@@ -409,6 +428,7 @@ impl Env for AnyNativeEnv {
         match &mut self.inner {
             AnyNativeEnvInner::CartPole(env) => env.render(),
             AnyNativeEnvInner::MountainCar(env) => env.render(),
+            AnyNativeEnvInner::Acrobot(env) => env.render(),
         }
     }
 
@@ -416,6 +436,7 @@ impl Env for AnyNativeEnv {
         match &mut self.inner {
             AnyNativeEnvInner::CartPole(env) => env.close(),
             AnyNativeEnvInner::MountainCar(env) => env.close(),
+            AnyNativeEnvInner::Acrobot(env) => env.close(),
         }
     }
 }
@@ -475,6 +496,7 @@ impl VectorEnv for AnyNativeVectorEnv {
         match &self.inner {
             AnyNativeVectorEnvInner::CartPole(env) => env.num_envs(),
             AnyNativeVectorEnvInner::MountainCar(env) => env.num_envs(),
+            AnyNativeVectorEnvInner::Acrobot(env) => env.num_envs(),
         }
     }
 
@@ -482,6 +504,7 @@ impl VectorEnv for AnyNativeVectorEnv {
         match &self.inner {
             AnyNativeVectorEnvInner::CartPole(env) => env.auto_reset_mode(),
             AnyNativeVectorEnvInner::MountainCar(env) => env.auto_reset_mode(),
+            AnyNativeVectorEnvInner::Acrobot(env) => env.auto_reset_mode(),
         }
     }
 
@@ -489,6 +512,7 @@ impl VectorEnv for AnyNativeVectorEnv {
         match &self.inner {
             AnyNativeVectorEnvInner::CartPole(env) => env.action_space(),
             AnyNativeVectorEnvInner::MountainCar(env) => env.action_space(),
+            AnyNativeVectorEnvInner::Acrobot(env) => env.action_space(),
         }
     }
 
@@ -496,6 +520,7 @@ impl VectorEnv for AnyNativeVectorEnv {
         match &self.inner {
             AnyNativeVectorEnvInner::CartPole(env) => env.observation_space(),
             AnyNativeVectorEnvInner::MountainCar(env) => env.observation_space(),
+            AnyNativeVectorEnvInner::Acrobot(env) => env.observation_space(),
         }
     }
 
@@ -503,6 +528,7 @@ impl VectorEnv for AnyNativeVectorEnv {
         match &self.inner {
             AnyNativeVectorEnvInner::CartPole(env) => env.batched_action_space(),
             AnyNativeVectorEnvInner::MountainCar(env) => env.batched_action_space(),
+            AnyNativeVectorEnvInner::Acrobot(env) => env.batched_action_space(),
         }
     }
 
@@ -510,6 +536,7 @@ impl VectorEnv for AnyNativeVectorEnv {
         match &self.inner {
             AnyNativeVectorEnvInner::CartPole(env) => env.batched_observation_space(),
             AnyNativeVectorEnvInner::MountainCar(env) => env.batched_observation_space(),
+            AnyNativeVectorEnvInner::Acrobot(env) => env.batched_observation_space(),
         }
     }
 
@@ -527,6 +554,14 @@ impl VectorEnv for AnyNativeVectorEnv {
                 })
             }
             AnyNativeVectorEnvInner::MountainCar(env) => {
+                let reset = env.reset(options)?;
+                Ok(VectorResetReturn {
+                    observations: reset.observations,
+                    infos: reset.infos,
+                    reset_mask: reset.reset_mask,
+                })
+            }
+            AnyNativeVectorEnvInner::Acrobot(env) => {
                 let reset = env.reset(options)?;
                 Ok(VectorResetReturn {
                     observations: reset.observations,
@@ -553,6 +588,10 @@ impl VectorEnv for AnyNativeVectorEnv {
                 let step = env.step(actions)?;
                 Ok(vector_step_return(step))
             }
+            AnyNativeVectorEnvInner::Acrobot(env) => {
+                let step = env.step(actions)?;
+                Ok(vector_step_return(step))
+            }
         }
     }
 
@@ -560,6 +599,7 @@ impl VectorEnv for AnyNativeVectorEnv {
         match &mut self.inner {
             AnyNativeVectorEnvInner::CartPole(env) => env.render(),
             AnyNativeVectorEnvInner::MountainCar(env) => env.render(),
+            AnyNativeVectorEnvInner::Acrobot(env) => env.render(),
         }
     }
 
@@ -567,6 +607,7 @@ impl VectorEnv for AnyNativeVectorEnv {
         match &mut self.inner {
             AnyNativeVectorEnvInner::CartPole(env) => env.close(),
             AnyNativeVectorEnvInner::MountainCar(env) => env.close(),
+            AnyNativeVectorEnvInner::Acrobot(env) => env.close(),
         }
     }
 }

@@ -1,10 +1,15 @@
 //! Classic-control environments with Gymnasium-compatible physics.
 
+pub mod acrobot;
 pub mod cart_pole;
 #[cfg(feature = "cubecl-cpu")]
 pub mod cart_pole_cubecl;
 pub mod mountain_car;
 
+pub use acrobot::{
+    register as register_acrobot, AcrobotConfig, AcrobotEnv, AcrobotState, ACROBOT_ID,
+    ACROBOT_MAX_EPISODE_STEPS,
+};
 pub use cart_pole::{
     register as register_cart_pole, CartPoleConfig, CartPoleEnv, CartPoleState, CART_POLE_ID,
     CART_POLE_MAX_EPISODE_STEPS,
@@ -20,6 +25,7 @@ pub type DiscreteAction = ndarray::Array<usize, ndarray::IxDyn>;
 pub fn register_all(
     registry: &mut gymnasium_core::Registry,
 ) -> gymnasium_core::GymnasiumResult<()> {
+    register_acrobot(registry)?;
     register_cart_pole(registry)?;
     register_mountain_car(registry)?;
     Ok(())

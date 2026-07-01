@@ -7,9 +7,10 @@ use gymnasium_core::{
     VectorResetOptions,
 };
 use gymnasium_envs::{
-    classic_control::register_all, CartPoleConfig, CartPoleEnv, CartPoleState, MountainCarConfig,
-    MountainCarEnv, MountainCarState, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind,
-    NativeTextPreview, NativeTextPreviewConfig, NativeVectorEnvConfig, CART_POLE_ID,
+    classic_control::register_all, AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig,
+    CartPoleEnv, CartPoleState, MountainCarConfig, MountainCarEnv, MountainCarState,
+    NativeEnvCatalog, NativeEnvConfig, NativeEnvKind, NativeTextPreview, NativeTextPreviewConfig,
+    NativeVectorEnvConfig, ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, CART_POLE_ID,
     CART_POLE_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS,
 };
 #[cfg(feature = "dataset")]
@@ -81,13 +82,13 @@ fn python_gymnasium_trace(
     env_id: &str,
     initial_state: &[f64],
     actions: &[usize],
+    observation_len: usize,
 ) -> Result<Option<PythonGymnasiumTrace>, String> {
     let initial_state = initial_state
         .iter()
         .map(f64::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let observation_len = initial_state.split(',').count();
     let actions = actions
         .iter()
         .map(usize::to_string)
@@ -210,8 +211,18 @@ actions = [int(value) for value in sys.argv[3].split(",") if value]
 env = gym.make(env_id)
 try:
     env.reset(seed=0)
-    env.unwrapped.state = initial_state.copy()
-    print("reset " + " ".join(str(float(value)) for value in env.unwrapped.state))
+    u = env.unwrapped
+    u.state = initial_state.copy()
+
+    def observation_of():
+        # Some envs (e.g. Acrobot) have a state that differs from the
+        # observation (angles are trig-encoded), so derive the observation
+        # explicitly rather than printing the raw state.
+        if hasattr(u, "_get_ob"):
+            return np.asarray(u._get_ob(), dtype=np.float64)
+        return np.asarray(u.state, dtype=np.float64)
+
+    print("reset " + " ".join(str(float(value)) for value in observation_of()))
     for action in actions:
         observation, reward, terminated, truncated, _info = env.step(action)
         values = " ".join(str(float(value)) for value in observation)
@@ -291,7 +302,7 @@ fn mountain_car_trace_matches_gymnasium_equations() {
 #[test]
 fn cart_pole_trace_matches_python_gymnasium_when_available() {
     let Some(trace) =
-        python_gymnasium_trace("CartPole-v1", &[0.0, 0.0, 0.05, 0.0], &[1, 0]).unwrap()
+        python_gymnasium_trace("CartPole-v1", &[0.0, 0.0, 0.05, 0.0], &[1, 0], 4).unwrap()
     else {
         return;
     };
@@ -314,7 +325,8 @@ fn cart_pole_trace_matches_python_gymnasium_when_available() {
 
 #[test]
 fn mountain_car_trace_matches_python_gymnasium_when_available() {
-    let Some(trace) = python_gymnasium_trace("MountainCar-v0", &[-0.5, 0.0], &[2, 1, 0]).unwrap()
+    let Some(trace) =
+        python_gymnasium_trace("MountainCar-v0", &[-0.5, 0.0], &[2, 1, 0], 2).unwrap()
     else {
         return;
     };
@@ -336,6 +348,94 @@ fn mountain_car_trace_matches_python_gymnasium_when_available() {
 }
 
 #[test]
+fn acrobot_trace_matches_gymnasium_equations() {
+    // Golden values minted from Gymnasium 1.3.0's Acrobot-v1 (float64 state,
+    // initial state set directly and stepped with actions [0, 2, 1, 2]).
+    let mut env = AcrobotEnv::new(
+        AcrobotConfig::default()
+            .with_initial_state(AcrobotState::new(0.1, -0.2, 0.3, -0.1))
+            .with_render_mode(gymnasium_core::RenderMode::Text),
+    )
+    .unwrap();
+
+    let reset = env.reset().unwrap();
+    assert_observation_close(
+        &reset.observation,
+        &[
+            0.995_004_165_278_025_8,
+            0.099_833_416_646_828_15,
+            0.980_066_577_841_241_6,
+            -0.198_669_330_795_061_22,
+            0.3,
+            -0.1,
+        ],
+    );
+
+    // action 0 -> torque -1.0
+    let step = env.step(AcrobotEnv::action(0).unwrap()).unwrap();
+    assert_eq!(step.reward, -1.0);
+    assert!(!step.terminated);
+    assert!(!step.truncated);
+    let state = env.state().unwrap();
+    assert_close(state.theta1, 0.154_788_489_311_135_23);
+    assert_close(state.theta2, -0.221_739_079_796_511_3);
+    assert_close(state.dtheta1, 0.236_329_011_462_607);
+    assert_close(state.dtheta2, -0.105_700_298_817_933_68);
+
+    // action 2 -> torque +1.0
+    let step = env.step(AcrobotEnv::action(2).unwrap()).unwrap();
+    assert_eq!(step.reward, -1.0);
+    let state = env.state().unwrap();
+    assert_close(state.theta1, 0.164_132_169_602_724_86);
+    assert_close(state.theta2, -0.170_013_242_476_457_24);
+    assert_close(state.dtheta1, -0.143_130_751_927_691_42);
+    assert_close(state.dtheta2, 0.615_345_708_406_286_3);
+
+    // action 1 -> torque 0.0
+    env.step(AcrobotEnv::action(1).unwrap()).unwrap();
+    let state = env.state().unwrap();
+    assert_close(state.theta1, 0.114_380_948_959_115_91);
+    assert_close(state.theta2, -0.019_532_127_907_636_032);
+    assert_close(state.dtheta1, -0.339_374_073_219_954_3);
+    assert_close(state.dtheta2, 0.855_679_935_722_006_3);
+
+    // action 2 -> torque +1.0
+    env.step(AcrobotEnv::action(2).unwrap()).unwrap();
+    let state = env.state().unwrap();
+    assert_close(state.theta1, 0.023_022_015_633_677_853);
+    assert_close(state.theta2, 0.190_019_752_670_727_46);
+    assert_close(state.dtheta1, -0.548_175_334_464_791_9);
+    assert_close(state.dtheta2, 1.187_443_711_339_282);
+
+    env.render().unwrap();
+}
+
+#[test]
+fn acrobot_trace_matches_python_gymnasium_when_available() {
+    let actions = [0_usize, 2, 1, 2];
+    let Some(trace) =
+        python_gymnasium_trace("Acrobot-v1", &[0.1, -0.2, 0.3, -0.1], &actions, 6).unwrap()
+    else {
+        return;
+    };
+
+    let mut env = AcrobotEnv::new(
+        AcrobotConfig::default().with_initial_state(AcrobotState::new(0.1, -0.2, 0.3, -0.1)),
+    )
+    .unwrap();
+    let reset = env.reset().unwrap();
+    assert_observation_close(&reset.observation, trace.reset_observation());
+
+    for (action, expected_step) in actions.into_iter().zip(trace.steps()) {
+        let step = env.step(AcrobotEnv::action(action).unwrap()).unwrap();
+        assert_observation_close(&step.observation, expected_step.observation());
+        assert_eq!(step.reward, expected_step.reward() as f32);
+        assert_eq!(step.terminated, expected_step.terminated());
+        assert_eq!(step.truncated, expected_step.truncated());
+    }
+}
+
+#[test]
 fn registry_specs_register_aliases_and_time_limits() {
     let mut registry = Registry::new();
     register_all(&mut registry).unwrap();
@@ -344,6 +444,11 @@ fn registry_specs_register_aliases_and_time_limits() {
     assert!(registry.contains("rs/classic_control/cartpole"));
     assert!(registry.contains(MOUNTAIN_CAR_ID));
     assert!(registry.contains("rs/classic_control/mountaincar"));
+    assert!(registry.contains(ACROBOT_ID));
+    assert_eq!(
+        registry.spec(ACROBOT_ID).unwrap().max_episode_steps(),
+        Some(ACROBOT_MAX_EPISODE_STEPS),
+    );
     assert_eq!(
         registry.spec(CART_POLE_ID).unwrap().max_episode_steps(),
         Some(CART_POLE_MAX_EPISODE_STEPS),
@@ -380,6 +485,12 @@ fn checked_envs_pass_strict_checker() {
         .checked();
     let report = check_env(&mut mountain_car, EnvCheckOptions::strict().with_seed(2)).unwrap();
     assert!(report.is_ok());
+
+    let mut acrobot = AcrobotEnv::new(AcrobotConfig::default().with_seed(7))
+        .unwrap()
+        .checked();
+    let report = check_env(&mut acrobot, EnvCheckOptions::strict().with_seed(3)).unwrap();
+    assert!(report.is_ok());
 }
 
 #[test]
@@ -389,7 +500,11 @@ fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
     let native_kinds = NativeEnvKind::all().collect::<Vec<_>>();
     assert_eq!(
         native_kinds,
-        vec![NativeEnvKind::CartPole, NativeEnvKind::MountainCar],
+        vec![
+            NativeEnvKind::CartPole,
+            NativeEnvKind::MountainCar,
+            NativeEnvKind::Acrobot,
+        ],
     );
     for kind in native_kinds {
         assert_eq!(catalog.kind(kind.id()).unwrap(), kind);
