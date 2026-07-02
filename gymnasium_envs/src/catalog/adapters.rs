@@ -7,7 +7,9 @@ use crate::classic_control::{
 
 use super::{NativeEnvConfig, NativeVectorEnvConfig};
 
-/// Closed set of Rust-native environments shipped by `gymnasium_envs`.
+/// Closed set of DISCRETE-ACTION Rust-native environments shipped by
+/// `gymnasium_envs` (the type-erased catalog surface; continuous envs like
+/// Pendulum live outside it — see the module doc of `catalog`).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeEnvKind {
     CartPole,

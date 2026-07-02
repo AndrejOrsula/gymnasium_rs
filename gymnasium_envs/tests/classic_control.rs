@@ -10,8 +10,9 @@ use gymnasium_envs::{
     classic_control::register_all, AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig,
     CartPoleEnv, CartPoleState, MountainCarConfig, MountainCarEnv, MountainCarState,
     NativeEnvCatalog, NativeEnvConfig, NativeEnvKind, NativeTextPreview, NativeTextPreviewConfig,
-    NativeVectorEnvConfig, ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, CART_POLE_ID,
-    CART_POLE_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS,
+    NativeVectorEnvConfig, PendulumConfig, PendulumEnv, PendulumState, ACROBOT_ID,
+    ACROBOT_MAX_EPISODE_STEPS, CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID,
+    MOUNTAIN_CAR_MAX_EPISODE_STEPS, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS,
 };
 #[cfg(feature = "dataset")]
 use gymnasium_envs::{NativeRolloutConfig, NativeRolloutRecorder, NativeVectorRolloutConfig};
@@ -78,10 +79,42 @@ impl PythonGymnasiumStep {
     }
 }
 
+/// Actions to drive a Python parity trace with: discrete envs take an integer
+/// per step, continuous envs a scalar f64 that Python re-encodes as the env's
+/// f32 action array.
+enum TraceActions<'a> {
+    Discrete(&'a [usize]),
+    Continuous(&'a [f64]),
+}
+
+impl TraceActions<'_> {
+    fn kind(&self) -> &'static str {
+        match self {
+            Self::Discrete(_) => "discrete",
+            Self::Continuous(_) => "continuous",
+        }
+    }
+
+    fn encode(&self) -> String {
+        match self {
+            Self::Discrete(actions) => actions
+                .iter()
+                .map(usize::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+            Self::Continuous(actions) => actions
+                .iter()
+                .map(f64::to_string)
+                .collect::<Vec<_>>()
+                .join(","),
+        }
+    }
+}
+
 fn python_gymnasium_trace(
     env_id: &str,
     initial_state: &[f64],
-    actions: &[usize],
+    actions: &TraceActions<'_>,
     observation_len: usize,
 ) -> Result<Option<PythonGymnasiumTrace>, String> {
     let initial_state = initial_state
@@ -89,17 +122,13 @@ fn python_gymnasium_trace(
         .map(f64::to_string)
         .collect::<Vec<_>>()
         .join(",");
-    let actions = actions
-        .iter()
-        .map(usize::to_string)
-        .collect::<Vec<_>>()
-        .join(",");
     let output = match std::process::Command::new("python3")
         .arg("-c")
         .arg(PYTHON_GYMNASIUM_TRACE_SCRIPT)
         .arg(env_id)
         .arg(&initial_state)
-        .arg(actions)
+        .arg(actions.encode())
+        .arg(actions.kind())
         .output()
     {
         Ok(output) => output,
@@ -206,7 +235,15 @@ except Exception as exc:
 
 env_id = sys.argv[1]
 initial_state = np.array([float(value) for value in sys.argv[2].split(",")], dtype=np.float64)
-actions = [int(value) for value in sys.argv[3].split(",") if value]
+if sys.argv[4] == "continuous":
+    # Re-encode each scalar as the env's action array with its native f32 dtype.
+    actions = [
+        np.array([float(value)], dtype=np.float32)
+        for value in sys.argv[3].split(",")
+        if value
+    ]
+else:
+    actions = [int(value) for value in sys.argv[3].split(",") if value]
 
 env = gym.make(env_id)
 try:
@@ -215,11 +252,14 @@ try:
     u.state = initial_state.copy()
 
     def observation_of():
-        # Some envs (e.g. Acrobot) have a state that differs from the
-        # observation (angles are trig-encoded), so derive the observation
-        # explicitly rather than printing the raw state.
+        # Some envs have a state that differs from the observation (angles are
+        # trig-encoded), so derive the observation explicitly rather than
+        # printing the raw state. Acrobot calls the hook `_get_ob`, Pendulum
+        # `_get_obs`.
         if hasattr(u, "_get_ob"):
             return np.asarray(u._get_ob(), dtype=np.float64)
+        if hasattr(u, "_get_obs"):
+            return np.asarray(u._get_obs(), dtype=np.float64)
         return np.asarray(u.state, dtype=np.float64)
 
     print("reset " + " ".join(str(float(value)) for value in observation_of()))
@@ -301,9 +341,13 @@ fn mountain_car_trace_matches_gymnasium_equations() {
 
 #[test]
 fn cart_pole_trace_matches_python_gymnasium_when_available() {
-    let Some(trace) =
-        python_gymnasium_trace("CartPole-v1", &[0.0, 0.0, 0.05, 0.0], &[1, 0], 4).unwrap()
-    else {
+    let Some(trace) = python_gymnasium_trace(
+        "CartPole-v1",
+        &[0.0, 0.0, 0.05, 0.0],
+        &TraceActions::Discrete(&[1, 0]),
+        4,
+    )
+    .unwrap() else {
         return;
     };
 
@@ -325,9 +369,13 @@ fn cart_pole_trace_matches_python_gymnasium_when_available() {
 
 #[test]
 fn mountain_car_trace_matches_python_gymnasium_when_available() {
-    let Some(trace) =
-        python_gymnasium_trace("MountainCar-v0", &[-0.5, 0.0], &[2, 1, 0], 2).unwrap()
-    else {
+    let Some(trace) = python_gymnasium_trace(
+        "MountainCar-v0",
+        &[-0.5, 0.0],
+        &TraceActions::Discrete(&[2, 1, 0]),
+        2,
+    )
+    .unwrap() else {
         return;
     };
 
@@ -413,9 +461,13 @@ fn acrobot_trace_matches_gymnasium_equations() {
 #[test]
 fn acrobot_trace_matches_python_gymnasium_when_available() {
     let actions = [0_usize, 2, 1, 2];
-    let Some(trace) =
-        python_gymnasium_trace("Acrobot-v1", &[0.1, -0.2, 0.3, -0.1], &actions, 6).unwrap()
-    else {
+    let Some(trace) = python_gymnasium_trace(
+        "Acrobot-v1",
+        &[0.1, -0.2, 0.3, -0.1],
+        &TraceActions::Discrete(&actions),
+        6,
+    )
+    .unwrap() else {
         return;
     };
 
@@ -436,6 +488,149 @@ fn acrobot_trace_matches_python_gymnasium_when_available() {
 }
 
 #[test]
+fn pendulum_trace_matches_gymnasium_equations() {
+    // Golden values minted from Gymnasium 1.3.0's Pendulum-v1 (float64 state,
+    // initial state set directly, stepped with f32 action arrays). The reward
+    // is asserted via `as f32` equality: the Rust env reproduces the reference
+    // float64 cost bit-for-bit (including the f32-squared torque term), so the
+    // f32 cast of both sides must agree exactly.
+    let mut env = PendulumEnv::new(
+        PendulumConfig::default()
+            .with_initial_state(PendulumState::new(0.3, -0.5))
+            .with_render_mode(gymnasium_core::RenderMode::Text),
+    )
+    .unwrap();
+
+    let reset = env.reset().unwrap();
+    assert_observation_close(
+        &reset.observation,
+        &[0.955_336_489_125_606, 0.295_520_206_661_339_57, -0.5],
+    );
+
+    let expected = [
+        // (action, theta, thetadot, reward)
+        (
+            0.5,
+            0.289_832_007_749_800_2,
+            -0.203_359_845_003_995_34,
+            -0.115_250_000_011_874_27,
+        ),
+        (
+            -2.0,
+            0.275_381_187_131_814_9,
+            -0.289_016_412_359_705_6,
+            -0.092_138_115_562_275_1,
+        ),
+        (
+            2.0,
+            0.286_127_133_313_311_7,
+            0.214_918_923_629_935_3,
+            -0.088_187_847_077_444_95,
+        ),
+        (
+            0.0,
+            0.307_457_039_710_651_2,
+            0.426_598_127_946_790_1,
+            -0.086_487_750_791_518_55,
+        ),
+    ];
+    for (action, theta, thetadot, reward) in expected {
+        let step = env.step(PendulumEnv::action(action).unwrap()).unwrap();
+        assert_eq!(step.reward, reward as f32);
+        assert!(!step.terminated);
+        assert!(!step.truncated);
+        let state = env.state().unwrap();
+        assert_close(state.theta, theta);
+        assert_close(state.thetadot, thetadot);
+    }
+
+    // Second trace: exercises the +8 velocity clip, the accumulating
+    // (unwrapped) state angle, and angle normalization in the cost.
+    let mut env = PendulumEnv::new(
+        PendulumConfig::default().with_initial_state(PendulumState::new(3.0, 7.9)),
+    )
+    .unwrap();
+    env.reset().unwrap();
+
+    let expected = [
+        (2.0, 3.4, 8.0, -15.245_000_000_189_99),
+        (2.0, 3.8, 8.0, -14.716_757_515_726_233),
+        (
+            -2.0,
+            4.162_055_329_089_648,
+            7.241_106_581_792_961,
+            -12.570_209_269_982_566,
+        ),
+        (
+            1.5,
+            4.503_397_530_204_082,
+            6.826_844_022_288_685,
+            -9.744_804_836_976_332,
+        ),
+    ];
+    for (action, theta, thetadot, reward) in expected {
+        let step = env.step(PendulumEnv::action(action).unwrap()).unwrap();
+        assert_eq!(step.reward, reward as f32);
+        assert!(!step.terminated);
+        let state = env.state().unwrap();
+        assert_close(state.theta, theta);
+        assert_close(state.thetadot, thetadot);
+    }
+
+    env.render().unwrap();
+}
+
+#[test]
+fn pendulum_trace_matches_python_gymnasium_when_available() {
+    let actions = [1.5, -0.5, 2.0, -2.0];
+    let Some(trace) = python_gymnasium_trace(
+        "Pendulum-v1",
+        &[-1.2, 0.7],
+        &TraceActions::Continuous(&actions),
+        3,
+    )
+    .unwrap() else {
+        return;
+    };
+
+    let mut env = PendulumEnv::new(
+        PendulumConfig::default().with_initial_state(PendulumState::new(-1.2, 0.7)),
+    )
+    .unwrap();
+    let reset = env.reset().unwrap();
+    assert_observation_close(&reset.observation, trace.reset_observation());
+
+    for (action, expected_step) in actions.into_iter().zip(trace.steps()) {
+        let step = env
+            .step(PendulumEnv::action(action as f32).unwrap())
+            .unwrap();
+        assert_observation_close(&step.observation, expected_step.observation());
+        assert_eq!(step.reward, expected_step.reward() as f32);
+        assert_eq!(step.terminated, expected_step.terminated());
+        assert_eq!(step.truncated, expected_step.truncated());
+    }
+}
+
+#[test]
+fn pendulum_is_registered_but_outside_discrete_catalog() {
+    // Pendulum is a continuous-action env: it registers like any other native
+    // env but is deliberately NOT a `NativeEnvKind` — the type-erased catalog
+    // surface is discrete-only (see the catalog module doc). Pin both halves
+    // of that boundary.
+    let catalog = NativeEnvCatalog::new().unwrap();
+    assert!(catalog.ids().contains(&PENDULUM_ID));
+    assert!(NativeEnvKind::all().all(|kind| kind.id() != PENDULUM_ID));
+
+    let err = catalog.kind(PENDULUM_ID).unwrap_err();
+    assert!(err.to_string().contains("has no catalog adapter"), "{err}",);
+    let err = match catalog.make(NativeEnvConfig::new(PENDULUM_ID)) {
+        Ok(_) => panic!("Pendulum must not construct through the discrete catalog"),
+        Err(err) => err,
+    };
+    assert!(err.to_string().contains("has no catalog adapter"), "{err}",);
+}
+
+#[test]
 fn registry_specs_register_aliases_and_time_limits() {
     let mut registry = Registry::new();
     register_all(&mut registry).unwrap();
@@ -445,6 +640,7 @@ fn registry_specs_register_aliases_and_time_limits() {
     assert!(registry.contains(MOUNTAIN_CAR_ID));
     assert!(registry.contains("rs/classic_control/mountaincar"));
     assert!(registry.contains(ACROBOT_ID));
+    assert!(registry.contains(PENDULUM_ID));
     assert_eq!(
         registry.spec(ACROBOT_ID).unwrap().max_episode_steps(),
         Some(ACROBOT_MAX_EPISODE_STEPS),
@@ -456,6 +652,10 @@ fn registry_specs_register_aliases_and_time_limits() {
     assert_eq!(
         registry.spec(MOUNTAIN_CAR_ID).unwrap().max_episode_steps(),
         Some(MOUNTAIN_CAR_MAX_EPISODE_STEPS),
+    );
+    assert_eq!(
+        registry.spec(PENDULUM_ID).unwrap().max_episode_steps(),
+        Some(PENDULUM_MAX_EPISODE_STEPS),
     );
 
     let mut env = registry
@@ -469,6 +669,22 @@ fn registry_specs_register_aliases_and_time_limits() {
     for step_index in 1..=MOUNTAIN_CAR_MAX_EPISODE_STEPS {
         let step = env.step(MountainCarEnv::action(1).unwrap()).unwrap();
         assert_eq!(step.truncated, step_index == MOUNTAIN_CAR_MAX_EPISODE_STEPS);
+    }
+
+    // Pendulum never terminates, so the registry's TimeLimit wrapper is the
+    // only episode boundary — it must truncate at exactly 200 steps.
+    let mut env = registry
+        .make::<PendulumEnv>(
+            PENDULUM_ID,
+            PendulumConfig::default().with_initial_state(PendulumState::new(0.0, 0.0)),
+        )
+        .unwrap();
+    env.reset().unwrap();
+
+    for step_index in 1..=PENDULUM_MAX_EPISODE_STEPS {
+        let step = env.step(PendulumEnv::action(0.0).unwrap()).unwrap();
+        assert!(!step.terminated);
+        assert_eq!(step.truncated, step_index == PENDULUM_MAX_EPISODE_STEPS);
     }
 }
 
@@ -490,6 +706,12 @@ fn checked_envs_pass_strict_checker() {
         .unwrap()
         .checked();
     let report = check_env(&mut acrobot, EnvCheckOptions::strict().with_seed(3)).unwrap();
+    assert!(report.is_ok());
+
+    let mut pendulum = PendulumEnv::new(PendulumConfig::default().with_seed(7))
+        .unwrap()
+        .checked();
+    let report = check_env(&mut pendulum, EnvCheckOptions::strict().with_seed(4)).unwrap();
     assert!(report.is_ok());
 }
 

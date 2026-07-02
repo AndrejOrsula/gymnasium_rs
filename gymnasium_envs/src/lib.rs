@@ -29,7 +29,10 @@ pub use classic_control::{
         MountainCarConfig, MountainCarEnv, MountainCarState, MOUNTAIN_CAR_ID,
         MOUNTAIN_CAR_MAX_EPISODE_STEPS,
     },
-    DiscreteAction, Observation,
+    pendulum::{
+        PendulumConfig, PendulumEnv, PendulumState, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS,
+    },
+    ContinuousAction, DiscreteAction, Observation,
 };
 #[cfg(feature = "ndarray")]
 pub use preview::{NativeTextFrame, NativeTextPreview, NativeTextPreviewConfig};

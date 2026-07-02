@@ -1,3 +1,12 @@
+//! Type-erased catalog over the DISCRETE-ACTION Rust-native environments.
+//!
+//! `AnyNativeEnv` / `AnyNativeVectorEnv` fix `ActionTensorLike = DiscreteAction`,
+//! so only discrete envs are members of [`NativeEnvKind`]. Continuous-action
+//! envs (e.g. Pendulum) are registered in the [`Registry`] and constructed
+//! directly via their concrete types; `make`/`kind` for them fail with the
+//! "registered but has no catalog adapter" error. Extending the erasure to
+//! continuous actions is deliberately deferred until a consumer needs it.
+
 #[cfg(feature = "dataset")]
 pub use crate::rollout::{
     NativeRecordedRollout, NativeRecordedStep, NativeRecordedVectorRollout,
