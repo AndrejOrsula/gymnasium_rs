@@ -1,13 +1,14 @@
 use std::f64::consts::PI;
 
 use gymnasium_core::{
-    space::BoxSpace, Env, EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry,
-    RenderFrame, RenderMode, RenderOutput, ResetReturn, StepReturn,
+    space::BoxSpace, Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode,
+    RenderOutput, ResetReturn, StepReturn,
 };
-use rand::{rngs::SmallRng, Rng, SeedableRng};
+use rand::{rngs::SmallRng, Rng};
 
 use super::{
-    continuous_action, extract_continuous_action, observation, ContinuousAction, Observation,
+    continuous_action, extract_continuous_action, finish_spec, impl_classic_config, observation,
+    render_frame, seeded_rng, ContinuousAction, Observation,
 };
 
 pub const PENDULUM_ID: &str = "rs/classic_control/pendulum";
@@ -68,39 +69,13 @@ impl Default for PendulumConfig {
 
 impl PendulumConfig {
     #[must_use]
-    pub fn with_seed(mut self, seed: u64) -> Self {
-        self.seed = Some(seed);
-        self
-    }
-
-    #[must_use]
-    pub fn with_render_mode(mut self, render_mode: RenderMode) -> Self {
-        self.render_mode = render_mode;
-        self
-    }
-
-    #[must_use]
-    pub fn with_initial_state(mut self, state: PendulumState) -> Self {
-        self.initial_state = Some(state);
-        self
-    }
-
-    #[must_use]
     pub fn with_gravity(mut self, gravity: f64) -> Self {
         self.gravity = gravity;
         self
     }
 }
 
-impl EnvConfig for PendulumConfig {
-    fn seed(&self) -> Option<u64> {
-        self.seed
-    }
-
-    fn render_mode(&self) -> RenderMode {
-        self.render_mode.clone()
-    }
-}
+impl_classic_config!(PendulumConfig, PendulumState);
 
 pub struct PendulumEnv {
     cfg: PendulumConfig,
@@ -128,13 +103,7 @@ impl PendulumEnv {
         EnvSpec::new_rs(PENDULUM_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(PENDULUM_MAX_EPISODE_STEPS)?
             .with_reward_range(Some(min_reward), Some(0.0))
-            .map(|spec| {
-                spec.with_provider("gymnasium_rs").with_render_modes(vec![
-                    RenderMode::None,
-                    RenderMode::Text,
-                    RenderMode::Human,
-                ])
-            })
+            .map(finish_spec)
     }
 
     fn sample_initial_state(&mut self) -> PendulumState {
@@ -186,9 +155,7 @@ impl Env for PendulumEnv {
         Self: Sized,
     {
         Ok(Self {
-            rng: cfg
-                .seed
-                .map_or_else(SmallRng::from_os_rng, SmallRng::seed_from_u64),
+            rng: seeded_rng(cfg.seed),
             cfg,
             action_space: BoxSpace::new_identical_bounds(vec![1], -MAX_TORQUE, MAX_TORQUE)?,
             observation_space: BoxSpace::new_independent_bounds(
@@ -213,9 +180,8 @@ impl Env for PendulumEnv {
         })?;
 
         // Gymnasium clips (not rejects) out-of-bounds torques, in f32 — the
-        // reference's action dtype — before promoting to f64 for the dynamics.
+        // reference's action dtype.
         let torque = torque.clamp(-MAX_TORQUE, MAX_TORQUE);
-        let u = f64::from(torque);
         let g = self.cfg.gravity;
 
         // Reward is computed on the PRE-step state and the applied torque. The
@@ -227,9 +193,15 @@ impl Env for PendulumEnv {
             + 0.1 * (state.thetadot * state.thetadot)
             + f64::from(0.001_f32 * (torque * torque));
 
-        let newthdot = state.thetadot
-            + (3.0 * g / (2.0 * LENGTH) * state.theta.sin() + 3.0 / (MASS * (LENGTH * LENGTH)) * u)
-                * DT;
+        // numpy evaluates `3.0 / (m * l**2) * u` with `u` still float32 (NEP 50:
+        // python-float * float32 stays float32), so this torque-acceleration
+        // term is computed in f32 before joining the f64 dynamics sum; promoting
+        // the torque to f64 first would diverge from the reference by ~1e-9 for
+        // any torque not exactly representable in f32. The gravity term stays
+        // f64 (both its operands are f64 in the reference).
+        let torque_accel = f64::from((3.0 / (MASS * (LENGTH * LENGTH))) as f32 * torque);
+        let newthdot =
+            state.thetadot + (3.0 * g / (2.0 * LENGTH) * state.theta.sin() + torque_accel) * DT;
         let newthdot = newthdot.clamp(-MAX_SPEED, MAX_SPEED);
         let newth = state.theta + newthdot * DT;
 
@@ -260,21 +232,7 @@ impl Env for PendulumEnv {
     }
 
     fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
-        match self.cfg.render_mode {
-            RenderMode::None => Ok(Box::new(RenderFrame::None)),
-            RenderMode::Human | RenderMode::Text => {
-                Ok(Box::new(RenderFrame::text(self.render_text())))
-            }
-            RenderMode::Image => Err(GymnasiumError::DependencyError(
-                "Pendulum RGB rendering is not implemented in the headless env crate".to_string(),
-            )),
-            RenderMode::Other(ref mode) if mode == "ansi" => {
-                Ok(Box::new(RenderFrame::text(self.render_text())))
-            }
-            RenderMode::Other(ref mode) => Err(GymnasiumError::ValueError(format!(
-                "Pendulum render mode '{mode}' is not supported",
-            ))),
-        }
+        render_frame(&self.cfg.render_mode, "Pendulum", || self.render_text())
     }
 }
 

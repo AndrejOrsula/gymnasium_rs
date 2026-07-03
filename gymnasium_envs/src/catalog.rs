@@ -1,11 +1,16 @@
 //! Type-erased catalog over the DISCRETE-ACTION Rust-native environments.
 //!
 //! `AnyNativeEnv` / `AnyNativeVectorEnv` fix `ActionTensorLike = DiscreteAction`,
-//! so only discrete envs are members of [`NativeEnvKind`]. Continuous-action
-//! envs (e.g. Pendulum) are registered in the [`Registry`] and constructed
-//! directly via their concrete types; `make`/`kind` for them fail with the
-//! "registered but has no catalog adapter" error. Extending the erasure to
-//! continuous actions is deliberately deferred until a consumer needs it.
+//! so only discrete envs are members of [`NativeEnvKind`]. The catalog registers
+//! exactly those envs (`adapters::register_catalog_envs`), so every id it lists
+//! through `ids`/`spec`/`aliases` is constructible through `make`/`kind` — the
+//! discovery surface and the construction surface cannot drift apart.
+//!
+//! Continuous-action envs (e.g. Pendulum) are deliberately outside the catalog.
+//! They remain first-class registered envs: build a plain [`Registry`] with
+//! [`crate::register_all`] and construct them via their concrete types
+//! (`registry.make::<PendulumEnv>(..)`). Extending the erasure to continuous
+//! actions is deferred until a consumer needs it.
 
 #[cfg(feature = "dataset")]
 pub use crate::rollout::{
@@ -16,7 +21,7 @@ pub use crate::rollout::{
 mod adapters;
 
 pub use adapters::NativeEnvKind;
-use adapters::{adapter_for_id, adapter_for_kind, AnyNativeEnvInner, AnyNativeVectorEnvInner};
+use adapters::{adapter_for_id, AnyNativeEnvInner, AnyNativeVectorEnvInner};
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
     Env, EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderFrame,
@@ -199,7 +204,7 @@ pub struct NativeEnvCatalog {
 impl NativeEnvCatalog {
     pub fn new() -> GymnasiumResult<Self> {
         let mut registry = Registry::new();
-        crate::register_all(&mut registry)?;
+        adapters::register_catalog_envs(&mut registry)?;
         Ok(Self { registry })
     }
 
@@ -324,7 +329,9 @@ impl AnyNativeEnv {
     }
 
     pub fn discrete_action(&self, action: usize) -> GymnasiumResult<DiscreteAction> {
-        adapter_for_kind(self.kind()).discrete_action(action)
+        // Every discrete native env encodes actions identically, so there is no
+        // per-env variance to dispatch on.
+        crate::classic_control::discrete_action(action)
     }
 
     pub fn render_text(&mut self) -> GymnasiumResult<String> {
@@ -371,36 +378,9 @@ impl Env for AnyNativeEnv {
         Self: Sized,
     {
         match &mut self.inner {
-            AnyNativeEnvInner::CartPole(env) => {
-                let step = env.step(action)?;
-                Ok(StepReturn {
-                    observation: step.observation,
-                    reward: step.reward,
-                    terminated: step.terminated,
-                    truncated: step.truncated,
-                    info: step.info,
-                })
-            }
-            AnyNativeEnvInner::MountainCar(env) => {
-                let step = env.step(action)?;
-                Ok(StepReturn {
-                    observation: step.observation,
-                    reward: step.reward,
-                    terminated: step.terminated,
-                    truncated: step.truncated,
-                    info: step.info,
-                })
-            }
-            AnyNativeEnvInner::Acrobot(env) => {
-                let step = env.step(action)?;
-                Ok(StepReturn {
-                    observation: step.observation,
-                    reward: step.reward,
-                    terminated: step.terminated,
-                    truncated: step.truncated,
-                    info: step.info,
-                })
-            }
+            AnyNativeEnvInner::CartPole(env) => Ok(step_return(env.step(action)?)),
+            AnyNativeEnvInner::MountainCar(env) => Ok(step_return(env.step(action)?)),
+            AnyNativeEnvInner::Acrobot(env) => Ok(step_return(env.step(action)?)),
         }
     }
 
@@ -409,27 +389,9 @@ impl Env for AnyNativeEnv {
         Self: Sized,
     {
         match &mut self.inner {
-            AnyNativeEnvInner::CartPole(env) => {
-                let reset = env.reset()?;
-                Ok(ResetReturn {
-                    observation: reset.observation,
-                    info: reset.info,
-                })
-            }
-            AnyNativeEnvInner::MountainCar(env) => {
-                let reset = env.reset()?;
-                Ok(ResetReturn {
-                    observation: reset.observation,
-                    info: reset.info,
-                })
-            }
-            AnyNativeEnvInner::Acrobot(env) => {
-                let reset = env.reset()?;
-                Ok(ResetReturn {
-                    observation: reset.observation,
-                    info: reset.info,
-                })
-            }
+            AnyNativeEnvInner::CartPole(env) => Ok(reset_return(env.reset()?)),
+            AnyNativeEnvInner::MountainCar(env) => Ok(reset_return(env.reset()?)),
+            AnyNativeEnvInner::Acrobot(env) => Ok(reset_return(env.reset()?)),
         }
     }
 
@@ -554,30 +516,11 @@ impl VectorEnv for AnyNativeVectorEnv {
         Self: Sized,
     {
         match &mut self.inner {
-            AnyNativeVectorEnvInner::CartPole(env) => {
-                let reset = env.reset(options)?;
-                Ok(VectorResetReturn {
-                    observations: reset.observations,
-                    infos: reset.infos,
-                    reset_mask: reset.reset_mask,
-                })
-            }
+            AnyNativeVectorEnvInner::CartPole(env) => Ok(vector_reset_return(env.reset(options)?)),
             AnyNativeVectorEnvInner::MountainCar(env) => {
-                let reset = env.reset(options)?;
-                Ok(VectorResetReturn {
-                    observations: reset.observations,
-                    infos: reset.infos,
-                    reset_mask: reset.reset_mask,
-                })
+                Ok(vector_reset_return(env.reset(options)?))
             }
-            AnyNativeVectorEnvInner::Acrobot(env) => {
-                let reset = env.reset(options)?;
-                Ok(VectorResetReturn {
-                    observations: reset.observations,
-                    infos: reset.infos,
-                    reset_mask: reset.reset_mask,
-                })
-            }
+            AnyNativeVectorEnvInner::Acrobot(env) => Ok(vector_reset_return(env.reset(options)?)),
         }
     }
 
@@ -618,6 +561,52 @@ impl VectorEnv for AnyNativeVectorEnv {
             AnyNativeVectorEnvInner::MountainCar(env) => env.close(),
             AnyNativeVectorEnvInner::Acrobot(env) => env.close(),
         }
+    }
+}
+
+fn step_return<E>(step: StepReturn<E>) -> StepReturn<AnyNativeEnv>
+where
+    E: Env<TensorLike = Observation, RewardType = f32, InfoType = Info>,
+{
+    StepReturn {
+        observation: step.observation,
+        reward: step.reward,
+        terminated: step.terminated,
+        truncated: step.truncated,
+        info: step.info,
+    }
+}
+
+fn reset_return<E>(reset: ResetReturn<E>) -> ResetReturn<AnyNativeEnv>
+where
+    E: Env<TensorLike = Observation, InfoType = Info>,
+{
+    ResetReturn {
+        observation: reset.observation,
+        info: reset.info,
+    }
+}
+
+fn vector_reset_return<V>(reset: VectorResetReturn<V>) -> VectorResetReturn<AnyNativeVectorEnv>
+where
+    V: VectorEnv<
+        DType = f32,
+        TensorLike = Observation,
+        BatchedTensorLike = Observation,
+        ActionDType = usize,
+        ActionTensorLike = DiscreteAction,
+        BatchedActionTensorLike = DiscreteAction,
+        ActionSpace = DiscreteSpace,
+        ObservationSpace = BoxSpace<f32>,
+        BatchedActionSpace = gymnasium_core::BatchSpace<DiscreteSpace>,
+        BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
+        RewardType = f32,
+    >,
+{
+    VectorResetReturn {
+        observations: reset.observations,
+        infos: reset.infos,
+        reset_mask: reset.reset_mask,
     }
 }
 

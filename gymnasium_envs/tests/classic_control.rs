@@ -115,7 +115,6 @@ fn python_gymnasium_trace(
     env_id: &str,
     initial_state: &[f64],
     actions: &TraceActions<'_>,
-    observation_len: usize,
 ) -> Result<Option<PythonGymnasiumTrace>, String> {
     let initial_state = initial_state
         .iter()
@@ -150,35 +149,33 @@ fn python_gymnasium_trace(
         ));
     }
 
-    parse_python_gymnasium_trace(&stdout, observation_len)
+    parse_python_gymnasium_trace(&stdout)
 }
 
-fn parse_python_gymnasium_trace(
-    stdout: &str,
-    observation_len: usize,
-) -> Result<Option<PythonGymnasiumTrace>, String> {
-    let mut reset_observation = None;
+fn parse_python_gymnasium_trace(stdout: &str) -> Result<Option<PythonGymnasiumTrace>, String> {
+    let mut reset_observation: Option<Vec<f64>> = None;
     let mut steps = Vec::new();
 
     for line in stdout.lines().filter(|line| !line.trim().is_empty()) {
         let fields = line.split_whitespace().collect::<Vec<_>>();
         match fields.as_slice() {
             ["reset", values @ ..] => {
-                let values = parse_f64_fields(values)?;
-                if values.len() != observation_len {
-                    return Err(format!(
-                        "Python reset observation has length {}, expected {observation_len}",
-                        values.len()
-                    ));
-                }
-                reset_observation = Some(values);
+                reset_observation = Some(parse_f64_fields(values)?);
             }
             ["step", reward, terminated, truncated, values @ ..] => {
                 let observation = parse_f64_fields(values)?;
-                if observation.len() != observation_len {
+                // Internal consistency: every observation is as wide as the reset
+                // observation (the env's true observation width). This replaces a
+                // caller-supplied length constant that had to be kept in sync by
+                // hand at every call site.
+                let Some(reset) = &reset_observation else {
+                    return Err("Python trace emitted a step before its reset".to_string());
+                };
+                if observation.len() != reset.len() {
                     return Err(format!(
-                        "Python step observation has length {}, expected {observation_len}",
-                        observation.len()
+                        "Python step observation has length {}, expected {} (reset width)",
+                        observation.len(),
+                        reset.len(),
                     ));
                 }
                 steps.push(PythonGymnasiumStep {
@@ -255,12 +252,24 @@ try:
         # Some envs have a state that differs from the observation (angles are
         # trig-encoded), so derive the observation explicitly rather than
         # printing the raw state. Acrobot calls the hook `_get_ob`, Pendulum
-        # `_get_obs`.
+        # `_get_obs`; envs whose state IS the observation (CartPole, MountainCar)
+        # have neither and fall through to the raw state.
         if hasattr(u, "_get_ob"):
-            return np.asarray(u._get_ob(), dtype=np.float64)
-        if hasattr(u, "_get_obs"):
-            return np.asarray(u._get_obs(), dtype=np.float64)
-        return np.asarray(u.state, dtype=np.float64)
+            obs = np.asarray(u._get_ob(), dtype=np.float64)
+        elif hasattr(u, "_get_obs"):
+            obs = np.asarray(u._get_obs(), dtype=np.float64)
+        else:
+            obs = np.asarray(u.state, dtype=np.float64)
+        # Guard the raw-state fallback: if the result does not match the declared
+        # observation width, a Gymnasium hook was likely renamed and we silently
+        # printed the wrong thing. Fail loudly instead.
+        expected = int(np.prod(env.observation_space.shape))
+        if obs.shape[0] != expected:
+            raise SystemExit(
+                f"observation width {obs.shape[0]} != observation_space {expected}; "
+                "a Gymnasium observation hook may have been renamed"
+            )
+        return obs
 
     print("reset " + " ".join(str(float(value)) for value in observation_of()))
     for action in actions:
@@ -345,7 +354,6 @@ fn cart_pole_trace_matches_python_gymnasium_when_available() {
         "CartPole-v1",
         &[0.0, 0.0, 0.05, 0.0],
         &TraceActions::Discrete(&[1, 0]),
-        4,
     )
     .unwrap() else {
         return;
@@ -373,7 +381,6 @@ fn mountain_car_trace_matches_python_gymnasium_when_available() {
         "MountainCar-v0",
         &[-0.5, 0.0],
         &TraceActions::Discrete(&[2, 1, 0]),
-        2,
     )
     .unwrap() else {
         return;
@@ -440,7 +447,10 @@ fn acrobot_trace_matches_gymnasium_equations() {
     assert_close(state.dtheta2, 0.615_345_708_406_286_3);
 
     // action 1 -> torque 0.0
-    env.step(AcrobotEnv::action(1).unwrap()).unwrap();
+    let step = env.step(AcrobotEnv::action(1).unwrap()).unwrap();
+    assert_eq!(step.reward, -1.0);
+    assert!(!step.terminated);
+    assert!(!step.truncated);
     let state = env.state().unwrap();
     assert_close(state.theta1, 0.114_380_948_959_115_91);
     assert_close(state.theta2, -0.019_532_127_907_636_032);
@@ -448,7 +458,10 @@ fn acrobot_trace_matches_gymnasium_equations() {
     assert_close(state.dtheta2, 0.855_679_935_722_006_3);
 
     // action 2 -> torque +1.0
-    env.step(AcrobotEnv::action(2).unwrap()).unwrap();
+    let step = env.step(AcrobotEnv::action(2).unwrap()).unwrap();
+    assert_eq!(step.reward, -1.0);
+    assert!(!step.terminated);
+    assert!(!step.truncated);
     let state = env.state().unwrap();
     assert_close(state.theta1, 0.023_022_015_633_677_853);
     assert_close(state.theta2, 0.190_019_752_670_727_46);
@@ -465,7 +478,6 @@ fn acrobot_trace_matches_python_gymnasium_when_available() {
         "Acrobot-v1",
         &[0.1, -0.2, 0.3, -0.1],
         &TraceActions::Discrete(&actions),
-        6,
     )
     .unwrap() else {
         return;
@@ -577,6 +589,46 @@ fn pendulum_trace_matches_gymnasium_equations() {
         assert_close(state.thetadot, thetadot);
     }
 
+    // Third trace: NON-dyadic torques (not exactly representable in f32). This
+    // is what pins the f32 dynamics precision — numpy computes the torque term
+    // `3.0 / (m * l**2) * u` with `u` still float32, so promoting the torque to
+    // f64 before that multiply diverges by ~1e-9, which the 1e-12 assert_close
+    // below catches. The dyadic-torque traces above cannot exercise this.
+    let mut env = PendulumEnv::new(
+        PendulumConfig::default().with_initial_state(PendulumState::new(0.3, -0.5)),
+    )
+    .unwrap();
+    env.reset().unwrap();
+
+    let expected = [
+        (
+            0.1,
+            0.286_832_007_779_602_55,
+            -0.263_359_844_407_948_9,
+            -0.115_010_000_001_566_28,
+        ),
+        (
+            -0.3,
+            0.282_023_331_198_838_3,
+            -0.096_173_531_615_284_36,
+            -0.089_298_441_460_176_32,
+        ),
+        (
+            0.7,
+            0.292_900_889_942_446,
+            0.217_551_174_872_153_64,
+            -0.080_952_094_164_636_68,
+        ),
+    ];
+    for (action, theta, thetadot, reward) in expected {
+        let step = env.step(PendulumEnv::action(action).unwrap()).unwrap();
+        assert_eq!(step.reward, reward as f32);
+        assert!(!step.terminated);
+        let state = env.state().unwrap();
+        assert_close(state.theta, theta);
+        assert_close(state.thetadot, thetadot);
+    }
+
     env.render().unwrap();
 }
 
@@ -587,7 +639,6 @@ fn pendulum_trace_matches_python_gymnasium_when_available() {
         "Pendulum-v1",
         &[-1.2, 0.7],
         &TraceActions::Continuous(&actions),
-        3,
     )
     .unwrap() else {
         return;
@@ -613,21 +664,28 @@ fn pendulum_trace_matches_python_gymnasium_when_available() {
 
 #[test]
 fn pendulum_is_registered_but_outside_discrete_catalog() {
-    // Pendulum is a continuous-action env: it registers like any other native
-    // env but is deliberately NOT a `NativeEnvKind` — the type-erased catalog
-    // surface is discrete-only (see the catalog module doc). Pin both halves
-    // of that boundary.
+    // Pendulum is a continuous-action env, deliberately NOT a member of the
+    // discrete type-erased catalog. The catalog registers only its constructible
+    // (discrete) envs, so its discovery surface and its construction surface
+    // agree: Pendulum is absent from BOTH — never listed, never constructible
+    // there.
     let catalog = NativeEnvCatalog::new().unwrap();
-    assert!(catalog.ids().contains(&PENDULUM_ID));
+    assert!(!catalog.ids().contains(&PENDULUM_ID));
     assert!(NativeEnvKind::all().all(|kind| kind.id() != PENDULUM_ID));
+    assert!(catalog.kind(PENDULUM_ID).is_err());
+    assert!(catalog.make(NativeEnvConfig::new(PENDULUM_ID)).is_err());
 
-    let err = catalog.kind(PENDULUM_ID).unwrap_err();
-    assert!(err.to_string().contains("has no catalog adapter"), "{err}",);
-    let err = match catalog.make(NativeEnvConfig::new(PENDULUM_ID)) {
-        Ok(_) => panic!("Pendulum must not construct through the discrete catalog"),
-        Err(err) => err,
-    };
-    assert!(err.to_string().contains("has no catalog adapter"), "{err}",);
+    // It remains a first-class registered env, constructible directly through a
+    // registry built by `register_all` (the path the rest of the system uses).
+    let mut registry = Registry::new();
+    register_all(&mut registry).unwrap();
+    assert!(registry.contains(PENDULUM_ID));
+    let mut env = registry
+        .make::<PendulumEnv>(PENDULUM_ID, PendulumConfig::default())
+        .unwrap();
+    env.reset().unwrap();
+    let step = env.step(PendulumEnv::action(0.0).unwrap()).unwrap();
+    assert!(!step.terminated);
 }
 
 #[test]

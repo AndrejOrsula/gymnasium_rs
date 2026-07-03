@@ -38,10 +38,10 @@ use gymnasium_core::{
     VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn,
     VectorStepReturn,
 };
-use rand::{rngs::SmallRng, Rng, SeedableRng};
+use rand::{rngs::SmallRng, Rng};
 
 use super::cart_pole::{CartPoleConfig, CartPoleState};
-use super::{observation, DiscreteAction, Observation};
+use super::{observation, seeded_rng, DiscreteAction, Observation};
 
 // MUST mirror super::cart_pole exactly (the parity test is the drift guard).
 const X_THRESHOLD: f64 = 2.4;
@@ -156,9 +156,7 @@ impl CubeCartPoleVectorEnv {
         let action_space = DiscreteSpace::new(2)?;
 
         Ok(Self {
-            rng: cfg
-                .seed
-                .map_or_else(SmallRng::from_os_rng, SmallRng::seed_from_u64),
+            rng: seeded_rng(cfg.seed),
             batched_action_space: BatchSpace::new::<usize, DiscreteAction>(
                 action_space.clone(),
                 num_envs,

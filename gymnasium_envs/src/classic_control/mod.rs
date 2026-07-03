@@ -1,5 +1,7 @@
 //! Classic-control environments with Gymnasium-compatible physics.
 
+use rand::{rngs::SmallRng, SeedableRng};
+
 pub mod acrobot;
 pub mod cart_pole;
 #[cfg(feature = "cubecl-cpu")]
@@ -29,6 +31,68 @@ pub type DiscreteAction = ndarray::Array<usize, ndarray::IxDyn>;
 /// Action tensor for continuous-control envs (e.g. Pendulum's 1-dim torque).
 pub type ContinuousAction = ndarray::Array<f32, ndarray::IxDyn>;
 
+/// The seed + render-mode construction path every classic-control config shares.
+/// Lets the catalog factory build any env's config generically instead of one
+/// hand-written `*_config` helper per env. Implemented by [`impl_classic_config`].
+pub(crate) trait ClassicConfig: gymnasium_core::EnvConfig + Default {
+    #[must_use]
+    fn from_seed_render(seed: Option<u64>, render_mode: gymnasium_core::RenderMode) -> Self;
+}
+
+/// Generate the boilerplate every classic-control config shares: the
+/// `with_seed`/`with_render_mode`/`with_initial_state` builders, the `EnvConfig`
+/// impl, and the [`ClassicConfig`] constructor. Each config still declares its
+/// own struct, `Default`, and any env-specific builders. Requires the config to
+/// have `seed: Option<u64>`, `render_mode: RenderMode`, and `initial_state:
+/// Option<$state>` fields.
+macro_rules! impl_classic_config {
+    ($config:ty, $state:ty) => {
+        impl $config {
+            #[must_use]
+            pub fn with_seed(mut self, seed: u64) -> Self {
+                self.seed = Some(seed);
+                self
+            }
+
+            #[must_use]
+            pub fn with_render_mode(mut self, render_mode: gymnasium_core::RenderMode) -> Self {
+                self.render_mode = render_mode;
+                self
+            }
+
+            #[must_use]
+            pub fn with_initial_state(mut self, state: $state) -> Self {
+                self.initial_state = Some(state);
+                self
+            }
+        }
+
+        impl gymnasium_core::EnvConfig for $config {
+            fn seed(&self) -> Option<u64> {
+                self.seed
+            }
+
+            fn render_mode(&self) -> gymnasium_core::RenderMode {
+                self.render_mode.clone()
+            }
+        }
+
+        impl $crate::classic_control::ClassicConfig for $config {
+            fn from_seed_render(
+                seed: Option<u64>,
+                render_mode: gymnasium_core::RenderMode,
+            ) -> Self {
+                let cfg = Self::default().with_render_mode(render_mode);
+                match seed {
+                    Some(seed) => cfg.with_seed(seed),
+                    None => cfg,
+                }
+            }
+        }
+    };
+}
+pub(crate) use impl_classic_config;
+
 pub fn register_all(
     registry: &mut gymnasium_core::Registry,
 ) -> gymnasium_core::GymnasiumResult<()> {
@@ -37,6 +101,45 @@ pub fn register_all(
     register_mountain_car(registry)?;
     register_pendulum(registry)?;
     Ok(())
+}
+
+/// Construct the per-env RNG: a seeded `SmallRng` when a seed is given, else one
+/// seeded from OS entropy. Shared so the seeding policy lives in one place.
+pub(crate) fn seeded_rng(seed: Option<u64>) -> SmallRng {
+    seed.map_or_else(SmallRng::from_os_rng, SmallRng::seed_from_u64)
+}
+
+/// Apply the provider tag and the standard headless render-mode set that every
+/// classic-control spec advertises.
+pub(crate) fn finish_spec(spec: gymnasium_core::EnvSpec) -> gymnasium_core::EnvSpec {
+    spec.with_provider("gymnasium_rs").with_render_modes(vec![
+        gymnasium_core::RenderMode::None,
+        gymnasium_core::RenderMode::Text,
+        gymnasium_core::RenderMode::Human,
+    ])
+}
+
+/// Shared render dispatch for the text-only classic-control envs: a textual
+/// frame for `Text`/`Human`/`"ansi"`, `RenderFrame::None` for `None`, and typed
+/// errors for `Image` and unknown modes. `env_name` names the env in the error
+/// strings; `text` is evaluated only when a textual frame is produced.
+pub(crate) fn render_frame(
+    render_mode: &gymnasium_core::RenderMode,
+    env_name: &str,
+    text: impl FnOnce() -> String,
+) -> gymnasium_core::GymnasiumResult<Box<dyn gymnasium_core::RenderOutput>> {
+    use gymnasium_core::{RenderFrame, RenderMode};
+    match render_mode {
+        RenderMode::None => Ok(Box::new(RenderFrame::None)),
+        RenderMode::Human | RenderMode::Text => Ok(Box::new(RenderFrame::text(text()))),
+        RenderMode::Image => Err(gymnasium_core::GymnasiumError::DependencyError(format!(
+            "{env_name} RGB rendering is not implemented in the headless env crate",
+        ))),
+        RenderMode::Other(mode) if mode == "ansi" => Ok(Box::new(RenderFrame::text(text()))),
+        RenderMode::Other(mode) => Err(gymnasium_core::GymnasiumError::ValueError(format!(
+            "{env_name} render mode '{mode}' is not supported",
+        ))),
+    }
 }
 
 pub(crate) fn observation(
@@ -49,8 +152,32 @@ pub(crate) fn observation(
     gymnasium_core::backend::TensorLike::from_shape_vec(&[values.len()], values)
 }
 
+/// Build a 1-element action tensor. Backs both the discrete and continuous
+/// constructors, which differ only in element type.
+fn scalar_action<T>(value: T) -> gymnasium_core::GymnasiumResult<ndarray::Array<T, ndarray::IxDyn>>
+where
+    T: gymnasium_core::backend::DType,
+    ndarray::Array<T, ndarray::IxDyn>: gymnasium_core::backend::TensorLike<T>,
+{
+    gymnasium_core::backend::TensorLike::from_shape_vec(&[1], vec![value])
+}
+
+/// Read the single scalar out of a contiguous 1-element action tensor. Backs
+/// both the discrete and continuous extractors.
+fn scalar_from_action<T: Copy>(
+    action: &ndarray::Array<T, ndarray::IxDyn>,
+    env_name: &str,
+) -> gymnasium_core::GymnasiumResult<T> {
+    let Some(values) = action.as_slice_memory_order() else {
+        return Err(gymnasium_core::GymnasiumError::ValueError(format!(
+            "{env_name} action must be contiguous",
+        )));
+    };
+    Ok(values[0])
+}
+
 pub(crate) fn discrete_action(action: usize) -> gymnasium_core::GymnasiumResult<DiscreteAction> {
-    gymnasium_core::backend::TensorLike::from_shape_vec(&[1], vec![action])
+    scalar_action(action)
 }
 
 pub(crate) fn extract_discrete_action(
@@ -66,17 +193,11 @@ pub(crate) fn extract_discrete_action(
         )));
     }
 
-    let Some(values) = action.as_slice_memory_order() else {
-        return Err(gymnasium_core::GymnasiumError::ValueError(format!(
-            "{env_name} action must be contiguous",
-        )));
-    };
-
-    Ok(values[0])
+    scalar_from_action(action, env_name)
 }
 
 pub(crate) fn continuous_action(value: f32) -> gymnasium_core::GymnasiumResult<ContinuousAction> {
-    gymnasium_core::backend::TensorLike::from_shape_vec(&[1], vec![value])
+    scalar_action(value)
 }
 
 /// Extract the scalar from a 1-dim continuous action. Unlike the discrete
@@ -94,11 +215,5 @@ pub(crate) fn extract_continuous_action(
         )));
     }
 
-    let Some(values) = action.as_slice_memory_order() else {
-        return Err(gymnasium_core::GymnasiumError::ValueError(format!(
-            "{env_name} action must be contiguous",
-        )));
-    };
-
-    Ok(values[0])
+    scalar_from_action(action, env_name)
 }

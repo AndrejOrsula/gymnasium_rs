@@ -1,8 +1,8 @@
-use gymnasium_core::{GymnasiumResult, Registry, RenderMode, SyncVectorEnv, WrappedEnv};
+use gymnasium_core::{Env, GymnasiumResult, Registry, SyncVectorEnv, WrappedEnv};
 
 use crate::classic_control::{
-    AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, DiscreteAction, MountainCarConfig,
-    MountainCarEnv, ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_ID,
+    register_acrobot, register_cart_pole, register_mountain_car, AcrobotEnv, CartPoleEnv,
+    ClassicConfig, MountainCarEnv, ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_ID,
 };
 
 use super::{NativeEnvConfig, NativeVectorEnvConfig};
@@ -56,13 +56,13 @@ pub(super) enum AnyNativeVectorEnvInner {
 pub(super) struct NativeEnvAdapter {
     kind: NativeEnvKind,
     id: &'static str,
+    register: fn(&mut Registry) -> GymnasiumResult<()>,
     make: fn(&Registry, &NativeEnvConfig) -> GymnasiumResult<AnyNativeEnvInner>,
     make_vector: fn(
         &Registry,
         &NativeVectorEnvConfig,
         Vec<Option<u64>>,
     ) -> GymnasiumResult<AnyNativeVectorEnvInner>,
-    discrete_action: fn(usize) -> GymnasiumResult<DiscreteAction>,
 }
 
 impl NativeEnvAdapter {
@@ -86,10 +86,16 @@ impl NativeEnvAdapter {
     ) -> GymnasiumResult<AnyNativeVectorEnvInner> {
         (self.make_vector)(registry, cfg, seeds)
     }
+}
 
-    pub(super) fn discrete_action(&self, action: usize) -> GymnasiumResult<DiscreteAction> {
-        (self.discrete_action)(action)
+/// Register exactly the envs the catalog can construct (the discrete adapters).
+/// Continuous-action envs are intentionally absent so the catalog's discovery
+/// surface (`ids`/`spec`/`aliases`) never advertises an id `make` would reject.
+pub(super) fn register_catalog_envs(registry: &mut Registry) -> GymnasiumResult<()> {
+    for adapter in &ADAPTERS {
+        (adapter.register)(registry)?;
     }
+    Ok(())
 }
 
 pub(super) fn adapter_for_kind(kind: NativeEnvKind) -> &'static NativeEnvAdapter {
@@ -107,44 +113,73 @@ const ADAPTERS: [NativeEnvAdapter; 3] = [
     NativeEnvAdapter {
         kind: NativeEnvKind::CartPole,
         id: CART_POLE_ID,
+        register: register_cart_pole,
         make: make_cart_pole,
         make_vector: make_cart_pole_vector,
-        discrete_action: CartPoleEnv::action,
     },
     NativeEnvAdapter {
         kind: NativeEnvKind::MountainCar,
         id: MOUNTAIN_CAR_ID,
+        register: register_mountain_car,
         make: make_mountain_car,
         make_vector: make_mountain_car_vector,
-        discrete_action: MountainCarEnv::action,
     },
     NativeEnvAdapter {
         kind: NativeEnvKind::Acrobot,
         id: ACROBOT_ID,
+        register: register_acrobot,
         make: make_acrobot,
         make_vector: make_acrobot_vector,
-        discrete_action: AcrobotEnv::action,
     },
 ];
+
+/// Build one scalar env of type `E` from a catalog config, wrapping the result
+/// in the matching `AnyNativeEnvInner` variant. Every discrete env's factory is
+/// this call with a different `E`/`wrap`.
+fn make_scalar<E>(
+    registry: &Registry,
+    cfg: &NativeEnvConfig,
+    wrap: fn(WrappedEnv<E>) -> AnyNativeEnvInner,
+) -> GymnasiumResult<AnyNativeEnvInner>
+where
+    E: Env + 'static,
+    E::Config: ClassicConfig,
+{
+    let env_cfg = E::Config::from_seed_render(cfg.seed(), cfg.render_mode().clone());
+    registry.make::<E>(cfg.env_id(), env_cfg).map(wrap)
+}
+
+/// Vector counterpart of [`make_scalar`]: build one env of type `E` per seed and
+/// wrap them in a `SyncVectorEnv`.
+fn make_scalar_vector<E>(
+    registry: &Registry,
+    cfg: &NativeVectorEnvConfig,
+    seeds: Vec<Option<u64>>,
+    wrap: fn(SyncVectorEnv<WrappedEnv<E>>) -> AnyNativeVectorEnvInner,
+) -> GymnasiumResult<AnyNativeVectorEnvInner>
+where
+    E: Env + 'static,
+    E::Config: ClassicConfig,
+    E::ActionSpace: Clone,
+    E::ObservationSpace: Clone,
+{
+    let envs = seeds
+        .into_iter()
+        .map(|seed| {
+            registry.make::<E>(
+                cfg.env_id(),
+                E::Config::from_seed_render(seed, cfg.render_mode().clone()),
+            )
+        })
+        .collect::<GymnasiumResult<Vec<_>>>()?;
+    SyncVectorEnv::from_envs(envs, cfg.auto_reset_mode()).map(wrap)
+}
 
 fn make_cart_pole(
     registry: &Registry,
     cfg: &NativeEnvConfig,
 ) -> GymnasiumResult<AnyNativeEnvInner> {
-    let env_cfg = cart_pole_config(cfg.seed(), cfg.render_mode().clone());
-    registry
-        .make::<CartPoleEnv>(cfg.env_id(), env_cfg)
-        .map(AnyNativeEnvInner::CartPole)
-}
-
-fn make_mountain_car(
-    registry: &Registry,
-    cfg: &NativeEnvConfig,
-) -> GymnasiumResult<AnyNativeEnvInner> {
-    let env_cfg = mountain_car_config(cfg.seed(), cfg.render_mode().clone());
-    registry
-        .make::<MountainCarEnv>(cfg.env_id(), env_cfg)
-        .map(AnyNativeEnvInner::MountainCar)
+    make_scalar::<CartPoleEnv>(registry, cfg, AnyNativeEnvInner::CartPole)
 }
 
 fn make_cart_pole_vector(
@@ -152,16 +187,14 @@ fn make_cart_pole_vector(
     cfg: &NativeVectorEnvConfig,
     seeds: Vec<Option<u64>>,
 ) -> GymnasiumResult<AnyNativeVectorEnvInner> {
-    let envs = seeds
-        .into_iter()
-        .map(|seed| {
-            registry.make::<CartPoleEnv>(
-                cfg.env_id(),
-                cart_pole_config(seed, cfg.render_mode().clone()),
-            )
-        })
-        .collect::<GymnasiumResult<Vec<_>>>()?;
-    SyncVectorEnv::from_envs(envs, cfg.auto_reset_mode()).map(AnyNativeVectorEnvInner::CartPole)
+    make_scalar_vector::<CartPoleEnv>(registry, cfg, seeds, AnyNativeVectorEnvInner::CartPole)
+}
+
+fn make_mountain_car(
+    registry: &Registry,
+    cfg: &NativeEnvConfig,
+) -> GymnasiumResult<AnyNativeEnvInner> {
+    make_scalar::<MountainCarEnv>(registry, cfg, AnyNativeEnvInner::MountainCar)
 }
 
 fn make_mountain_car_vector(
@@ -169,23 +202,11 @@ fn make_mountain_car_vector(
     cfg: &NativeVectorEnvConfig,
     seeds: Vec<Option<u64>>,
 ) -> GymnasiumResult<AnyNativeVectorEnvInner> {
-    let envs = seeds
-        .into_iter()
-        .map(|seed| {
-            registry.make::<MountainCarEnv>(
-                cfg.env_id(),
-                mountain_car_config(seed, cfg.render_mode().clone()),
-            )
-        })
-        .collect::<GymnasiumResult<Vec<_>>>()?;
-    SyncVectorEnv::from_envs(envs, cfg.auto_reset_mode()).map(AnyNativeVectorEnvInner::MountainCar)
+    make_scalar_vector::<MountainCarEnv>(registry, cfg, seeds, AnyNativeVectorEnvInner::MountainCar)
 }
 
 fn make_acrobot(registry: &Registry, cfg: &NativeEnvConfig) -> GymnasiumResult<AnyNativeEnvInner> {
-    let env_cfg = acrobot_config(cfg.seed(), cfg.render_mode().clone());
-    registry
-        .make::<AcrobotEnv>(cfg.env_id(), env_cfg)
-        .map(AnyNativeEnvInner::Acrobot)
+    make_scalar::<AcrobotEnv>(registry, cfg, AnyNativeEnvInner::Acrobot)
 }
 
 fn make_acrobot_vector(
@@ -193,38 +214,5 @@ fn make_acrobot_vector(
     cfg: &NativeVectorEnvConfig,
     seeds: Vec<Option<u64>>,
 ) -> GymnasiumResult<AnyNativeVectorEnvInner> {
-    let envs = seeds
-        .into_iter()
-        .map(|seed| {
-            registry.make::<AcrobotEnv>(
-                cfg.env_id(),
-                acrobot_config(seed, cfg.render_mode().clone()),
-            )
-        })
-        .collect::<GymnasiumResult<Vec<_>>>()?;
-    SyncVectorEnv::from_envs(envs, cfg.auto_reset_mode()).map(AnyNativeVectorEnvInner::Acrobot)
-}
-
-fn cart_pole_config(seed: Option<u64>, render_mode: RenderMode) -> CartPoleConfig {
-    let mut cfg = CartPoleConfig::default().with_render_mode(render_mode);
-    if let Some(seed) = seed {
-        cfg = cfg.with_seed(seed);
-    }
-    cfg
-}
-
-fn mountain_car_config(seed: Option<u64>, render_mode: RenderMode) -> MountainCarConfig {
-    let mut cfg = MountainCarConfig::default().with_render_mode(render_mode);
-    if let Some(seed) = seed {
-        cfg = cfg.with_seed(seed);
-    }
-    cfg
-}
-
-fn acrobot_config(seed: Option<u64>, render_mode: RenderMode) -> AcrobotConfig {
-    let mut cfg = AcrobotConfig::default().with_render_mode(render_mode);
-    if let Some(seed) = seed {
-        cfg = cfg.with_seed(seed);
-    }
-    cfg
+    make_scalar_vector::<AcrobotEnv>(registry, cfg, seeds, AnyNativeVectorEnvInner::Acrobot)
 }

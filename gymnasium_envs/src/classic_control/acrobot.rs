@@ -2,12 +2,15 @@ use std::f64::consts::PI;
 
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
-    Env, EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderFrame,
-    RenderMode, RenderOutput, ResetReturn, StepReturn,
+    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
+    ResetReturn, StepReturn,
 };
-use rand::{rngs::SmallRng, Rng, SeedableRng};
+use rand::{rngs::SmallRng, Rng};
 
-use super::{discrete_action, extract_discrete_action, observation, DiscreteAction, Observation};
+use super::{
+    discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
+    render_frame, seeded_rng, DiscreteAction, Observation,
+};
 
 pub const ACROBOT_ID: &str = "rs/classic_control/acrobot";
 pub const ACROBOT_MAX_EPISODE_STEPS: u64 = 500;
@@ -80,35 +83,7 @@ impl Default for AcrobotConfig {
     }
 }
 
-impl AcrobotConfig {
-    #[must_use]
-    pub fn with_seed(mut self, seed: u64) -> Self {
-        self.seed = Some(seed);
-        self
-    }
-
-    #[must_use]
-    pub fn with_render_mode(mut self, render_mode: RenderMode) -> Self {
-        self.render_mode = render_mode;
-        self
-    }
-
-    #[must_use]
-    pub fn with_initial_state(mut self, state: AcrobotState) -> Self {
-        self.initial_state = Some(state);
-        self
-    }
-}
-
-impl EnvConfig for AcrobotConfig {
-    fn seed(&self) -> Option<u64> {
-        self.seed
-    }
-
-    fn render_mode(&self) -> RenderMode {
-        self.render_mode.clone()
-    }
-}
+impl_classic_config!(AcrobotConfig, AcrobotState);
 
 pub struct AcrobotEnv {
     cfg: AcrobotConfig,
@@ -132,13 +107,7 @@ impl AcrobotEnv {
         EnvSpec::new_rs(ACROBOT_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(ACROBOT_MAX_EPISODE_STEPS)?
             .with_reward_range(Some(-1.0), Some(0.0))
-            .map(|spec| {
-                spec.with_provider("gymnasium_rs").with_render_modes(vec![
-                    RenderMode::None,
-                    RenderMode::Text,
-                    RenderMode::Human,
-                ])
-            })
+            .map(finish_spec)
     }
 
     fn sample_initial_state(&mut self) -> AcrobotState {
@@ -191,9 +160,7 @@ impl Env for AcrobotEnv {
         Self: Sized,
     {
         Ok(Self {
-            rng: cfg
-                .seed
-                .map_or_else(SmallRng::from_os_rng, SmallRng::seed_from_u64),
+            rng: seeded_rng(cfg.seed),
             cfg,
             action_space: DiscreteSpace::new(3)?,
             observation_space: BoxSpace::new_independent_bounds(
@@ -258,21 +225,7 @@ impl Env for AcrobotEnv {
     }
 
     fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
-        match self.cfg.render_mode {
-            RenderMode::None => Ok(Box::new(RenderFrame::None)),
-            RenderMode::Human | RenderMode::Text => {
-                Ok(Box::new(RenderFrame::text(self.render_text())))
-            }
-            RenderMode::Image => Err(GymnasiumError::DependencyError(
-                "Acrobot RGB rendering is not implemented in the headless env crate".to_string(),
-            )),
-            RenderMode::Other(ref mode) if mode == "ansi" => {
-                Ok(Box::new(RenderFrame::text(self.render_text())))
-            }
-            RenderMode::Other(ref mode) => Err(GymnasiumError::ValueError(format!(
-                "Acrobot render mode '{mode}' is not supported",
-            ))),
-        }
+        render_frame(&self.cfg.render_mode, "Acrobot", || self.render_text())
     }
 }
 
