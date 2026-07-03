@@ -29,6 +29,10 @@ pub use classic_control::{
         MountainCarConfig, MountainCarEnv, MountainCarState, MOUNTAIN_CAR_ID,
         MOUNTAIN_CAR_MAX_EPISODE_STEPS,
     },
+    mountain_car_continuous::{
+        MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarContinuousState,
+        MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS,
+    },
     pendulum::{
         PendulumConfig, PendulumEnv, PendulumState, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS,
     },

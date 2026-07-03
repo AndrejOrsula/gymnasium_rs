@@ -8,10 +8,12 @@ use gymnasium_core::{
 };
 use gymnasium_envs::{
     classic_control::register_all, AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig,
-    CartPoleEnv, CartPoleState, MountainCarConfig, MountainCarEnv, MountainCarState,
+    CartPoleEnv, CartPoleState, MountainCarConfig, MountainCarContinuousConfig,
+    MountainCarContinuousEnv, MountainCarContinuousState, MountainCarEnv, MountainCarState,
     NativeEnvCatalog, NativeEnvConfig, NativeEnvKind, NativeTextPreview, NativeTextPreviewConfig,
     NativeVectorEnvConfig, PendulumConfig, PendulumEnv, PendulumState, ACROBOT_ID,
-    ACROBOT_MAX_EPISODE_STEPS, CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID,
+    ACROBOT_MAX_EPISODE_STEPS, CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS,
+    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID,
     MOUNTAIN_CAR_MAX_EPISODE_STEPS, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS,
 };
 #[cfg(feature = "dataset")]
@@ -689,6 +691,161 @@ fn pendulum_is_registered_but_outside_discrete_catalog() {
 }
 
 #[test]
+fn mountaincarcontinuous_trace_matches_gymnasium_equations() {
+    // Golden f64 values from the reference dynamics (minted independently, cross-
+    // checked against Gymnasium 1.3.0's MountainCarContinuous-v0 at f32 tolerance
+    // by the parity test below). The env carries f64 state like the discrete
+    // MountainCar; the observation is the f32 cast.
+
+    // Trace A: out-of-bounds forces. The dynamics see the CLIPPED force (+-1),
+    // but the reward penalty `-0.1 * a^2` uses the RAW action — so a=2.0 gives the
+    // same motion as a=1.0 yet a bigger penalty.
+    let mut env = MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default()
+            .with_initial_state(MountainCarContinuousState::new(-0.5, 0.0))
+            .with_render_mode(gymnasium_core::RenderMode::Text),
+    )
+    .unwrap();
+    let reset = env.reset().unwrap();
+    assert_observation_close(&reset.observation, &[-0.5, 0.0]);
+
+    let expected = [
+        // (action, position, velocity, reward)
+        (
+            2.0,
+            -0.498_676_843_004_169_26,
+            0.001_323_156_995_830_742_8,
+            -0.4,
+        ),
+        (
+            -3.0,
+            -0.499_040_426_411_806_85,
+            -0.000_363_583_407_637_571_7,
+            -0.9,
+        ),
+        (
+            1.0,
+            -0.498_088_030_854_773_4,
+            0.000_952_395_557_033_458_1,
+            -0.1,
+        ),
+        (
+            0.5,
+            -0.496_576_779_161_636_3,
+            0.001_511_251_693_137_068_5,
+            -0.025,
+        ),
+    ];
+    for (action, position, velocity, reward) in expected {
+        let step = env
+            .step(MountainCarContinuousEnv::action(action).unwrap())
+            .unwrap();
+        assert_eq!(step.reward, reward as f32);
+        assert!(!step.terminated);
+        assert!(!step.truncated);
+        let state = env.state().unwrap();
+        assert_close(state.position, position);
+        assert_close(state.velocity, velocity);
+    }
+    env.render().unwrap();
+
+    // Trace B: crossing the goal (position >= 0.45, velocity >= 0) TERMINATES and
+    // pays the one-off +100 (minus the action penalty): 100 - 0.1 = 99.9.
+    let mut env = MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default()
+            .with_initial_state(MountainCarContinuousState::new(0.44, 0.05)),
+    )
+    .unwrap();
+    env.reset().unwrap();
+    let step = env
+        .step(MountainCarContinuousEnv::action(1.0).unwrap())
+        .unwrap();
+    assert_eq!(step.reward, 99.9_f32);
+    assert!(step.terminated);
+    assert!(!step.truncated);
+    let state = env.state().unwrap();
+    assert_close(state.position, 0.490_879_561_370_869_1);
+    assert_close(state.velocity, 0.050_879_561_370_869_075);
+
+    // Trace C: at the left wall the position clamps to -1.2 and a still-negative
+    // velocity is zeroed (the inelastic stop).
+    let mut env = MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default()
+            .with_initial_state(MountainCarContinuousState::new(-1.19, -0.06)),
+    )
+    .unwrap();
+    env.reset().unwrap();
+    let step = env
+        .step(MountainCarContinuousEnv::action(-1.0).unwrap())
+        .unwrap();
+    assert_eq!(step.reward, (-0.1_f32));
+    assert!(!step.terminated);
+    let state = env.state().unwrap();
+    assert_close(state.position, -1.2);
+    assert_close(state.velocity, 0.0);
+}
+
+#[test]
+fn mountaincarcontinuous_trace_matches_python_gymnasium_when_available() {
+    let actions = [1.0, -0.5, 0.8, -1.0];
+    let Some(trace) = python_gymnasium_trace(
+        "MountainCarContinuous-v0",
+        &[-0.5, 0.0],
+        &TraceActions::Continuous(&actions),
+    )
+    .unwrap() else {
+        return;
+    };
+
+    let mut env = MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default()
+            .with_initial_state(MountainCarContinuousState::new(-0.5, 0.0)),
+    )
+    .unwrap();
+    let reset = env.reset().unwrap();
+    assert_observation_close(&reset.observation, trace.reset_observation());
+
+    for (action, expected_step) in actions.into_iter().zip(trace.steps()) {
+        let step = env
+            .step(MountainCarContinuousEnv::action(action as f32).unwrap())
+            .unwrap();
+        assert_observation_close(&step.observation, expected_step.observation());
+        assert_eq!(step.reward, expected_step.reward() as f32);
+        assert_eq!(step.terminated, expected_step.terminated());
+        assert_eq!(step.truncated, expected_step.truncated());
+    }
+}
+
+#[test]
+fn mountaincarcontinuous_is_registered_but_outside_discrete_catalog() {
+    // Like Pendulum, a continuous-action env: registered and constructible via its
+    // concrete type, but deliberately NOT a member of the discrete type-erased
+    // catalog (absent from its discovery AND construction surfaces).
+    let catalog = NativeEnvCatalog::new().unwrap();
+    assert!(!catalog.ids().contains(&MOUNTAIN_CAR_CONTINUOUS_ID));
+    assert!(NativeEnvKind::all().all(|kind| kind.id() != MOUNTAIN_CAR_CONTINUOUS_ID));
+    assert!(catalog.kind(MOUNTAIN_CAR_CONTINUOUS_ID).is_err());
+    assert!(catalog
+        .make(NativeEnvConfig::new(MOUNTAIN_CAR_CONTINUOUS_ID))
+        .is_err());
+
+    let mut registry = Registry::new();
+    register_all(&mut registry).unwrap();
+    assert!(registry.contains(MOUNTAIN_CAR_CONTINUOUS_ID));
+    let mut env = registry
+        .make::<MountainCarContinuousEnv>(
+            MOUNTAIN_CAR_CONTINUOUS_ID,
+            MountainCarContinuousConfig::default(),
+        )
+        .unwrap();
+    env.reset().unwrap();
+    let step = env
+        .step(MountainCarContinuousEnv::action(0.0).unwrap())
+        .unwrap();
+    assert!(!step.terminated);
+}
+
+#[test]
 fn registry_specs_register_aliases_and_time_limits() {
     let mut registry = Registry::new();
     register_all(&mut registry).unwrap();
@@ -697,6 +854,8 @@ fn registry_specs_register_aliases_and_time_limits() {
     assert!(registry.contains("rs/classic_control/cartpole"));
     assert!(registry.contains(MOUNTAIN_CAR_ID));
     assert!(registry.contains("rs/classic_control/mountaincar"));
+    assert!(registry.contains(MOUNTAIN_CAR_CONTINUOUS_ID));
+    assert!(registry.contains("rs/classic_control/mountaincarcontinuous"));
     assert!(registry.contains(ACROBOT_ID));
     assert!(registry.contains(PENDULUM_ID));
     assert_eq!(
@@ -714,6 +873,13 @@ fn registry_specs_register_aliases_and_time_limits() {
     assert_eq!(
         registry.spec(PENDULUM_ID).unwrap().max_episode_steps(),
         Some(PENDULUM_MAX_EPISODE_STEPS),
+    );
+    assert_eq!(
+        registry
+            .spec(MOUNTAIN_CAR_CONTINUOUS_ID)
+            .unwrap()
+            .max_episode_steps(),
+        Some(MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS),
     );
 
     let mut env = registry
@@ -770,6 +936,17 @@ fn checked_envs_pass_strict_checker() {
         .unwrap()
         .checked();
     let report = check_env(&mut pendulum, EnvCheckOptions::strict().with_seed(4)).unwrap();
+    assert!(report.is_ok());
+
+    let mut mountain_car_continuous =
+        MountainCarContinuousEnv::new(MountainCarContinuousConfig::default().with_seed(7))
+            .unwrap()
+            .checked();
+    let report = check_env(
+        &mut mountain_car_continuous,
+        EnvCheckOptions::strict().with_seed(5),
+    )
+    .unwrap();
     assert!(report.is_ok());
 }
 

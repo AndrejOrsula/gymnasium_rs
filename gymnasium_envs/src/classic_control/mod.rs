@@ -7,6 +7,7 @@ pub mod cart_pole;
 #[cfg(feature = "cubecl-cpu")]
 pub mod cart_pole_cubecl;
 pub mod mountain_car;
+pub mod mountain_car_continuous;
 pub mod pendulum;
 
 pub use acrobot::{
@@ -20,6 +21,11 @@ pub use cart_pole::{
 pub use mountain_car::{
     register as register_mountain_car, MountainCarConfig, MountainCarEnv, MountainCarState,
     MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS,
+};
+pub use mountain_car_continuous::{
+    register as register_mountain_car_continuous, MountainCarContinuousConfig,
+    MountainCarContinuousEnv, MountainCarContinuousState, MOUNTAIN_CAR_CONTINUOUS_ID,
+    MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS,
 };
 pub use pendulum::{
     register as register_pendulum, PendulumConfig, PendulumEnv, PendulumState, PENDULUM_ID,
@@ -99,6 +105,7 @@ pub fn register_all(
     register_acrobot(registry)?;
     register_cart_pole(registry)?;
     register_mountain_car(registry)?;
+    register_mountain_car_continuous(registry)?;
     register_pendulum(registry)?;
     Ok(())
 }
