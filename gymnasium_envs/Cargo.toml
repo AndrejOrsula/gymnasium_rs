@@ -40,6 +40,10 @@ required-features = ["cubecl-wgpu"]
 name = "cart_pole_wgpu_env_parity"
 required-features = ["cubecl-wgpu"]
 
+[[test]]
+name = "cart_pole_wgpu_resident"
+required-features = ["cubecl-wgpu"]
+
 [[bench]]
 name = "classic_control"
 harness = false

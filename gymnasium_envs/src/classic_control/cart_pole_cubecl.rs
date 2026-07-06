@@ -33,6 +33,8 @@
 use cubecl::cpu::CpuRuntime;
 use cubecl::prelude::*;
 #[cfg(feature = "cubecl-wgpu")]
+use cubecl::server::Handle;
+#[cfg(feature = "cubecl-wgpu")]
 use cubecl::wgpu::WgpuRuntime;
 use gymnasium_core::{
     batch_tensors,
@@ -146,6 +148,97 @@ fn cartpole_step_kernel_f32(
         out_x_dot[idx] = x_dot + tau * xacc;
         out_theta[idx] = theta + tau * theta_dot;
         out_theta_dot[idx] = theta_dot + tau * thetaacc;
+    }
+}
+
+/// One uniform reset draw in [-0.05, 0.05) from a hashed counter — the in-kernel murmur3
+/// PRNG (u32-only; cubecl 0.10 has no in-kernel RNG and WGSL has no u64). Used by the
+/// autoreset kernel to draw a fresh CartPole init state entirely on-device.
+#[cfg(feature = "cubecl-wgpu")]
+#[cube]
+fn reset_draw(counter: u32) -> f32 {
+    let mut h = counter;
+    h ^= h >> 16u32;
+    h *= 0x85ebca6bu32;
+    h ^= h >> 13u32;
+    h *= 0xc2b2ae35u32;
+    h ^= h >> 16u32;
+    let masked = h & 0x00FFFFFFu32;
+    -0.05f32 + (f32::cast_from(masked) / 16777216.0f32) * 0.1f32
+}
+
+/// Fully on-device CartPole step WITH NextStep autoreset (the resident collector's core).
+/// Live lanes step physics + termination + reward; a lane whose `in_done` is set (it
+/// terminated last step) is RESET instead — fresh init drawn on-device via [`reset_draw`]
+/// keyed on `(seed, lane, episode)`, `reward = 0`, `first = 1`, per-lane `episode` counter
+/// advanced. `in_done` is the prior step's `out_terminated` device handle, so a K-step
+/// rollout resets terminated lanes with ZERO host sync. See [`WgpuResidentCartPole`].
+#[cfg(feature = "cubecl-wgpu")]
+#[cube(launch)]
+#[allow(clippy::too_many_arguments)]
+fn cartpole_autoreset_step(
+    in_x: &Array<f32>,
+    in_x_dot: &Array<f32>,
+    in_theta: &Array<f32>,
+    in_theta_dot: &Array<f32>,
+    in_action: &Array<u32>,
+    in_done: &Array<u32>,
+    seed: &Array<u32>,
+    episode: &mut Array<u32>,
+    out_x: &mut Array<f32>,
+    out_x_dot: &mut Array<f32>,
+    out_theta: &mut Array<f32>,
+    out_theta_dot: &mut Array<f32>,
+    out_terminated: &mut Array<u32>,
+    out_reward: &mut Array<f32>,
+    out_first: &mut Array<u32>,
+) {
+    if ABSOLUTE_POS < in_x.len() {
+        let idx = ABSOLUTE_POS;
+        let lane = u32::cast_from(ABSOLUTE_POS);
+        if in_done[idx] == 1u32 {
+            let ep = episode[idx];
+            let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
+            out_x[idx] = reset_draw(base ^ 1u32);
+            out_x_dot[idx] = reset_draw(base ^ 2u32);
+            out_theta[idx] = reset_draw(base ^ 3u32);
+            out_theta_dot[idx] = reset_draw(base ^ 4u32);
+            out_terminated[idx] = 0u32;
+            out_reward[idx] = 0.0f32;
+            out_first[idx] = 1u32;
+            episode[idx] = ep + 1u32;
+        } else {
+            let total_mass = 1.1f32;
+            let length = 0.5f32;
+            let polemass_length = 0.05f32;
+            let tau = 0.02f32;
+            let x = in_x[idx];
+            let x_dot = in_x_dot[idx];
+            let theta = in_theta[idx];
+            let theta_dot = in_theta_dot[idx];
+            let force = select(in_action[idx] == 1u32, 10.0f32, -10.0f32);
+            let costheta = theta.cos();
+            let sintheta = theta.sin();
+            let temp = (force + polemass_length * (theta_dot * theta_dot) * sintheta) / total_mass;
+            let thetaacc = (9.8f32 * sintheta - costheta * temp)
+                / (length * (4.0f32 / 3.0f32 - 0.1f32 * (costheta * costheta) / total_mass));
+            let xacc = temp - polemass_length * thetaacc * costheta / total_mass;
+            let nx = x + tau * x_dot;
+            let nth = theta + tau * theta_dot;
+            out_x[idx] = nx;
+            out_x_dot[idx] = x_dot + tau * xacc;
+            out_theta[idx] = nth;
+            out_theta_dot[idx] = theta_dot + tau * thetaacc;
+            let x_thresh = 2.4f32;
+            let theta_thresh = 0.2094395f32;
+            let flags = select(nx < -x_thresh, 1u32, 0u32)
+                + select(nx > x_thresh, 1u32, 0u32)
+                + select(nth < -theta_thresh, 1u32, 0u32)
+                + select(nth > theta_thresh, 1u32, 0u32);
+            out_terminated[idx] = select(flags > 0u32, 1u32, 0u32);
+            out_reward[idx] = 1.0f32;
+            out_first[idx] = 0u32;
+        }
     }
 }
 
@@ -713,5 +806,199 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
     fn close(&mut self) -> GymnasiumResult<()> {
         self.closed = true;
         Ok(())
+    }
+}
+
+/// A fully GPU-RESIDENT batched CartPole on the wgpu runtime — the multi-step wedge API.
+/// State (`x, x_dot, theta, theta_dot`) lives as device tensors held across steps;
+/// [`Self::step_k`] runs K steps via [`cartpole_autoreset_step`] with NO host read between
+/// them (physics + termination + reward + on-device NextStep autoreset via an in-kernel
+/// murmur3 PRNG), reading the whole K-step sequence in ONE batch at the end. This is the
+/// shape oniro's driver calls for GPU-resident collection.
+///
+/// f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). CartPole
+/// constants and the `[-0.05, 0.05]` reset range are baked into the kernel.
+#[cfg(feature = "cubecl-wgpu")]
+pub struct WgpuResidentCartPole {
+    num_envs: usize,
+    state_x: Handle,
+    state_x_dot: Handle,
+    state_theta: Handle,
+    state_theta_dot: Handle,
+    done: Handle,
+    episode: Handle,
+    seed_handle: Handle,
+}
+
+/// One K-step GPU-resident rollout from [`WgpuResidentCartPole::step_k`]: per-step,
+/// per-lane sequences, all read in a single batch at the end.
+#[cfg(feature = "cubecl-wgpu")]
+#[derive(Debug, Clone)]
+pub struct ResidentRollout {
+    /// `[K][N]` observations, each `[x, x_dot, theta, theta_dot]`.
+    pub observations: Vec<Vec<[f32; 4]>>,
+    /// `[K][N]` reward (1.0 on a live step, 0.0 on a reset step).
+    pub rewards: Vec<Vec<f32>>,
+    /// `[K][N]` termination flags.
+    pub terminated: Vec<Vec<bool>>,
+    /// `[K][N]` episode-start flags (lanes reset this step).
+    pub first: Vec<Vec<bool>>,
+}
+
+#[cfg(feature = "cubecl-wgpu")]
+struct StepHandles {
+    ox: Handle,
+    oxd: Handle,
+    oth: Handle,
+    othd: Handle,
+    oterm: Handle,
+    orew: Handle,
+    ofirst: Handle,
+}
+
+#[cfg(feature = "cubecl-wgpu")]
+impl WgpuResidentCartPole {
+    /// CartPole observation dimensionality.
+    pub const OBS_DIM: usize = 4;
+    /// CartPole discrete action count.
+    pub const N_ACTIONS: usize = 2;
+
+    /// Build a resident CartPole for `num_envs` lanes with RNG `seed`. All lanes start
+    /// "done", so the first [`Self::reset`] draws a fresh on-device init state per lane.
+    pub fn new(num_envs: usize, seed: u64) -> Self {
+        assert!(num_envs >= 1, "num_envs must be >= 1");
+        let client = WgpuRuntime::client(&Default::default());
+        let zeros_f = vec![0u8; num_envs * core::mem::size_of::<f32>()];
+        let ones_u: Vec<u32> = vec![1; num_envs];
+        let zeros_u: Vec<u32> = vec![0; num_envs];
+        Self {
+            num_envs,
+            state_x: client.create_from_slice(&zeros_f),
+            state_x_dot: client.create_from_slice(&zeros_f),
+            state_theta: client.create_from_slice(&zeros_f),
+            state_theta_dot: client.create_from_slice(&zeros_f),
+            done: client.create_from_slice(u32::as_bytes(&ones_u)),
+            episode: client.create_from_slice(u32::as_bytes(&zeros_u)),
+            seed_handle: client.create_from_slice(u32::as_bytes(&[seed as u32])),
+        }
+    }
+
+    /// Number of parallel lanes.
+    pub fn num_envs(&self) -> usize {
+        self.num_envs
+    }
+
+    /// Launch one on-device step (physics + termination + reward + autoreset), advance the
+    /// resident state + `done` in place, and return this step's output handles for reading.
+    fn launch_step(&mut self, actions: &[u32]) -> StepHandles {
+        assert_eq!(
+            actions.len(),
+            self.num_envs,
+            "actions len must equal num_envs"
+        );
+        let client = WgpuRuntime::client(&Default::default());
+        let n = self.num_envs;
+        let bf = n * core::mem::size_of::<f32>();
+        let bu = n * core::mem::size_of::<u32>();
+        let action_h = client.create_from_slice(u32::as_bytes(actions));
+        let ox = client.empty(bf);
+        let oxd = client.empty(bf);
+        let oth = client.empty(bf);
+        let othd = client.empty(bf);
+        let oterm = client.empty(bu);
+        let orew = client.empty(bf);
+        let ofirst = client.empty(bu);
+        unsafe {
+            cartpole_autoreset_step::launch::<WgpuRuntime>(
+                &client,
+                CubeCount::Static(1, 1, 1),
+                CubeDim::new_1d(n as u32),
+                ArrayArg::from_raw_parts(self.state_x.clone(), n),
+                ArrayArg::from_raw_parts(self.state_x_dot.clone(), n),
+                ArrayArg::from_raw_parts(self.state_theta.clone(), n),
+                ArrayArg::from_raw_parts(self.state_theta_dot.clone(), n),
+                ArrayArg::from_raw_parts(action_h, n),
+                ArrayArg::from_raw_parts(self.done.clone(), n),
+                ArrayArg::from_raw_parts(self.seed_handle.clone(), 1),
+                ArrayArg::from_raw_parts(self.episode.clone(), n),
+                ArrayArg::from_raw_parts(ox.clone(), n),
+                ArrayArg::from_raw_parts(oxd.clone(), n),
+                ArrayArg::from_raw_parts(oth.clone(), n),
+                ArrayArg::from_raw_parts(othd.clone(), n),
+                ArrayArg::from_raw_parts(oterm.clone(), n),
+                ArrayArg::from_raw_parts(orew.clone(), n),
+                ArrayArg::from_raw_parts(ofirst.clone(), n),
+            );
+        }
+        // Resident: outputs become the next step's state; `done` = this step's terminated.
+        self.state_x = ox.clone();
+        self.state_x_dot = oxd.clone();
+        self.state_theta = oth.clone();
+        self.state_theta_dot = othd.clone();
+        self.done = oterm.clone();
+        StepHandles {
+            ox,
+            oxd,
+            oth,
+            othd,
+            oterm,
+            orew,
+            ofirst,
+        }
+    }
+
+    /// Reset all lanes to fresh on-device init states; return the initial `[N]`
+    /// observations. Runs one autoreset step with every lane `done`.
+    pub fn reset(&mut self) -> Vec<[f32; 4]> {
+        let client = WgpuRuntime::client(&Default::default());
+        let ones_u: Vec<u32> = vec![1; self.num_envs];
+        let zeros_u: Vec<u32> = vec![0; self.num_envs];
+        self.done = client.create_from_slice(u32::as_bytes(&ones_u));
+        self.episode = client.create_from_slice(u32::as_bytes(&zeros_u));
+        let h = self.launch_step(&vec![0u32; self.num_envs]);
+        let client = WgpuRuntime::client(&Default::default());
+        let xs = f32::from_bytes(&client.read_one_unchecked(h.ox)).to_vec();
+        let xds = f32::from_bytes(&client.read_one_unchecked(h.oxd)).to_vec();
+        let ths = f32::from_bytes(&client.read_one_unchecked(h.oth)).to_vec();
+        let thds = f32::from_bytes(&client.read_one_unchecked(h.othd)).to_vec();
+        (0..self.num_envs)
+            .map(|i| [xs[i], xds[i], ths[i], thds[i]])
+            .collect()
+    }
+
+    /// Run `actions.len()` GPU-resident steps (one `[N]` action row each), collecting the
+    /// whole sequence with a SINGLE host sync at the end. Terminations reset on-device
+    /// mid-rollout (NextStep) with no host involvement between steps.
+    pub fn step_k(&mut self, actions: &[Vec<u32>]) -> ResidentRollout {
+        let k = actions.len();
+        let mut handles = Vec::with_capacity(k);
+        for row in actions {
+            handles.push(self.launch_step(row));
+        }
+        let client = WgpuRuntime::client(&Default::default());
+        let n = self.num_envs;
+        let mut observations = Vec::with_capacity(k);
+        let mut rewards = Vec::with_capacity(k);
+        let mut terminated = Vec::with_capacity(k);
+        let mut first = Vec::with_capacity(k);
+        for h in handles {
+            let xs = f32::from_bytes(&client.read_one_unchecked(h.ox)).to_vec();
+            let xds = f32::from_bytes(&client.read_one_unchecked(h.oxd)).to_vec();
+            let ths = f32::from_bytes(&client.read_one_unchecked(h.oth)).to_vec();
+            let thds = f32::from_bytes(&client.read_one_unchecked(h.othd)).to_vec();
+            let term = u32::from_bytes(&client.read_one_unchecked(h.oterm)).to_vec();
+            let rew = f32::from_bytes(&client.read_one_unchecked(h.orew)).to_vec();
+            let fst = u32::from_bytes(&client.read_one_unchecked(h.ofirst)).to_vec();
+            observations.push((0..n).map(|i| [xs[i], xds[i], ths[i], thds[i]]).collect());
+            rewards.push(rew);
+            terminated.push(term.iter().map(|&t| t == 1).collect());
+            first.push(fst.iter().map(|&f| f == 1).collect());
+        }
+        ResidentRollout {
+            observations,
+            rewards,
+            terminated,
+            first,
+        }
     }
 }
