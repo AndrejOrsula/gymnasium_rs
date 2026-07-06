@@ -29,8 +29,11 @@
 //! with a length guard) so the cubecl-cpu thread count stays bounded regardless
 //! of `num_envs` and the kernel stays valid on capped-block GPU backends.
 
+#[cfg(feature = "cubecl-cpu")]
 use cubecl::cpu::CpuRuntime;
 use cubecl::prelude::*;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuRuntime;
 use gymnasium_core::{
     batch_tensors,
     space::{BoxSpace, DiscreteSpace, Space},
@@ -57,6 +60,7 @@ const CARTPOLE_CUBE_BLOCK: u32 = 64;
 /// Arithmetic + association mirror `CartPoleEnv::step` (explicit Euler: position
 /// uses the OLD velocity). Constants are f64 literals equal to the scalar env's
 /// compile-time-derived constants (`1.0+0.1==1.1`, `0.1*0.5==0.05` in f64).
+#[cfg(feature = "cubecl-cpu")]
 #[cube(launch)]
 #[allow(clippy::too_many_arguments)]
 fn cartpole_step_kernel(
@@ -103,13 +107,212 @@ fn cartpole_step_kernel(
     }
 }
 
+/// f32 mirror of `cartpole_step_kernel` for the wgpu runtime (WGSL has no f64). Same
+/// arithmetic + association; only the element type (and hence precision) differs, so
+/// parity vs the scalar env is within f32 tolerance, per the tiered-per-backend
+/// determinism contract (GPU is seed-stable + within-tolerance, not bit-exact).
+#[cfg(feature = "cubecl-wgpu")]
+#[cube(launch)]
+#[allow(clippy::too_many_arguments)]
+fn cartpole_step_kernel_f32(
+    in_x: &Array<f32>,
+    in_x_dot: &Array<f32>,
+    in_theta: &Array<f32>,
+    in_theta_dot: &Array<f32>,
+    in_action: &Array<u32>,
+    out_x: &mut Array<f32>,
+    out_x_dot: &mut Array<f32>,
+    out_theta: &mut Array<f32>,
+    out_theta_dot: &mut Array<f32>,
+) {
+    if ABSOLUTE_POS < in_x.len() {
+        let idx = ABSOLUTE_POS;
+        let total_mass = 1.1f32;
+        let length = 0.5f32;
+        let polemass_length = 0.05f32;
+        let tau = 0.02f32;
+        let x = in_x[idx];
+        let x_dot = in_x_dot[idx];
+        let theta = in_theta[idx];
+        let theta_dot = in_theta_dot[idx];
+        let force = select(in_action[idx] == 1u32, 10.0f32, -10.0f32);
+        let costheta = theta.cos();
+        let sintheta = theta.sin();
+        let temp = (force + polemass_length * (theta_dot * theta_dot) * sintheta) / total_mass;
+        let thetaacc = (9.8f32 * sintheta - costheta * temp)
+            / (length * (4.0f32 / 3.0f32 - 0.1f32 * (costheta * costheta) / total_mass));
+        let xacc = temp - polemass_length * thetaacc * costheta / total_mass;
+        out_x[idx] = x + tau * x_dot;
+        out_x_dot[idx] = x_dot + tau * xacc;
+        out_theta[idx] = theta + tau * theta_dot;
+        out_theta_dot[idx] = theta_dot + tau * thetaacc;
+    }
+}
+
+/// A physics backend for [`CartPoleCubeVectorEnv`]: advances `n` lanes of f64 host state
+/// one Euler step on a CubeCL runtime. The env's host-side orchestration (termination,
+/// reward, autoreset, spaces) is runtime-agnostic; only this step differs.
+///
+/// - [`CpuPhysics`] (feature `cubecl-cpu`): the f64 kernel on the cubecl-cpu MLIR runtime.
+/// - [`WgpuPhysics`] (feature `cubecl-wgpu`): the f32 kernel on the wgpu GPU runtime
+///   (host f64 <-> device f32 at the boundary); GPU-resident, within-tolerance parity.
+pub trait CartPolePhysics {
+    fn new() -> Self;
+    fn step(
+        &self,
+        in_x: &[f64],
+        in_x_dot: &[f64],
+        in_theta: &[f64],
+        in_theta_dot: &[f64],
+        in_action: &[u32],
+    ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
+}
+
+/// f64 CartPole physics on the cubecl-cpu (MLIR) runtime.
+#[cfg(feature = "cubecl-cpu")]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct CpuPhysics;
+
+#[cfg(feature = "cubecl-cpu")]
+impl CartPolePhysics for CpuPhysics {
+    fn new() -> Self {
+        Self
+    }
+
+    fn step(
+        &self,
+        in_x: &[f64],
+        in_x_dot: &[f64],
+        in_theta: &[f64],
+        in_theta_dot: &[f64],
+        in_action: &[u32],
+    ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+        let n = in_x.len();
+        let client = CpuRuntime::client(&Default::default());
+
+        let h_x = client.create_from_slice(f64::as_bytes(in_x));
+        let h_x_dot = client.create_from_slice(f64::as_bytes(in_x_dot));
+        let h_theta = client.create_from_slice(f64::as_bytes(in_theta));
+        let h_theta_dot = client.create_from_slice(f64::as_bytes(in_theta_dot));
+        let h_action = client.create_from_slice(u32::as_bytes(in_action));
+
+        let bytes = n * core::mem::size_of::<f64>();
+        let o_x = client.empty(bytes);
+        let o_x_dot = client.empty(bytes);
+        let o_theta = client.empty(bytes);
+        let o_theta_dot = client.empty(bytes);
+
+        let block = (n as u32).clamp(1, CARTPOLE_CUBE_BLOCK);
+        let num_cubes = (n as u32).div_ceil(block);
+        unsafe {
+            cartpole_step_kernel::launch::<CpuRuntime>(
+                &client,
+                CubeCount::Static(num_cubes, 1, 1),
+                CubeDim::new_1d(block),
+                ArrayArg::from_raw_parts(h_x, n),
+                ArrayArg::from_raw_parts(h_x_dot, n),
+                ArrayArg::from_raw_parts(h_theta, n),
+                ArrayArg::from_raw_parts(h_theta_dot, n),
+                ArrayArg::from_raw_parts(h_action, n),
+                ArrayArg::from_raw_parts(o_x.clone(), n),
+                ArrayArg::from_raw_parts(o_x_dot.clone(), n),
+                ArrayArg::from_raw_parts(o_theta.clone(), n),
+                ArrayArg::from_raw_parts(o_theta_dot.clone(), n),
+            );
+        }
+
+        (
+            f64::from_bytes(&client.read_one_unchecked(o_x)).to_vec(),
+            f64::from_bytes(&client.read_one_unchecked(o_x_dot)).to_vec(),
+            f64::from_bytes(&client.read_one_unchecked(o_theta)).to_vec(),
+            f64::from_bytes(&client.read_one_unchecked(o_theta_dot)).to_vec(),
+        )
+    }
+}
+
+/// f32 CartPole physics on the wgpu GPU runtime. Host f64 state is narrowed to f32 for
+/// the kernel and widened back on read (WGSL has no f64); parity is within f32 tolerance.
+#[cfg(feature = "cubecl-wgpu")]
+#[derive(Debug, Default, Clone, Copy)]
+pub struct WgpuPhysics;
+
+#[cfg(feature = "cubecl-wgpu")]
+impl CartPolePhysics for WgpuPhysics {
+    fn new() -> Self {
+        Self
+    }
+
+    fn step(
+        &self,
+        in_x: &[f64],
+        in_x_dot: &[f64],
+        in_theta: &[f64],
+        in_theta_dot: &[f64],
+        in_action: &[u32],
+    ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
+        let n = in_x.len();
+        let client = WgpuRuntime::client(&Default::default());
+
+        let narrow = |v: &[f64]| -> Vec<f32> { v.iter().map(|&x| x as f32).collect() };
+        let fx = narrow(in_x);
+        let fx_dot = narrow(in_x_dot);
+        let ftheta = narrow(in_theta);
+        let ftheta_dot = narrow(in_theta_dot);
+
+        let h_x = client.create_from_slice(f32::as_bytes(&fx));
+        let h_x_dot = client.create_from_slice(f32::as_bytes(&fx_dot));
+        let h_theta = client.create_from_slice(f32::as_bytes(&ftheta));
+        let h_theta_dot = client.create_from_slice(f32::as_bytes(&ftheta_dot));
+        let h_action = client.create_from_slice(u32::as_bytes(in_action));
+
+        let bytes = n * core::mem::size_of::<f32>();
+        let o_x = client.empty(bytes);
+        let o_x_dot = client.empty(bytes);
+        let o_theta = client.empty(bytes);
+        let o_theta_dot = client.empty(bytes);
+
+        let block = (n as u32).clamp(1, CARTPOLE_CUBE_BLOCK);
+        let num_cubes = (n as u32).div_ceil(block);
+        unsafe {
+            cartpole_step_kernel_f32::launch::<WgpuRuntime>(
+                &client,
+                CubeCount::Static(num_cubes, 1, 1),
+                CubeDim::new_1d(block),
+                ArrayArg::from_raw_parts(h_x, n),
+                ArrayArg::from_raw_parts(h_x_dot, n),
+                ArrayArg::from_raw_parts(h_theta, n),
+                ArrayArg::from_raw_parts(h_theta_dot, n),
+                ArrayArg::from_raw_parts(h_action, n),
+                ArrayArg::from_raw_parts(o_x.clone(), n),
+                ArrayArg::from_raw_parts(o_x_dot.clone(), n),
+                ArrayArg::from_raw_parts(o_theta.clone(), n),
+                ArrayArg::from_raw_parts(o_theta_dot.clone(), n),
+            );
+        }
+
+        let widen = |h| -> Vec<f64> {
+            f32::from_bytes(&client.read_one_unchecked(h))
+                .iter()
+                .map(|&x| x as f64)
+                .collect()
+        };
+        (
+            widen(o_x),
+            widen(o_x_dot),
+            widen(o_theta),
+            widen(o_theta_dot),
+        )
+    }
+}
+
 /// Batched CartPole whose per-step physics runs as a `cubecl-cpu` MLIR kernel.
 ///
 /// State is held host-side (one `CartPoleState` per worker); each `step` packs
 /// the live workers into device arrays, launches one kernel over all lanes, and
 /// reads the next f64 state back. Single-cube launch: `num_envs` must fit one
 /// `CubeDim` (fine for the parity suite; large N would tile via `CubeCount`).
-pub struct CubeCartPoleVectorEnv {
+pub struct CartPoleCubeVectorEnv<P: CartPolePhysics> {
+    physics: P,
     cfg: CartPoleConfig,
     action_space: DiscreteSpace,
     observation_space: BoxSpace<f32>,
@@ -123,7 +326,15 @@ pub struct CubeCartPoleVectorEnv {
     closed: bool,
 }
 
-impl CubeCartPoleVectorEnv {
+/// f64 physics on the cubecl-cpu MLIR runtime — the original single-source env.
+#[cfg(feature = "cubecl-cpu")]
+pub type CubeCartPoleVectorEnv = CartPoleCubeVectorEnv<CpuPhysics>;
+
+/// f32 physics on the wgpu GPU runtime — the GPU-resident on-device env (the "wedge").
+#[cfg(feature = "cubecl-wgpu")]
+pub type WgpuCartPoleVectorEnv = CartPoleCubeVectorEnv<WgpuPhysics>;
+
+impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
     pub fn new(
         cfg: CartPoleConfig,
         num_envs: usize,
@@ -156,6 +367,7 @@ impl CubeCartPoleVectorEnv {
         let action_space = DiscreteSpace::new(2)?;
 
         Ok(Self {
+            physics: P::new(),
             rng: seeded_rng(cfg.seed),
             batched_action_space: BatchSpace::new::<usize, DiscreteAction>(
                 action_space.clone(),
@@ -235,56 +447,6 @@ impl CubeCartPoleVectorEnv {
         observation([state.x, state.x_dot, state.theta, state.theta_dot])
     }
 
-    /// Launch the physics kernel over all `n` lanes and read the next f64 state.
-    fn step_physics(
-        in_x: &[f64],
-        in_x_dot: &[f64],
-        in_theta: &[f64],
-        in_theta_dot: &[f64],
-        in_action: &[u32],
-    ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
-        let n = in_x.len();
-        let client = CpuRuntime::client(&Default::default());
-
-        let h_x = client.create_from_slice(f64::as_bytes(in_x));
-        let h_x_dot = client.create_from_slice(f64::as_bytes(in_x_dot));
-        let h_theta = client.create_from_slice(f64::as_bytes(in_theta));
-        let h_theta_dot = client.create_from_slice(f64::as_bytes(in_theta_dot));
-        let h_action = client.create_from_slice(u32::as_bytes(in_action));
-
-        let bytes = n * core::mem::size_of::<f64>();
-        let o_x = client.empty(bytes);
-        let o_x_dot = client.empty(bytes);
-        let o_theta = client.empty(bytes);
-        let o_theta_dot = client.empty(bytes);
-
-        let block = (n as u32).min(CARTPOLE_CUBE_BLOCK).max(1);
-        let num_cubes = (n as u32).div_ceil(block);
-        unsafe {
-            cartpole_step_kernel::launch::<CpuRuntime>(
-                &client,
-                CubeCount::Static(num_cubes, 1, 1),
-                CubeDim::new_1d(block),
-                ArrayArg::from_raw_parts(h_x, n),
-                ArrayArg::from_raw_parts(h_x_dot, n),
-                ArrayArg::from_raw_parts(h_theta, n),
-                ArrayArg::from_raw_parts(h_theta_dot, n),
-                ArrayArg::from_raw_parts(h_action, n),
-                ArrayArg::from_raw_parts(o_x.clone(), n),
-                ArrayArg::from_raw_parts(o_x_dot.clone(), n),
-                ArrayArg::from_raw_parts(o_theta.clone(), n),
-                ArrayArg::from_raw_parts(o_theta_dot.clone(), n),
-            );
-        }
-
-        (
-            f64::from_bytes(&client.read_one_unchecked(o_x)).to_vec(),
-            f64::from_bytes(&client.read_one_unchecked(o_x_dot)).to_vec(),
-            f64::from_bytes(&client.read_one_unchecked(o_theta)).to_vec(),
-            f64::from_bytes(&client.read_one_unchecked(o_theta_dot)).to_vec(),
-        )
-    }
-
     fn reward_for(&mut self, worker: usize, terminated: bool) -> f32 {
         let sutton_barto = self.cfg.sutton_barto_reward;
         if terminated {
@@ -315,7 +477,7 @@ impl CubeCartPoleVectorEnv {
     }
 }
 
-impl VectorEnv for CubeCartPoleVectorEnv {
+impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
     type DType = f32;
     type TensorLike = Observation;
     type BatchedTensorLike = Observation;
@@ -442,7 +604,8 @@ impl VectorEnv for CubeCartPoleVectorEnv {
         }
 
         let (next_x, next_x_dot, next_theta, next_theta_dot) =
-            Self::step_physics(&in_x, &in_x_dot, &in_theta, &in_theta_dot, &in_action);
+            self.physics
+                .step(&in_x, &in_x_dot, &in_theta, &in_theta_dot, &in_action);
 
         let mut observations = Vec::with_capacity(num_envs);
         let mut infos = Vec::with_capacity(num_envs);

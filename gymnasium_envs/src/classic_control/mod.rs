@@ -4,7 +4,7 @@ use rand::{rngs::SmallRng, SeedableRng};
 
 pub mod acrobot;
 pub mod cart_pole;
-#[cfg(feature = "cubecl-cpu")]
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod cart_pole_cubecl;
 pub mod mountain_car;
 pub mod mountain_car_continuous;

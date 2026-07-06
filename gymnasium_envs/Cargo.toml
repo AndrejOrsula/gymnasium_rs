@@ -36,6 +36,10 @@ required-features = ["ndarray"]
 name = "cart_pole_wgpu_probe"
 required-features = ["cubecl-wgpu"]
 
+[[test]]
+name = "cart_pole_wgpu_env_parity"
+required-features = ["cubecl-wgpu"]
+
 [[bench]]
 name = "classic_control"
 harness = false
