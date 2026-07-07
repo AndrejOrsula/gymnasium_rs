@@ -57,6 +57,29 @@ const THETA_THRESHOLD_RADIANS: f64 = 12.0 * 2.0 * std::f64::consts::PI / 360.0;
 /// capped-block GPU backends. Lanes are tiled across a `CubeCount` grid.
 const CARTPOLE_CUBE_BLOCK: u32 = 64;
 
+/// Split `num_cubes` into a (possibly 2D) cube grid so no dimension exceeds wgpu's 65535 max
+/// cubes-per-dimension — a 1D grid overflows for the large element counts the pixel render
+/// produces (`N·C·H·W / block`). `ABSOLUTE_POS` linearizes across the whole grid, so the
+/// kernels' `ABSOLUTE_POS < len` guard still covers the rounded-up excess.
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+fn cube_grid(num_cubes: u32) -> CubeCount {
+    const MAX: u32 = 65_535;
+    if num_cubes <= MAX {
+        CubeCount::Static(num_cubes, 1, 1)
+    } else {
+        // A 2D grid covers up to MAX*MAX cubes; beyond that a dimension would exceed MAX.
+        // Unreachable in practice (MAX^2 cubes ≈ 2.7e11 elements) but assert rather than emit
+        // an out-of-range grid the driver would reject cryptically. Would need a 3D grid.
+        assert!(
+            num_cubes <= MAX * MAX,
+            "cube count {num_cubes} exceeds the 2D grid capacity (65535^2)"
+        );
+        let cy = num_cubes.div_ceil(MAX);
+        let cx = num_cubes.div_ceil(cy);
+        CubeCount::Static(cx, cy, 1)
+    }
+}
+
 /// Pure f64 CartPole physics step, one unit per environment.
 ///
 /// Arithmetic + association mirror `CartPoleEnv::step` (explicit Euler: position
@@ -265,6 +288,71 @@ fn pack_obs(
     }
 }
 
+/// Render each lane's CartPole state to a `[C, H, W]` grayscale image on-device, packed into
+/// one `[N, C, H, W]` row-major buffer. Channel 0 = the current state; channel 1 = a short step
+/// ahead (`x + x_dot·dt`, `θ + θ_dot·dt`) — the two frames let a conv net read velocity. The
+/// cart is a bright bar whose column tracks `x`; the pole is a bright line above the pivot whose
+/// slant tracks `θ`. Baked 16×16×2 (must match `WgpuResidentCartPole::RENDER_{H,W,C}`). Lets the
+/// resident env hand a PIXEL obs `Handle` to a Burn conv policy — the wedge for the pixel
+/// regime, with no host render.
+#[cfg(feature = "cubecl-wgpu")]
+#[cube(launch)]
+fn render_pixels(
+    x: &Array<f32>,
+    x_dot: &Array<f32>,
+    theta: &Array<f32>,
+    theta_dot: &Array<f32>,
+    out: &mut Array<f32>,
+) {
+    if ABSOLUTE_POS < out.len() {
+        let idx = ABSOLUTE_POS;
+        let w = 16usize;
+        let h = 16usize;
+        let hw = h * w; // 256 per channel
+        let chw = 2usize * hw; // C = 2
+        let i = idx / chw; // lane
+        let rem = idx - i * chw;
+        let ch = rem / hw; // channel (0 = now, 1 = ahead)
+        let pix = rem - ch * hw;
+        let r = pix / w; // row
+        let col = pix - r * w; // col
+
+        // Channel 1 renders a short step ahead, so the two frames encode velocity.
+        let ahead = ch == 1usize;
+        let dt = 0.15f32;
+        let xv = select(ahead, x[i] + x_dot[i] * dt, x[i]);
+        let thv = select(ahead, theta[i] + theta_dot[i] * dt, theta[i]);
+
+        let wf = 16.0f32;
+        let hf = 16.0f32;
+        let rf = f32::cast_from(u32::cast_from(r));
+        let cf = f32::cast_from(u32::cast_from(col));
+        let cart_col = (xv / 4.8f32 + 0.5f32) * wf; // x in [-2.4, 2.4] -> [0, W)
+        let pivot_row = hf - 3.0f32;
+
+        // Cart: a bar in the bottom rows near `cart_col`.
+        let dc = cf - cart_col;
+        let adc = select(dc < 0.0f32, 0.0f32 - dc, dc);
+        let is_cart = select(
+            rf >= hf - 3.0f32,
+            select(adc < 2.0f32, 1.0f32, 0.0f32),
+            0.0f32,
+        );
+
+        // Pole: a line above the pivot whose column follows the angle.
+        let pole_col = cart_col + (pivot_row - rf) * thv * 4.0f32;
+        let dp = cf - pole_col;
+        let adp = select(dp < 0.0f32, 0.0f32 - dp, dp);
+        let is_pole = select(
+            rf <= pivot_row,
+            select(adp < 1.3f32, 1.0f32, 0.0f32),
+            0.0f32,
+        );
+
+        out[idx] = select(is_cart > is_pole, is_cart, is_pole);
+    }
+}
+
 /// A physics backend for [`CartPoleCubeVectorEnv`]: advances `n` lanes of f64 host state
 /// one Euler step on a CubeCL runtime. The env's host-side orchestration (termination,
 /// reward, autoreset, spaces) is runtime-agnostic; only this step differs.
@@ -323,7 +411,7 @@ impl CartPolePhysics for CpuPhysics {
         unsafe {
             cartpole_step_kernel::launch::<CpuRuntime>(
                 &client,
-                CubeCount::Static(num_cubes, 1, 1),
+                cube_grid(num_cubes),
                 CubeDim::new_1d(block),
                 ArrayArg::from_raw_parts(h_x, n),
                 ArrayArg::from_raw_parts(h_x_dot, n),
@@ -392,7 +480,7 @@ impl CartPolePhysics for WgpuPhysics {
         unsafe {
             cartpole_step_kernel_f32::launch::<WgpuRuntime>(
                 &client,
-                CubeCount::Static(num_cubes, 1, 1),
+                cube_grid(num_cubes),
                 CubeDim::new_1d(block),
                 ArrayArg::from_raw_parts(h_x, n),
                 ArrayArg::from_raw_parts(h_x_dot, n),
@@ -906,6 +994,12 @@ impl WgpuResidentCartPole {
     pub const OBS_DIM: usize = 4;
     /// CartPole discrete action count.
     pub const N_ACTIONS: usize = 2;
+    /// Rendered pixel-obs channels (frame now + a short step ahead → encodes velocity).
+    pub const RENDER_C: usize = 2;
+    /// Rendered pixel-obs height. Must match the `render_pixels` kernel's baked size.
+    pub const RENDER_H: usize = 16;
+    /// Rendered pixel-obs width. Must match the `render_pixels` kernel's baked size.
+    pub const RENDER_W: usize = 16;
 
     /// Build a resident CartPole for `num_envs` lanes with RNG `seed`. All lanes start
     /// "done", so the first [`Self::reset`] draws a fresh on-device init state per lane.
@@ -948,13 +1042,40 @@ impl WgpuResidentCartPole {
         unsafe {
             pack_obs::launch::<WgpuRuntime>(
                 &client,
-                CubeCount::Static(num_cubes, 1, 1),
+                cube_grid(num_cubes),
                 CubeDim::new_1d(block),
                 ArrayArg::from_raw_parts(self.state_x.clone(), n),
                 ArrayArg::from_raw_parts(self.state_x_dot.clone(), n),
                 ArrayArg::from_raw_parts(self.state_theta.clone(), n),
                 ArrayArg::from_raw_parts(self.state_theta_dot.clone(), n),
                 ArrayArg::from_raw_parts(out.clone(), n * Self::OBS_DIM),
+            );
+        }
+        out
+    }
+
+    /// The CURRENT resident state RENDERED as pixels — one `[N, C, H, W]` (C·H·W = 2·16·16)
+    /// row-major device buffer, drawn on-device by [`render_pixels`] (no host render). This is
+    /// the PIXEL obs `Handle` a conv policy wraps (bridge to a Burn `Tensor<Wgpu, 4>`); the
+    /// pixel regime where the wedge compounds — GPU-parallel rendering AND a GPU-favorable
+    /// Conv2d update. Independent fresh buffer, so reading it never blocks a later step.
+    pub fn render_packed_handle(&self) -> Handle {
+        let client = WgpuRuntime::client(&Default::default());
+        let n = self.num_envs;
+        let elems = n * Self::RENDER_C * Self::RENDER_H * Self::RENDER_W;
+        let out = client.empty(elems * core::mem::size_of::<f32>());
+        let block = (elems as u32).clamp(1, CARTPOLE_CUBE_BLOCK);
+        let num_cubes = (elems as u32).div_ceil(block);
+        unsafe {
+            render_pixels::launch::<WgpuRuntime>(
+                &client,
+                cube_grid(num_cubes),
+                CubeDim::new_1d(block),
+                ArrayArg::from_raw_parts(self.state_x.clone(), n),
+                ArrayArg::from_raw_parts(self.state_x_dot.clone(), n),
+                ArrayArg::from_raw_parts(self.state_theta.clone(), n),
+                ArrayArg::from_raw_parts(self.state_theta_dot.clone(), n),
+                ArrayArg::from_raw_parts(out.clone(), elems),
             );
         }
         out
@@ -995,7 +1116,7 @@ impl WgpuResidentCartPole {
         unsafe {
             cartpole_autoreset_step::launch::<WgpuRuntime>(
                 &client,
-                CubeCount::Static(num_cubes, 1, 1),
+                cube_grid(num_cubes),
                 CubeDim::new_1d(block),
                 ArrayArg::from_raw_parts(self.state_x.clone(), n),
                 ArrayArg::from_raw_parts(self.state_x_dot.clone(), n),

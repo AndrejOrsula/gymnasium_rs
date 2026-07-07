@@ -36,6 +36,10 @@ required-features = ["ndarray"]
 name = "resident_collection_scaling"
 required-features = ["cubecl-wgpu"]
 
+[[example]]
+name = "pixel_render_scaling"
+required-features = ["cubecl-wgpu"]
+
 [[test]]
 name = "cart_pole_wgpu_probe"
 required-features = ["cubecl-wgpu"]

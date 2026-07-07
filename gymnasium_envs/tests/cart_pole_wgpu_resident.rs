@@ -169,3 +169,91 @@ fn wgpu_resident_step_k_tiles_beyond_one_workgroup() {
     assert!(roll.first.iter().flatten().any(|&f| f));
     println!("WgpuResidentCartPole tiled: {n} lanes (> 1 workgroup) x {k} steps ran across a CubeCount grid");
 }
+
+/// `render_packed_handle` draws each lane's state to an on-device `[N, C, H, W]` image: it must
+/// light some pixels, respond to state changes, and encode cart position (pushing right shifts
+/// the cart's brightness into the right half of the frame).
+#[test]
+fn wgpu_resident_render_encodes_cart_position() {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::WgpuRuntime;
+
+    let n = 4usize;
+    let (c, h, w) = (
+        WgpuResidentCartPole::RENDER_C,
+        WgpuResidentCartPole::RENDER_H,
+        WgpuResidentCartPole::RENDER_W,
+    );
+    let mut env = WgpuResidentCartPole::new(n, 1);
+    env.reset();
+    let client = WgpuRuntime::client(&Default::default());
+    let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
+
+    let img0 = read(env.render_packed_handle());
+    assert_eq!(img0.len(), n * c * h * w, "render is [N, C, H, W]");
+    assert!(
+        img0.iter().any(|&v| v > 0.5),
+        "render must light some pixels"
+    );
+
+    // Push right for a bounded window (x grows positive, no termination): the cart moves right.
+    let actions: Vec<Vec<u32>> = (0..40).map(|_| vec![1u32; n]).collect();
+    let _ = env.step_k(&actions);
+    let img1 = read(env.render_packed_handle());
+    assert!(img0 != img1, "render must change as the state changes");
+
+    // Brightness of channel 0's cart band (bottom 3 rows) in the RIGHT half, summed over lanes.
+    let right_cart_mass = |img: &[f32]| -> f32 {
+        let mut s = 0.0f32;
+        for lane in 0..n {
+            let base = lane * c * h * w; // channel 0
+            for r in (h - 3)..h {
+                for col in (w / 2)..w {
+                    s += img[base + r * w + col];
+                }
+            }
+        }
+        s
+    };
+    let before = right_cart_mass(&img0);
+    let after = right_cart_mass(&img1);
+    assert!(
+        after > before,
+        "pushing right must shift the cart's brightness rightward: before={before} after={after}"
+    );
+    println!("WgpuResidentCartPole render: {n}x{c}x{h}x{w} on-device; cart right-mass {before} -> {after} after pushing right");
+}
+
+/// The render's element count (`N·C·H·W`) overflows a 1D cube grid's 65535-per-dim limit at
+/// large N, so `render_packed_handle` tiles across a 2D grid. N = 9000 forces it: every lane —
+/// including the LAST — must still render (a mis-linearized `ABSOLUTE_POS` would drop the tail).
+#[test]
+fn wgpu_resident_render_2d_grid_covers_all_lanes() {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::WgpuRuntime;
+
+    let n = 9000usize; // num_cubes = n*C*H*W/64 > 65535 -> 2D cube grid
+    let (c, h, w) = (
+        WgpuResidentCartPole::RENDER_C,
+        WgpuResidentCartPole::RENDER_H,
+        WgpuResidentCartPole::RENDER_W,
+    );
+    let mut env = WgpuResidentCartPole::new(n, 2);
+    env.reset();
+    let client = WgpuRuntime::client(&Default::default());
+    let img = f32::from_bytes(&client.read_one_unchecked(env.render_packed_handle())).to_vec();
+
+    assert_eq!(img.len(), n * c * h * w);
+    assert!(
+        img.iter().all(|&v| (0.0..=1.0).contains(&v)),
+        "render values must be in [0, 1]"
+    );
+    let last = &img[(n - 1) * c * h * w..];
+    assert!(
+        last.iter().any(|&v| v > 0.5),
+        "the last lane must render under the 2D cube grid"
+    );
+    println!(
+        "WgpuResidentCartPole render: {n} lanes rendered across a 2D cube grid (tail lane ok)"
+    );
+}
