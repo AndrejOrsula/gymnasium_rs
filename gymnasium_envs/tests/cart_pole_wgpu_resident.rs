@@ -73,3 +73,66 @@ fn wgpu_resident_step_k_collects_and_autoresets() {
         "WgpuResidentCartPole step_k: {k} steps x {n} lanes, {checked} on-device autoresets observed (one host sync)"
     );
 }
+
+/// `obs_packed_handle` packs the four per-dim resident state arrays into one row-major
+/// `[N, OBS_DIM]` device buffer (the shape a policy net / the Burn bridge wants). It must
+/// equal the current state — here the fresh init returned by `reset` — lane-for-lane.
+#[test]
+fn wgpu_resident_obs_packed_handle_matches_per_dim_state() {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::WgpuRuntime;
+
+    let n = 6usize;
+    let mut env = WgpuResidentCartPole::new(n, 7);
+    let init = env.reset(); // Vec<[f32; 4]> — the current resident state after reset.
+
+    let handle = env.obs_packed_handle();
+    let client = WgpuRuntime::client(&Default::default());
+    let packed = f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
+    assert_eq!(packed.len(), n * 4, "packed obs must be [N, OBS_DIM]");
+
+    for (i, row) in init.iter().enumerate() {
+        for (d, &want) in row.iter().enumerate() {
+            assert_eq!(
+                packed[i * 4 + d],
+                want,
+                "lane {i} dim {d}: packed obs must match the per-dim resident state"
+            );
+        }
+    }
+    println!("WgpuResidentCartPole obs_packed_handle: {n}x4 packed obs matches per-dim state");
+}
+
+/// `step_device` advances the resident rollout from an on-device action `Handle` (as an
+/// on-device policy would produce), with no host actions: the state must change and a live
+/// step must score reward 1.
+#[test]
+fn wgpu_resident_step_device_advances_from_device_action_handle() {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::WgpuRuntime;
+
+    let n = 4usize;
+    let mut env = WgpuResidentCartPole::new(n, 3);
+    let _ = env.reset();
+    let client = WgpuRuntime::client(&Default::default());
+
+    let read = |h| f32::from_bytes(&client.read_one_unchecked(h)).to_vec();
+    let obs_before = read(env.obs_packed_handle());
+
+    // A device action handle (all push-right), standing in for an on-device policy's output.
+    let action = client.create_from_slice(u32::as_bytes(&vec![1u32; n]));
+    let step = env.step_device(action);
+
+    let reward = read(step.reward);
+    let obs_after = read(env.obs_packed_handle());
+    assert_eq!(reward.len(), n);
+    assert!(
+        reward.iter().all(|&r| r == 1.0),
+        "live step reward must be 1"
+    );
+    assert_ne!(
+        obs_before, obs_after,
+        "state must advance after step_device"
+    );
+    println!("WgpuResidentCartPole step_device: advanced {n} lanes from a device action handle");
+}

@@ -242,6 +242,29 @@ fn cartpole_autoreset_step(
     }
 }
 
+/// Pack the four per-dim resident state arrays into one row-major `[N, OBS_DIM]` obs buffer
+/// (lane `i` → `out[i*OBS_DIM + d]`), entirely on-device. Lets the resident env hand a single
+/// packed obs `Handle` to a consumer (e.g. a Burn policy net via the cubecl↔Burn bridge)
+/// with no host round-trip — the shape a `[N, obs_dim]` tensor wants.
+#[cfg(feature = "cubecl-wgpu")]
+#[cube(launch)]
+fn pack_obs(
+    x: &Array<f32>,
+    x_dot: &Array<f32>,
+    theta: &Array<f32>,
+    theta_dot: &Array<f32>,
+    out: &mut Array<f32>,
+) {
+    if ABSOLUTE_POS < x.len() {
+        let i = ABSOLUTE_POS;
+        let base = i * 4; // OBS_DIM = 4 (CartPole)
+        out[base] = x[i];
+        out[base + 1] = x_dot[i];
+        out[base + 2] = theta[i];
+        out[base + 3] = theta_dot[i];
+    }
+}
+
 /// A physics backend for [`CartPoleCubeVectorEnv`]: advances `n` lanes of f64 host state
 /// one Euler step on a CubeCL runtime. The env's host-side orchestration (termination,
 /// reward, autoreset, spaces) is runtime-agnostic; only this step differs.
@@ -818,6 +841,13 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
 ///
 /// f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). CartPole
 /// constants and the `[-0.05, 0.05]` reset range are baked into the kernel.
+///
+/// SCALE BOUNDS (proof-scale API, not yet production-tiled): [`Self::step_k`] launches a
+/// SINGLE cube (`CubeCount::Static(1, 1, 1)`, `CubeDim = num_envs`), so `num_envs` must fit
+/// one workgroup — the device max (~1024 on the RTX 4090, ~256 portable); larger N needs
+/// `CubeCount` tiling like [`CartPolePhysics::step`]. And `step_k` keeps 7·K output buffers
+/// device-resident until the single end-of-rollout read, so device memory scales with K
+/// (fine for bounded rollouts; chunk very long ones).
 #[cfg(feature = "cubecl-wgpu")]
 pub struct WgpuResidentCartPole {
     num_envs: usize,
@@ -843,6 +873,20 @@ pub struct ResidentRollout {
     pub terminated: Vec<Vec<bool>>,
     /// `[K][N]` episode-start flags (lanes reset this step).
     pub first: Vec<Vec<bool>>,
+}
+
+/// The per-transition device signals from [`WgpuResidentCartPole::step_device`]: reward,
+/// terminated, and episode-start (`first`) handles, each `[N]`. Kept on-device; batch-read
+/// at the end of a rollout (one host sync).
+#[cfg(feature = "cubecl-wgpu")]
+#[derive(Debug, Clone)]
+pub struct DeviceStep {
+    /// `[N]` reward (1.0 on a live step, 0.0 on a reset step).
+    pub reward: Handle,
+    /// `[N]` termination flags (u32 0/1).
+    pub terminated: Handle,
+    /// `[N]` episode-start flags (u32 0/1, set on a reset step).
+    pub first: Handle,
 }
 
 #[cfg(feature = "cubecl-wgpu")]
@@ -888,6 +932,31 @@ impl WgpuResidentCartPole {
         self.num_envs
     }
 
+    /// The CURRENT resident observation as ONE row-major `[N, OBS_DIM]` device buffer (lane
+    /// `i` at `out[i*OBS_DIM ..][..OBS_DIM]`), packed on-device from the four per-dim state
+    /// handles via [`pack_obs`] — no host read. This is the obs `Handle` a policy net wraps
+    /// (bridge it to a Burn `Tensor<Wgpu>`); it is a fresh buffer independent of the resident
+    /// state, so holding/reading it never blocks a later step.
+    pub fn obs_packed_handle(&self) -> Handle {
+        let client = WgpuRuntime::client(&Default::default());
+        let n = self.num_envs;
+        let out = client.empty(n * Self::OBS_DIM * core::mem::size_of::<f32>());
+        // Single cube (see SCALE BOUNDS): all N lanes in one workgroup.
+        unsafe {
+            pack_obs::launch::<WgpuRuntime>(
+                &client,
+                CubeCount::Static(1, 1, 1),
+                CubeDim::new_1d(n as u32),
+                ArrayArg::from_raw_parts(self.state_x.clone(), n),
+                ArrayArg::from_raw_parts(self.state_x_dot.clone(), n),
+                ArrayArg::from_raw_parts(self.state_theta.clone(), n),
+                ArrayArg::from_raw_parts(self.state_theta_dot.clone(), n),
+                ArrayArg::from_raw_parts(out.clone(), n * Self::OBS_DIM),
+            );
+        }
+        out
+    }
+
     /// Launch one on-device step (physics + termination + reward + autoreset), advance the
     /// resident state + `done` in place, and return this step's output handles for reading.
     fn launch_step(&mut self, actions: &[u32]) -> StepHandles {
@@ -897,10 +966,18 @@ impl WgpuResidentCartPole {
             "actions len must equal num_envs"
         );
         let client = WgpuRuntime::client(&Default::default());
+        let action_h = client.create_from_slice(u32::as_bytes(actions));
+        self.launch_step_handle(action_h)
+    }
+
+    /// [`Self::launch_step`] driven by an already-on-device action handle (`[N]` u32 bytes;
+    /// the caller guarantees length N). The seam the fully-on-device wedge uses — the action
+    /// handle comes straight from an on-device policy, never via the host.
+    fn launch_step_handle(&mut self, action_h: Handle) -> StepHandles {
+        let client = WgpuRuntime::client(&Default::default());
         let n = self.num_envs;
         let bf = n * core::mem::size_of::<f32>();
         let bu = n * core::mem::size_of::<u32>();
-        let action_h = client.create_from_slice(u32::as_bytes(actions));
         let ox = client.empty(bf);
         let oxd = client.empty(bf);
         let oth = client.empty(bf);
@@ -908,6 +985,8 @@ impl WgpuResidentCartPole {
         let oterm = client.empty(bu);
         let orew = client.empty(bf);
         let ofirst = client.empty(bu);
+        // Single cube: all N lanes in one workgroup (see `WgpuResidentCartPole` SCALE BOUNDS
+        // — caps N at the device max workgroup; tile via `CubeCount` for larger N).
         unsafe {
             cartpole_autoreset_step::launch::<WgpuRuntime>(
                 &client,
@@ -966,11 +1045,27 @@ impl WgpuResidentCartPole {
             .collect()
     }
 
+    /// One resident step driven by a DEVICE action handle (`[N]` u32 bytes), for the fully
+    /// on-device wedge: the action comes straight from an on-device policy (e.g. a Burn net
+    /// via the cubecl↔Burn bridge) and never touches the host. Advances the resident state +
+    /// `done` in place; returns this transition's reward / terminated / first handles (device
+    /// — batch-read at the end). Pair with [`Self::obs_packed_handle`] for the next obs.
+    pub fn step_device(&mut self, action: Handle) -> DeviceStep {
+        let h = self.launch_step_handle(action);
+        DeviceStep {
+            reward: h.orew,
+            terminated: h.oterm,
+            first: h.ofirst,
+        }
+    }
+
     /// Run `actions.len()` GPU-resident steps (one `[N]` action row each), collecting the
     /// whole sequence with a SINGLE host sync at the end. Terminations reset on-device
     /// mid-rollout (NextStep) with no host involvement between steps.
     pub fn step_k(&mut self, actions: &[Vec<u32>]) -> ResidentRollout {
         let k = actions.len();
+        // Each launch keeps 7 output buffers device-resident (state + reward + term + first);
+        // they stay alive until the single batch read below, so device memory scales with K.
         let mut handles = Vec::with_capacity(k);
         for row in actions {
             handles.push(self.launch_step(row));

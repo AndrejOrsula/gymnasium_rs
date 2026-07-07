@@ -21,7 +21,7 @@ pub use catalog::{
 pub use classic_control::cart_pole_cubecl::CubeCartPoleVectorEnv;
 #[cfg(feature = "cubecl-wgpu")]
 pub use classic_control::cart_pole_cubecl::{
-    ResidentRollout, WgpuCartPoleVectorEnv, WgpuResidentCartPole,
+    DeviceStep, ResidentRollout, WgpuCartPoleVectorEnv, WgpuResidentCartPole,
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::{

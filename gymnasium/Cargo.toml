@@ -30,6 +30,9 @@ arrow = ["gymnasium_core/arrow"]
 burn = ["gymnasium_core/burn"]
 dataset = ["gymnasium_core/dataset", "gymnasium_envs?/dataset"]
 envs = ["gymnasium_core/envs", "dep:gymnasium_envs", "gymnasium_envs/ndarray"]
+# On-device (GPU-resident) env kernels via wgpu — opt-in; forwards to gymnasium_envs. Lets a
+# consumer (oniro's resident wedge) reach `gymnasium::envs::WgpuResidentCartPole`.
+cubecl-wgpu = ["envs", "gymnasium_envs/cubecl-wgpu"]
 ratatui = ["gymnasium_core/ratatui", "gymnasium_envs?/ratatui"]
 serde = ["gymnasium_core/serde"]
 # python = ["dep:pyo3"]
