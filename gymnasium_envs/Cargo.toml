@@ -32,6 +32,10 @@ cubecl-wgpu = ["dep:cubecl", "cubecl/wgpu", "gymnasium_core/cubecl-wgpu", "ndarr
 name = "classic_control"
 required-features = ["ndarray"]
 
+[[example]]
+name = "resident_collection_scaling"
+required-features = ["cubecl-wgpu"]
+
 [[test]]
 name = "cart_pole_wgpu_probe"
 required-features = ["cubecl-wgpu"]

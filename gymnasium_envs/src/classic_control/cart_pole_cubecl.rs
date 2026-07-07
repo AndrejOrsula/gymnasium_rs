@@ -842,12 +842,12 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
 /// f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). CartPole
 /// constants and the `[-0.05, 0.05]` reset range are baked into the kernel.
 ///
-/// SCALE BOUNDS (proof-scale API, not yet production-tiled): [`Self::step_k`] launches a
-/// SINGLE cube (`CubeCount::Static(1, 1, 1)`, `CubeDim = num_envs`), so `num_envs` must fit
-/// one workgroup — the device max (~1024 on the RTX 4090, ~256 portable); larger N needs
-/// `CubeCount` tiling like [`CartPolePhysics::step`]. And `step_k` keeps 7·K output buffers
-/// device-resident until the single end-of-rollout read, so device memory scales with K
-/// (fine for bounded rollouts; chunk very long ones).
+/// SCALE NOTE: [`Self::step_k`] tiles its kernels across a `CubeCount` grid (block =
+/// `CARTPOLE_CUBE_BLOCK`), so `num_envs` is unbounded — the kernels length-guard every lane
+/// (`ABSOLUTE_POS < len`), like [`CartPolePhysics::step`]. Large N is exactly where a
+/// GPU-resident collector can beat CPU collection (which steps N envs serially). `step_k`
+/// keeps 7·K output buffers device-resident until the single end-of-rollout read, so device
+/// memory scales with K (fine for bounded rollouts; chunk very long ones).
 #[cfg(feature = "cubecl-wgpu")]
 pub struct WgpuResidentCartPole {
     num_envs: usize,
@@ -941,12 +941,15 @@ impl WgpuResidentCartPole {
         let client = WgpuRuntime::client(&Default::default());
         let n = self.num_envs;
         let out = client.empty(n * Self::OBS_DIM * core::mem::size_of::<f32>());
-        // Single cube (see SCALE BOUNDS): all N lanes in one workgroup.
+        // Tiled across a CubeCount grid (block = CARTPOLE_CUBE_BLOCK) so N is unbounded — the
+        // kernel guards `ABSOLUTE_POS < x.len()`. Mirrors `CartPolePhysics::step`.
+        let block = (n as u32).clamp(1, CARTPOLE_CUBE_BLOCK);
+        let num_cubes = (n as u32).div_ceil(block);
         unsafe {
             pack_obs::launch::<WgpuRuntime>(
                 &client,
-                CubeCount::Static(1, 1, 1),
-                CubeDim::new_1d(n as u32),
+                CubeCount::Static(num_cubes, 1, 1),
+                CubeDim::new_1d(block),
                 ArrayArg::from_raw_parts(self.state_x.clone(), n),
                 ArrayArg::from_raw_parts(self.state_x_dot.clone(), n),
                 ArrayArg::from_raw_parts(self.state_theta.clone(), n),
@@ -985,13 +988,15 @@ impl WgpuResidentCartPole {
         let oterm = client.empty(bu);
         let orew = client.empty(bf);
         let ofirst = client.empty(bu);
-        // Single cube: all N lanes in one workgroup (see `WgpuResidentCartPole` SCALE BOUNDS
-        // — caps N at the device max workgroup; tile via `CubeCount` for larger N).
+        // Tiled across a CubeCount grid (block = CARTPOLE_CUBE_BLOCK) so N is unbounded — the
+        // kernel guards `ABSOLUTE_POS < in_x.len()`. Mirrors `CartPolePhysics::step`.
+        let block = (n as u32).clamp(1, CARTPOLE_CUBE_BLOCK);
+        let num_cubes = (n as u32).div_ceil(block);
         unsafe {
             cartpole_autoreset_step::launch::<WgpuRuntime>(
                 &client,
-                CubeCount::Static(1, 1, 1),
-                CubeDim::new_1d(n as u32),
+                CubeCount::Static(num_cubes, 1, 1),
+                CubeDim::new_1d(block),
                 ArrayArg::from_raw_parts(self.state_x.clone(), n),
                 ArrayArg::from_raw_parts(self.state_x_dot.clone(), n),
                 ArrayArg::from_raw_parts(self.state_theta.clone(), n),

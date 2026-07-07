@@ -136,3 +136,36 @@ fn wgpu_resident_step_device_advances_from_device_action_handle() {
     );
     println!("WgpuResidentCartPole step_device: advanced {n} lanes from a device action handle");
 }
+
+/// The resident kernels tile across a `CubeCount` grid, so `num_envs` may exceed one
+/// workgroup (a single-cube launch caps at the device max, ~1024). N = 2048 forces tiling:
+/// every lane must still init, step, terminate and autoreset correctly across cube boundaries.
+#[test]
+fn wgpu_resident_step_k_tiles_beyond_one_workgroup() {
+    let n = 2048usize; // > any device's max threads-per-workgroup -> requires CubeCount tiling
+    let mut env = WgpuResidentCartPole::new(n, 5);
+
+    let init = env.reset();
+    assert_eq!(init.len(), n);
+    for o in &init {
+        assert!(
+            (-0.05..0.05).contains(&o[0]),
+            "every tiled lane must init in range"
+        );
+    }
+
+    let k = 40usize;
+    let actions: Vec<Vec<u32>> = (0..k).map(|_| vec![1u32; n]).collect();
+    let roll = env.step_k(&actions);
+    assert_eq!(roll.observations.len(), k);
+    assert_eq!(roll.observations[0].len(), n);
+    // Step 0 has no prior termination, so every one of the N tiled lanes takes a live step.
+    assert!(
+        roll.rewards[0].iter().all(|&r| r == 1.0),
+        "all {n} tiled lanes must step live on step 0"
+    );
+    // Constant push terminates + autoresets somewhere across the tiles.
+    assert!(roll.terminated.iter().flatten().any(|&t| t));
+    assert!(roll.first.iter().flatten().any(|&f| f));
+    println!("WgpuResidentCartPole tiled: {n} lanes (> 1 workgroup) x {k} steps ran across a CubeCount grid");
+}
