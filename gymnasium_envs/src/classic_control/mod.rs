@@ -11,12 +11,16 @@ pub mod flappy_cubecl;
 pub mod mountain_car;
 pub mod mountain_car_continuous;
 pub mod pendulum;
+#[cfg(feature = "cubecl-wgpu")]
+pub mod pendulum_cubecl;
 /// Shared surface for the GPU-resident wedge envs (the [`resident::ResidentPixelEnv`] trait).
 #[cfg(feature = "cubecl-wgpu")]
 pub mod resident;
 
 #[cfg(feature = "cubecl-wgpu")]
 pub use flappy_cubecl::WgpuResidentFlappy;
+#[cfg(feature = "cubecl-wgpu")]
+pub use pendulum_cubecl::WgpuResidentPendulum;
 #[cfg(feature = "cubecl-wgpu")]
 pub use resident::{DeviceStep, ResidentPixelEnv};
 

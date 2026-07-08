@@ -43,7 +43,7 @@ pub use classic_control::{
     ContinuousAction, DiscreteAction, Observation,
 };
 #[cfg(feature = "cubecl-wgpu")]
-pub use classic_control::{ResidentPixelEnv, WgpuResidentFlappy};
+pub use classic_control::{ResidentPixelEnv, WgpuResidentFlappy, WgpuResidentPendulum};
 #[cfg(feature = "ndarray")]
 pub use preview::{NativeTextFrame, NativeTextPreview, NativeTextPreviewConfig};
 #[cfg(all(feature = "ndarray", feature = "dataset"))]
