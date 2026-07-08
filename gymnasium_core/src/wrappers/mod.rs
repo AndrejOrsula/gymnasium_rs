@@ -4,6 +4,7 @@ use crate::{
 };
 
 pub mod clipping;
+pub mod normalize;
 pub mod time_limit;
 
 /// Abstraction for wrapping [`Env`] instances with additional functionality.
@@ -48,13 +49,17 @@ pub trait Wrapper<E: Env> {
 
     /// In-place modification of the output observations contained in [`StepReturn`] and [`ResetReturn`].
     /// This wrapper is applied both after [`Wrapper::wrap_step_return()`] and [`Wrapper::wrap_reset_return()`].
-    fn wrap_observation(&self, _env: &E, _observation: &mut E::TensorLike) -> Result<()> {
+    ///
+    /// Takes `&mut self` so a wrapper can carry running state (e.g. the running mean/variance a
+    /// normalizing wrapper updates from each observation). Applied in the wrapper sequence order.
+    fn wrap_observation(&mut self, _env: &E, _observation: &mut E::TensorLike) -> Result<()> {
         Ok(())
     }
 
     /// In-place modification of the output rewards contained in [`StepReturn`].
-    /// This wrapper is applied after [`Wrapper::wrap_step_return()`].
-    fn wrap_reward(&self, _env: &E, _reward: &mut E::RewardType) -> Result<()> {
+    /// This wrapper is applied after [`Wrapper::wrap_step_return()`]. Takes `&mut self` so a
+    /// wrapper can carry running state.
+    fn wrap_reward(&mut self, _env: &E, _reward: &mut E::RewardType) -> Result<()> {
         Ok(())
     }
 
