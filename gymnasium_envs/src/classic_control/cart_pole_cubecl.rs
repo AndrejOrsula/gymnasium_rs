@@ -62,7 +62,7 @@ const CARTPOLE_CUBE_BLOCK: u32 = 64;
 /// produces (`N·C·H·W / block`). `ABSOLUTE_POS` linearizes across the whole grid, so the
 /// kernels' `ABSOLUTE_POS < len` guard still covers the rounded-up excess.
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
-fn cube_grid(num_cubes: u32) -> CubeCount {
+pub(super) fn cube_grid(num_cubes: u32) -> CubeCount {
     const MAX: u32 = 65_535;
     if num_cubes <= MAX {
         CubeCount::Static(num_cubes, 1, 1)
@@ -963,19 +963,11 @@ pub struct ResidentRollout {
     pub first: Vec<Vec<bool>>,
 }
 
-/// The per-transition device signals from [`WgpuResidentCartPole::step_device`]: reward,
-/// terminated, and episode-start (`first`) handles, each `[N]`. Kept on-device; batch-read
-/// at the end of a rollout (one host sync).
+/// The per-transition device signals from [`WgpuResidentCartPole::step_device`] — moved to
+/// [`super::resident`] as the env-agnostic transition type; re-exported here so the
+/// `cart_pole_cubecl::DeviceStep` path (and its `lib.rs` re-export) keep resolving.
 #[cfg(feature = "cubecl-wgpu")]
-#[derive(Debug, Clone)]
-pub struct DeviceStep {
-    /// `[N]` reward (1.0 on a live step, 0.0 on a reset step).
-    pub reward: Handle,
-    /// `[N]` termination flags (u32 0/1).
-    pub terminated: Handle,
-    /// `[N]` episode-start flags (u32 0/1, set on a reset step).
-    pub first: Handle,
-}
+pub use super::resident::DeviceStep;
 
 #[cfg(feature = "cubecl-wgpu")]
 struct StepHandles {
@@ -1221,5 +1213,38 @@ impl WgpuResidentCartPole {
             terminated,
             first,
         }
+    }
+}
+
+/// The resident CartPole as a generic [`ResidentPixelEnv`] (its pixel render bakes a lookahead
+/// frame; contrast the honest single-frame [`super::flappy_cubecl::WgpuResidentFlappy`]). Lets
+/// oniro's generic conv-DQN collector drive CartPole and Flappy through one code path. Methods
+/// forward to the inherent impls (fully-qualified to disambiguate from these same-named trait
+/// methods).
+#[cfg(feature = "cubecl-wgpu")]
+impl super::resident::ResidentPixelEnv for WgpuResidentCartPole {
+    const N_ACTIONS: usize = 2;
+    const RENDER_C: usize = 2;
+    const RENDER_H: usize = 16;
+    const RENDER_W: usize = 16;
+
+    fn new(num_envs: usize, seed: u64) -> Self {
+        WgpuResidentCartPole::new(num_envs, seed)
+    }
+
+    fn num_envs(&self) -> usize {
+        self.num_envs
+    }
+
+    fn reset_env(&mut self) {
+        let _ = WgpuResidentCartPole::reset(self);
+    }
+
+    fn render_packed_handle(&self) -> Handle {
+        WgpuResidentCartPole::render_packed_handle(self)
+    }
+
+    fn step_device(&mut self, action: Handle) -> DeviceStep {
+        WgpuResidentCartPole::step_device(self, action)
     }
 }
