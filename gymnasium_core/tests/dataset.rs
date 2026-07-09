@@ -14,55 +14,12 @@ use ndarray::{arr1, Array, IxDyn};
 type F32Tensor = Array<f32, IxDyn>;
 type UsizeTensor = Array<usize, IxDyn>;
 
-struct TestEnv;
-struct TestConfig;
-
-impl EnvConfig for TestConfig {}
-
-impl Env for TestEnv {
-    type DType = f32;
-    type TensorLike = F32Tensor;
-    type ActionDType = usize;
-    type ActionTensorLike = UsizeTensor;
-    type Config = TestConfig;
-    type ActionSpace = DiscreteSpace;
-    type ObservationSpace = BoxSpace<f32>;
-    type RewardType = f32;
-    type InfoType = Info;
-
-    fn action_space(&self) -> &Self::ActionSpace {
-        unimplemented!("recorder tests do not step the test env")
-    }
-
-    fn observation_space(&self) -> &Self::ObservationSpace {
-        unimplemented!("recorder tests do not step the test env")
-    }
-
-    fn new(_cfg: Self::Config) -> GymnasiumResult<Self>
-    where
-        Self: Sized,
-    {
-        Ok(Self)
-    }
-
-    fn step(&mut self, _action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>>
-    where
-        Self: Sized,
-    {
-        unimplemented!("recorder tests do not step the test env")
-    }
-
-    fn reset(&mut self) -> GymnasiumResult<gymnasium_core::ResetReturn<Self>>
-    where
-        Self: Sized,
-    {
-        unimplemented!("recorder tests do not reset the test env")
-    }
-
-    fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
-        Ok(Box::new(()))
-    }
-}
+// The scalar-recorder tests below use `CounterEnv` purely as a TYPE witness:
+// `ScalarTrajectoryRecorder<E: Env>` projects only `E::{DType, ActionDType, RewardType}` (it
+// wraps the same raw-typed `WorkerTrajectoryRecorder` the vector recorder uses), and the tests
+// drive the recorder directly with hand-built observations, never stepping the env. `CounterEnv`
+// (a fully-implemented env, defined below) supplies those associated types, so no stub env is
+// needed to name the recorder.
 
 #[derive(Clone, Copy, Debug)]
 struct CounterConfig {
@@ -228,7 +185,7 @@ fn scalar_recorder_captures_reset_transition_final_observation_and_filtered_info
         InfoFilter::key_paths(["score", "episode.length"])
             .with_value_kinds([InfoValueKind::F64, InfoValueKind::U64]),
     );
-    let mut recorder = ScalarTrajectoryRecorder::<TestEnv>::new(options);
+    let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(options);
 
     recorder
         .record_reset(&observation(&[0.0, 1.0]), &info())
@@ -432,7 +389,7 @@ fn tensor_record_rejects_non_contiguous_views() {
 
 #[test]
 fn metadata_and_jsonl_writer_preserve_schema_and_episode_records() {
-    let mut recorder = ScalarTrajectoryRecorder::<TestEnv>::default();
+    let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::default();
     recorder
         .record_reset(&observation(&[0.0]), &Info::new())
         .unwrap();
@@ -479,7 +436,7 @@ fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
     use arrow_ipc::reader::FileReader;
     use std::fs::File;
 
-    let mut recorder = ScalarTrajectoryRecorder::<TestEnv>::new(
+    let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(
         RecorderOptions::new().with_info_filter(InfoFilter::all()),
     );
     let record_info = info();
@@ -632,7 +589,7 @@ fn arrow_record_batch_preserves_vector_resets_worker_boundaries_and_final_observ
 #[test]
 #[cfg(feature = "arrow")]
 fn arrow_ipc_summary_validates_schema_metadata_and_counts_rows() {
-    let mut recorder = ScalarTrajectoryRecorder::<TestEnv>::default();
+    let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::default();
     recorder
         .record_reset(&observation(&[0.0]), &Info::new())
         .unwrap();
