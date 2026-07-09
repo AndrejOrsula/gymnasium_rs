@@ -1,5 +1,6 @@
 use super::{BackendKind, DType, DeviceKind, Result, TensorLike};
 use crate::GymnasiumError;
+use ::burn::tensor::backend::Backend;
 use ::std::borrow::Cow;
 use ::std::marker::PhantomData;
 
@@ -14,8 +15,7 @@ where
 
 impl<T> BurnTensor<T>
 where
-    T: DType + ::burn::tensor::Element + ::burn_ndarray::FloatNdArrayElement,
-    ::burn_ndarray::NdArrayTensor: From<::burn_ndarray::SharedArray<T>>,
+    T: DType + ::burn::tensor::Element,
 {
     #[must_use]
     pub fn as_data(&self) -> &::burn::tensor::TensorData {
@@ -27,18 +27,22 @@ where
         self.data
     }
 
-    pub fn from_ranked<const D: usize>(
-        tensor: ::burn::tensor::Tensor<::burn_ndarray::NdArray<T>, D>,
-    ) -> Self {
+    /// Absorb a ranked Burn tensor on ANY backend `B` into the dynamic-rank host
+    /// [`BurnTensor`] (`into_data` reads the tensor to host `TensorData`; a no-op move on
+    /// CPU/NdArray, a device→host read on a GPU backend).
+    pub fn from_ranked<B: Backend, const D: usize>(tensor: ::burn::tensor::Tensor<B, D>) -> Self {
         Self {
             data: tensor.into_data(),
             _dtype: PhantomData,
         }
     }
 
-    pub fn into_ranked<const D: usize>(
-        self,
-    ) -> Result<::burn::tensor::Tensor<::burn_ndarray::NdArray<T>, D>> {
+    /// Materialise the stored data as a ranked Burn tensor on ANY backend `B` (constructed on
+    /// `B`'s default device). Errors if the dynamic rank does not match `D`.
+    pub fn into_ranked<B: Backend, const D: usize>(self) -> Result<::burn::tensor::Tensor<B, D>>
+    where
+        B::Device: Default,
+    {
         if self.data.shape.len() != D {
             return Err(GymnasiumError::ValueError(format!(
                 "Burn Tensor rank {D} cannot represent dynamic shape {:?}",
@@ -48,14 +52,14 @@ where
 
         Ok(::burn::tensor::Tensor::from_data(
             self.data,
-            &::burn_ndarray::NdArrayDevice::Cpu,
+            &B::Device::default(),
         ))
     }
 }
 
 impl<T> TensorLike<T> for BurnTensor<T>
 where
-    T: DType + ::burn::tensor::Element + ::burn_ndarray::FloatNdArrayElement,
+    T: DType + ::burn::tensor::Element,
 {
     fn backend(&self) -> BackendKind {
         BackendKind::Burn
@@ -103,15 +107,19 @@ where
     }
 }
 
-impl<T, const D: usize> TensorLike<T> for ::burn::tensor::Tensor<::burn_ndarray::NdArray<T>, D>
+impl<T, B, const D: usize> TensorLike<T> for ::burn::tensor::Tensor<B, D>
 where
-    T: DType + ::burn::tensor::Element + ::burn_ndarray::FloatNdArrayElement,
-    ::burn_ndarray::NdArrayTensor: From<::burn_ndarray::SharedArray<T>>,
+    T: DType + ::burn::tensor::Element,
+    B: Backend,
+    B::Device: Default,
 {
     fn backend(&self) -> BackendKind {
         BackendKind::Burn
     }
 
+    // Reported as CPU: the only Burn backend gymnasium constructs tensors on today is the
+    // NdArray (CPU) default. A device-kind-accurate report for GPU backends (e.g. a
+    // `DeviceKind::Wgpu`) is a follow-up alongside a wgpu `TensorLike` producer.
     fn device(&self) -> DeviceKind {
         DeviceKind::Cpu
     }
@@ -132,7 +140,7 @@ where
 
         validate_shape_data_len(shape, data.len())?;
         let data = ::burn::tensor::TensorData::new(data, shape.to_vec());
-        Ok(Self::from_data(data, &::burn_ndarray::NdArrayDevice::Cpu))
+        Ok(Self::from_data(data, &B::Device::default()))
     }
 
     fn is_contiguous(&self) -> bool {
