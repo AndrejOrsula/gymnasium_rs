@@ -14,10 +14,6 @@ pub enum GymnasiumError {
     #[error(transparent)]
     NdarrayShapeError(#[from] ndarray::ShapeError),
 
-    #[cfg(feature = "candle")]
-    #[error(transparent)]
-    CandleCoreError(#[from] candle_core::Error),
-
     #[error("Dependency error: {0}")]
     DependencyError(String),
     #[error("Invalid space: {0}")]

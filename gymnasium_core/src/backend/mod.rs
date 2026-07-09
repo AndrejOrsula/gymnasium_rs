@@ -6,8 +6,6 @@ pub mod std;
 
 #[cfg(feature = "burn")]
 pub mod burn;
-#[cfg(feature = "candle")]
-pub mod candle;
 #[cfg(feature = "ndarray")]
 pub mod ndarray;
 #[cfg(feature = "numpy")]

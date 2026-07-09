@@ -5,7 +5,6 @@ pub enum BackendKind {
     Std,
     Ndarray,
     NumPy,
-    Candle,
     Burn,
     PythonObject,
     Unknown,

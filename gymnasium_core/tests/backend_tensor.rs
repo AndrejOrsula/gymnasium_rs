@@ -1,20 +1,10 @@
-#[cfg(any(feature = "burn", feature = "candle", feature = "ndarray"))]
+#[cfg(any(feature = "burn", feature = "ndarray"))]
 use gymnasium_core::space::BoxSpace;
-#[cfg(any(
-    feature = "burn",
-    feature = "candle",
-    feature = "ndarray",
-    feature = "numpy"
-))]
+#[cfg(any(feature = "burn", feature = "ndarray", feature = "numpy"))]
 use gymnasium_core::Space;
-#[cfg(any(feature = "burn", feature = "candle", feature = "ndarray"))]
+#[cfg(any(feature = "burn", feature = "ndarray"))]
 use gymnasium_core::{batch_tensors, split_batched_tensor};
-#[cfg(any(
-    feature = "burn",
-    feature = "candle",
-    feature = "ndarray",
-    feature = "numpy"
-))]
+#[cfg(any(feature = "burn", feature = "ndarray", feature = "numpy"))]
 use gymnasium_core::{BackendKind, DeviceKind, TensorLike};
 
 #[cfg(feature = "ndarray")]
@@ -91,70 +81,6 @@ fn ndarray_to_vec_exports_noncontiguous_views_without_mutating() {
     assert_eq!(tensor.shape(), &[3, 2]);
     assert_eq!(tensor.to_vec().unwrap(), vec![0, 3, 1, 4, 2, 5]);
     assert!(!<ArrayI32 as TensorLike<i32>>::is_contiguous(&tensor));
-}
-
-#[cfg(feature = "candle")]
-#[test]
-fn candle_from_shape_vec_uses_cpu_metadata_and_owned_value_access() {
-    let mut tensor =
-        <candle_core::Tensor as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0])
-            .unwrap();
-
-    assert_eq!(
-        <candle_core::Tensor as TensorLike<f32>>::shape(&tensor).as_ref(),
-        &[2, 2]
-    );
-    assert!(<candle_core::Tensor as TensorLike<f32>>::is_contiguous(
-        &tensor
-    ));
-    assert_eq!(
-        <candle_core::Tensor as TensorLike<f32>>::to_vec(&tensor).unwrap(),
-        vec![1.0, 2.0, 3.0, 4.0]
-    );
-
-    let metadata = <candle_core::Tensor as TensorLike<f32>>::metadata(&tensor);
-    assert_eq!(metadata.backend, BackendKind::Candle);
-    assert_eq!(metadata.device, DeviceKind::Cpu);
-    assert_eq!(metadata.shape, vec![2, 2]);
-    assert!(metadata.is_contiguous);
-
-    <candle_core::Tensor as TensorLike<f32>>::ensure_contiguous(&mut tensor).unwrap();
-
-    assert!(<candle_core::Tensor as TensorLike<f32>>::as_slice(&tensor).is_none());
-    assert!(<candle_core::Tensor as TensorLike<f32>>::as_slice_mut(&mut tensor).is_none());
-}
-
-#[cfg(feature = "candle")]
-#[test]
-fn candle_spaces_and_batches_can_use_owned_value_export() {
-    let space: BoxSpace<f32> = BoxSpace::new_identical_bounds(vec![2], -2.0, 2.0).unwrap();
-    let first =
-        <candle_core::Tensor as TensorLike<f32>>::from_shape_vec(&[2], vec![-0.5, 0.25]).unwrap();
-    let second =
-        <candle_core::Tensor as TensorLike<f32>>::from_shape_vec(&[2], vec![0.75, 1.25]).unwrap();
-
-    assert!(space.contains(&first));
-    assert!(space.contains(&second));
-
-    let batch = batch_tensors::<f32, candle_core::Tensor>([&first, &second]).unwrap();
-    assert_eq!(
-        <candle_core::Tensor as TensorLike<f32>>::shape(&batch).as_ref(),
-        &[2, 2]
-    );
-    assert_eq!(
-        <candle_core::Tensor as TensorLike<f32>>::to_vec(&batch).unwrap(),
-        vec![-0.5, 0.25, 0.75, 1.25]
-    );
-
-    let split = split_batched_tensor::<f32, candle_core::Tensor>(&batch, 2, &[2]).unwrap();
-    assert_eq!(
-        <candle_core::Tensor as TensorLike<f32>>::to_vec(&split[0]).unwrap(),
-        <candle_core::Tensor as TensorLike<f32>>::to_vec(&first).unwrap()
-    );
-    assert_eq!(
-        <candle_core::Tensor as TensorLike<f32>>::to_vec(&split[1]).unwrap(),
-        <candle_core::Tensor as TensorLike<f32>>::to_vec(&second).unwrap()
-    );
 }
 
 #[cfg(feature = "burn")]
@@ -242,35 +168,6 @@ fn tensorlike_from_tensor_converts_ndarray_burn_and_repacks_layout() {
     );
 }
 
-#[cfg(all(feature = "ndarray", feature = "candle"))]
-#[test]
-fn tensorlike_from_tensor_converts_ndarray_candle_and_repacks_layout() {
-    let source: ArrayF32 =
-        ndarray::Array::from_shape_vec(ndarray::IxDyn(&[2, 3]), vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0])
-            .unwrap()
-            .reversed_axes();
-
-    assert!(!<ArrayF32 as TensorLike<f32>>::is_contiguous(&source));
-
-    let candle = <candle_core::Tensor as TensorLike<f32>>::from_tensor(source).unwrap();
-
-    assert_eq!(
-        <candle_core::Tensor as TensorLike<f32>>::shape(&candle).as_ref(),
-        &[3, 2]
-    );
-    assert_eq!(
-        <candle_core::Tensor as TensorLike<f32>>::to_vec(&candle).unwrap(),
-        vec![0.0, 3.0, 1.0, 4.0, 2.0, 5.0]
-    );
-
-    let roundtrip = <ArrayF32 as TensorLike<f32>>::from_tensor(candle).unwrap();
-    assert_eq!(roundtrip.shape(), &[3, 2]);
-    assert_eq!(
-        roundtrip.to_vec().unwrap(),
-        vec![0.0, 3.0, 1.0, 4.0, 2.0, 5.0]
-    );
-}
-
 #[cfg(all(feature = "ndarray", feature = "numpy"))]
 #[test]
 fn tensorlike_from_tensor_converts_ndarray_numpy_and_noncontiguous_views() {
@@ -307,33 +204,6 @@ fn tensorlike_from_tensor_converts_ndarray_numpy_and_noncontiguous_views() {
         assert_eq!(converted.shape(), &[2, 2]);
         assert_eq!(converted.to_vec().unwrap(), vec![0.0, 2.0, 3.0, 5.0]);
     });
-}
-
-#[cfg(all(feature = "candle", feature = "numpy"))]
-#[test]
-fn tensorlike_from_tensor_converts_candle_numpy_directly() {
-    type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
-
-    pyo3::Python::initialize();
-
-    let candle =
-        <candle_core::Tensor as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![0.5, 1.5, 2.5, 3.5])
-            .unwrap();
-    let py_array = <PyArrayF32 as TensorLike<f32>>::from_tensor(candle).unwrap();
-
-    assert_eq!(py_array.metadata().backend, BackendKind::NumPy);
-    assert_eq!(py_array.shape().as_ref(), &[2, 2]);
-    assert_eq!(py_array.to_vec().unwrap(), vec![0.5, 1.5, 2.5, 3.5]);
-
-    let candle_roundtrip = <candle_core::Tensor as TensorLike<f32>>::from_tensor(py_array).unwrap();
-    assert_eq!(
-        <candle_core::Tensor as TensorLike<f32>>::shape(&candle_roundtrip).as_ref(),
-        &[2, 2]
-    );
-    assert_eq!(
-        <candle_core::Tensor as TensorLike<f32>>::to_vec(&candle_roundtrip).unwrap(),
-        vec![0.5, 1.5, 2.5, 3.5]
-    );
 }
 
 #[cfg(feature = "numpy")]

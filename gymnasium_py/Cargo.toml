@@ -21,7 +21,6 @@ default = []
 python = ["dep:pyo3", "gymnasium/python"]
 numpy = ["python", "gymnasium/numpy"]
 ndarray = ["gymnasium/ndarray"]
-candle = ["gymnasium/candle"]
 envs = ["ndarray", "gymnasium/envs"]
 
 [lib]

@@ -29,14 +29,12 @@ arrow-ipc = { workspace = true, optional = true }
 arrow-schema = { workspace = true, optional = true }
 burn = { workspace = true, optional = true }
 burn-ndarray = { workspace = true, optional = true }
-candle-core = { workspace = true, optional = true }
 cubecl = { workspace = true, optional = true }
 
 [features]
 default = ["ndarray"]
 python = ["dep:pyo3", "gymnasium_sys"]
 ndarray = ["dep:ndarray"]
-candle = ["dep:candle-core"]
 numpy = ["python", "dep:numpy"]
 gymnasium_sys = ["dep:gymnasium_sys", "gymnasium_sys/python"]
 

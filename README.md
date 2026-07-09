@@ -63,8 +63,6 @@ Optional features keep heavier interop paths explicit:
 - `numpy` switches Python tensor exchange to NumPy array tensors and keeps the
   same `PythonEnv`, `PythonDiscreteActionEnv`, `PythonMultiBinaryActionEnv`,
   and `PythonMultiDiscreteActionEnv` APIs; it also enables `python`.
-- `candle` enables compile-tested Candle tensor conversion, metadata, value
-  export, and basic space/batch checks. It is not a full training backend.
 - `burn` enables compile-tested Burn conversion support through a small dynamic
   `BurnTensor` adapter plus explicit ranked Burn NdArray tensor conversion. It
   covers metadata, value export, and basic space/batch checks, not a full
@@ -94,7 +92,7 @@ shape.
 
 The shared `TensorLike::from_tensor` method converts between enabled tensor
 backends with the same dtype by preserving shape and owned values. This is the
-intended bridge for ndarray, NumPy/Python, Candle, and Burn interop; backend
+intended bridge for ndarray, NumPy/Python, and Burn interop; backend
 features still opt in independently.
 
 Within the tensor interface, `to_vec()` is the owned-value export path. It may

@@ -127,7 +127,7 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
     for license in ["\"CC0-1.0\"", "\"Zlib\""] {
         assert!(
             deny_toml.contains(license),
-            "cargo-deny should allow all-features Burn/Candle transitive license: {license}"
+            "cargo-deny should allow all-features Burn transitive license: {license}"
         );
     }
     for removed_key in [

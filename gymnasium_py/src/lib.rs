@@ -1310,7 +1310,5 @@ fn gymnasium_error_to_py(err: GymnasiumError) -> PyErr {
         GymnasiumError::PyError(err) => err,
         #[cfg(feature = "ndarray")]
         GymnasiumError::NdarrayShapeError(err) => PyValueError::new_err(err.to_string()),
-        #[cfg(feature = "candle")]
-        GymnasiumError::CandleCoreError(err) => PyRuntimeError::new_err(err.to_string()),
     }
 }
