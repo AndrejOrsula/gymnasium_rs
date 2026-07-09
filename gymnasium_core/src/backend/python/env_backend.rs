@@ -1,0 +1,297 @@
+//! Per-feature backend for the Python `Env` adapters.
+//!
+//! The `numpy` and `python` (object) observation backends share ~80% of their
+//! adapter logic; the only real divergence is (a) the element bound on `T`,
+//! (b) the observation tensor type, and (c) a handful of helpers that convert
+//! between Rust and Python. This module exposes those divergent pieces behind a
+//! single, feature-selected API so that `env.rs` can be written exactly once.
+//!
+//! Every public item below is declared *twice* — once per feature — with the
+//! same name and the same signature, so downstream code never mentions a
+//! backend-specific type.
+
+use super::transition::render_env_output;
+use crate::{DynSpaceSampleUniform, GymnasiumError, RenderMode, RenderOutput, Result, Space};
+use pyo3::types::PyAnyMethods;
+
+// ---------------------------------------------------------------------------
+// NumPy observation backend
+// ---------------------------------------------------------------------------
+
+/// The observation / tensor type produced by this backend.
+#[cfg(feature = "numpy")]
+pub(crate) type ObsTensor<T> = pyo3::Py<numpy::PyArray<T, numpy::IxDyn>>;
+
+/// The element bound carried by every adapter over this backend.
+///
+/// `super::env` combines this with [`crate::DType`] (`Clone + 'static`), which
+/// reproduces the original `numpy::Element + Clone + 'static` struct bound.
+#[cfg(feature = "numpy")]
+pub(crate) trait ObsElement: numpy::Element {}
+
+#[cfg(feature = "numpy")]
+impl<T: numpy::Element> ObsElement for T {}
+
+/// Extract observation `index` from a Gymnasium step/reset output tuple.
+#[cfg(feature = "numpy")]
+pub(crate) fn extract_obs<T>(
+    output: &pyo3::Bound<'_, pyo3::types::PyTuple>,
+    index: usize,
+    context: &str,
+) -> Result<ObsTensor<T>>
+where
+    T: numpy::Element + 'static,
+{
+    let value = output.get_item(index)?;
+    let value: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> = value.cast_into().map_err(|err| {
+        GymnasiumError::TypeError(format!(
+            "Python Gymnasium {context} is not a NumPy array: {err}"
+        ))
+    })?;
+
+    Ok(value.unbind())
+}
+
+/// Extract the `(low, high)` bound vectors of a Box space.
+#[cfg(feature = "numpy")]
+pub(crate) fn extract_box_bounds<T>(
+    low: &pyo3::Bound<'_, pyo3::PyAny>,
+    high: &pyo3::Bound<'_, pyo3::PyAny>,
+) -> Result<(Vec<T>, Vec<T>)>
+where
+    T: numpy::Element + Clone + 'static,
+{
+    Ok((
+        extract_numpy_box_bound(low, "Box.low")?,
+        extract_numpy_box_bound(high, "Box.high")?,
+    ))
+}
+
+#[cfg(feature = "numpy")]
+fn extract_numpy_box_bound<T>(value: &pyo3::Bound<'_, pyo3::PyAny>, label: &str) -> Result<Vec<T>>
+where
+    T: numpy::Element + Clone + 'static,
+{
+    use crate::backend::TensorLike;
+
+    let value: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> = value
+        .clone()
+        .cast_into()
+        .map_err(|err| GymnasiumError::TypeError(format!("NumPy {label} is invalid: {err}")))?;
+
+    value
+        .to_owned()
+        .unbind()
+        .to_vec()
+        .map_err(|err| GymnasiumError::TypeError(format!("NumPy {label} is invalid: {err}")))
+}
+
+/// Validate an observation against the observation space.
+#[cfg(feature = "numpy")]
+pub(crate) fn validate_obs<T>(
+    observation_space: &DynSpaceSampleUniform<T, ObsTensor<T>>,
+    observation: &ObsTensor<T>,
+    adapter_name: &str,
+    method_name: &str,
+) -> Result<()>
+where
+    T: Copy
+        + num_traits::FromPrimitive
+        + numpy::Element
+        + rand::distr::uniform::SampleUniform
+        + std::cmp::PartialOrd
+        + std::fmt::Debug
+        + 'static,
+    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+{
+    let observation_check = observation_space.check(observation);
+    if let Some(issue) = observation_check.issue() {
+        return Err(GymnasiumError::ValueError(format!(
+            "Observation returned by {adapter_name} {method_name} was rejected by the \
+             observation space: {issue}"
+        )));
+    }
+
+    Ok(())
+}
+
+/// Render the environment into an image/text/human output.
+#[cfg(feature = "numpy")]
+pub(crate) fn render_output<T>(
+    env: &pyo3::Py<pyo3::types::PyAny>,
+    render_mode: &RenderMode,
+    adapter_name: &str,
+) -> Result<Box<dyn RenderOutput>>
+where
+    T: numpy::Element + 'static,
+{
+    render_env_output(env, render_mode, |render_output| {
+        let render_output: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> =
+            render_output.cast_into().map_err(|err| {
+                GymnasiumError::TypeError(format!(
+                    "Python Gymnasium {adapter_name} render output is not a NumPy array: {err}"
+                ))
+            })?;
+        Ok(Box::new(render_output.unbind()) as Box<dyn RenderOutput>)
+    })
+}
+
+/// Convert an action tensor into a Python object for `env.step`.
+#[cfg(feature = "numpy")]
+pub(crate) fn action_to_py<'py, A>(
+    action: &pyo3::Py<numpy::PyArray<A, numpy::IxDyn>>,
+    py: pyo3::Python<'py>,
+) -> pyo3::Bound<'py, pyo3::PyAny>
+where
+    A: numpy::Element,
+{
+    action.bind(py).clone().into_any()
+}
+
+/// Wrap an action-validation error with `step` context (identity for numpy).
+#[cfg(feature = "numpy")]
+pub(crate) fn wrap_action_err(err: GymnasiumError, _context: &str) -> GymnasiumError {
+    err
+}
+
+// ---------------------------------------------------------------------------
+// Python object observation backend
+// ---------------------------------------------------------------------------
+
+/// The observation / tensor type produced by this backend.
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+pub(crate) type ObsTensor<T> = super::tensor::PyTensor<T>;
+
+/// The element bound carried by every adapter over this backend.
+///
+/// `super::env` combines this with [`crate::DType`] (`Clone + 'static`), which
+/// reproduces the original `IntoPyObject + FromPyObject + Clone + 'static`
+/// struct bound.
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+pub(crate) trait ObsElement:
+    for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>
+{
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+impl<T> ObsElement for T where
+    T: for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>
+{
+}
+
+/// Extract observation `index` from a Gymnasium step/reset output tuple.
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+pub(crate) fn extract_obs<T>(
+    output: &pyo3::Bound<'_, pyo3::types::PyTuple>,
+    index: usize,
+    context: &str,
+) -> Result<ObsTensor<T>>
+where
+    T: crate::DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
+{
+    super::tensor::PyTensor::from_py_any_with_context(&output.get_item(index)?, context)
+}
+
+/// Extract the `(low, high)` bound vectors of a Box space.
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+pub(crate) fn extract_box_bounds<T>(
+    low: &pyo3::Bound<'_, pyo3::PyAny>,
+    high: &pyo3::Bound<'_, pyo3::PyAny>,
+) -> Result<(Vec<T>, Vec<T>)>
+where
+    T: crate::DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
+{
+    Ok((
+        extract_tensor_box_bound(low, "Box.low")?,
+        extract_tensor_box_bound(high, "Box.high")?,
+    ))
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+fn extract_tensor_box_bound<T>(value: &pyo3::Bound<'_, pyo3::PyAny>, label: &str) -> Result<Vec<T>>
+where
+    T: crate::DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
+{
+    use crate::backend::TensorLike;
+
+    let value = super::tensor::PyTensor::<T>::from_py_any(value).map_err(|err| {
+        GymnasiumError::TypeError(format!("Python object {label} is invalid: {err}"))
+    })?;
+
+    value.to_vec().map_err(|err| {
+        GymnasiumError::TypeError(format!("Python object {label} is invalid: {err}"))
+    })
+}
+
+/// Validate an observation against the observation space.
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+pub(crate) fn validate_obs<T>(
+    observation_space: &DynSpaceSampleUniform<T, ObsTensor<T>>,
+    observation: &ObsTensor<T>,
+    adapter_name: &str,
+    method_name: &str,
+) -> Result<()>
+where
+    T: crate::DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
+{
+    let observation_check = observation_space.check(observation);
+    if let Some(issue) = observation_check.issue() {
+        return Err(GymnasiumError::ValueError(format!(
+            "Observation returned by {adapter_name} {method_name} was rejected by the \
+             observation space: {issue}"
+        )));
+    }
+
+    Ok(())
+}
+
+/// Render the environment into an image/text/human output.
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+pub(crate) fn render_output<T>(
+    env: &pyo3::Py<pyo3::types::PyAny>,
+    render_mode: &RenderMode,
+    adapter_name: &str,
+) -> Result<Box<dyn RenderOutput>>
+where
+    T: crate::DType
+        + for<'py> pyo3::IntoPyObject<'py>
+        + for<'a, 'py> pyo3::FromPyObject<'a, 'py>
+        + 'static,
+{
+    render_env_output(env, render_mode, |render_output| {
+        let render_output = super::tensor::PyTensor::<T>::from_py_any_with_context(
+            &render_output,
+            &format!("{adapter_name} render output"),
+        )?;
+        Ok(Box::new(render_output) as Box<dyn RenderOutput>)
+    })
+}
+
+/// Convert an action tensor into a Python object for `env.step`.
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+pub(crate) fn action_to_py<'py, A>(
+    action: &super::tensor::PyTensor<A>,
+    py: pyo3::Python<'py>,
+) -> pyo3::Bound<'py, pyo3::PyAny>
+where
+    A: crate::DType,
+{
+    action.as_py_any(py).clone()
+}
+
+/// Wrap an action-validation error with `step` context.
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+pub(crate) fn wrap_action_err(err: GymnasiumError, context: &str) -> GymnasiumError {
+    match err {
+        GymnasiumError::SpaceError(message) => {
+            GymnasiumError::SpaceError(format!("{context}: {message}"))
+        }
+        GymnasiumError::TypeError(message) => {
+            GymnasiumError::TypeError(format!("{context}: {message}"))
+        }
+        GymnasiumError::ValueError(message) => {
+            GymnasiumError::ValueError(format!("{context}: {message}"))
+        }
+        err => GymnasiumError::ValueError(format!("{context}: {err}")),
+    }
+}

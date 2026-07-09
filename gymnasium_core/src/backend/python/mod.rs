@@ -1,18 +1,13 @@
-#[cfg(feature = "numpy")]
+#[cfg(any(feature = "numpy", feature = "python"))]
 mod env;
-#[cfg(all(feature = "python", not(feature = "numpy")))]
-mod env_object;
+#[cfg(any(feature = "numpy", feature = "python"))]
+mod env_backend;
 mod space_extract;
 mod tensor;
 mod transition;
 
-#[cfg(feature = "numpy")]
+#[cfg(any(feature = "numpy", feature = "python"))]
 pub use env::{
-    PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig, PythonMultiBinaryActionEnv,
-    PythonMultiDiscreteActionEnv,
-};
-#[cfg(all(feature = "python", not(feature = "numpy")))]
-pub use env_object::{
     PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig, PythonMultiBinaryActionEnv,
     PythonMultiDiscreteActionEnv,
 };
