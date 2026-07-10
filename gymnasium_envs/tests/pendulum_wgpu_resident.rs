@@ -5,7 +5,7 @@
 
 use cubecl::prelude::*;
 use cubecl::wgpu::WgpuRuntime;
-use gymnasium_envs::WgpuResidentPendulum;
+use gymnasium_envs::{ResidentContinuousEnv, WgpuResidentPendulum};
 
 #[test]
 fn wgpu_resident_pendulum_steps_and_autoresets() {

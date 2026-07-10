@@ -1,14 +1,17 @@
 //! Shared surface for the GPU-resident "wedge" environments (feature `cubecl-wgpu`): the
-//! [`ResidentPixelEnv`] trait every on-device pixel env implements, plus the env-agnostic
-//! [`DeviceStep`] transition signals.
+//! [`ResidentPixelEnv`] and [`ResidentContinuousEnv`] traits every on-device env implements, plus
+//! the env-agnostic [`DeviceStep`] transition signals.
 //!
-//! A resident pixel env holds its whole state as device tensors and exposes an on-device
-//! pixel render ([`ResidentPixelEnv::render_packed_handle`]) plus a fully-on-device step
-//! ([`ResidentPixelEnv::step_device`], action handle in → reward/terminated/first handles out).
-//! Nothing crosses to the host between steps, so a consumer (e.g. oniro's conv-DQN collector)
-//! can render → act → step entirely on the GPU. Generic trainers are written once over this
-//! trait and monomorphized per env ([`super::cart_pole_cubecl::WgpuResidentCartPole`],
-//! [`super::flappy_cubecl::WgpuResidentFlappy`]).
+//! A resident env holds its whole state as device tensors and exposes an on-device observation
+//! (a pixel render for [`ResidentPixelEnv`], a packed state vector for [`ResidentContinuousEnv`])
+//! plus a fully-on-device step (action handle in → reward/terminated/first handles out). Nothing
+//! crosses to the host between steps, so a consumer (e.g. oniro's conv-DQN or continuous
+//! actor-critic collector) can observe → act → step entirely on the GPU. Generic trainers are
+//! written once over a trait and monomorphized per env: pixel envs over [`ResidentPixelEnv`]
+//! ([`super::cart_pole_cubecl::WgpuResidentCartPole`], [`super::flappy_cubecl::WgpuResidentFlappy`]),
+//! continuous-action envs over [`ResidentContinuousEnv`]
+//! ([`super::pendulum_cubecl::WgpuResidentPendulum`],
+//! [`super::mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous`]).
 
 use cubecl::server::Handle;
 
@@ -63,6 +66,44 @@ pub trait ResidentPixelEnv {
 
     /// One resident step driven by a DEVICE action handle (`[N]` u32 bytes, straight from an
     /// on-device policy). Advances the resident state + `done` in place; returns this
+    /// transition's reward/terminated/first handles (device — batch-read at rollout end).
+    fn step_device(&mut self, action: Handle) -> DeviceStep;
+}
+
+/// A GPU-resident CONTINUOUS-action environment whose observation is an on-device packed state
+/// vector, drivable fully on-device. The continuous sibling of [`ResidentPixelEnv`]: implemented by
+/// each resident continuous-control env so a single generic actor-critic trainer (see oniro's
+/// resident SAC/PPO/TD-MPC2) is monomorphized over any of them. Associated consts describe the
+/// fixed observation width and the (symmetric) action bounds so the consumer can size its policy /
+/// critic nets and scale a squashed action without a host round-trip.
+pub trait ResidentContinuousEnv {
+    /// Observation width (elements per lane in the packed `[N, OBS_DIM]` obs buffer).
+    const OBS_DIM: usize;
+    /// Continuous action dimensionality.
+    const ACT_DIM: usize;
+    /// Per-dimension lower action bound (envs here are symmetric: `ACTION_LOW == -ACTION_HIGH`).
+    const ACTION_LOW: f32;
+    /// Per-dimension upper action bound; a `tanh`-squashed policy output scales by this.
+    const ACTION_HIGH: f32;
+
+    /// Build a resident env for `num_envs` lanes with RNG `seed`. All lanes start "done", so the
+    /// first [`Self::reset`] draws a fresh on-device init state per lane.
+    fn new(num_envs: usize, seed: u64) -> Self;
+
+    /// Number of parallel lanes.
+    fn num_envs(&self) -> usize;
+
+    /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step). No
+    /// host read — the next `obs_packed_handle`/`step_device` sees the fresh states.
+    fn reset(&mut self);
+
+    /// The CURRENT resident state packed into one row-major `[N, OBS_DIM]` device obs buffer,
+    /// on-device (no host read). A fresh buffer independent of the resident state, so reading it
+    /// never blocks a later step.
+    fn obs_packed_handle(&self) -> Handle;
+
+    /// One resident step driven by a DEVICE `f32` action handle (`[N]` torque/force bytes, straight
+    /// from an on-device policy). Advances the resident state + `done` in place; returns this
     /// transition's reward/terminated/first handles (device — batch-read at rollout end).
     fn step_device(&mut self, action: Handle) -> DeviceStep;
 }

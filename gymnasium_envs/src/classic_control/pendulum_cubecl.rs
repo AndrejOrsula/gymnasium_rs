@@ -18,15 +18,16 @@ use cubecl::server::Handle;
 use cubecl::wgpu::WgpuRuntime;
 
 use super::cart_pole_cubecl::cube_grid;
-use super::resident::DeviceStep;
+use super::resident::{DeviceStep, ResidentContinuousEnv};
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count.
 const PENDULUM_CUBE_BLOCK: u32 = 64;
 
 /// A uniform draw in `[lo, lo+span)` from a hashed counter — the in-kernel murmur3 PRNG (u32-only;
-/// WGSL has no u64), drawing a fresh init state on-device at each episode reset.
+/// WGSL has no u64), drawing a fresh init state on-device at each episode reset. Shared with the
+/// sibling resident continuous env ([`super::mountain_car_continuous_cubecl`]).
 #[cube]
-fn hash_draw(counter: u32, lo: f32, span: f32) -> f32 {
+pub(super) fn hash_draw(counter: u32, lo: f32, span: f32) -> f32 {
     let mut h = counter;
     h ^= h >> 16u32;
     h *= 0x85ebca6bu32;
@@ -44,7 +45,14 @@ fn hash_draw(counter: u32, lo: f32, span: f32) -> f32 {
 /// 0`, `first = 1`, per-lane `episode` advanced + `step_count` zeroed. `in_done` is the prior step's
 /// `out_terminated`, so a K-step rollout resets capped lanes with ZERO host sync.
 #[cube(launch)]
-#[allow(clippy::too_many_arguments)]
+// The π / 2π constants are baked as f32 literals: a `#[cube]` kernel compiles to WGSL and does not
+// take `f32::consts::{PI, TAU}` (they don't expand through the macro), so the literal form is
+// deliberate here.
+#[allow(
+    clippy::too_many_arguments,
+    clippy::approx_constant,
+    clippy::excessive_precision
+)]
 fn pendulum_autoreset_step(
     in_theta: &Array<f32>,
     in_theta_dot: &Array<f32>,
@@ -147,38 +155,6 @@ pub struct WgpuResidentPendulum {
 }
 
 impl WgpuResidentPendulum {
-    /// Pendulum observation dimensionality (`[cos θ, sin θ, θ̇]`).
-    pub const OBS_DIM: usize = 3;
-    /// Continuous action dimensionality (a single torque).
-    pub const ACT_DIM: usize = 1;
-    /// Per-dimension action bounds (torque in `[-2, 2]`).
-    pub const ACTION_LOW: f32 = -2.0;
-    pub const ACTION_HIGH: f32 = 2.0;
-
-    /// Build a resident Pendulum for `num_envs` lanes with RNG `seed`. All lanes start "done", so
-    /// the first [`Self::reset`] draws a fresh on-device init state per lane.
-    pub fn new(num_envs: usize, seed: u64) -> Self {
-        assert!(num_envs >= 1, "num_envs must be >= 1");
-        let client = WgpuRuntime::client(&Default::default());
-        let zeros_f = vec![0u8; num_envs * core::mem::size_of::<f32>()];
-        let ones_u: Vec<u32> = vec![1; num_envs];
-        let zeros_u: Vec<u32> = vec![0; num_envs];
-        Self {
-            num_envs,
-            theta: client.create_from_slice(&zeros_f),
-            theta_dot: client.create_from_slice(&zeros_f),
-            done: client.create_from_slice(u32::as_bytes(&ones_u)),
-            episode: client.create_from_slice(u32::as_bytes(&zeros_u)),
-            step_count: client.create_from_slice(u32::as_bytes(&zeros_u)),
-            seed_handle: client.create_from_slice(u32::as_bytes(&[seed as u32])),
-        }
-    }
-
-    /// Number of parallel lanes.
-    pub fn num_envs(&self) -> usize {
-        self.num_envs
-    }
-
     /// Launch one on-device autoreset step from an already-on-device `f32` action handle (`[N]`
     /// f32 bytes), advance the resident state + `done` in place, and return this transition's
     /// reward/terminated/first device signals.
@@ -235,9 +211,44 @@ impl WgpuResidentPendulum {
         self.launch_step_handle(action_h)
     }
 
+}
+
+impl ResidentContinuousEnv for WgpuResidentPendulum {
+    /// Pendulum observation dimensionality (`[cos θ, sin θ, θ̇]`).
+    const OBS_DIM: usize = 3;
+    /// Continuous action dimensionality (a single torque).
+    const ACT_DIM: usize = 1;
+    /// Per-dimension action bounds (torque in `[-2, 2]`).
+    const ACTION_LOW: f32 = -2.0;
+    const ACTION_HIGH: f32 = 2.0;
+
+    /// Build a resident Pendulum for `num_envs` lanes with RNG `seed`. All lanes start "done", so
+    /// the first [`Self::reset`] draws a fresh on-device init state per lane.
+    fn new(num_envs: usize, seed: u64) -> Self {
+        assert!(num_envs >= 1, "num_envs must be >= 1");
+        let client = WgpuRuntime::client(&Default::default());
+        let zeros_f = vec![0u8; num_envs * core::mem::size_of::<f32>()];
+        let ones_u: Vec<u32> = vec![1; num_envs];
+        let zeros_u: Vec<u32> = vec![0; num_envs];
+        Self {
+            num_envs,
+            theta: client.create_from_slice(&zeros_f),
+            theta_dot: client.create_from_slice(&zeros_f),
+            done: client.create_from_slice(u32::as_bytes(&ones_u)),
+            episode: client.create_from_slice(u32::as_bytes(&zeros_u)),
+            step_count: client.create_from_slice(u32::as_bytes(&zeros_u)),
+            seed_handle: client.create_from_slice(u32::as_bytes(&[seed as u32])),
+        }
+    }
+
+    /// Number of parallel lanes.
+    fn num_envs(&self) -> usize {
+        self.num_envs
+    }
+
     /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step). No
     /// host read — the next `obs_packed_handle`/`step_device` sees the fresh states.
-    pub fn reset(&mut self) {
+    fn reset(&mut self) {
         let client = WgpuRuntime::client(&Default::default());
         let ones_u: Vec<u32> = vec![1; self.num_envs];
         let zeros_u: Vec<u32> = vec![0; self.num_envs];
@@ -250,7 +261,7 @@ impl WgpuResidentPendulum {
     /// The CURRENT resident state as one row-major `[N, 3]` device obs buffer `[cos θ, sin θ, θ̇]`,
     /// packed on-device via [`pack_obs_pendulum`] — no host read. A fresh buffer independent of the
     /// resident state, so reading it never blocks a later step.
-    pub fn obs_packed_handle(&self) -> Handle {
+    fn obs_packed_handle(&self) -> Handle {
         let client = WgpuRuntime::client(&Default::default());
         let n = self.num_envs;
         let out = client.empty(n * Self::OBS_DIM * core::mem::size_of::<f32>());
@@ -273,7 +284,7 @@ impl WgpuResidentPendulum {
     /// fully-on-device wedge: the action comes straight from an on-device policy and never touches
     /// the host. Advances the resident state + `done` in place; returns this transition's
     /// reward/terminated/first handles (device — batch-read at rollout end).
-    pub fn step_device(&mut self, action: Handle) -> DeviceStep {
+    fn step_device(&mut self, action: Handle) -> DeviceStep {
         self.launch_step_handle(action)
     }
 }

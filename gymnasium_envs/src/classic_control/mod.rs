@@ -10,19 +10,24 @@ pub mod cart_pole_cubecl;
 pub mod flappy_cubecl;
 pub mod mountain_car;
 pub mod mountain_car_continuous;
+#[cfg(feature = "cubecl-wgpu")]
+pub mod mountain_car_continuous_cubecl;
 pub mod pendulum;
 #[cfg(feature = "cubecl-wgpu")]
 pub mod pendulum_cubecl;
-/// Shared surface for the GPU-resident wedge envs (the [`resident::ResidentPixelEnv`] trait).
+/// Shared surface for the GPU-resident wedge envs (the [`resident::ResidentPixelEnv`] and
+/// [`resident::ResidentContinuousEnv`] traits).
 #[cfg(feature = "cubecl-wgpu")]
 pub mod resident;
 
 #[cfg(feature = "cubecl-wgpu")]
 pub use flappy_cubecl::WgpuResidentFlappy;
 #[cfg(feature = "cubecl-wgpu")]
+pub use mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous;
+#[cfg(feature = "cubecl-wgpu")]
 pub use pendulum_cubecl::WgpuResidentPendulum;
 #[cfg(feature = "cubecl-wgpu")]
-pub use resident::{DeviceStep, ResidentPixelEnv};
+pub use resident::{DeviceStep, ResidentContinuousEnv, ResidentPixelEnv};
 
 pub use acrobot::{
     register as register_acrobot, AcrobotConfig, AcrobotEnv, AcrobotState, ACROBOT_ID,
