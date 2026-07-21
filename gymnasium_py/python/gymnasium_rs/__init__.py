@@ -174,6 +174,36 @@ def _auto_reset_mode_from_rust(mode: str) -> gym.vector.AutoresetMode:
     return modes[mode]
 
 
+def _native_id_to_public_id(native_id: str) -> str:
+    """Translate a native "rs/..." env id into one gymnasium's ENV_ID_RE accepts.
+
+    Native ids (e.g. "rs/classic_control/cart_pole") use more than one path segment after
+    the namespace, which ENV_ID_RE rejects (at most one "/"). Fold every segment into
+    CamelCase and pin a "-v0" suffix instead, e.g. "rs/ClassicControlCartPole-v0".
+    """
+    body = native_id.removeprefix("rs/")
+    words = [word for word in body.replace("_", "/").split("/") if word]
+    return f"rs/{''.join(word.capitalize() for word in words)}-v0"
+
+
+def _entry_point_for(native_id: str):
+    def _entry_point(**kwargs):
+        return make(native_id, **kwargs)
+
+    return _entry_point
+
+
+def _register_public_env_ids() -> None:
+    for native_id in available_env_ids():
+        public_id = _native_id_to_public_id(native_id)
+        if public_id in gym.envs.registry:
+            continue
+        gym.register(id=public_id, entry_point=_entry_point_for(native_id))
+
+
+_register_public_env_ids()
+
+
 __all__ = [
     "HAS_ENVS",
     "NativeEnv",

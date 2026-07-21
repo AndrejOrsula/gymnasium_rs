@@ -1,9 +1,9 @@
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
-    ResetReturn, StepReturn,
+    ResetOptions, ResetReturn, StepReturn,
 };
-use rand::{rngs::SmallRng, Rng};
+use rand::{rngs::StdRng, Rng};
 
 use super::{
     discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
@@ -81,7 +81,7 @@ pub struct MountainCarEnv {
     cfg: MountainCarConfig,
     action_space: DiscreteSpace,
     observation_space: BoxSpace<f32>,
-    rng: SmallRng,
+    rng: StdRng,
     state: Option<MountainCarState>,
 }
 
@@ -115,6 +115,15 @@ impl MountainCarEnv {
         self.cfg
             .initial_state
             .unwrap_or_else(|| self.sample_initial_state())
+    }
+
+    fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+        let state = self.reset_state();
+        self.state = Some(state);
+        Ok(ResetReturn {
+            observation: state.observation()?,
+            info: Info::new(),
+        })
     }
 
     fn render_text(&self) -> String {
@@ -211,17 +220,27 @@ impl Env for MountainCarEnv {
     where
         Self: Sized,
     {
-        let state = self.reset_state();
-        self.state = Some(state);
-        Ok(ResetReturn {
-            observation: state.observation()?,
-            info: Info::new(),
-        })
+        self.reset_core()
+    }
+
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        if let Some(seed) = options.seed() {
+            self.rng = seeded_rng(Some(seed));
+        }
+        self.reset_core()
     }
 
     fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
         render_frame(&self.cfg.render_mode, "MountainCar", || self.render_text())
     }
+
+    // No `render_fps` override: unlike the other classic-control envs, MountainCar's step has
+    // no explicit dt/tau constant to derive a rate from (Python Gymnasium hardcodes
+    // `render_fps=30` here independent of physics), so the trait default (`None`) stands rather
+    // than inventing a value.
 }
 
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {

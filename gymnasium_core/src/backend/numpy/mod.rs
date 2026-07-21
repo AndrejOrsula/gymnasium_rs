@@ -45,13 +45,13 @@ where
     }
 
     fn is_contiguous(&self) -> bool {
-        pyo3::Python::attach(|py| PyUntypedArrayMethods::is_contiguous(self.bind(py)))
+        pyo3::Python::attach(|py| PyUntypedArrayMethods::is_c_contiguous(self.bind(py)))
     }
 
     fn ensure_contiguous(&mut self) -> Result<()> {
         pyo3::Python::attach(|py| {
             let slf = self.bind(py);
-            if !PyUntypedArrayMethods::is_contiguous(slf) {
+            if !PyUntypedArrayMethods::is_c_contiguous(slf) {
                 let contiguous_slf: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> =
                     numpy::get_array_module(py)?
                         .call_method1("ascontiguousarray", (slf,))?
@@ -76,10 +76,10 @@ where
     /// or concurrently modified by Python or other native code.
     ///
     /// Please consider the safe alternative `numpy::PyReadonlyArray::as_slice`.
-    fn as_slice(&self) -> Option<&[T]> {
+    unsafe fn as_slice(&self) -> Option<&[T]> {
         pyo3::Python::attach(|py| {
             let slf = self.bind(py);
-            if PyUntypedArrayMethods::is_contiguous(slf) {
+            if PyUntypedArrayMethods::is_c_contiguous(slf) {
                 Some(unsafe {
                     std::slice::from_raw_parts(
                         PyArrayMethods::data(slf),
@@ -101,10 +101,10 @@ where
     /// or concurrently modified by Python or other native code.
     ///
     /// Please consider the safe alternative `numpy::PyReadwriteArray::as_slice_mut`.
-    fn as_slice_mut(&mut self) -> Option<&mut [T]> {
+    unsafe fn as_slice_mut(&mut self) -> Option<&mut [T]> {
         pyo3::Python::attach(|py| {
             let slf = self.bind(py);
-            if PyUntypedArrayMethods::is_contiguous(slf) {
+            if PyUntypedArrayMethods::is_c_contiguous(slf) {
                 Some(unsafe {
                     std::slice::from_raw_parts_mut(
                         PyArrayMethods::data(slf),
@@ -120,7 +120,7 @@ where
     fn to_vec(&self) -> Result<Vec<T>> {
         pyo3::Python::attach(|py| {
             let slf = self.bind(py);
-            let array = if PyUntypedArrayMethods::is_contiguous(slf) {
+            let array = if PyUntypedArrayMethods::is_c_contiguous(slf) {
                 slf.clone()
             } else {
                 numpy::get_array_module(py)?

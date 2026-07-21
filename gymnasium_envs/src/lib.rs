@@ -40,12 +40,12 @@ pub use classic_control::{
     pendulum::{
         PendulumConfig, PendulumEnv, PendulumState, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS,
     },
-    ContinuousAction, DiscreteAction, Observation,
+    scene_from_obs, ContinuousAction, DiscreteAction, Observation,
 };
 #[cfg(feature = "cubecl-wgpu")]
 pub use classic_control::{
-    ResidentContinuousEnv, ResidentPixelEnv, WgpuResidentFlappy,
-    WgpuResidentMountainCarContinuous, WgpuResidentPendulum,
+    ResidentContinuousEnv, ResidentPixelEnv, WgpuResidentFlappy, WgpuResidentMountainCarContinuous,
+    WgpuResidentPendulum,
 };
 #[cfg(feature = "ndarray")]
 pub use preview::{NativeTextFrame, NativeTextPreview, NativeTextPreviewConfig};

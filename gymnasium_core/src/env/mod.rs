@@ -1,3 +1,5 @@
+use std::collections::BTreeMap;
+
 use crate::{
     backend::{DType, TensorLike},
     Result, Space,
@@ -11,17 +13,17 @@ mod render;
 mod return_types;
 mod vector;
 
-pub use checker::{check_env, EnvCheckIssue, EnvCheckMode, EnvCheckOptions, EnvCheckReport};
+pub use checker::{check_env, CheckIssue, CheckOptions, CheckReport, EnvCheckMode};
 pub use info::{Info, InfoValue, IntoInfo};
 pub use lifecycle::{CheckedEnv, EnvExt, EnvLifecycleState};
 pub use r#dyn::{BoxDynEnv, BoxDynEnvFor, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn};
-pub use render::{RenderFrame, RenderMode, RenderOutput};
+pub use render::{Primitive, RenderFrame, RenderMode, RenderOutput, Scene};
 pub use return_types::{ResetReturn, StepReturn};
 pub use vector::{
     batch_tensors, check_vector_env, split_batched_tensor, BatchSpace, SyncVectorEnv,
-    VectorAutoResetMode, VectorEnv, VectorEnvCheckIssue, VectorEnvCheckOptions,
-    VectorEnvCheckReport, VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepInfoSource,
-    VectorStepObservationSource, VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
+    VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn,
+    VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn, VectorWorkerStep,
+    VectorWorkerStepKind,
 };
 
 /// The main trait for implementing Reinforcement Learning environments.
@@ -107,6 +109,30 @@ pub trait Env {
     where
         Self: Sized;
 
+    /// Reset the environment using explicit [`ResetOptions`] (e.g. a one-shot reseed).
+    ///
+    /// # Returns
+    ///
+    /// * The [`ResetReturn`] specific to the environment after the reset.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the underlying environment fails to reset.
+    ///
+    /// # Notes
+    ///
+    /// The default implementation ignores `options` and forwards to [`Env::reset()`]. Types that
+    /// wrap another [`Env`] (e.g. [`CheckedEnv`], [`crate::wrappers::WrappedEnv`]) MUST override
+    /// this method to forward `options` to the wrapped environment instead of relying on this
+    /// default, which would otherwise silently drop them.
+    fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        let _ = options;
+        self.reset()
+    }
+
     /// Render the environment into various output formats.
     ///
     /// # Returns
@@ -125,6 +151,20 @@ pub trait Env {
         Ok(Box::new(RenderFrame::None))
     }
 
+    /// The environment's natural rendering rate in frames per second, mirroring Python
+    /// Gymnasium's `env.metadata["render_fps"]`. A caller driving an interactive render loop
+    /// (e.g. [`RenderMode::Human`]) can use this to pace playback to real time.
+    ///
+    /// # Notes
+    ///
+    /// The default implementation returns `None` (no known rate). Types that wrap another
+    /// [`Env`] (e.g. [`CheckedEnv`], [`crate::wrappers::WrappedEnv`]) MUST override this method
+    /// to forward to the wrapped environment instead of relying on this default, which would
+    /// otherwise silently report `None` regardless of the wrapped environment's rate.
+    fn render_fps(&self) -> Option<u32> {
+        None
+    }
+
     /// (Optional) Cleanly close external resources used by the environment.
     ///
     /// # Errors
@@ -136,6 +176,50 @@ pub trait Env {
     /// The default implementation does nothing.
     fn close(&mut self) -> Result<()> {
         Ok(())
+    }
+}
+
+/// Options accepted by [`Env::reset_with()`] for a single reset call, as opposed to
+/// [`EnvConfig::seed()`] which only seeds the environment once at construction time.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct ResetOptions {
+    seed: Option<u64>,
+    info: BTreeMap<String, InfoValue>,
+}
+
+impl ResetOptions {
+    #[must_use]
+    pub const fn new() -> Self {
+        Self {
+            seed: None,
+            info: BTreeMap::new(),
+        }
+    }
+
+    /// Reseed the environment's RNG for this reset only, mirroring Python Gymnasium's
+    /// `env.reset(seed=...)`.
+    #[must_use]
+    pub const fn with_seed(mut self, seed: u64) -> Self {
+        self.seed = Some(seed);
+        self
+    }
+
+    /// Attach implementation-defined metadata for this reset, mirroring Python Gymnasium's
+    /// `env.reset(options=...)`.
+    #[must_use]
+    pub fn with_info(mut self, info: BTreeMap<String, InfoValue>) -> Self {
+        self.info = info;
+        self
+    }
+
+    #[must_use]
+    pub const fn seed(&self) -> Option<u64> {
+        self.seed
+    }
+
+    #[must_use]
+    pub const fn info(&self) -> &BTreeMap<String, InfoValue> {
+        &self.info
     }
 }
 

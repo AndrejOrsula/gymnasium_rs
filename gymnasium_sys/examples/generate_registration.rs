@@ -10,11 +10,13 @@ use std::{
 const MODULE_NAME: &str = "gymnasium.envs.registration";
 const DEFAULT_OUTPUT: &str = "generated/gymnasium_envs_registration.rs";
 const DEFAULT_REPORT: &str = "generated/gymnasium_envs_registration.report.json";
+const DEFAULT_PACKAGE_VERSION: &str = "generated/gymnasium_package_version.txt";
 
 #[derive(Debug)]
 struct Args {
     output: PathBuf,
     report: PathBuf,
+    package_version: PathBuf,
     check: bool,
 }
 
@@ -59,6 +61,16 @@ fn main() -> Result<(), Box<dyn Error>> {
         args.report.display()
     );
 
+    let package_version = augment_report_with_package_version(&args.report)?;
+    if let Some(parent) = args.package_version.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(&args.package_version, &package_version)?;
+    println!(
+        "wrote pinned Gymnasium package version ({package_version}) to {}",
+        args.package_version.display()
+    );
+
     Ok(())
 }
 
@@ -67,6 +79,7 @@ impl Args {
         let manifest_dir = PathBuf::from(env!("CARGO_MANIFEST_DIR"));
         let mut output = manifest_dir.join(DEFAULT_OUTPUT);
         let mut report = manifest_dir.join(DEFAULT_REPORT);
+        let mut package_version = manifest_dir.join(DEFAULT_PACKAGE_VERSION);
         let mut check = false;
 
         while let Some(arg) = raw_args.next() {
@@ -76,6 +89,9 @@ impl Args {
                 }
                 "--report" => {
                     report = path_arg(raw_args.next(), "--report")?;
+                }
+                "--package-version" => {
+                    package_version = path_arg(raw_args.next(), "--package-version")?;
                 }
                 "--check" => check = true,
                 "--help" | "-h" => {
@@ -93,6 +109,7 @@ impl Args {
         Ok(Self {
             output,
             report,
+            package_version,
             check,
         })
     }
@@ -157,10 +174,67 @@ fn pyo3_bindgen_manifest_path() -> PathBuf {
         })
 }
 
+/// Reads the just-written `report`, resolves the installed `gymnasium` PyPI
+/// package version via the same Python interpreter `pyo3_bindgen` introspected
+/// (recorded as `python.executable`), and appends it to the report JSON as
+/// `gymnasium_package_version`. This field is not produced by `pyo3_bindgen`
+/// itself, so it is spliced in as a sibling of the report's top-level object
+/// rather than requiring the report schema to be modeled and re-serialized
+/// here (that schema lives upstream in the `pyo3_bindgen` checkout).
+fn augment_report_with_package_version(report: &Path) -> Result<String, Box<dyn Error>> {
+    let contents = fs::read_to_string(report)?;
+    let value: serde_json::Value = serde_json::from_str(&contents)?;
+    let python_executable = value
+        .get("python")
+        .and_then(|python| python.get("executable"))
+        .and_then(|executable| executable.as_str())
+        .ok_or("generation report is missing python.executable")?;
+
+    let package_version = capture_gymnasium_package_version(python_executable)?;
+
+    let insert_at = contents
+        .rfind('}')
+        .ok_or("generation report is not a JSON object")?;
+    let (before, after) = contents.split_at(insert_at);
+    let escaped_version = package_version.replace('\\', "\\\\").replace('"', "\\\"");
+    let patched = format!(
+        "{},\n  \"gymnasium_package_version\": \"{escaped_version}\"\n{after}",
+        before.trim_end()
+    );
+    fs::write(report, &patched)?;
+
+    Ok(package_version)
+}
+
+fn capture_gymnasium_package_version(python_executable: &str) -> Result<String, Box<dyn Error>> {
+    let output = Command::new(python_executable)
+        .args([
+            "-c",
+            "import importlib.metadata as metadata; print(metadata.version('gymnasium'), end='')",
+        ])
+        .output()?;
+
+    if !output.status.success() {
+        return Err(format!(
+            "failed to read the installed Gymnasium package version via '{python_executable}'\nstdout:\n{}\nstderr:\n{}",
+            String::from_utf8_lossy(&output.stdout),
+            String::from_utf8_lossy(&output.stderr)
+        )
+        .into());
+    }
+
+    let version = String::from_utf8(output.stdout)?.trim().to_string();
+    if version.is_empty() {
+        return Err("installed Gymnasium package version is empty".into());
+    }
+
+    Ok(version)
+}
+
 fn print_help() {
     println!(
         "Generate packaged Gymnasium registration bindings.\n\n\
 Usage:\n  cargo run -p gymnasium_sys --example generate_registration --features python -- [OPTIONS]\n\n\
-Options:\n  -o, --output <PATH>  Rust binding output path\n      --report <PATH>  JSON generation report output path\n      --check          Verify the Rust binding output without writing files\n  -h, --help           Show this help"
+Options:\n  -o, --output <PATH>          Rust binding output path\n      --report <PATH>          JSON generation report output path\n      --package-version <PATH> Pinned Gymnasium package version output path\n      --check                  Verify the Rust binding output without writing files\n  -h, --help                   Show this help"
     );
 }

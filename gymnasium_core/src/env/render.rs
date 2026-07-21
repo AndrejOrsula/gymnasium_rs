@@ -123,6 +123,53 @@ impl RenderFrame {
     }
 }
 
+/// A normalized 2D drawing primitive for UI-agnostic environment rendering. All coordinates are in
+/// a normalized space where x,y ∈ [-1, 1] (origin at center, +y up), so any frontend can map the
+/// scene into its own pixel rect. Colors are straight RGBA bytes.
+#[derive(Clone, Debug, PartialEq)]
+pub enum Primitive {
+    Line {
+        x1: f32,
+        y1: f32,
+        x2: f32,
+        y2: f32,
+        width: f32,
+        color: [u8; 4],
+    },
+    Circle {
+        x: f32,
+        y: f32,
+        radius: f32,
+        color: [u8; 4],
+    },
+    Rect {
+        x: f32,
+        y: f32,
+        width: f32,
+        height: f32,
+        color: [u8; 4],
+    }, // (x,y)=center
+    /// A filled polygon given as an ordered list of `(x, y)` vertices. **Point lists are not
+    /// guaranteed convex** — for example, the classic-control MountainCar hill (see
+    /// `gymnasium_envs::classic_control::scene::mountain_car_scene`) is a sine-shaped valley
+    /// emitted as a single concave `Polygon`. Consumers must fill with a rule that supports
+    /// concave polygons (e.g. even-odd or nonzero winding), which any standard 2D vector
+    /// renderer (canvas, SVG, most GUI toolkits) supports out of the box; assuming convex-only
+    /// fill (e.g. a naive triangle fan) will render these shapes incorrectly.
+    Polygon {
+        points: Vec<(f32, f32)>,
+        color: [u8; 4],
+    },
+}
+
+/// A drawable snapshot of an environment: primitives painted back-to-front, plus an aspect-ratio
+/// hint (width/height) so the frontend can letterbox without distorting.
+#[derive(Clone, Debug, PartialEq)]
+pub struct Scene {
+    pub primitives: Vec<Primitive>,
+    pub aspect_ratio: f32,
+}
+
 /// Trait that abstracts the rendering of the environment output.
 pub trait RenderOutput: Any {
     /// Access the concrete render output for consumers that need a typed representation.

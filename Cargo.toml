@@ -36,14 +36,11 @@ gymnasium_sys = { path = "gymnasium_sys", version = "0.1.0" }
 clap = { version = "4.6", features = ["derive"] }
 itertools = { version = "0.15" }
 num-traits = { version = "0.2" }
-proc-macro2 = { version = "1" }
 pyo3 = { version = "0.29.0", default-features = false, features = ["macros"] }
-quote = { version = "1" }
-rand = { version = "0.9", features = ["small_rng"] }
+rand = { version = "0.9" }
 ratatui = { version = "0.30.0", default-features = false }
 serde = { version = "1.0.228", features = ["derive"] }
 serde_json = { version = "1.0.150" }
-syn = { version = "2" }
 thiserror = { version = "2.0" }
 
 arrow-array = { version = "59.0.0" }

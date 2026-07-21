@@ -22,8 +22,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl::wgpu::WgpuRuntime;
 
-use super::cart_pole_cubecl::cube_grid;
-use super::resident::{DeviceStep, ResidentPixelEnv};
+use super::resident::{cube_grid, fresh_u32_flag_buffer, hash_draw, DeviceStep, ResidentPixelEnv};
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count and stays
 /// valid on capped-block GPU backends. Lanes/pixels tile across a `CubeCount` grid.
@@ -33,68 +32,59 @@ const FLAPPY_CUBE_BLOCK: u32 = 64;
 // Kept in one place as kernel-local `let`s below; these comments document them.
 //   FRAME = 16 (H == W);  BIRD_COL = 4;  GRAVITY = 0.5;  FLAP_VY = -2.0 (y grows downward);
 //   SCROLL = 1.0;  PIPE_HALF_W ≈ 1.5;  GAP_HALF = 3.0;  GAP range = [3, 13];  bird radius ≈ 1.
-
-/// One uniform gap-center draw in `[3, 13)` from a hashed counter — the in-kernel murmur3 PRNG
-/// (u32-only; WGSL has no u64), mirroring the CartPole resident `reset_draw` but mapped to the
-/// pipe-gap range. Draws a fresh pipe gap entirely on-device at each respawn / episode reset.
-#[cube]
-fn gap_draw(counter: u32) -> f32 {
-    let mut h = counter;
-    h ^= h >> 16u32;
-    h *= 0x85ebca6bu32;
-    h ^= h >> 13u32;
-    h *= 0xc2b2ae35u32;
-    h ^= h >> 16u32;
-    let masked = h & 0x00FFFFFFu32;
-    // [0, 1) → [3, 13): a 10-wide band of gap centres, clear of the 16-row edges.
-    3.0f32 + (f32::cast_from(masked) / 16777216.0f32) * 10.0f32
-}
+//
+// The pipe-gap centre is drawn via the shared `super::resident::hash_draw(counter, 3.0, 10.0)` —
+// a uniform draw in `[3, 13)` from the same in-kernel murmur3 PRNG every resident env uses,
+// mapped to the pipe-gap range. Draws a fresh pipe gap entirely on-device at each respawn /
+// episode reset.
 
 /// Fully on-device Flappy step WITH NextStep autoreset (the resident collector's core). Live lanes
 /// step physics (gravity + flap, pipe scroll + respawn), termination (pipe / floor / ceiling), and
 /// a dense `+1` reward; a lane whose `in_done` is set (it terminated last step) is RESET instead —
-/// fresh init drawn on-device (`bird` centred at rest, new gap via [`gap_draw`]), `reward = 0`,
-/// `first = 1`, per-lane `episode` advanced. `in_done` is the prior step's `out_terminated` handle,
+/// fresh init drawn on-device (`bird` centred at rest, new gap via `super::resident::hash_draw`),
+/// `reward = 0`, `first = 1`, per-lane `episode` advanced. `in_done` is the prior step's
+/// `out_terminated` handle,
 /// so a K-step rollout resets terminated lanes with ZERO host sync.
+///
+/// `in_state`/`out_state` are packed `[N, 4]` lane-major (lane `i`'s dims at `state[i*4 + d]`,
+/// d = 0:bird_y, 1:bird_vy, 2:pipe_x, 3:gap_y), mirroring
+/// [`super::cart_pole_cubecl::cartpole_autoreset_step`]'s packing scheme — this keeps the kernel at
+/// 9 storage buffers (state, action, done, seed, episode, out_state, out_terminated, out_reward,
+/// out_first), under WebGPU's 10-per-stage limit.
 #[cube(launch)]
 #[allow(clippy::too_many_arguments)]
 fn flappy_autoreset_step(
-    in_bird_y: &Array<f32>,
-    in_bird_vy: &Array<f32>,
-    in_pipe_x: &Array<f32>,
-    in_gap_y: &Array<f32>,
+    in_state: &Array<f32>,
     in_action: &Array<u32>,
     in_done: &Array<u32>,
     seed: &Array<u32>,
     episode: &mut Array<u32>,
-    out_bird_y: &mut Array<f32>,
-    out_bird_vy: &mut Array<f32>,
-    out_pipe_x: &mut Array<f32>,
-    out_gap_y: &mut Array<f32>,
+    out_state: &mut Array<f32>,
     out_terminated: &mut Array<u32>,
     out_reward: &mut Array<f32>,
     out_first: &mut Array<u32>,
 ) {
-    if ABSOLUTE_POS < in_bird_y.len() {
+    // `in_action` is `[N]`, so its len is N — the correct loop bound now that state is 4·N long.
+    if ABSOLUTE_POS < in_action.len() {
         let idx = ABSOLUTE_POS;
         let lane = u32::cast_from(ABSOLUTE_POS);
         if in_done[idx] == 1u32 {
             let ep = episode[idx];
             let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
-            out_bird_y[idx] = 8.0f32;
-            out_bird_vy[idx] = 0.0f32;
-            out_pipe_x[idx] = 16.0f32;
-            out_gap_y[idx] = gap_draw(base ^ 5u32);
+            out_state[idx * 4] = 8.0f32;
+            out_state[idx * 4 + 1] = 0.0f32;
+            out_state[idx * 4 + 2] = 16.0f32;
+            out_state[idx * 4 + 3] = hash_draw(base ^ 5u32, 3.0f32, 10.0f32);
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
             out_first[idx] = 1u32;
             episode[idx] = ep + 1u32;
         } else {
             let gravity = 0.5f32;
-            let bird_y = in_bird_y[idx];
-            let bird_vy = in_bird_vy[idx];
-            let pipe_x = in_pipe_x[idx];
-            let gap_y = in_gap_y[idx];
+            let bird_y = in_state[idx * 4];
+            let bird_vy = in_state[idx * 4 + 1];
+            let pipe_x = in_state[idx * 4 + 2];
+            let gap_y = in_state[idx * 4 + 3];
 
             // Flap sets an upward velocity; otherwise gravity accrues (y grows downward).
             let vy = select(in_action[idx] == 1u32, -2.0f32, bird_vy + gravity);
@@ -106,7 +96,11 @@ fn flappy_autoreset_step(
             let rpx = select(passed, 16.0f32, npx);
             let rgap = select(
                 passed,
-                gap_draw((seed[0] ^ (lane * 2654435761u32)) ^ 7u32),
+                hash_draw(
+                    (seed[0] ^ (lane * 2654435761u32) ^ (episode[idx] * 40503u32)) ^ 7u32,
+                    3.0f32,
+                    10.0f32,
+                ),
                 gap_y,
             );
 
@@ -120,10 +114,10 @@ fn flappy_autoreset_step(
             let hit_bound = select(ny < 0.0f32, 1u32, 0u32) + select(ny > 16.0f32, 1u32, 0u32);
             let crashed = hit_pipe + hit_bound;
 
-            out_bird_y[idx] = ny;
-            out_bird_vy[idx] = vy;
-            out_pipe_x[idx] = rpx;
-            out_gap_y[idx] = rgap;
+            out_state[idx * 4] = ny;
+            out_state[idx * 4 + 1] = vy;
+            out_state[idx * 4 + 2] = rpx;
+            out_state[idx * 4 + 3] = rgap;
             out_terminated[idx] = select(crashed > 0u32, 1u32, 0u32);
             out_reward[idx] = 1.0f32; // dense: survived this step
             out_first[idx] = 0u32;
@@ -137,13 +131,11 @@ fn flappy_autoreset_step(
 /// with a hole at the gap `[gap_y ± 3]`. Velocity is deliberately NOT drawn, so the consumer must
 /// stack frames to recover it (the wedge's real-image regime). Baked 16×16×1 (must match
 /// `WgpuResidentFlappy::RENDER_{C,H,W}`).
+///
+/// `in_state` is packed `[N, 4]` lane-major (see [`flappy_autoreset_step`]'s doc for the field
+/// order); `bird_vy` (d=1) isn't needed for rendering.
 #[cube(launch)]
-fn render_flappy(
-    bird_y: &Array<f32>,
-    pipe_x: &Array<f32>,
-    gap_y: &Array<f32>,
-    out: &mut Array<f32>,
-) {
+fn render_flappy(in_state: &Array<f32>, out: &mut Array<f32>) {
     if ABSOLUTE_POS < out.len() {
         let idx = ABSOLUTE_POS;
         let w = 16usize;
@@ -156,9 +148,9 @@ fn render_flappy(
         let rf = f32::cast_from(u32::cast_from(r));
         let cf = f32::cast_from(u32::cast_from(col));
 
-        let by = bird_y[i];
-        let px = pipe_x[i];
-        let gy = gap_y[i];
+        let by = in_state[i * 4];
+        let px = in_state[i * 4 + 2];
+        let gy = in_state[i * 4 + 3];
 
         // Bird: a dot near column 4 at row `by`.
         let dbx0 = cf - 4.0f32;
@@ -190,32 +182,33 @@ fn render_flappy(
 /// length-guard every lane (`ABSOLUTE_POS < len`) and tile across a `CubeCount` grid.
 pub struct WgpuResidentFlappy {
     num_envs: usize,
-    bird_y: Handle,
-    bird_vy: Handle,
-    pipe_x: Handle,
-    gap_y: Handle,
+    /// Packed resident state: one `[N, OBS_DIM]` lane-major device buffer (lane `i`'s dims at
+    /// `state[i*OBS_DIM + d]`, d = 0:bird_y, 1:bird_vy, 2:pipe_x, 3:gap_y). Packing the four
+    /// per-dim arrays into one buffer keeps the autoreset kernel's storage-buffer count under
+    /// WebGPU's 10-per-stage limit, mirroring
+    /// [`super::cart_pole_cubecl::WgpuResidentCartPole::state`].
+    state: Handle,
     done: Handle,
     episode: Handle,
     seed_handle: Handle,
 }
 
 impl WgpuResidentFlappy {
+    /// Flappy observation dimensionality (`bird_y, bird_vy, pipe_x, gap_y`).
+    pub const OBS_DIM: usize = 4;
+
     /// Build a resident Flappy for `num_envs` lanes with RNG `seed`. All lanes start "done", so
     /// the first [`Self::reset_env`] draws a fresh on-device init state per lane.
     pub fn new(num_envs: usize, seed: u64) -> Self {
         assert!(num_envs >= 1, "num_envs must be >= 1");
         let client = WgpuRuntime::client(&Default::default());
-        let zeros_f = vec![0u8; num_envs * core::mem::size_of::<f32>()];
-        let ones_u: Vec<u32> = vec![1; num_envs];
-        let zeros_u: Vec<u32> = vec![0; num_envs];
+        // Packed `[N, OBS_DIM]` lane-major state buffer (4·N f32).
+        let zeros_state = vec![0u8; num_envs * Self::OBS_DIM * core::mem::size_of::<f32>()];
         Self {
             num_envs,
-            bird_y: client.create_from_slice(&zeros_f),
-            bird_vy: client.create_from_slice(&zeros_f),
-            pipe_x: client.create_from_slice(&zeros_f),
-            gap_y: client.create_from_slice(&zeros_f),
-            done: client.create_from_slice(u32::as_bytes(&ones_u)),
-            episode: client.create_from_slice(u32::as_bytes(&zeros_u)),
+            state: client.create_from_slice(&zeros_state),
+            done: fresh_u32_flag_buffer(&client, num_envs, 1),
+            episode: fresh_u32_flag_buffer(&client, num_envs, 0),
             seed_handle: client.create_from_slice(u32::as_bytes(&[seed as u32])),
         }
     }
@@ -228,10 +221,9 @@ impl WgpuResidentFlappy {
         let n = self.num_envs;
         let bf = n * core::mem::size_of::<f32>();
         let bu = n * core::mem::size_of::<u32>();
-        let oby = client.empty(bf);
-        let obvy = client.empty(bf);
-        let opx = client.empty(bf);
-        let ogy = client.empty(bf);
+        // ONE packed `[N, OBS_DIM]` lane-major output buffer replaces the four per-dim arrays,
+        // dropping the autoreset kernel to 9 storage buffers (fits WebGPU's 10-per-stage limit).
+        let out_state = client.empty(n * Self::OBS_DIM * core::mem::size_of::<f32>());
         let oterm = client.empty(bu);
         let orew = client.empty(bf);
         let ofirst = client.empty(bu);
@@ -242,27 +234,18 @@ impl WgpuResidentFlappy {
                 &client,
                 cube_grid(num_cubes),
                 CubeDim::new_1d(block),
-                ArrayArg::from_raw_parts(self.bird_y.clone(), n),
-                ArrayArg::from_raw_parts(self.bird_vy.clone(), n),
-                ArrayArg::from_raw_parts(self.pipe_x.clone(), n),
-                ArrayArg::from_raw_parts(self.gap_y.clone(), n),
+                ArrayArg::from_raw_parts(self.state.clone(), n * Self::OBS_DIM),
                 ArrayArg::from_raw_parts(action_h, n),
                 ArrayArg::from_raw_parts(self.done.clone(), n),
                 ArrayArg::from_raw_parts(self.seed_handle.clone(), 1),
                 ArrayArg::from_raw_parts(self.episode.clone(), n),
-                ArrayArg::from_raw_parts(oby.clone(), n),
-                ArrayArg::from_raw_parts(obvy.clone(), n),
-                ArrayArg::from_raw_parts(opx.clone(), n),
-                ArrayArg::from_raw_parts(ogy.clone(), n),
+                ArrayArg::from_raw_parts(out_state.clone(), n * Self::OBS_DIM),
                 ArrayArg::from_raw_parts(oterm.clone(), n),
                 ArrayArg::from_raw_parts(orew.clone(), n),
                 ArrayArg::from_raw_parts(ofirst.clone(), n),
             );
         }
-        self.bird_y = oby;
-        self.bird_vy = obvy;
-        self.pipe_x = opx;
-        self.gap_y = ogy;
+        self.state = out_state;
         self.done = oterm.clone();
         DeviceStep {
             reward: orew,
@@ -302,10 +285,8 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
 
     fn reset_env(&mut self) {
         let client = WgpuRuntime::client(&Default::default());
-        let ones_u: Vec<u32> = vec![1; self.num_envs];
-        let zeros_u: Vec<u32> = vec![0; self.num_envs];
-        self.done = client.create_from_slice(u32::as_bytes(&ones_u));
-        self.episode = client.create_from_slice(u32::as_bytes(&zeros_u));
+        self.done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
+        self.episode = fresh_u32_flag_buffer(&client, self.num_envs, 0);
         // One all-lanes-done autoreset draws every lane's fresh init state on-device; discard the
         // output handles (no host read — the next render/step sees the fresh states).
         let _ = self.launch_step(&vec![0u32; self.num_envs]);
@@ -323,9 +304,7 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
                 &client,
                 cube_grid(num_cubes),
                 CubeDim::new_1d(block),
-                ArrayArg::from_raw_parts(self.bird_y.clone(), n),
-                ArrayArg::from_raw_parts(self.pipe_x.clone(), n),
-                ArrayArg::from_raw_parts(self.gap_y.clone(), n),
+                ArrayArg::from_raw_parts(self.state.clone(), n * Self::OBS_DIM),
                 ArrayArg::from_raw_parts(out.clone(), elems),
             );
         }
@@ -334,5 +313,86 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
 
     fn step_device(&mut self, action: Handle) -> DeviceStep {
         self.launch_step_handle(action)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    /// Host replica of the shared `super::resident::hash_draw`'s murmur3 finalizer (mapped to
+    /// Flappy's `[3, 13)` gap range), bit-for-bit (WGSL `u32` arithmetic wraps like Rust's
+    /// `wrapping_*`): lets the test compute the exact gap the kernel MUST draw for a known
+    /// `(seed, lane, episode)`, independent of the kernel itself.
+    fn gap_draw_host(counter: u32) -> f32 {
+        let mut h = counter;
+        h ^= h >> 16;
+        h = h.wrapping_mul(0x85ebca6b);
+        h ^= h >> 13;
+        h = h.wrapping_mul(0xc2b2ae35);
+        h ^= h >> 16;
+        let masked = h & 0x00FF_FFFF;
+        3.0f32 + (masked as f32 / 16_777_216.0f32) * 10.0f32
+    }
+
+    /// Host replica of the mid-episode-respawn branch's (fixed) hash mixing: `seed`, `lane` AND
+    /// `episode`, matching the pattern already used by the full-episode-reset branch.
+    fn respawn_gap_host(seed: u32, lane: u32, episode: u32) -> f32 {
+        let base = (seed ^ lane.wrapping_mul(2654435761)) ^ episode.wrapping_mul(40503);
+        gap_draw_host(base ^ 7)
+    }
+
+    /// Regression test for the mid-episode-respawn gap bug: a pipe scrolling off the left edge
+    /// mid-episode must draw its new gap with `episode` mixed into the hash, exactly like the
+    /// full-episode-reset branch — otherwise a lane's mid-episode pipe-gap sequence is IDENTICAL
+    /// every episode (memorizable, and not what the module doc promises). Directly engineers
+    /// device state to be one physics step away from a mid-episode respawn (`pipe_x = 0.5`, so
+    /// the next step's `pipe_x - 1.0 < 0` triggers the respawn branch immediately), bypassing the
+    /// need to survive many steps of gravity/pipe-scroll to reach that branch naturally. The bird
+    /// is centered at rest, so the collision check (against the respawned pipe at `x = 16`) can't
+    /// fail regardless of which gap gets drawn.
+    #[test]
+    fn mid_episode_respawn_gap_mixes_episode_counter() {
+        let seed = 42u32;
+        let mut env = WgpuResidentFlappy::new(1, seed as u64);
+        let client = WgpuRuntime::client(&Default::default());
+
+        let mut respawn_gap_for = |episode: u32| -> f32 {
+            // Packed `[N, OBS_DIM]` lane-major state (N=1): bird_y=8 (rest), bird_vy=0,
+            // pipe_x=0.5 (one step from a mid-episode respawn), gap_y=8 (overwritten by the
+            // respawn draw this step).
+            env.state = client.create_from_slice(f32::as_bytes(&[8.0f32, 0.0f32, 0.5f32, 8.0f32]));
+            env.done = client.create_from_slice(u32::as_bytes(&[0u32]));
+            env.episode = client.create_from_slice(u32::as_bytes(&[episode]));
+            let _ = env.launch_step(&[0u32]);
+            f32::from_bytes(&client.read_one_unchecked(env.state.clone())).to_vec()[3]
+        };
+
+        let gap_ep0 = respawn_gap_for(0);
+        let gap_ep1 = respawn_gap_for(1);
+        let gap_ep7 = respawn_gap_for(7);
+
+        let tol = 1e-3;
+        for (ep, actual) in [(0u32, gap_ep0), (1, gap_ep1), (7, gap_ep7)] {
+            let expected = respawn_gap_host(seed, 0, ep);
+            assert!(
+                (actual - expected).abs() < tol,
+                "mid-episode respawn gap at episode {ep} = {actual}, expected {expected} \
+                 (episode-mixed host oracle)"
+            );
+        }
+
+        // The bug this guards: pre-fix, the respawn branch ignored `episode` entirely, so every
+        // episode's mid-episode respawn drew the SAME gap for a given lane (memorizable across
+        // episodes). Note: this only covers ACROSS-episode variation — within a single long
+        // episode, a 2nd/3rd/... respawn in that SAME episode still draws the same gap as each
+        // other (no per-respawn counter, only a per-episode one); that's a real remaining
+        // limitation, not exercised here.
+        assert_ne!(
+            gap_ep0, gap_ep1,
+            "mid-episode respawn gap must differ across episodes for the same lane"
+        );
+        assert_ne!(gap_ep0, gap_ep7);
+        assert_ne!(gap_ep1, gap_ep7);
     }
 }

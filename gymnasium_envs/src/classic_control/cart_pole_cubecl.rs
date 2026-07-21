@@ -4,9 +4,9 @@
 //! The `#[cube]` kernel performs ONLY the f64 physics step; termination, reward,
 //! observation narrowing (f64->f32) and NextStep autoreset are orchestrated
 //! host-side using the SAME constants as the scalar env, so those parts are
-//! bit-identical. Reset states are drawn host-side with the same `SmallRng` as
+//! bit-identical. Reset states are drawn host-side with the same `StdRng` as
 //! the scalar env, so seeded runs reproduce exactly (run-to-run determinism is
-//! bit-exact).
+//! bit-exact) and portable across native and wasm32 targets.
 //!
 //! PARITY vs the scalar oracle is WITHIN-TOLERANCE, not bit-exact. The kernel's
 //! arithmetic mirrors the scalar integrator operation-for-operation (explicit
@@ -43,9 +43,12 @@ use gymnasium_core::{
     VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn,
     VectorStepReturn,
 };
-use rand::{rngs::SmallRng, Rng};
+use rand::{rngs::StdRng, Rng};
 
 use super::cart_pole::{CartPoleConfig, CartPoleState};
+use super::resident::cube_grid;
+#[cfg(feature = "cubecl-wgpu")]
+use super::resident::{fresh_u32_flag_buffer, hash_draw};
 use super::{observation, seeded_rng, DiscreteAction, Observation};
 
 // MUST mirror super::cart_pole exactly (the parity test is the drift guard).
@@ -56,29 +59,6 @@ const THETA_THRESHOLD_RADIANS: f64 = 12.0 * 2.0 * std::f64::consts::PI / 360.0;
 /// bounds the thread count regardless of `num_envs`; <=1024 keeps it valid on
 /// capped-block GPU backends. Lanes are tiled across a `CubeCount` grid.
 const CARTPOLE_CUBE_BLOCK: u32 = 64;
-
-/// Split `num_cubes` into a (possibly 2D) cube grid so no dimension exceeds wgpu's 65535 max
-/// cubes-per-dimension — a 1D grid overflows for the large element counts the pixel render
-/// produces (`N·C·H·W / block`). `ABSOLUTE_POS` linearizes across the whole grid, so the
-/// kernels' `ABSOLUTE_POS < len` guard still covers the rounded-up excess.
-#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
-pub(super) fn cube_grid(num_cubes: u32) -> CubeCount {
-    const MAX: u32 = 65_535;
-    if num_cubes <= MAX {
-        CubeCount::Static(num_cubes, 1, 1)
-    } else {
-        // A 2D grid covers up to MAX*MAX cubes; beyond that a dimension would exceed MAX.
-        // Unreachable in practice (MAX^2 cubes ≈ 2.7e11 elements) but assert rather than emit
-        // an out-of-range grid the driver would reject cryptically. Would need a 3D grid.
-        assert!(
-            num_cubes <= MAX * MAX,
-            "cube count {num_cubes} exceeds the 2D grid capacity (65535^2)"
-        );
-        let cy = num_cubes.div_ceil(MAX);
-        let cx = num_cubes.div_ceil(cy);
-        CubeCount::Static(cx, cy, 1)
-    }
-}
 
 /// Pure f64 CartPole physics step, one unit per environment.
 ///
@@ -174,58 +154,40 @@ fn cartpole_step_kernel_f32(
     }
 }
 
-/// One uniform reset draw in [-0.05, 0.05) from a hashed counter — the in-kernel murmur3
-/// PRNG (u32-only; cubecl 0.10 has no in-kernel RNG and WGSL has no u64). Used by the
-/// autoreset kernel to draw a fresh CartPole init state entirely on-device.
-#[cfg(feature = "cubecl-wgpu")]
-#[cube]
-fn reset_draw(counter: u32) -> f32 {
-    let mut h = counter;
-    h ^= h >> 16u32;
-    h *= 0x85ebca6bu32;
-    h ^= h >> 13u32;
-    h *= 0xc2b2ae35u32;
-    h ^= h >> 16u32;
-    let masked = h & 0x00FFFFFFu32;
-    -0.05f32 + (f32::cast_from(masked) / 16777216.0f32) * 0.1f32
-}
-
 /// Fully on-device CartPole step WITH NextStep autoreset (the resident collector's core).
 /// Live lanes step physics + termination + reward; a lane whose `in_done` is set (it
-/// terminated last step) is RESET instead — fresh init drawn on-device via [`reset_draw`]
-/// keyed on `(seed, lane, episode)`, `reward = 0`, `first = 1`, per-lane `episode` counter
-/// advanced. `in_done` is the prior step's `out_terminated` device handle, so a K-step
-/// rollout resets terminated lanes with ZERO host sync. See [`WgpuResidentCartPole`].
+/// terminated last step) is RESET instead — fresh init drawn on-device via the shared
+/// `super::resident::hash_draw` keyed on `(seed, lane, episode)`, `reward = 0`, `first = 1`,
+/// per-lane `episode` counter advanced. `in_done` is the prior step's `out_terminated` device
+/// handle, so a K-step rollout resets terminated lanes with ZERO host sync. See
+/// [`WgpuResidentCartPole`].
 #[cfg(feature = "cubecl-wgpu")]
 #[cube(launch)]
 #[allow(clippy::too_many_arguments)]
 fn cartpole_autoreset_step(
-    in_x: &Array<f32>,
-    in_x_dot: &Array<f32>,
-    in_theta: &Array<f32>,
-    in_theta_dot: &Array<f32>,
+    in_state: &Array<f32>,
     in_action: &Array<u32>,
     in_done: &Array<u32>,
     seed: &Array<u32>,
     episode: &mut Array<u32>,
-    out_x: &mut Array<f32>,
-    out_x_dot: &mut Array<f32>,
-    out_theta: &mut Array<f32>,
-    out_theta_dot: &mut Array<f32>,
+    out_state: &mut Array<f32>,
     out_terminated: &mut Array<u32>,
     out_reward: &mut Array<f32>,
     out_first: &mut Array<u32>,
 ) {
-    if ABSOLUTE_POS < in_x.len() {
+    // `in_state`/`out_state` are packed `[N, 4]` lane-major (lane `i`'s dims at
+    // `state[i*4 + d]`, d = 0:x, 1:x_dot, 2:theta, 3:theta_dot). `in_action` is `[N]`,
+    // so its len is N — the correct loop bound now that state is 4·N long.
+    if ABSOLUTE_POS < in_action.len() {
         let idx = ABSOLUTE_POS;
         let lane = u32::cast_from(ABSOLUTE_POS);
         if in_done[idx] == 1u32 {
             let ep = episode[idx];
             let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
-            out_x[idx] = reset_draw(base ^ 1u32);
-            out_x_dot[idx] = reset_draw(base ^ 2u32);
-            out_theta[idx] = reset_draw(base ^ 3u32);
-            out_theta_dot[idx] = reset_draw(base ^ 4u32);
+            out_state[idx * 4] = hash_draw(base ^ 1u32, -0.05f32, 0.1f32);
+            out_state[idx * 4 + 1] = hash_draw(base ^ 2u32, -0.05f32, 0.1f32);
+            out_state[idx * 4 + 2] = hash_draw(base ^ 3u32, -0.05f32, 0.1f32);
+            out_state[idx * 4 + 3] = hash_draw(base ^ 4u32, -0.05f32, 0.1f32);
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
             out_first[idx] = 1u32;
@@ -235,10 +197,10 @@ fn cartpole_autoreset_step(
             let length = 0.5f32;
             let polemass_length = 0.05f32;
             let tau = 0.02f32;
-            let x = in_x[idx];
-            let x_dot = in_x_dot[idx];
-            let theta = in_theta[idx];
-            let theta_dot = in_theta_dot[idx];
+            let x = in_state[idx * 4];
+            let x_dot = in_state[idx * 4 + 1];
+            let theta = in_state[idx * 4 + 2];
+            let theta_dot = in_state[idx * 4 + 3];
             let force = select(in_action[idx] == 1u32, 10.0f32, -10.0f32);
             let costheta = theta.cos();
             let sintheta = theta.sin();
@@ -248,10 +210,10 @@ fn cartpole_autoreset_step(
             let xacc = temp - polemass_length * thetaacc * costheta / total_mass;
             let nx = x + tau * x_dot;
             let nth = theta + tau * theta_dot;
-            out_x[idx] = nx;
-            out_x_dot[idx] = x_dot + tau * xacc;
-            out_theta[idx] = nth;
-            out_theta_dot[idx] = theta_dot + tau * thetaacc;
+            out_state[idx * 4] = nx;
+            out_state[idx * 4 + 1] = x_dot + tau * xacc;
+            out_state[idx * 4 + 2] = nth;
+            out_state[idx * 4 + 3] = theta_dot + tau * thetaacc;
             let x_thresh = 2.4f32;
             let theta_thresh = 0.2094395f32;
             let flags = select(nx < -x_thresh, 1u32, 0u32)
@@ -265,26 +227,18 @@ fn cartpole_autoreset_step(
     }
 }
 
-/// Pack the four per-dim resident state arrays into one row-major `[N, OBS_DIM]` obs buffer
-/// (lane `i` → `out[i*OBS_DIM + d]`), entirely on-device. Lets the resident env hand a single
-/// packed obs `Handle` to a consumer (e.g. a Burn policy net via the cubecl↔Burn bridge)
-/// with no host round-trip — the shape a `[N, obs_dim]` tensor wants.
+/// Copy the packed `[N, OBS_DIM]` lane-major resident state into a FRESH `[N, OBS_DIM]` obs
+/// buffer, entirely on-device. The resident state is ALREADY the row-major `[N, OBS_DIM]`
+/// layout (lane `i` → `state[i*OBS_DIM + d]`), so this is a straight element copy — it exists
+/// only to hand the consumer (e.g. a Burn policy net via the cubecl↔Burn bridge) an INDEPENDENT
+/// obs `Handle` with no host round-trip. `in_state`/`out` are both length `N·OBS_DIM`; the
+/// launch grids over those elements, so the guard is on `in_state.len()`.
 #[cfg(feature = "cubecl-wgpu")]
 #[cube(launch)]
-fn pack_obs(
-    x: &Array<f32>,
-    x_dot: &Array<f32>,
-    theta: &Array<f32>,
-    theta_dot: &Array<f32>,
-    out: &mut Array<f32>,
-) {
-    if ABSOLUTE_POS < x.len() {
+fn pack_obs(in_state: &Array<f32>, out: &mut Array<f32>) {
+    if ABSOLUTE_POS < in_state.len() {
         let i = ABSOLUTE_POS;
-        let base = i * 4; // OBS_DIM = 4 (CartPole)
-        out[base] = x[i];
-        out[base + 1] = x_dot[i];
-        out[base + 2] = theta[i];
-        out[base + 3] = theta_dot[i];
+        out[i] = in_state[i];
     }
 }
 
@@ -297,13 +251,7 @@ fn pack_obs(
 /// regime, with no host render.
 #[cfg(feature = "cubecl-wgpu")]
 #[cube(launch)]
-fn render_pixels(
-    x: &Array<f32>,
-    x_dot: &Array<f32>,
-    theta: &Array<f32>,
-    theta_dot: &Array<f32>,
-    out: &mut Array<f32>,
-) {
+fn render_pixels(in_state: &Array<f32>, out: &mut Array<f32>) {
     if ABSOLUTE_POS < out.len() {
         let idx = ABSOLUTE_POS;
         let w = 16usize;
@@ -317,11 +265,17 @@ fn render_pixels(
         let r = pix / w; // row
         let col = pix - r * w; // col
 
+        // `in_state` is packed `[N, 4]` lane-major: lane `i`'s dims at `in_state[i*4 + d]`.
+        let sx = in_state[i * 4];
+        let sx_dot = in_state[i * 4 + 1];
+        let stheta = in_state[i * 4 + 2];
+        let stheta_dot = in_state[i * 4 + 3];
+
         // Channel 1 renders a short step ahead, so the two frames encode velocity.
         let ahead = ch == 1usize;
         let dt = 0.15f32;
-        let xv = select(ahead, x[i] + x_dot[i] * dt, x[i]);
-        let thv = select(ahead, theta[i] + theta_dot[i] * dt, theta[i]);
+        let xv = select(ahead, sx + sx_dot * dt, sx);
+        let thv = select(ahead, stheta + stheta_dot * dt, stheta);
 
         let wf = 16.0f32;
         let hf = 16.0f32;
@@ -523,7 +477,7 @@ pub struct CartPoleCubeVectorEnv<P: CartPolePhysics> {
     batched_action_space: BatchSpace<DiscreteSpace>,
     batched_observation_space: BatchSpace<BoxSpace<f32>>,
     auto_reset_mode: VectorAutoResetMode,
-    rng: SmallRng,
+    rng: StdRng,
     states: Vec<Option<CartPoleState>>,
     done: Vec<bool>,
     steps_beyond_terminated: Vec<Option<u64>>,
@@ -939,10 +893,11 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
 #[cfg(feature = "cubecl-wgpu")]
 pub struct WgpuResidentCartPole {
     num_envs: usize,
-    state_x: Handle,
-    state_x_dot: Handle,
-    state_theta: Handle,
-    state_theta_dot: Handle,
+    /// Packed resident state: one `[N, OBS_DIM]` lane-major device buffer (lane `i`'s dims at
+    /// `state[i*OBS_DIM + d]`, d = 0:x, 1:x_dot, 2:theta, 3:theta_dot). Packing the four
+    /// per-dim arrays into one buffer halves the autoreset kernel's storage-buffer count so it
+    /// fits WebGPU's 10-per-stage limit (native Vulkan allowed the 16-buffer per-dim form).
+    state: Handle,
     done: Handle,
     episode: Handle,
     seed_handle: Handle,
@@ -971,10 +926,8 @@ pub use super::resident::DeviceStep;
 
 #[cfg(feature = "cubecl-wgpu")]
 struct StepHandles {
-    ox: Handle,
-    oxd: Handle,
-    oth: Handle,
-    othd: Handle,
+    /// This step's fresh packed `[N, OBS_DIM]` lane-major state (also stored into `self.state`).
+    out_state: Handle,
     oterm: Handle,
     orew: Handle,
     ofirst: Handle,
@@ -998,17 +951,13 @@ impl WgpuResidentCartPole {
     pub fn new(num_envs: usize, seed: u64) -> Self {
         assert!(num_envs >= 1, "num_envs must be >= 1");
         let client = WgpuRuntime::client(&Default::default());
-        let zeros_f = vec![0u8; num_envs * core::mem::size_of::<f32>()];
-        let ones_u: Vec<u32> = vec![1; num_envs];
-        let zeros_u: Vec<u32> = vec![0; num_envs];
+        // Packed `[N, OBS_DIM]` lane-major state buffer (4·N f32).
+        let zeros_state = vec![0u8; num_envs * Self::OBS_DIM * core::mem::size_of::<f32>()];
         Self {
             num_envs,
-            state_x: client.create_from_slice(&zeros_f),
-            state_x_dot: client.create_from_slice(&zeros_f),
-            state_theta: client.create_from_slice(&zeros_f),
-            state_theta_dot: client.create_from_slice(&zeros_f),
-            done: client.create_from_slice(u32::as_bytes(&ones_u)),
-            episode: client.create_from_slice(u32::as_bytes(&zeros_u)),
+            state: client.create_from_slice(&zeros_state),
+            done: fresh_u32_flag_buffer(&client, num_envs, 1),
+            episode: fresh_u32_flag_buffer(&client, num_envs, 0),
             seed_handle: client.create_from_slice(u32::as_bytes(&[seed as u32])),
         }
     }
@@ -1026,21 +975,22 @@ impl WgpuResidentCartPole {
     pub fn obs_packed_handle(&self) -> Handle {
         let client = WgpuRuntime::client(&Default::default());
         let n = self.num_envs;
-        let out = client.empty(n * Self::OBS_DIM * core::mem::size_of::<f32>());
-        // Tiled across a CubeCount grid (block = CARTPOLE_CUBE_BLOCK) so N is unbounded — the
-        // kernel guards `ABSOLUTE_POS < x.len()`. Mirrors `CartPolePhysics::step`.
-        let block = (n as u32).clamp(1, CARTPOLE_CUBE_BLOCK);
-        let num_cubes = (n as u32).div_ceil(block);
+        let elems = n * Self::OBS_DIM;
+        let out = client.empty(elems * core::mem::size_of::<f32>());
+        // `self.state` is ALREADY the packed `[N, OBS_DIM]` lane-major layout, so this is a
+        // straight element copy into a FRESH buffer. A fresh, independent handle is the safe
+        // choice: it can never alias the resident state a later step reuses (and `pack_obs`
+        // costs one trivial copy launch). Grid over the N·OBS_DIM elements; the kernel guards
+        // `ABSOLUTE_POS < in_state.len()`.
+        let block = (elems as u32).clamp(1, CARTPOLE_CUBE_BLOCK);
+        let num_cubes = (elems as u32).div_ceil(block);
         unsafe {
             pack_obs::launch::<WgpuRuntime>(
                 &client,
                 cube_grid(num_cubes),
                 CubeDim::new_1d(block),
-                ArrayArg::from_raw_parts(self.state_x.clone(), n),
-                ArrayArg::from_raw_parts(self.state_x_dot.clone(), n),
-                ArrayArg::from_raw_parts(self.state_theta.clone(), n),
-                ArrayArg::from_raw_parts(self.state_theta_dot.clone(), n),
-                ArrayArg::from_raw_parts(out.clone(), n * Self::OBS_DIM),
+                ArrayArg::from_raw_parts(self.state.clone(), elems),
+                ArrayArg::from_raw_parts(out.clone(), elems),
             );
         }
         out
@@ -1063,10 +1013,7 @@ impl WgpuResidentCartPole {
                 &client,
                 cube_grid(num_cubes),
                 CubeDim::new_1d(block),
-                ArrayArg::from_raw_parts(self.state_x.clone(), n),
-                ArrayArg::from_raw_parts(self.state_x_dot.clone(), n),
-                ArrayArg::from_raw_parts(self.state_theta.clone(), n),
-                ArrayArg::from_raw_parts(self.state_theta_dot.clone(), n),
+                ArrayArg::from_raw_parts(self.state.clone(), n * Self::OBS_DIM),
                 ArrayArg::from_raw_parts(out.clone(), elems),
             );
         }
@@ -1094,15 +1041,15 @@ impl WgpuResidentCartPole {
         let n = self.num_envs;
         let bf = n * core::mem::size_of::<f32>();
         let bu = n * core::mem::size_of::<u32>();
-        let ox = client.empty(bf);
-        let oxd = client.empty(bf);
-        let oth = client.empty(bf);
-        let othd = client.empty(bf);
+        // ONE packed `[N, OBS_DIM]` lane-major output buffer replaces the four per-dim arrays,
+        // dropping the autoreset kernel to 9 storage buffers (fits WebGPU's 10-per-stage limit).
+        let out_state = client.empty(n * Self::OBS_DIM * core::mem::size_of::<f32>());
         let oterm = client.empty(bu);
         let orew = client.empty(bf);
         let ofirst = client.empty(bu);
         // Tiled across a CubeCount grid (block = CARTPOLE_CUBE_BLOCK) so N is unbounded — the
-        // kernel guards `ABSOLUTE_POS < in_x.len()`. Mirrors `CartPolePhysics::step`.
+        // kernel guards `ABSOLUTE_POS < in_action.len()` (in_action is `[N]`). Mirrors
+        // `CartPolePhysics::step`.
         let block = (n as u32).clamp(1, CARTPOLE_CUBE_BLOCK);
         let num_cubes = (n as u32).div_ceil(block);
         unsafe {
@@ -1110,34 +1057,24 @@ impl WgpuResidentCartPole {
                 &client,
                 cube_grid(num_cubes),
                 CubeDim::new_1d(block),
-                ArrayArg::from_raw_parts(self.state_x.clone(), n),
-                ArrayArg::from_raw_parts(self.state_x_dot.clone(), n),
-                ArrayArg::from_raw_parts(self.state_theta.clone(), n),
-                ArrayArg::from_raw_parts(self.state_theta_dot.clone(), n),
+                ArrayArg::from_raw_parts(self.state.clone(), n * Self::OBS_DIM),
                 ArrayArg::from_raw_parts(action_h, n),
                 ArrayArg::from_raw_parts(self.done.clone(), n),
                 ArrayArg::from_raw_parts(self.seed_handle.clone(), 1),
                 ArrayArg::from_raw_parts(self.episode.clone(), n),
-                ArrayArg::from_raw_parts(ox.clone(), n),
-                ArrayArg::from_raw_parts(oxd.clone(), n),
-                ArrayArg::from_raw_parts(oth.clone(), n),
-                ArrayArg::from_raw_parts(othd.clone(), n),
+                ArrayArg::from_raw_parts(out_state.clone(), n * Self::OBS_DIM),
                 ArrayArg::from_raw_parts(oterm.clone(), n),
                 ArrayArg::from_raw_parts(orew.clone(), n),
                 ArrayArg::from_raw_parts(ofirst.clone(), n),
             );
         }
-        // Resident: outputs become the next step's state; `done` = this step's terminated.
-        self.state_x = ox.clone();
-        self.state_x_dot = oxd.clone();
-        self.state_theta = oth.clone();
-        self.state_theta_dot = othd.clone();
+        // Resident: the packed output becomes the next step's state; `done` = this step's
+        // terminated. A fresh `out_state` is allocated each launch, so a handle returned to a
+        // consumer (e.g. `obs_packed_handle`'s copy source) is never mutated in place afterwards.
+        self.state = out_state.clone();
         self.done = oterm.clone();
         StepHandles {
-            ox,
-            oxd,
-            oth,
-            othd,
+            out_state,
             oterm,
             orew,
             ofirst,
@@ -1148,19 +1085,30 @@ impl WgpuResidentCartPole {
     /// observations. Runs one autoreset step with every lane `done`.
     pub fn reset(&mut self) -> Vec<[f32; 4]> {
         let client = WgpuRuntime::client(&Default::default());
-        let ones_u: Vec<u32> = vec![1; self.num_envs];
-        let zeros_u: Vec<u32> = vec![0; self.num_envs];
-        self.done = client.create_from_slice(u32::as_bytes(&ones_u));
-        self.episode = client.create_from_slice(u32::as_bytes(&zeros_u));
+        self.done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
+        self.episode = fresh_u32_flag_buffer(&client, self.num_envs, 0);
         let h = self.launch_step(&vec![0u32; self.num_envs]);
         let client = WgpuRuntime::client(&Default::default());
-        let xs = f32::from_bytes(&client.read_one_unchecked(h.ox)).to_vec();
-        let xds = f32::from_bytes(&client.read_one_unchecked(h.oxd)).to_vec();
-        let ths = f32::from_bytes(&client.read_one_unchecked(h.oth)).to_vec();
-        let thds = f32::from_bytes(&client.read_one_unchecked(h.othd)).to_vec();
+        // `out_state` is packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
+        let s = f32::from_bytes(&client.read_one_unchecked(h.out_state)).to_vec();
+        let d = Self::OBS_DIM;
         (0..self.num_envs)
-            .map(|i| [xs[i], xds[i], ths[i], thds[i]])
+            .map(|i| [s[i * d], s[i * d + 1], s[i * d + 2], s[i * d + 3]])
             .collect()
+    }
+
+    /// Reset all lanes to fresh on-device init states WITHOUT reading the initial obs back to the
+    /// host — the browser-safe counterpart of [`Self::reset`]. `reset`'s `read_one_unchecked` is a
+    /// SYNCHRONOUS GPU→host read that PANICS on wasm ("blocking futures unsupported"); this variant
+    /// advances the resident state on-device and returns nothing, so a wasm caller reads the state
+    /// later via [`Self::obs_packed_handle`] (a device handle, no blocking read).
+    pub fn reset_device(&mut self) {
+        let client = WgpuRuntime::client(&Default::default());
+        self.done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
+        self.episode = fresh_u32_flag_buffer(&client, self.num_envs, 0);
+        // `launch_step` writes the fresh init state into `self.state_*` in place (autoreset with
+        // every lane `done`); we drop the returned output handles instead of reading them.
+        let _ = self.launch_step(&vec![0u32; self.num_envs]);
     }
 
     /// One resident step driven by a DEVICE action handle (`[N]` u32 bytes), for the fully
@@ -1194,15 +1142,18 @@ impl WgpuResidentCartPole {
         let mut rewards = Vec::with_capacity(k);
         let mut terminated = Vec::with_capacity(k);
         let mut first = Vec::with_capacity(k);
+        let d = Self::OBS_DIM;
         for h in handles {
-            let xs = f32::from_bytes(&client.read_one_unchecked(h.ox)).to_vec();
-            let xds = f32::from_bytes(&client.read_one_unchecked(h.oxd)).to_vec();
-            let ths = f32::from_bytes(&client.read_one_unchecked(h.oth)).to_vec();
-            let thds = f32::from_bytes(&client.read_one_unchecked(h.othd)).to_vec();
+            // `out_state` is packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
+            let s = f32::from_bytes(&client.read_one_unchecked(h.out_state)).to_vec();
             let term = u32::from_bytes(&client.read_one_unchecked(h.oterm)).to_vec();
             let rew = f32::from_bytes(&client.read_one_unchecked(h.orew)).to_vec();
             let fst = u32::from_bytes(&client.read_one_unchecked(h.ofirst)).to_vec();
-            observations.push((0..n).map(|i| [xs[i], xds[i], ths[i], thds[i]]).collect());
+            observations.push(
+                (0..n)
+                    .map(|i| [s[i * d], s[i * d + 1], s[i * d + 2], s[i * d + 3]])
+                    .collect(),
+            );
             rewards.push(rew);
             terminated.push(term.iter().map(|&t| t == 1).collect());
             first.push(fst.iter().map(|&f| f == 1).collect());
@@ -1237,7 +1188,7 @@ impl super::resident::ResidentPixelEnv for WgpuResidentCartPole {
     }
 
     fn reset_env(&mut self) {
-        let _ = WgpuResidentCartPole::reset(self);
+        WgpuResidentCartPole::reset_device(self);
     }
 
     fn render_packed_handle(&self) -> Handle {

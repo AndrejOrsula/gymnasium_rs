@@ -351,18 +351,21 @@ impl Env for AnyNativeEnv {
     type InfoType = Info;
 
     fn action_space(&self) -> &Self::ActionSpace {
+        // `WrappedEnv` also has an inherent, wrapper-folding `action_space()` that shadows the
+        // `Env` trait method and returns `Cow` instead of `&Self::ActionSpace`; qualify the call
+        // to reach the trait method this impl's own signature needs.
         match &self.inner {
-            AnyNativeEnvInner::CartPole(env) => env.action_space(),
-            AnyNativeEnvInner::MountainCar(env) => env.action_space(),
-            AnyNativeEnvInner::Acrobot(env) => env.action_space(),
+            AnyNativeEnvInner::CartPole(env) => Env::action_space(env),
+            AnyNativeEnvInner::MountainCar(env) => Env::action_space(env),
+            AnyNativeEnvInner::Acrobot(env) => Env::action_space(env),
         }
     }
 
     fn observation_space(&self) -> &Self::ObservationSpace {
         match &self.inner {
-            AnyNativeEnvInner::CartPole(env) => env.observation_space(),
-            AnyNativeEnvInner::MountainCar(env) => env.observation_space(),
-            AnyNativeEnvInner::Acrobot(env) => env.observation_space(),
+            AnyNativeEnvInner::CartPole(env) => Env::observation_space(env),
+            AnyNativeEnvInner::MountainCar(env) => Env::observation_space(env),
+            AnyNativeEnvInner::Acrobot(env) => Env::observation_space(env),
         }
     }
 
@@ -408,6 +411,14 @@ impl Env for AnyNativeEnv {
             AnyNativeEnvInner::CartPole(env) => env.close(),
             AnyNativeEnvInner::MountainCar(env) => env.close(),
             AnyNativeEnvInner::Acrobot(env) => env.close(),
+        }
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        match &self.inner {
+            AnyNativeEnvInner::CartPole(env) => env.render_fps(),
+            AnyNativeEnvInner::MountainCar(env) => env.render_fps(),
+            AnyNativeEnvInner::Acrobot(env) => env.render_fps(),
         }
     }
 }

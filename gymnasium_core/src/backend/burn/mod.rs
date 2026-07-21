@@ -1,4 +1,4 @@
-use super::{BackendKind, DType, DeviceKind, Result, TensorLike};
+use super::{common::num_elements, BackendKind, DType, DeviceKind, Result, TensorLike};
 use crate::GymnasiumError;
 use ::burn::tensor::backend::Backend;
 use ::std::borrow::Cow;
@@ -92,11 +92,11 @@ where
         Ok(())
     }
 
-    fn as_slice(&self) -> Option<&[T]> {
+    unsafe fn as_slice(&self) -> Option<&[T]> {
         None
     }
 
-    fn as_slice_mut(&mut self) -> Option<&mut [T]> {
+    unsafe fn as_slice_mut(&mut self) -> Option<&mut [T]> {
         None
     }
 
@@ -151,11 +151,11 @@ where
         Ok(())
     }
 
-    fn as_slice(&self) -> Option<&[T]> {
+    unsafe fn as_slice(&self) -> Option<&[T]> {
         None
     }
 
-    fn as_slice_mut(&mut self) -> Option<&mut [T]> {
+    unsafe fn as_slice_mut(&mut self) -> Option<&mut [T]> {
         None
     }
 
@@ -174,12 +174,4 @@ fn validate_shape_data_len(shape: &[usize], data_len: usize) -> Result<()> {
         )));
     }
     Ok(())
-}
-
-fn num_elements(shape: &[usize]) -> Result<usize> {
-    shape.iter().try_fold(1usize, |acc, dim| {
-        acc.checked_mul(*dim).ok_or_else(|| {
-            GymnasiumError::ValueError(format!("shape {shape:?} overflows usize element count"))
-        })
-    })
 }

@@ -21,7 +21,11 @@ fn mcc_scalar_step(pos: f32, vel: f32, a0: f32) -> (f32, f32, f32, bool) {
     let np0 = pos + nv1;
     let np1 = np0.clamp(min_pos, max_pos);
     // Left-wall inelastic stop (matches the kernel's nested-select form).
-    let nv = if np1 <= min_pos && nv1 < 0.0 { 0.0 } else { nv1 };
+    let nv = if np1 <= min_pos && nv1 < 0.0 {
+        0.0
+    } else {
+        nv1
+    };
     let terminated = np1 >= goal_pos && nv >= goal_velocity;
     let reward = if terminated { 100.0 } else { 0.0 } - a0 * a0 * 0.1;
     (np1, nv, reward, terminated)
@@ -124,14 +128,24 @@ fn wgpu_resident_mcc_matches_scalar_oracle_to_goal() {
         opos = npos;
         ovel = nvel;
     }
-    assert!(terminated, "energy pumping must reach the goal within 999 steps");
-    assert!(hit_wall, "the car must roll back into the left wall at least once");
+    assert!(
+        terminated,
+        "energy pumping must reach the goal within 999 steps"
+    );
+    assert!(
+        hit_wall,
+        "the car must roll back into the left wall at least once"
+    );
 
     // One more step after the terminal: the lane autoresets on-device (first=1, reward 0, fresh
     // init position in [-0.6, -0.4)).
     let action = client.create_from_slice(f32::as_bytes(&[0.0f32]));
     let dstep = env.step_device(action);
-    assert_eq!(read_u32(dstep.first)[0], 1, "terminal lane autoresets (first=1)");
+    assert_eq!(
+        read_u32(dstep.first)[0],
+        1,
+        "terminal lane autoresets (first=1)"
+    );
     assert_eq!(read_f32(dstep.reward)[0], 0.0, "reset step reward is 0");
     let robs = read_f32(env.obs_packed_handle());
     assert!(

@@ -1302,9 +1302,9 @@ fn gymnasium_error_to_py(err: GymnasiumError) -> PyErr {
         | GymnasiumError::InvalidConfigError(message)
         | GymnasiumError::RegistrationError(message) => PyValueError::new_err(message),
         GymnasiumError::DependencyError(message) => PyImportError::new_err(message),
-        GymnasiumError::EnvLifecycleError(message) | GymnasiumError::EnvCheckError(message) => {
-            PyRuntimeError::new_err(message)
-        }
+        GymnasiumError::EnvLifecycleError(message)
+        | GymnasiumError::EnvCheckError(message)
+        | GymnasiumError::VersionMismatchError(message) => PyRuntimeError::new_err(message),
         GymnasiumError::IoError(err) => PyRuntimeError::new_err(err.to_string()),
         #[cfg(feature = "python")]
         GymnasiumError::PyError(err) => err,

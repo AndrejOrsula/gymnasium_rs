@@ -116,17 +116,18 @@ where
 }
 
 /// Render the environment into an image/text/human output.
+///
+/// Image-mode output is always a NumPy `uint8` array under Python Gymnasium's
+/// `rgb_array` render contract, regardless of the adapter's observation/action
+/// element type — so this is deliberately *not* generic over the adapter's `T`.
 #[cfg(feature = "numpy")]
-pub(crate) fn render_output<T>(
+pub(crate) fn render_output(
     env: &pyo3::Py<pyo3::types::PyAny>,
     render_mode: &RenderMode,
     adapter_name: &str,
-) -> Result<Box<dyn RenderOutput>>
-where
-    T: numpy::Element + 'static,
-{
+) -> Result<Box<dyn RenderOutput>> {
     render_env_output(env, render_mode, |render_output| {
-        let render_output: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> =
+        let render_output: pyo3::Bound<numpy::PyArray<u8, numpy::IxDyn>> =
             render_output.cast_into().map_err(|err| {
                 GymnasiumError::TypeError(format!(
                     "Python Gymnasium {adapter_name} render output is not a NumPy array: {err}"
@@ -246,20 +247,23 @@ where
 }
 
 /// Render the environment into an image/text/human output.
+///
+/// Image-mode output is always a NumPy `uint8` array under Python Gymnasium's
+/// `rgb_array` render contract, regardless of the adapter's observation/action
+/// element type — so this is deliberately *not* generic over the adapter's `T`.
+/// (`PyTensor::<T>::from_py_any` would previously round-trip pixel values
+/// through `tolist()` into whatever `T` the adapter happened to use; that only
+/// avoided erroring because Python's dynamic int/float conversion tolerates
+/// the mismatch for the numeric `T`s this crate actually instantiates, not
+/// because it was dtype-correct.)
 #[cfg(all(feature = "python", not(feature = "numpy")))]
-pub(crate) fn render_output<T>(
+pub(crate) fn render_output(
     env: &pyo3::Py<pyo3::types::PyAny>,
     render_mode: &RenderMode,
     adapter_name: &str,
-) -> Result<Box<dyn RenderOutput>>
-where
-    T: crate::DType
-        + for<'py> pyo3::IntoPyObject<'py>
-        + for<'a, 'py> pyo3::FromPyObject<'a, 'py>
-        + 'static,
-{
+) -> Result<Box<dyn RenderOutput>> {
     render_env_output(env, render_mode, |render_output| {
-        let render_output = super::tensor::PyTensor::<T>::from_py_any_with_context(
+        let render_output = super::tensor::PyTensor::<u8>::from_py_any_with_context(
             &render_output,
             &format!("{adapter_name} render output"),
         )?;

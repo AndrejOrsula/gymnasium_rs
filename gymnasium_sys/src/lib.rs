@@ -13,6 +13,13 @@ mod generated;
 #[cfg(feature = "python")]
 pub use generated::gymnasium;
 
+/// The installed Python `gymnasium` PyPI package version at the time these
+/// bindings were generated (see `gymnasium_sys/generated/README.md`), used to
+/// detect drift against whatever `gymnasium` is actually installed at runtime.
+#[cfg(feature = "python")]
+pub const GYMNASIUM_PACKAGE_VERSION: &str =
+    include_str!(concat!(env!("OUT_DIR"), "/gymnasium_package_version.txt"));
+
 #[cfg(feature = "python")]
 pub mod envs {
     pub use crate::gymnasium::envs::*;
@@ -26,4 +33,15 @@ pub mod registration {
 #[cfg(feature = "python")]
 pub fn import_gymnasium(py: Python<'_>) -> PyResult<Bound<'_, PyModule>> {
     py.import("gymnasium")
+}
+
+#[cfg(all(test, feature = "python"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn gymnasium_package_version_is_a_non_empty_pinned_string() {
+        assert!(!GYMNASIUM_PACKAGE_VERSION.is_empty());
+        assert!(!GYMNASIUM_PACKAGE_VERSION.contains('\n'));
+    }
 }

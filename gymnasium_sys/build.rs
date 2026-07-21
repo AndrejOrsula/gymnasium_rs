@@ -5,6 +5,7 @@ use std::{
 
 const GENERATED_DIR: &str = "generated";
 const REGISTRATION_BINDINGS: &str = "gymnasium_envs_registration.rs";
+const PACKAGE_VERSION: &str = "gymnasium_package_version.txt";
 
 fn main() {
     let manifest_dir = PathBuf::from(
@@ -15,6 +16,10 @@ fn main() {
     copy_generated_artifact(
         &manifest_dir.join(GENERATED_DIR).join(REGISTRATION_BINDINGS),
         &out_dir.join(REGISTRATION_BINDINGS),
+    );
+    copy_generated_artifact(
+        &manifest_dir.join(GENERATED_DIR).join(PACKAGE_VERSION),
+        &out_dir.join(PACKAGE_VERSION),
     );
 }
 

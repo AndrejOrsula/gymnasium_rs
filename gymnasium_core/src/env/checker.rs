@@ -1,4 +1,4 @@
-use rand::{rngs::SmallRng, SeedableRng};
+use rand::{rngs::StdRng, SeedableRng};
 
 use super::Env;
 use crate::{space::SpaceSampleUniform, GymnasiumError, Result, Space};
@@ -13,14 +13,14 @@ pub enum EnvCheckMode {
     Strict,
 }
 
-/// Options for [`check_env`].
+/// Options for [`check_env`] and [`check_vector_env`](super::check_vector_env).
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub struct EnvCheckOptions {
+pub struct CheckOptions {
     pub mode: EnvCheckMode,
     pub seed: u64,
 }
 
-impl EnvCheckOptions {
+impl CheckOptions {
     #[must_use]
     pub const fn warning() -> Self {
         Self {
@@ -44,20 +44,20 @@ impl EnvCheckOptions {
     }
 }
 
-impl Default for EnvCheckOptions {
+impl Default for CheckOptions {
     fn default() -> Self {
         Self::warning()
     }
 }
 
-/// One issue found by [`check_env`].
+/// One issue found by [`check_env`] or [`check_vector_env`](super::check_vector_env).
 #[derive(Clone, Debug, Eq, PartialEq)]
-pub struct EnvCheckIssue {
+pub struct CheckIssue {
     pub check: &'static str,
     pub message: String,
 }
 
-impl EnvCheckIssue {
+impl CheckIssue {
     fn new(check: &'static str, message: impl Into<String>) -> Self {
         Self {
             check,
@@ -66,21 +66,22 @@ impl EnvCheckIssue {
     }
 }
 
-impl std::fmt::Display for EnvCheckIssue {
+impl std::fmt::Display for CheckIssue {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         write!(f, "{}: {}", self.check, self.message)
     }
 }
 
-/// Report returned by [`check_env`] in warning mode or after a clean strict check.
+/// Report returned by [`check_env`] or [`check_vector_env`](super::check_vector_env) in warning
+/// mode or after a clean strict check.
 #[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct EnvCheckReport {
-    issues: Vec<EnvCheckIssue>,
+pub struct CheckReport {
+    issues: Vec<CheckIssue>,
 }
 
-impl EnvCheckReport {
+impl CheckReport {
     #[must_use]
-    pub fn issues(&self) -> &[EnvCheckIssue] {
+    pub fn issues(&self) -> &[CheckIssue] {
         &self.issues
     }
 
@@ -94,11 +95,11 @@ impl EnvCheckReport {
         !self.is_ok()
     }
 
-    fn push(&mut self, check: &'static str, message: impl Into<String>) {
-        self.issues.push(EnvCheckIssue::new(check, message));
+    pub(super) fn push(&mut self, check: &'static str, message: impl Into<String>) {
+        self.issues.push(CheckIssue::new(check, message));
     }
 
-    fn summary(&self) -> String {
+    pub(super) fn summary(&self) -> String {
         match self.issues.as_slice() {
             [] => "no issues".to_string(),
             [issue] => issue.to_string(),
@@ -112,13 +113,13 @@ impl EnvCheckReport {
 /// This checker intentionally probes lifecycle misuse. Raw environments that do not enforce
 /// reset-before-step, terminal-step reset, or use-after-close rules should either fail in strict
 /// mode or be wrapped in [`crate::CheckedEnv`].
-pub fn check_env<E>(env: &mut E, options: EnvCheckOptions) -> Result<EnvCheckReport>
+pub fn check_env<E>(env: &mut E, options: CheckOptions) -> Result<CheckReport>
 where
     E: Env,
     E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
 {
-    let mut report = EnvCheckReport::default();
-    let mut rng = SmallRng::seed_from_u64(options.seed);
+    let mut report = CheckReport::default();
+    let mut rng = StdRng::seed_from_u64(options.seed);
 
     if let Ok(action) = sample_action(env, &mut rng, &mut report, "sample_action_before_reset") {
         if env.step(action).is_ok() {
@@ -204,8 +205,8 @@ where
 
 fn sample_action<E>(
     env: &E,
-    rng: &mut SmallRng,
-    report: &mut EnvCheckReport,
+    rng: &mut StdRng,
+    report: &mut CheckReport,
     check: &'static str,
 ) -> Result<E::ActionTensorLike>
 where

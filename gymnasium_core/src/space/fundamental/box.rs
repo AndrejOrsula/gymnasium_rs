@@ -53,7 +53,7 @@ where
         match &self.bounds {
             BoxBounds::Identical((low, high)) => values
                 .iter()
-                .position(|v| v < low || high < v)
+                .position(|v| !(v >= low && v <= high))
                 .map_or(SpaceCheck::Valid, |index| {
                     SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
                 }),
@@ -68,7 +68,7 @@ where
                 values
                     .iter()
                     .zip(bounds.iter())
-                    .position(|(v, (low, high))| v < low || high < v)
+                    .position(|(v, (low, high))| !(v >= low && v <= high))
                     .map_or(SpaceCheck::Valid, |index| {
                         SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
                     })
@@ -83,7 +83,7 @@ where
     V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
-    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
+    fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
         match &self.dist {
             BoxDistribution::Identical(dist) => {
                 let dist = dist.as_ref().map_err(|err| {
@@ -199,6 +199,29 @@ where
     false
 }
 
+/// Unlike [`has_non_finite_float_bound`], infinite bounds are intentionally
+/// accepted here: unbounded Box spaces (e.g. `-inf..inf`) are valid for
+/// construction/containment (mirrors Python Gymnasium's `Box`), they merely
+/// cannot be uniformly sampled from, which `make_uniform` already rejects
+/// separately. Only NaN bounds make no sense at all and must be rejected.
+fn has_nan_float_bound<V>(low: &V, high: &V) -> bool
+where
+    V: DType,
+{
+    let low = low as &dyn Any;
+    let high = high as &dyn Any;
+
+    if let (Some(low), Some(high)) = (low.downcast_ref::<f32>(), high.downcast_ref::<f32>()) {
+        return low.is_nan() || high.is_nan();
+    }
+
+    if let (Some(low), Some(high)) = (low.downcast_ref::<f64>(), high.downcast_ref::<f64>()) {
+        return low.is_nan() || high.is_nan();
+    }
+
+    false
+}
+
 fn num_elements(shape: &[usize]) -> Result<usize> {
     shape.iter().try_fold(1_usize, |num_elements, dim| {
         num_elements.checked_mul(*dim).ok_or_else(|| {
@@ -218,14 +241,14 @@ pub enum BoxBounds<V> {
 impl<V> BoxBounds<V> {
     fn validate(&self) -> Result<()>
     where
-        V: std::fmt::Debug + PartialOrd,
+        V: DType + std::fmt::Debug + PartialOrd,
     {
         match self {
             Self::Identical((low, high)) => {
-                if low >= high {
+                if low > high || has_nan_float_bound(low, high) {
                     return Err(GymnasiumError::SpaceError(format!(
                         "Box space must have valid bounds \
-                            ({low:?} [low] >= {high:?} [high])",
+                            ({low:?} [low] > {high:?} [high] or NaN)",
                     )));
                 }
             }
@@ -234,10 +257,10 @@ impl<V> BoxBounds<V> {
                     .iter()
                     .enumerate()
                     .try_for_each(|(i, (low, high))| -> Result<()> {
-                        if low >= high {
+                        if low > high || has_nan_float_bound(low, high) {
                             return Err(GymnasiumError::SpaceError(format!(
                                 "Box space must have valid bounds \
-                                    ({low:?} [low] >= {high:?} [high] @ index {i})",
+                                    ({low:?} [low] > {high:?} [high] or NaN @ index {i})",
                             )));
                         }
                         Ok(())

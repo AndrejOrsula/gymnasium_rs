@@ -78,7 +78,7 @@ where
     T: TensorLike<V>,
     V: DType + rand::distr::uniform::SampleUniform + Into<u8> + From<u8> + Copy,
 {
-    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
+    fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
         let len = rand::distr::Distribution::sample(&self.dist_len, rng);
         let data = rand::distr::Distribution::sample_iter(&self.dist_char, rng)
             .take(len)

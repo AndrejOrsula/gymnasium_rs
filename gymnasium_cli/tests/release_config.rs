@@ -226,6 +226,50 @@ fn python_project_metadata_matches_release_target() {
         pyproject.contains("python-source = \"gymnasium_py/python\""),
         "maturin should include the checked-in Python package sources"
     );
+    assert!(
+        pyproject.contains("\"Topic :: Scientific/Engineering :: Artificial Intelligence\""),
+        "pyproject.toml classifiers should use the PyPI-required `Topic ::` prefix"
+    );
+}
+
+#[test]
+fn publish_job_publishes_crates_in_dependency_order() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+
+    assert!(
+        workflow.contains("Publish crate (envs library)"),
+        "publish job should publish gymnasium_envs before the gymnasium facade crate"
+    );
+    assert!(
+        workflow.contains("--package ${{ env.ENVS_LIB_PACKAGE_NAME }}"),
+        "publish job should publish gymnasium_envs via ENVS_LIB_PACKAGE_NAME"
+    );
+
+    // crates.io requires every path/version dependency to already be published,
+    // so the publish steps must run in dependency order: sys, core, envs, gymnasium
+    // (facade), cli.
+    let publish_order = [
+        "--package ${{ env.SYS_LIB_PACKAGE_NAME }}",
+        "--package ${{ env.CORE_LIB_PACKAGE_NAME }}",
+        "--package ${{ env.ENVS_LIB_PACKAGE_NAME }}",
+        "--package ${{ env.LIB_PACKAGE_NAME }}",
+        "--package ${{ env.CLI_PACKAGE_NAME }}",
+    ];
+
+    let indices: Vec<usize> = publish_order
+        .iter()
+        .map(|needle| {
+            workflow
+                .find(needle)
+                .unwrap_or_else(|| panic!("publish job should contain a step publishing {needle}"))
+        })
+        .collect();
+
+    assert!(
+        indices.windows(2).all(|pair| pair[0] < pair[1]),
+        "publish steps should run in dependency order sys, core, envs, gymnasium, cli: {indices:?}"
+    );
 }
 
 #[test]

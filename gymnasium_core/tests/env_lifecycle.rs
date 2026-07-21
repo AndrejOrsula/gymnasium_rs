@@ -1,10 +1,11 @@
 #![cfg(feature = "ndarray")]
 
-use std::{cell::RefCell, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, rc::Rc};
 
 use gymnasium_core::{
-    space::BoxSpace, Env, EnvConfig, GymnasiumError, GymnasiumResult, RenderFrame, RenderMode,
-    RenderOutput, ResetReturn, StepReturn, WrappedEnv, Wrapper,
+    space::{BoxBounds, BoxSpace},
+    Env, EnvConfig, GymnasiumError, GymnasiumResult, RenderFrame, RenderMode, RenderOutput,
+    ResetReturn, StepReturn, WrappedEnv, Wrapper,
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -183,6 +184,27 @@ impl Wrapper<TestEnv> for RecordingWrapper {
     }
 }
 
+/// Trivial [`Wrapper`] that reports a shrunk observation space instead of the inner env's own,
+/// leaving the action space at the default no-op.
+struct ShrinkingObservationSpaceWrapper;
+
+impl Wrapper<TestEnv> for ShrinkingObservationSpaceWrapper {
+    fn observation_space<'a>(
+        &self,
+        _env: &'a TestEnv,
+        _space: Cow<'a, BoxSpace<f32>>,
+    ) -> Cow<'a, BoxSpace<f32>> {
+        Cow::Owned(BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0).unwrap())
+    }
+}
+
+/// Trivial no-op [`Wrapper`] that does not override either space hook, used to prove that a
+/// non-overriding wrapper elsewhere in the stack does not discard an earlier wrapper's override
+/// (i.e. the fold threads the accumulated space rather than re-deriving it from the raw env).
+struct NoOpSpaceWrapper;
+
+impl Wrapper<TestEnv> for NoOpSpaceWrapper {}
+
 struct FailingPreStepWrapper;
 
 impl Wrapper<TestEnv> for FailingPreStepWrapper {
@@ -278,6 +300,71 @@ fn wrapped_env_reset_render_and_close_propagate_errors() {
         .unwrap()
         .to_string()
         .contains("close failed"));
+}
+
+fn identical_bounds(space: &BoxSpace<f32>) -> (f32, f32) {
+    match space.bounds() {
+        BoxBounds::Identical(bounds) => *bounds,
+        BoxBounds::Independent(_) => panic!("expected identical bounds"),
+    }
+}
+
+#[test]
+fn wrapped_env_observation_space_folds_wrapper_override() {
+    let env = TestEnv::new_with_failures(false, false, false, false);
+    let wrapped = WrappedEnv::new(env).with_wrapper(ShrinkingObservationSpaceWrapper);
+
+    let space = wrapped.observation_space();
+    assert_eq!(space.shape(), &[1]);
+    assert_eq!(identical_bounds(&space), (-1.0, 1.0));
+
+    // The action space has no overriding wrapper, so the fold reports the inner env's own space,
+    // matching `WrappedEnv`'s default no-op behavior.
+    let action_space = wrapped.action_space();
+    assert_eq!(
+        identical_bounds(&action_space),
+        identical_bounds(wrapped.env.action_space()),
+        "action space must be unaffected by a wrapper that only overrides observation_space()"
+    );
+
+    // The inner env's own observation space (and the `Env` trait impl, which cannot fold `Cow`s
+    // into a plain reference) must stay untouched by the wrapper override.
+    assert_eq!(
+        identical_bounds(wrapped.env.observation_space()),
+        (-10.0, 10.0)
+    );
+    assert_eq!(
+        identical_bounds(Env::observation_space(&wrapped)),
+        (-10.0, 10.0)
+    );
+}
+
+#[test]
+fn wrapped_env_observation_space_override_survives_later_noop_wrapper() {
+    // Override first, then a non-overriding wrapper: the fold must thread the shrunk space
+    // through the no-op rather than the no-op re-deriving it from the raw inner env.
+    let env = TestEnv::new_with_failures(false, false, false, false);
+    let wrapped = WrappedEnv::new(env)
+        .with_wrapper(ShrinkingObservationSpaceWrapper)
+        .with_wrapper(NoOpSpaceWrapper);
+
+    let space = wrapped.observation_space();
+    assert_eq!(space.shape(), &[1]);
+    assert_eq!(identical_bounds(&space), (-1.0, 1.0));
+}
+
+#[test]
+fn wrapped_env_observation_space_override_applies_after_earlier_noop_wrapper() {
+    // Non-overriding wrapper first, then the override: the override must still take effect
+    // regardless of its position in the stack.
+    let env = TestEnv::new_with_failures(false, false, false, false);
+    let wrapped = WrappedEnv::new(env)
+        .with_wrapper(NoOpSpaceWrapper)
+        .with_wrapper(ShrinkingObservationSpaceWrapper);
+
+    let space = wrapped.observation_space();
+    assert_eq!(space.shape(), &[1]);
+    assert_eq!(identical_bounds(&space), (-1.0, 1.0));
 }
 
 #[test]

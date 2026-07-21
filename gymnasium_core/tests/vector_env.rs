@@ -3,11 +3,10 @@
 use gymnasium_core::{
     batch_tensors, check_vector_env,
     space::{BoxSpace, DiscreteSpace, Space, SpaceSampleUniform},
-    split_batched_tensor, BatchSpace, Env, EnvCheckMode, EnvConfig, GymnasiumError,
+    split_batched_tensor, BatchSpace, CheckOptions, Env, EnvCheckMode, EnvConfig, GymnasiumError,
     GymnasiumResult, Info, InfoValue, RenderOutput, ResetReturn, StepReturn, SyncVectorEnv,
-    VectorAutoResetMode, VectorEnv, VectorEnvCheckOptions, VectorInfo, VectorResetOptions,
-    VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
-    VectorWorkerStepKind,
+    VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn,
+    VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn, VectorWorkerStepKind,
 };
 use ndarray::{Array, IxDyn};
 
@@ -418,6 +417,8 @@ fn sync_env(terminal_at: usize, auto_reset_mode: VectorAutoResetMode) -> SyncVec
 }
 
 fn values(tensor: &Obs) -> Vec<f32> {
+    // Note: `Obs` is a concrete `ndarray::Array`, so this resolves to `ndarray`'s own
+    // inherent (safe) `as_slice`, not `TensorLike::as_slice` — no `unsafe` needed here.
     tensor.as_slice().unwrap().to_vec()
 }
 
@@ -431,13 +432,12 @@ fn error_string<T>(result: GymnasiumResult<T>) -> String {
 #[test]
 fn check_vector_env_accepts_sync_and_native_implementations() {
     let mut sync = sync_env(10, VectorAutoResetMode::NextStep);
-    let sync_report =
-        check_vector_env(&mut sync, VectorEnvCheckOptions::strict().with_seed(13)).unwrap();
+    let sync_report = check_vector_env(&mut sync, CheckOptions::strict().with_seed(13)).unwrap();
     assert!(sync_report.is_ok());
 
     let mut native = NativeCounterVectorEnv::new(3, 10, VectorAutoResetMode::SameStep).unwrap();
     let native_report =
-        check_vector_env(&mut native, VectorEnvCheckOptions::strict().with_seed(21)).unwrap();
+        check_vector_env(&mut native, CheckOptions::strict().with_seed(21)).unwrap();
     assert!(native_report.is_ok());
 }
 
@@ -611,8 +611,7 @@ fn batched_space_samples_and_rejects_wrong_worker_values() {
 #[test]
 fn checker_reports_lifecycle_issues_in_warning_mode() {
     let mut env = NativeCounterVectorEnv::new(2, 10, VectorAutoResetMode::NextStep).unwrap();
-    let report =
-        check_vector_env(&mut env, VectorEnvCheckOptions::warning().with_seed(55)).unwrap();
+    let report = check_vector_env(&mut env, CheckOptions::warning().with_seed(55)).unwrap();
     assert_eq!(report.issues().len(), 0);
-    assert_eq!(VectorEnvCheckOptions::warning().mode, EnvCheckMode::Warn);
+    assert_eq!(CheckOptions::warning().mode, EnvCheckMode::Warn);
 }

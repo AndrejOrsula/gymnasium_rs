@@ -3,8 +3,8 @@
 #[cfg(feature = "dataset")]
 use gymnasium_core::VectorWorkerStepKind;
 use gymnasium_core::{
-    check_env, Env, EnvCheckOptions, EnvExt, Registry, RenderMode, TensorLike, VectorEnv,
-    VectorResetOptions,
+    check_env, CheckOptions, Env, EnvExt, Registry, RenderMode, ResetOptions, TensorLike,
+    VectorEnv, VectorResetOptions,
 };
 use gymnasium_envs::{
     classic_control::register_all, AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig,
@@ -917,25 +917,25 @@ fn checked_envs_pass_strict_checker() {
     let mut cart_pole = CartPoleEnv::new(CartPoleConfig::default().with_seed(7))
         .unwrap()
         .checked();
-    let report = check_env(&mut cart_pole, EnvCheckOptions::strict().with_seed(1)).unwrap();
+    let report = check_env(&mut cart_pole, CheckOptions::strict().with_seed(1)).unwrap();
     assert!(report.is_ok());
 
     let mut mountain_car = MountainCarEnv::new(MountainCarConfig::default().with_seed(7))
         .unwrap()
         .checked();
-    let report = check_env(&mut mountain_car, EnvCheckOptions::strict().with_seed(2)).unwrap();
+    let report = check_env(&mut mountain_car, CheckOptions::strict().with_seed(2)).unwrap();
     assert!(report.is_ok());
 
     let mut acrobot = AcrobotEnv::new(AcrobotConfig::default().with_seed(7))
         .unwrap()
         .checked();
-    let report = check_env(&mut acrobot, EnvCheckOptions::strict().with_seed(3)).unwrap();
+    let report = check_env(&mut acrobot, CheckOptions::strict().with_seed(3)).unwrap();
     assert!(report.is_ok());
 
     let mut pendulum = PendulumEnv::new(PendulumConfig::default().with_seed(7))
         .unwrap()
         .checked();
-    let report = check_env(&mut pendulum, EnvCheckOptions::strict().with_seed(4)).unwrap();
+    let report = check_env(&mut pendulum, CheckOptions::strict().with_seed(4)).unwrap();
     assert!(report.is_ok());
 
     let mut mountain_car_continuous =
@@ -944,10 +944,125 @@ fn checked_envs_pass_strict_checker() {
             .checked();
     let report = check_env(
         &mut mountain_car_continuous,
-        EnvCheckOptions::strict().with_seed(5),
+        CheckOptions::strict().with_seed(5),
     )
     .unwrap();
     assert!(report.is_ok());
+}
+
+#[test]
+fn cart_pole_reset_with_seed_reproduces_construction_time_seed_trajectory() {
+    let mut baseline = CartPoleEnv::new(CartPoleConfig::default().with_seed(42)).unwrap();
+    baseline.reset().unwrap();
+    let baseline_state = baseline.state().unwrap();
+
+    let mut reused = CartPoleEnv::new(CartPoleConfig::default().with_seed(999)).unwrap();
+    reused.reset().unwrap();
+    assert_ne!(
+        reused.state().unwrap(),
+        baseline_state,
+        "sanity check: different construction-time seeds must diverge"
+    );
+
+    reused
+        .reset_with(ResetOptions::new().with_seed(42))
+        .unwrap();
+    assert_eq!(
+        reused.state().unwrap(),
+        baseline_state,
+        "reset_with(seed=42) must reproduce the initial state of EnvConfig::seed(42)"
+    );
+
+    // Physics is deterministic given a matching initial state, so identical actions from here
+    // must reproduce an identical trajectory on both envs.
+    let actions: Vec<usize> = (0..50).map(|t| usize::from(t % 2 == 0)).collect();
+    for &action in &actions {
+        let step_baseline = baseline.step(CartPoleEnv::action(action).unwrap()).unwrap();
+        let step_reused = reused.step(CartPoleEnv::action(action).unwrap()).unwrap();
+        assert_eq!(step_baseline.reward, step_reused.reward);
+        assert_eq!(step_baseline.terminated, step_reused.terminated);
+        assert_eq!(step_baseline.truncated, step_reused.truncated);
+        assert_eq!(baseline.state(), reused.state());
+        if step_baseline.terminated || step_baseline.truncated {
+            break;
+        }
+    }
+}
+
+#[test]
+fn checked_env_reset_with_forwards_options_to_inner_env() {
+    let mut baseline = CartPoleEnv::new(CartPoleConfig::default().with_seed(42)).unwrap();
+    baseline.reset().unwrap();
+    let baseline_state = baseline.state().unwrap();
+
+    let mut checked = CartPoleEnv::new(CartPoleConfig::default().with_seed(999))
+        .unwrap()
+        .checked();
+    checked.reset().unwrap();
+    assert_ne!(
+        checked.inner().state().unwrap(),
+        baseline_state,
+        "sanity check: different construction-time seeds must diverge"
+    );
+
+    // If `CheckedEnv` relied on the `Env::reset_with` default (`let _ = options; self.reset()`),
+    // this would silently drop the seed and the inner state would stay wherever the previous
+    // reset left it, not reproduce `baseline_state`.
+    checked
+        .reset_with(ResetOptions::new().with_seed(42))
+        .unwrap();
+    assert_eq!(
+        checked.inner().state().unwrap(),
+        baseline_state,
+        "CheckedEnv::reset_with must forward options to the inner env instead of dropping them"
+    );
+}
+
+#[test]
+fn cart_pole_render_fps_matches_tau() {
+    let env = CartPoleEnv::new(CartPoleConfig::default()).unwrap();
+    // TAU = 0.02s per step, so the natural playback rate is 1 / 0.02 = 50 fps.
+    assert_eq!(env.render_fps(), Some(50));
+}
+
+#[test]
+fn pendulum_render_fps_matches_dt() {
+    let env = PendulumEnv::new(PendulumConfig::default()).unwrap();
+    // DT = 0.05s per step, so the natural playback rate is 1 / 0.05 = 20 fps.
+    assert_eq!(env.render_fps(), Some(20));
+}
+
+#[test]
+fn acrobot_render_fps_matches_dt() {
+    let env = AcrobotEnv::new(AcrobotConfig::default()).unwrap();
+    // DT = 0.2s per step, so the natural playback rate is 1 / 0.2 = 5 fps.
+    assert_eq!(env.render_fps(), Some(5));
+}
+
+#[test]
+fn mountain_car_render_fps_is_none_without_a_dt_constant() {
+    // Unlike the other classic-control envs, MountainCar has no physics dt/tau to derive a
+    // self-consistent rate from, so it falls back to the `Env::render_fps` default.
+    let env = MountainCarEnv::new(MountainCarConfig::default()).unwrap();
+    assert_eq!(env.render_fps(), None);
+
+    let env = MountainCarContinuousEnv::new(MountainCarContinuousConfig::default()).unwrap();
+    assert_eq!(env.render_fps(), None);
+}
+
+#[test]
+fn native_catalog_render_fps_dispatches_through_the_wrapped_env() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    let cart_pole = catalog
+        .make(NativeEnvConfig::new("rs/classic_control/cartpole"))
+        .unwrap();
+    assert_eq!(cart_pole.render_fps(), Some(50));
+
+    let mountain_car = catalog
+        .make(NativeEnvConfig::new("rs/classic_control/mountaincar"))
+        .unwrap();
+    assert_eq!(mountain_car.render_fps(), None);
 }
 
 #[test]

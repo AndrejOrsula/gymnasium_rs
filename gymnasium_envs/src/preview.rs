@@ -139,7 +139,7 @@ impl NativeTextPreview {
                     .with_seed(env_seed)
                     .with_render_mode(RenderMode::Text),
             )?;
-            let mut rng = rand::rngs::SmallRng::seed_from_u64(env_seed);
+            let mut rng = rand::rngs::StdRng::seed_from_u64(env_seed);
             env.reset()?;
             let action: DiscreteAction = env.action_space().sample(&mut rng)?;
             let step = env.step(action)?;

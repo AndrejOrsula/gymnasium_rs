@@ -1,4 +1,4 @@
-use super::{Env, RenderOutput, ResetReturn, StepReturn};
+use super::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn};
 use crate::{GymnasiumError, Result};
 
 /// Public lifecycle state tracked by [`CheckedEnv`].
@@ -159,9 +159,28 @@ impl<E: Env> Env for CheckedEnv<E> {
         })
     }
 
+    fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        self.ensure_not_closed("reset")?;
+
+        let reset = self.env.reset_with(options)?;
+        self.state = EnvLifecycleState::Ready;
+
+        Ok(ResetReturn {
+            observation: reset.observation,
+            info: reset.info,
+        })
+    }
+
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
         self.ensure_not_closed("render")?;
         self.env.render()
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        self.env.render_fps()
     }
 
     fn close(&mut self) -> Result<()> {

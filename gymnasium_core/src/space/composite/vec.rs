@@ -97,7 +97,7 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for TupleSpace<A, T> {
 }
 
 impl<A: DType, T: TensorLike<A>> SpaceSampleUniform<A, T> for TupleSpace<A, T> {
-    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
+    fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
         let mut values = Vec::with_capacity(self.shape[0]);
         for member in &self.members {
             values.extend(member.sample(rng)?.to_vec()?);

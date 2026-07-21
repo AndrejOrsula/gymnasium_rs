@@ -63,6 +63,41 @@ def test_rust_cart_pole_env_matches_gymnasium_scalar_contract():
     env.close()
 
 
+def test_native_env_ids_are_registered_under_gym_id_re_compliant_public_ids():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    public_id = gymnasium_rs._native_id_to_public_id("rs/classic_control/cart_pole")
+    assert public_id == "rs/ClassicControlCartPole-v0"
+    assert gym.envs.registration.ENV_ID_RE.fullmatch(public_id)
+    assert public_id in gym.envs.registry
+
+
+def test_gym_make_constructs_a_registered_native_env_and_round_trips_a_step():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    env = gym.make("rs/ClassicControlCartPole-v0", seed=7)
+    try:
+        assert isinstance(env, gym.Env)
+        assert env.action_space.n == 2
+        assert env.observation_space.shape == (4,)
+
+        observation, info = env.reset(seed=11)
+        assert isinstance(observation, np.ndarray)
+        assert observation.shape == (4,)
+        assert observation.dtype == np.float32
+
+        observation, reward, terminated, truncated, info = env.step(0)
+        assert isinstance(observation, np.ndarray)
+        assert observation.shape == (4,)
+        assert isinstance(float(reward), float)
+        assert isinstance(terminated, bool)
+        assert isinstance(truncated, bool)
+    finally:
+        env.close()
+
+
 def test_rust_cart_pole_vector_env_matches_gymnasium_vector_contract():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")

@@ -47,7 +47,7 @@ fn box_space_rejects_independent_bounds_with_wrong_element_count() {
 #[test]
 fn box_space_sampling_preserves_multidimensional_shape() {
     let space = BoxSpace::new_identical_bounds(vec![2, 3], -1.0, 1.0).unwrap();
-    let mut rng = rand::rngs::SmallRng::seed_from_u64(7);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(7);
     let sample: ArrayF32 = space.sample(&mut rng).unwrap();
 
     assert_eq!(sample.shape(), &[2, 3]);
@@ -60,7 +60,7 @@ fn box_space_with_infinite_bounds_checks_but_does_not_sample() {
 
     assert!(space.contains(&array_f32(&[2], vec![-1.0, 1.0])));
 
-    let mut rng = rand::rngs::SmallRng::seed_from_u64(7);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(7);
     let sample = <BoxSpace<f32> as SpaceSampleUniform<f32, ArrayF32>>::sample(&space, &mut rng);
 
     assert!(sample
@@ -104,6 +104,33 @@ fn box_space_check_reports_shape_layout_and_bounds() {
             .issue(),
         Some(&SpaceCheckIssue::OutOfBounds { index: 4 })
     );
+}
+
+#[test]
+fn box_space_contains_rejects_nan_value() {
+    let space = BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap();
+    assert!(!space.contains(&array_f32(&[2], vec![0.0, f32::NAN])));
+
+    let space = BoxSpace::new(vec![2], BoxBounds::Independent(vec![(-1.0, 1.0); 2])).unwrap();
+    assert!(!space.contains(&array_f32(&[2], vec![0.0, f32::NAN])));
+}
+
+#[test]
+fn box_space_validate_rejects_nan_bounds() {
+    assert!(BoxSpace::new_identical_bounds(vec![1], f32::NAN, 1.0).is_err());
+    assert!(BoxSpace::new_identical_bounds(vec![1], -1.0, f32::NAN).is_err());
+    assert!(BoxSpace::new(vec![1], BoxBounds::Independent(vec![(f32::NAN, 1.0)])).is_err());
+}
+
+#[test]
+fn box_space_validate_accepts_equal_bounds_but_rejects_low_greater_than_high() {
+    let space = BoxSpace::new_identical_bounds(vec![1], 1.0, 1.0).unwrap();
+    assert!(space.contains(&array_f32(&[1], vec![1.0])));
+    assert!(!space.contains(&array_f32(&[1], vec![1.1])));
+
+    assert!(BoxSpace::new(vec![1], BoxBounds::Independent(vec![(2.0, 2.0)])).is_ok());
+    assert!(BoxSpace::new_identical_bounds(vec![1], 2.0, 1.0).is_err());
+    assert!(BoxSpace::new(vec![1], BoxBounds::Independent(vec![(2.0, 1.0)])).is_err());
 }
 
 #[test]
@@ -160,7 +187,7 @@ fn multi_binary_space_checks_shape_values_and_sampling() {
         Some(&SpaceCheckIssue::InvalidValue { index: 2 })
     );
 
-    let mut rng = rand::rngs::SmallRng::seed_from_u64(17);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(17);
     let sample: ArrayU8 = space.sample(&mut rng).unwrap();
 
     assert_eq!(sample.shape(), &[2, 2]);
@@ -191,7 +218,7 @@ fn multi_discrete_space_checks_shape_bounds_and_sampling() {
         })
     );
 
-    let mut rng = rand::rngs::SmallRng::seed_from_u64(23);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(23);
     let sample: ArrayUsize = space.sample(&mut rng).unwrap();
 
     assert_eq!(sample.shape(), &[2]);

@@ -1,9 +1,9 @@
-use rand::{rngs::SmallRng, SeedableRng};
+use rand::{rngs::StdRng, SeedableRng};
 use std::collections::BTreeMap;
 
 use num_traits::Zero;
 
-use super::{Env, EnvCheckMode, RenderOutput};
+use super::{CheckOptions, CheckReport, Env, EnvCheckMode, RenderOutput};
 use crate::{
     backend::{DType, TensorLike},
     space::{SpaceCheck, SpaceCheckIssue, SpaceSampleUniform},
@@ -288,7 +288,7 @@ where
     T: TensorLike<A>,
     S: SpaceSampleUniform<A, T>,
 {
-    fn sample(&self, rng: &mut SmallRng) -> Result<T> {
+    fn sample(&self, rng: &mut StdRng) -> Result<T> {
         let worker_values = (0..self.num_envs)
             .map(|_| self.single.sample(rng))
             .collect::<Result<Vec<_>>>()?;
@@ -950,101 +950,13 @@ where
     }
 }
 
-#[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
-pub struct VectorEnvCheckOptions {
-    pub mode: EnvCheckMode,
-    pub seed: u64,
-}
-
-impl VectorEnvCheckOptions {
-    #[must_use]
-    pub const fn warning() -> Self {
-        Self {
-            mode: EnvCheckMode::Warn,
-            seed: 0,
-        }
-    }
-
-    #[must_use]
-    pub const fn strict() -> Self {
-        Self {
-            mode: EnvCheckMode::Strict,
-            seed: 0,
-        }
-    }
-
-    #[must_use]
-    pub const fn with_seed(mut self, seed: u64) -> Self {
-        self.seed = seed;
-        self
-    }
-}
-
-#[derive(Clone, Debug, Eq, PartialEq)]
-pub struct VectorEnvCheckIssue {
-    pub check: &'static str,
-    pub message: String,
-}
-
-impl VectorEnvCheckIssue {
-    fn new(check: &'static str, message: impl Into<String>) -> Self {
-        Self {
-            check,
-            message: message.into(),
-        }
-    }
-}
-
-impl std::fmt::Display for VectorEnvCheckIssue {
-    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        write!(f, "{}: {}", self.check, self.message)
-    }
-}
-
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
-pub struct VectorEnvCheckReport {
-    issues: Vec<VectorEnvCheckIssue>,
-}
-
-impl VectorEnvCheckReport {
-    #[must_use]
-    pub fn issues(&self) -> &[VectorEnvCheckIssue] {
-        &self.issues
-    }
-
-    #[must_use]
-    pub fn is_ok(&self) -> bool {
-        self.issues.is_empty()
-    }
-
-    #[must_use]
-    pub fn has_issues(&self) -> bool {
-        !self.is_ok()
-    }
-
-    fn push(&mut self, check: &'static str, message: impl Into<String>) {
-        self.issues.push(VectorEnvCheckIssue::new(check, message));
-    }
-
-    fn summary(&self) -> String {
-        match self.issues.as_slice() {
-            [] => "no issues".to_string(),
-            [issue] => issue.to_string(),
-            [first, rest @ ..] => format!("{}; {} additional issue(s)", first, rest.len()),
-        }
-    }
-}
-
-pub fn check_vector_env<V>(
-    env: &mut V,
-    options: VectorEnvCheckOptions,
-) -> Result<VectorEnvCheckReport>
+pub fn check_vector_env<V>(env: &mut V, options: CheckOptions) -> Result<CheckReport>
 where
     V: VectorEnv,
     V::BatchedActionSpace: SpaceSampleUniform<V::ActionDType, V::BatchedActionTensorLike>,
 {
-    let mut report = VectorEnvCheckReport::default();
-    let mut rng = SmallRng::seed_from_u64(options.seed);
+    let mut report = CheckReport::default();
+    let mut rng = StdRng::seed_from_u64(options.seed);
 
     if env.num_envs() == 0 {
         report.push("num_envs", "vector environment has zero workers");
@@ -1155,8 +1067,8 @@ where
 
 fn sample_vector_action<V>(
     env: &V,
-    rng: &mut SmallRng,
-    report: &mut VectorEnvCheckReport,
+    rng: &mut StdRng,
+    report: &mut CheckReport,
     check: &'static str,
 ) -> Result<V::BatchedActionTensorLike>
 where

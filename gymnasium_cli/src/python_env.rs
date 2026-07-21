@@ -1,8 +1,14 @@
+use std::time::Instant;
+
 use gymnasium::{
-    space::SpaceSampleUniform, Env, EnvCheckOptions, GymnasiumError, GymnasiumResult, RenderMode,
+    space::SpaceSampleUniform, CheckOptions, Env, GymnasiumError, GymnasiumResult, RenderMode,
 };
 
-use crate::{formatting::summarize_tensor, CliResult};
+use crate::{
+    formatting::summarize_tensor,
+    pacing::{frame_interval, pace_frame},
+    CliResult,
+};
 
 pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> {
     let cfg = gymnasium::PythonEnvConfig {
@@ -61,9 +67,9 @@ where
     E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
 {
     let options = if strict {
-        EnvCheckOptions::strict()
+        CheckOptions::strict()
     } else {
-        EnvCheckOptions::warning()
+        CheckOptions::warning()
     }
     .with_seed(seed);
     let report = gymnasium::check_env(env, options)?;
@@ -93,7 +99,13 @@ pub(super) fn rollout(
     };
     match gymnasium::PythonEnv::<f32>::new(cfg) {
         Ok(mut env) => {
-            rollout_instance::<gymnasium::PythonEnv<f32>, f32>(env_id, steps, seed, &mut env)?;
+            rollout_instance::<gymnasium::PythonEnv<f32>, f32>(
+                env_id,
+                steps,
+                seed,
+                &render_mode,
+                &mut env,
+            )?;
             env.close()?;
         }
         Err(err) => match classify_integer_action_space_error(&err) {
@@ -105,7 +117,11 @@ pub(super) fn rollout(
                         render_mode: render_mode.clone(),
                     })?;
                 rollout_instance::<gymnasium::PythonDiscreteActionEnv<f32>, f32>(
-                    env_id, steps, seed, &mut env,
+                    env_id,
+                    steps,
+                    seed,
+                    &render_mode,
+                    &mut env,
                 )?;
                 env.close()?;
             }
@@ -118,7 +134,11 @@ pub(super) fn rollout(
                     },
                 )?;
                 rollout_instance::<gymnasium::PythonMultiDiscreteActionEnv<f32>, f32>(
-                    env_id, steps, seed, &mut env,
+                    env_id,
+                    steps,
+                    seed,
+                    &render_mode,
+                    &mut env,
                 )?;
                 env.close()?;
             }
@@ -131,7 +151,11 @@ pub(super) fn rollout(
                     },
                 )?;
                 rollout_instance::<gymnasium::PythonMultiBinaryActionEnv<f32>, f32>(
-                    env_id, steps, seed, &mut env,
+                    env_id,
+                    steps,
+                    seed,
+                    &render_mode,
+                    &mut env,
                 )?;
                 env.close()?;
             }
@@ -142,7 +166,13 @@ pub(super) fn rollout(
     Ok(())
 }
 
-fn rollout_instance<E, T>(env_id: &str, steps: u64, seed: u64, env: &mut E) -> CliResult<()>
+fn rollout_instance<E, T>(
+    env_id: &str,
+    steps: u64,
+    seed: u64,
+    render_mode: &RenderMode,
+    env: &mut E,
+) -> CliResult<()>
 where
     E: Env<DType = T, RewardType = f32, Config = gymnasium::PythonEnvConfig>,
     E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
@@ -150,8 +180,10 @@ where
 {
     use rand::SeedableRng;
 
-    let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let frame_interval = frame_interval(env.render_fps(), render_mode);
 
+    let frame_started = Instant::now();
     let reset = env.reset()?;
     println!("env_id: {env_id}");
     println!(
@@ -159,8 +191,10 @@ where
         summarize_tensor::<T, E::TensorLike>(&reset.observation,)
     );
     render_text_if_available(env)?;
+    pace_frame(frame_interval, frame_started);
 
     for step_index in 1..=steps {
+        let frame_started = Instant::now();
         let action = env.action_space().sample(&mut rng)?;
         let step = env.step(action)?;
         println!(
@@ -171,6 +205,7 @@ where
             summarize_tensor::<T, E::TensorLike>(&step.observation,)
         );
         render_text_if_available(env)?;
+        pace_frame(frame_interval, frame_started);
 
         if step.terminated || step.truncated {
             break;

@@ -71,21 +71,41 @@ where
     /// This is an optional fast path. Callers that need owned values should use
     /// `to_vec`, because backends may need to copy or repack non-contiguous
     /// layouts before exporting values.
-    fn as_slice(&self) -> Option<&[T]>;
+    ///
+    /// # Safety
+    ///
+    /// Callers must ensure no other handle to the same underlying buffer
+    /// (e.g. another clone of a reference-counted backend handle) is alive for
+    /// the lifetime of the returned slice, and that the underlying storage is
+    /// not concurrently modified by other native or foreign-language code.
+    unsafe fn as_slice(&self) -> Option<&[T]>;
 
-    fn as_slice_mut(&mut self) -> Option<&mut [T]>;
+    /// Returns a borrowed mutable contiguous view when this backend can expose one.
+    ///
+    /// # Safety
+    ///
+    /// Callers must ensure no other handle to the same underlying buffer
+    /// (e.g. another clone of a reference-counted backend handle) is alive for
+    /// the lifetime of the returned slice, and that the underlying storage is
+    /// not concurrently accessed by other native or foreign-language code.
+    unsafe fn as_slice_mut(&mut self) -> Option<&mut [T]>;
 
     /// Exports tensor values as an owned vector in logical shape order.
     ///
     /// Implementations may copy or repack backend storage. The default
     /// implementation only works for backends that expose `as_slice`.
     fn to_vec(&self) -> Result<Vec<T>> {
-        self.as_slice().map(ToOwned::to_owned).ok_or_else(|| {
-            GymnasiumError::TypeError(format!(
-                "{} tensor cannot expose values as a contiguous owned Vec",
-                ::std::any::type_name::<Self>()
-            ))
-        })
+        // SAFETY: this default impl only reads through the caller-supplied `&self`
+        // borrow and drops the slice before returning, adding no aliasing beyond what
+        // holding `&self` already implies for `to_vec`'s own contract.
+        unsafe { self.as_slice() }
+            .map(ToOwned::to_owned)
+            .ok_or_else(|| {
+                GymnasiumError::TypeError(format!(
+                    "{} tensor cannot expose values as a contiguous owned Vec",
+                    ::std::any::type_name::<Self>()
+                ))
+            })
     }
 }
 
@@ -94,11 +114,3 @@ pub trait DType: Clone + 'static {}
 impl<T> DType for T where T: Clone + 'static {}
 
 pub trait Device {}
-
-pub trait Shape {}
-
-pub trait Rng: rand::Rng {}
-impl<R: rand::Rng> Rng for R {}
-
-pub trait Distribution<T>: rand::distr::Distribution<T> {}
-impl<T, D: rand::distr::Distribution<T>> Distribution<T> for D {}

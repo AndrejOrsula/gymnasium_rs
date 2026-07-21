@@ -1,7 +1,8 @@
-//! Integration coverage for the stateful [`NormalizeObservation`] wrapper over a real env.
+//! Integration coverage for [`WrappedEnv`] over a real env: the stateful
+//! [`NormalizeObservation`] wrapper, and `reset_with` options forwarding.
 
 use gymnasium_core::backend::TensorLike;
-use gymnasium_core::env::Env;
+use gymnasium_core::env::{Env, ResetOptions};
 use gymnasium_core::wrappers::{normalize::NormalizeObservation, WrappedEnv};
 use gymnasium_envs::{CartPoleConfig, CartPoleEnv};
 
@@ -15,7 +16,9 @@ fn drive(mut env: WrappedEnv<CartPoleEnv>, actions: &[usize]) -> Vec<f32> {
     let mut last = Vec::new();
     for &action in actions {
         let step = env.step(CartPoleEnv::action(action).unwrap()).unwrap();
-        last = step.observation.as_slice().unwrap().to_vec();
+        // SAFETY: `step.observation` is exclusively owned by this local `step` binding; no
+        // other handle to the same underlying buffer is alive here.
+        last = unsafe { step.observation.as_slice() }.unwrap().to_vec();
         if step.terminated || step.truncated {
             env.reset().unwrap();
         }
@@ -48,5 +51,33 @@ fn normalize_observation_transforms_and_bounds_cartpole_obs() {
     assert_ne!(
         raw, normalized,
         "the normalizer must actually transform the observation"
+    );
+}
+
+#[test]
+fn wrapped_env_reset_with_forwards_options_to_inner_env() {
+    let mut baseline = CartPoleEnv::new(CartPoleConfig::default().with_seed(42)).unwrap();
+    baseline.reset().unwrap();
+    let baseline_state = baseline.state().unwrap();
+
+    let mut wrapped =
+        WrappedEnv::new(CartPoleEnv::new(CartPoleConfig::default().with_seed(999)).unwrap());
+    wrapped.reset().unwrap();
+    assert_ne!(
+        wrapped.env.state().unwrap(),
+        baseline_state,
+        "sanity check: different construction-time seeds must diverge"
+    );
+
+    // If `WrappedEnv` relied on the `Env::reset_with` default (`let _ = options; self.reset()`),
+    // this would silently drop the seed and the inner state would stay wherever the previous
+    // reset left it, not reproduce `baseline_state`.
+    wrapped
+        .reset_with(ResetOptions::new().with_seed(42))
+        .unwrap();
+    assert_eq!(
+        wrapped.env.state().unwrap(),
+        baseline_state,
+        "WrappedEnv::reset_with must forward options to the inner env instead of dropping them"
     );
 }

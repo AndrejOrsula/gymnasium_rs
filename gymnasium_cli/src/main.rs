@@ -10,6 +10,8 @@ mod formatting;
 mod native_env;
 use gymnasium::{GymnasiumError, RenderMode, VectorAutoResetMode};
 
+#[cfg(any(feature = "envs", feature = "python"))]
+mod pacing;
 mod parsing;
 #[cfg(feature = "python")]
 mod python_env;

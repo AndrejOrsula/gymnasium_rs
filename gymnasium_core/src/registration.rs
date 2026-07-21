@@ -435,22 +435,22 @@ impl Registry {
     where
         E: Env + 'static,
     {
+        let (spec, constructor) = self.lookup(id)?;
+        invoke_constructor::<E>(spec, &constructor, cfg)
+    }
+
+    /// Resolve `id` to its spec and constructor without invoking the constructor.
+    ///
+    /// This is the LOOKUP phase, split out from construction so that callers holding a lock
+    /// guard over the registry (e.g. the global free functions below) can release it before
+    /// running the (potentially expensive and possibly reentrant) constructor closure. Both
+    /// returned values are cheap, owned clones (`EnvSpec` and an `Arc`-cloned `Constructor`), so
+    /// they carry no borrow back into the registry. The constructor is untyped (`Box<dyn Any> ->
+    /// Box<dyn Any>`) until [`invoke_constructor`] downcasts it, so this lookup itself needs no
+    /// `E` type parameter.
+    fn lookup(&self, id: &str) -> Result<(EnvSpec, Constructor)> {
         let entry = self.entry(id)?;
-        let spec = entry.spec.clone();
-        let constructor = Arc::clone(&entry.constructor);
-        let output = constructor(cfg);
-        match output.downcast::<Result<E>>() {
-            Ok(env) => {
-                let env = *env;
-                Ok((spec, env?))
-            }
-            Err(_) => Err(GymnasiumError::TypeError(format!(
-                "Environment ID '{}' is registered as '{}' but cannot be downcast into '{}'",
-                spec.id(),
-                spec.entry_point(),
-                type_name::<E>(),
-            ))),
-        }
+        Ok((entry.spec.clone(), Arc::clone(&entry.constructor)))
     }
 
     fn entry(&self, id_or_alias: &str) -> Result<&RegistryEntry> {
@@ -501,6 +501,34 @@ impl Registry {
     }
 }
 
+/// Invoke a previously looked-up constructor and downcast its output.
+///
+/// This is the CONSTRUCT phase: it takes only an owned `EnvSpec` and a cloned `Constructor`
+/// (an `Arc`, cheap to hold), so it never touches `Registry` or any lock guarding one. Callers
+/// must complete the LOOKUP phase (`Registry::lookup`) and drop any registry lock guard first.
+fn invoke_constructor<E>(
+    spec: EnvSpec,
+    constructor: &Constructor,
+    cfg: Box<dyn Any>,
+) -> Result<(EnvSpec, E)>
+where
+    E: Env + 'static,
+{
+    let output = constructor(cfg);
+    match output.downcast::<Result<E>>() {
+        Ok(env) => {
+            let env = *env;
+            Ok((spec, env?))
+        }
+        Err(_) => Err(GymnasiumError::TypeError(format!(
+            "Environment ID '{}' is registered as '{}' but cannot be downcast into '{}'",
+            spec.id(),
+            spec.entry_point(),
+            type_name::<E>(),
+        ))),
+    }
+}
+
 fn apply_spec_wrappers<E>(env: E, spec: &EnvSpec) -> WrappedEnv<E>
 where
     E: Env + 'static,
@@ -538,37 +566,56 @@ where
 }
 
 /// Build a global-registry environment and apply registry-level wrappers.
+///
+/// The registry read lock is held only for the LOOKUP phase (resolving `id` to a cloned
+/// `EnvSpec`/`Constructor`) inside the scoped block below, and is explicitly dropped before the
+/// CONSTRUCT phase runs `E::new`. This is required, not just an optimization: environment
+/// construction can be expensive and, if it is reentrant (e.g. it calls back into
+/// `registration::make`/`register` on this same global registry from the same thread), holding
+/// the guard across the call would deadlock against `std::sync::RwLock`, which is not reentrant.
 pub fn make<E>(id: &str, cfg: E::Config) -> Result<WrappedEnv<E>>
 where
     E: Env + 'static,
 {
-    global_registry()
-        .read()
-        .expect("Failed to acquire read lock holding the environment registry")
-        .make::<E>(id, cfg)
+    let (spec, constructor) = {
+        let registry = global_registry()
+            .read()
+            .expect("Failed to acquire read lock holding the environment registry");
+        registry.lookup(id)?
+        // `registry` (the RwLockReadGuard) is dropped here, at the end of this block, before
+        // `invoke_constructor` runs the constructor closure below.
+    };
+    let (spec, env) = invoke_constructor::<E>(spec, &constructor, Box::new(cfg))?;
+    Ok(apply_spec_wrappers(env, &spec))
 }
 
 /// Build a global-registry environment without registry-level wrappers.
+///
+/// See [`make`] for why the lock guard must be (and here is) dropped before construction.
 pub fn make_raw<E>(id: &str, cfg: E::Config) -> Result<E>
 where
     E: Env + 'static,
 {
-    global_registry()
-        .read()
-        .expect("Failed to acquire read lock holding the environment registry")
-        .make_raw::<E>(id, cfg)
+    let (spec, constructor) = {
+        let registry = global_registry()
+            .read()
+            .expect("Failed to acquire read lock holding the environment registry");
+        registry.lookup(id)?
+        // Guard dropped here; construction below runs lock-free.
+    };
+    let (_, env) = invoke_constructor::<E>(spec, &constructor, Box::new(cfg))?;
+    Ok(env)
 }
 
 /// Build an object-safe global-registry environment and apply registry-level wrappers.
+///
+/// Delegates to [`make`], which already drops the lock guard before construction.
 pub fn make_dyn<E>(id: &str, cfg: E::Config) -> Result<BoxDynEnvFor<E>>
 where
     E: Env + 'static,
     E::InfoType: IntoInfo,
 {
-    global_registry()
-        .read()
-        .expect("Failed to acquire read lock holding the environment registry")
-        .make_dyn::<E>(id, cfg)
+    Ok(make::<E>(id, cfg)?.boxed_dyn())
 }
 
 /// Fetch a cloned spec from the global registry.

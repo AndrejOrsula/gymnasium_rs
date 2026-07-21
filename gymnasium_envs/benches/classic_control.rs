@@ -18,7 +18,7 @@ fn main() {
 
 fn bench_cart_pole(steps: u64) {
     let mut env = CartPoleEnv::new(CartPoleConfig::default().with_seed(0)).unwrap();
-    let mut rng = rand::rngs::SmallRng::seed_from_u64(0);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     env.reset().unwrap();
 
     let started_at = Instant::now();
@@ -43,7 +43,7 @@ fn bench_cart_pole(steps: u64) {
 
 fn bench_mountain_car(steps: u64) {
     let mut env = MountainCarEnv::new(MountainCarConfig::default().with_seed(0)).unwrap();
-    let mut rng = rand::rngs::SmallRng::seed_from_u64(0);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0);
     env.reset().unwrap();
 
     let started_at = Instant::now();

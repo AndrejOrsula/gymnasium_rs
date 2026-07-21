@@ -14,6 +14,9 @@ version.workspace = true
 [dependencies]
 pyo3 = { workspace = true, optional = true }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [features]
 default = []
 python = ["dep:pyo3"]
@@ -21,3 +24,6 @@ python = ["dep:pyo3"]
 [[example]]
 name = "sys_env"
 required-features = ["python"]
+
+[package.metadata.docs.rs]
+features = ["python"]

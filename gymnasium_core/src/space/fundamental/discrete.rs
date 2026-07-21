@@ -58,7 +58,7 @@ impl<T> SpaceSampleUniform<usize, T> for DiscreteSpace
 where
     T: TensorLike<usize>,
 {
-    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
+    fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
         let value = rand::distr::Distribution::sample(&self.dist, rng);
         T::from_vec(vec![value])
     }

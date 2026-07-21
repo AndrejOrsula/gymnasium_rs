@@ -1,6 +1,8 @@
 //! Shared surface for the GPU-resident "wedge" environments (feature `cubecl-wgpu`): the
-//! [`ResidentPixelEnv`] and [`ResidentContinuousEnv`] traits every on-device env implements, plus
-//! the env-agnostic [`DeviceStep`] transition signals.
+//! [`ResidentPixelEnv`] and [`ResidentContinuousEnv`] traits every on-device env implements, the
+//! env-agnostic [`DeviceStep`] transition signals, and the small on-device/host-side helpers every
+//! resident env's kernels and constructors share ([`hash_draw`], [`cube_grid`],
+//! [`fresh_u32_flag_buffer`]).
 //!
 //! A resident env holds its whole state as device tensors and exposes an on-device observation
 //! (a pixel render for [`ResidentPixelEnv`], a packed state vector for [`ResidentContinuousEnv`])
@@ -12,12 +14,23 @@
 //! continuous-action envs over [`ResidentContinuousEnv`]
 //! ([`super::pendulum_cubecl::WgpuResidentPendulum`],
 //! [`super::mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous`]).
+//!
+//! [`cube_grid`] is also used by [`super::cart_pole_cubecl`]'s `cubecl-cpu` physics backend, so
+//! this module compiles under EITHER `cubecl-cpu` or `cubecl-wgpu` (see its two-armed `pub mod
+//! resident` declaration in `mod.rs`) — but everything else here (the traits, [`DeviceStep`],
+//! [`hash_draw`], [`fresh_u32_flag_buffer`]) is `cubecl-wgpu`-only, matching the pre-refactor
+//! reachability exactly (no dead-code surface added to a `cubecl-cpu`-only build).
 
+use cubecl::prelude::*;
+#[cfg(feature = "cubecl-wgpu")]
 use cubecl::server::Handle;
+#[cfg(feature = "cubecl-wgpu")]
+use cubecl::wgpu::WgpuRuntime;
 
 /// The per-transition device signals from a resident env's [`ResidentPixelEnv::step_device`]:
 /// reward, terminated, and episode-start (`first`) handles, each `[N]`. Kept on-device;
 /// batch-read at the end of a rollout (one host sync).
+#[cfg(feature = "cubecl-wgpu")]
 #[derive(Debug, Clone)]
 pub struct DeviceStep {
     /// `[N]` reward (env-defined; e.g. 1.0 on a live step, 0.0 on a reset step).
@@ -28,10 +41,72 @@ pub struct DeviceStep {
     pub first: Handle,
 }
 
+/// Split `num_cubes` into a (possibly 2D) cube grid so no dimension exceeds wgpu's 65535 max
+/// cubes-per-dimension — a 1D grid overflows for the large element counts the pixel render
+/// produces (`N·C·H·W / block`). `ABSOLUTE_POS` linearizes across the whole grid, so the
+/// kernels' `ABSOLUTE_POS < len` guard still covers the rounded-up excess. Shared by every
+/// resident env's kernel launches, plus [`super::cart_pole_cubecl`]'s `cubecl-cpu` physics
+/// backend (hence the `cubecl-cpu` arm of the cfg below).
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub(super) fn cube_grid(num_cubes: u32) -> CubeCount {
+    const MAX: u32 = 65_535;
+    if num_cubes <= MAX {
+        CubeCount::Static(num_cubes, 1, 1)
+    } else {
+        // A 2D grid covers up to MAX*MAX cubes; beyond that a dimension would exceed MAX.
+        // Unreachable in practice (MAX^2 cubes ≈ 2.7e11 elements) but assert rather than emit
+        // an out-of-range grid the driver would reject cryptically. Would need a 3D grid.
+        assert!(
+            num_cubes <= MAX * MAX,
+            "cube count {num_cubes} exceeds the 2D grid capacity (65535^2)"
+        );
+        let cy = num_cubes.div_ceil(MAX);
+        let cx = num_cubes.div_ceil(cy);
+        CubeCount::Static(cx, cy, 1)
+    }
+}
+
+/// A uniform draw in `[lo, lo+span)` from a hashed counter — the in-kernel murmur3 PRNG (u32-only;
+/// WGSL has no u64), drawing a fresh on-device init/respawn value at each episode reset (or, for
+/// [`super::flappy_cubecl`], each pipe respawn). The ONE canonical finalizer shared by every
+/// resident env's autoreset kernel, each mapping its own draw onto this same hash: CartPole's
+/// `[-0.05, 0.05)` init state, Pendulum's `θ ∈ [-π, π)` / `θ̇ ∈ [-1, 1)` init state,
+/// MountainCarContinuous's `position ∈ [-0.6, -0.4)` init state, and Flappy's `[3, 13)` pipe-gap
+/// centre.
+#[cfg(feature = "cubecl-wgpu")]
+#[cube]
+pub(super) fn hash_draw(counter: u32, lo: f32, span: f32) -> f32 {
+    let mut h = counter;
+    h ^= h >> 16u32;
+    h *= 0x85ebca6bu32;
+    h ^= h >> 13u32;
+    h *= 0xc2b2ae35u32;
+    h ^= h >> 16u32;
+    let masked = h & 0x00FFFFFFu32;
+    lo + (f32::cast_from(masked) / 16777216.0f32) * span
+}
+
+/// Allocate a fresh `[num_envs]` device `u32` buffer filled with `value` — the shared shape
+/// behind every resident env's `done`/`episode`/`step_count` flag buffers: `done` starts all-1s
+/// (`value = 1`, so the very first step is an all-lanes autoreset), `episode`/`step_count` start
+/// all-0s (`value = 0`). Used by every resident env's `new()`, `reset()` / `reset_device()` (and
+/// Flappy's `reset_env()`). Written against the concrete wgpu client (all four resident envs are
+/// wgpu-only today; no second backend to justify a generic `Runtime` bound).
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) fn fresh_u32_flag_buffer(
+    client: &ComputeClient<WgpuRuntime>,
+    num_envs: usize,
+    value: u32,
+) -> Handle {
+    let flags: Vec<u32> = vec![value; num_envs];
+    client.create_from_slice(u32::as_bytes(&flags))
+}
+
 /// A GPU-resident environment whose observation is an on-device pixel render, drivable fully
 /// on-device. Implemented by each wedge env so a single generic trainer (see oniro's pixel DQN)
 /// can be monomorphized over any of them. Associated consts describe the fixed render + action
 /// shapes so the consumer can size its replay buffer and conv net without a host round-trip.
+#[cfg(feature = "cubecl-wgpu")]
 pub trait ResidentPixelEnv {
     /// Discrete action count (logits width of a policy over this env).
     const N_ACTIONS: usize;
@@ -76,6 +151,7 @@ pub trait ResidentPixelEnv {
 /// resident SAC/PPO/TD-MPC2) is monomorphized over any of them. Associated consts describe the
 /// fixed observation width and the (symmetric) action bounds so the consumer can size its policy /
 /// critic nets and scale a squashed action without a host round-trip.
+#[cfg(feature = "cubecl-wgpu")]
 pub trait ResidentContinuousEnv {
     /// Observation width (elements per lane in the packed `[N, OBS_DIM]` obs buffer).
     const OBS_DIM: usize;
@@ -85,6 +161,10 @@ pub trait ResidentContinuousEnv {
     const ACTION_LOW: f32;
     /// Per-dimension upper action bound; a `tanh`-squashed policy output scales by this.
     const ACTION_HIGH: f32;
+    /// The on-device autoreset step cap — the number of steps after which a non-terminating lane
+    /// resets (Pendulum never self-terminates, so this is its whole episode; MountainCarContinuous
+    /// also terminates at the goal). Also the natural single-episode horizon for a greedy eval.
+    const MAX_EPISODE_STEPS: usize;
 
     /// Build a resident env for `num_envs` lanes with RNG `seed`. All lanes start "done", so the
     /// first [`Self::reset`] draws a fresh on-device init state per lane.

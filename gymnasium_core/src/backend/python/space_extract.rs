@@ -1,4 +1,5 @@
 use crate::{
+    backend::common::num_elements,
     space::{BoxSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace},
     GymnasiumError, Result,
 };
@@ -484,14 +485,4 @@ fn flatten_usize_values(
     Err(GymnasiumError::TypeError(format!(
         "{label} must contain only non-negative integers"
     )))
-}
-
-fn num_elements(shape: &[usize]) -> Result<usize> {
-    shape.iter().try_fold(1_usize, |num_elements, dim| {
-        num_elements.checked_mul(*dim).ok_or_else(|| {
-            GymnasiumError::SpaceError(format!(
-                "Python space shape element count overflows usize ({shape:?})"
-            ))
-        })
-    })
 }

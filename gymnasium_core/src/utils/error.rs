@@ -30,4 +30,6 @@ pub enum GymnasiumError {
     InvalidConfigError(String),
     #[error("Failed to register environment: {0}")]
     RegistrationError(String),
+    #[error("Gymnasium package version mismatch: {0}")]
+    VersionMismatchError(String),
 }

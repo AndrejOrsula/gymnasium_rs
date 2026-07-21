@@ -17,26 +17,12 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl::wgpu::WgpuRuntime;
 
-use super::cart_pole_cubecl::cube_grid;
-use super::resident::{DeviceStep, ResidentContinuousEnv};
+use super::resident::{
+    cube_grid, fresh_u32_flag_buffer, hash_draw, DeviceStep, ResidentContinuousEnv,
+};
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count.
 const PENDULUM_CUBE_BLOCK: u32 = 64;
-
-/// A uniform draw in `[lo, lo+span)` from a hashed counter — the in-kernel murmur3 PRNG (u32-only;
-/// WGSL has no u64), drawing a fresh init state on-device at each episode reset. Shared with the
-/// sibling resident continuous env ([`super::mountain_car_continuous_cubecl`]).
-#[cube]
-pub(super) fn hash_draw(counter: u32, lo: f32, span: f32) -> f32 {
-    let mut h = counter;
-    h ^= h >> 16u32;
-    h *= 0x85ebca6bu32;
-    h ^= h >> 13u32;
-    h *= 0xc2b2ae35u32;
-    h ^= h >> 16u32;
-    let masked = h & 0x00FFFFFFu32;
-    lo + (f32::cast_from(masked) / 16777216.0f32) * span
-}
 
 /// Fully on-device Pendulum step WITH step-cap autoreset. A live lane steps the physics (torque
 /// clamped to `[-2, 2]`, `θ̇` clamped to `[-8, 8]`) + the dense cost reward `-(θ² + 0.1·θ̇² +
@@ -54,27 +40,28 @@ pub(super) fn hash_draw(counter: u32, lo: f32, span: f32) -> f32 {
     clippy::excessive_precision
 )]
 fn pendulum_autoreset_step(
-    in_theta: &Array<f32>,
-    in_theta_dot: &Array<f32>,
+    in_state: &Array<f32>,
     in_action: &Array<f32>,
     in_done: &Array<u32>,
     seed: &Array<u32>,
     episode: &mut Array<u32>,
     step_count: &mut Array<u32>,
-    out_theta: &mut Array<f32>,
-    out_theta_dot: &mut Array<f32>,
+    out_state: &mut Array<f32>,
     out_terminated: &mut Array<u32>,
     out_reward: &mut Array<f32>,
     out_first: &mut Array<u32>,
 ) {
-    if ABSOLUTE_POS < in_theta.len() {
+    // `in_state`/`out_state` are packed `[N, 2]` lane-major (lane `i`'s dims at
+    // `state[i*2 + d]`, d = 0:theta, 1:theta_dot). `in_action` is `[N]`, so its len is N —
+    // the correct loop bound now that state is 2·N long.
+    if ABSOLUTE_POS < in_action.len() {
         let idx = ABSOLUTE_POS;
         let lane = u32::cast_from(ABSOLUTE_POS);
         if in_done[idx] == 1u32 {
             let ep = episode[idx];
             let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
-            out_theta[idx] = hash_draw(base ^ 1u32, -3.14159265f32, 6.2831853f32);
-            out_theta_dot[idx] = hash_draw(base ^ 2u32, -1.0f32, 2.0f32);
+            out_state[idx * 2] = hash_draw(base ^ 1u32, -3.14159265f32, 6.2831853f32);
+            out_state[idx * 2 + 1] = hash_draw(base ^ 2u32, -1.0f32, 2.0f32);
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
             out_first[idx] = 1u32;
@@ -89,8 +76,8 @@ fn pendulum_autoreset_step(
             let max_speed = 8.0f32;
             let pi = 3.14159265f32;
             let two_pi = 6.2831853f32;
-            let theta = in_theta[idx];
-            let theta_dot = in_theta_dot[idx];
+            let theta = in_state[idx * 2];
+            let theta_dot = in_state[idx * 2 + 1];
             let a0 = in_action[idx];
             let u = select(
                 a0 < 0.0f32 - max_torque,
@@ -112,8 +99,8 @@ fn pendulum_autoreset_step(
             let nth1 = select(nth0 > pi, nth0 - two_pi, nth0);
             let nth = select(nth1 < 0.0f32 - pi, nth1 + two_pi, nth1);
             let sc = step_count[idx] + 1u32;
-            out_theta[idx] = nth;
-            out_theta_dot[idx] = newthdot;
+            out_state[idx * 2] = nth;
+            out_state[idx * 2 + 1] = newthdot;
             out_terminated[idx] = select(sc >= 200u32, 1u32, 0u32);
             out_reward[idx] = reward;
             out_first[idx] = 0u32;
@@ -125,13 +112,19 @@ fn pendulum_autoreset_step(
 /// Pack the resident state into one row-major `[N, 3]` obs buffer `[cos θ, sin θ, θ̇]` (the
 /// gymnasium Pendulum observation), entirely on-device — the obs `Handle` a policy net wraps.
 #[cube(launch)]
-fn pack_obs_pendulum(theta: &Array<f32>, theta_dot: &Array<f32>, out: &mut Array<f32>) {
-    if ABSOLUTE_POS < theta.len() {
+fn pack_obs_pendulum(state: &Array<f32>, out: &mut Array<f32>) {
+    // `state` is packed `[N, 2]` lane-major: lane `i`'s dims at `state[i*2 + d]`,
+    // d = 0:theta, 1:theta_dot. The launch grids over the N obs rows, so the guard is on
+    // `out.len() / 3 == N` — expressed via the packed-state length `state.len() / 2 == N`.
+    let n = state.len() / 2;
+    if ABSOLUTE_POS < n {
         let i = ABSOLUTE_POS;
+        let theta = state[i * 2];
+        let theta_dot = state[i * 2 + 1];
         let base = i * 3;
-        out[base] = theta[i].cos();
-        out[base + 1] = theta[i].sin();
-        out[base + 2] = theta_dot[i];
+        out[base] = theta.cos();
+        out[base + 1] = theta.sin();
+        out[base + 2] = theta_dot;
     }
 }
 
@@ -146,8 +139,11 @@ fn pack_obs_pendulum(theta: &Array<f32>, theta_dot: &Array<f32>, out: &mut Array
 /// across a `CubeCount` grid + length-guard every lane).
 pub struct WgpuResidentPendulum {
     num_envs: usize,
-    theta: Handle,
-    theta_dot: Handle,
+    /// Packed resident state: one `[N, 2]` lane-major device buffer (lane `i`'s dims at
+    /// `state[i*2 + d]`, d = 0:theta, 1:theta_dot). Packing the two per-dim arrays into one
+    /// buffer drops the autoreset kernel's storage-buffer count so it fits WebGPU's 10-per-stage
+    /// limit (native Vulkan allowed the 12-buffer per-dim form).
+    state: Handle,
     done: Handle,
     episode: Handle,
     step_count: Handle,
@@ -163,8 +159,9 @@ impl WgpuResidentPendulum {
         let n = self.num_envs;
         let bf = n * core::mem::size_of::<f32>();
         let bu = n * core::mem::size_of::<u32>();
-        let oth = client.empty(bf);
-        let othd = client.empty(bf);
+        // ONE packed `[N, 2]` lane-major output buffer replaces the two per-dim arrays, dropping
+        // the autoreset kernel to 10 storage buffers (fits WebGPU's 10-per-stage limit).
+        let out_state = client.empty(n * 2 * core::mem::size_of::<f32>());
         let oterm = client.empty(bu);
         let orew = client.empty(bf);
         let ofirst = client.empty(bu);
@@ -175,22 +172,19 @@ impl WgpuResidentPendulum {
                 &client,
                 cube_grid(num_cubes),
                 CubeDim::new_1d(block),
-                ArrayArg::from_raw_parts(self.theta.clone(), n),
-                ArrayArg::from_raw_parts(self.theta_dot.clone(), n),
+                ArrayArg::from_raw_parts(self.state.clone(), n * 2),
                 ArrayArg::from_raw_parts(action_h, n),
                 ArrayArg::from_raw_parts(self.done.clone(), n),
                 ArrayArg::from_raw_parts(self.seed_handle.clone(), 1),
                 ArrayArg::from_raw_parts(self.episode.clone(), n),
                 ArrayArg::from_raw_parts(self.step_count.clone(), n),
-                ArrayArg::from_raw_parts(oth.clone(), n),
-                ArrayArg::from_raw_parts(othd.clone(), n),
+                ArrayArg::from_raw_parts(out_state.clone(), n * 2),
                 ArrayArg::from_raw_parts(oterm.clone(), n),
                 ArrayArg::from_raw_parts(orew.clone(), n),
                 ArrayArg::from_raw_parts(ofirst.clone(), n),
             );
         }
-        self.theta = oth;
-        self.theta_dot = othd;
+        self.state = out_state;
         self.done = oterm.clone();
         DeviceStep {
             reward: orew,
@@ -211,6 +205,19 @@ impl WgpuResidentPendulum {
         self.launch_step_handle(action_h)
     }
 
+    /// Reset every lane to a fresh on-device init state WITHOUT any host read — the browser-safe
+    /// counterpart of [`ResidentContinuousEnv::reset`] (mirrors the resident CartPole's
+    /// `reset_device`). `launch_step` advances the resident state on-device (autoreset with every
+    /// lane `done`) and the returned transition handles are dropped, so nothing crosses to the
+    /// host and this never triggers the wasm-unsafe blocking `read_one_unchecked`. A wasm caller
+    /// reads the fresh state later via [`ResidentContinuousEnv::obs_packed_handle`].
+    pub fn reset_device(&mut self) {
+        let client = WgpuRuntime::client(&Default::default());
+        self.done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
+        self.episode = fresh_u32_flag_buffer(&client, self.num_envs, 0);
+        self.step_count = fresh_u32_flag_buffer(&client, self.num_envs, 0);
+        let _ = self.launch_step(&vec![0.0f32; self.num_envs]);
+    }
 }
 
 impl ResidentContinuousEnv for WgpuResidentPendulum {
@@ -221,22 +228,22 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     /// Per-dimension action bounds (torque in `[-2, 2]`).
     const ACTION_LOW: f32 = -2.0;
     const ACTION_HIGH: f32 = 2.0;
+    /// Pendulum never self-terminates; the resident kernel resets at this fixed step cap.
+    const MAX_EPISODE_STEPS: usize = 200;
 
     /// Build a resident Pendulum for `num_envs` lanes with RNG `seed`. All lanes start "done", so
     /// the first [`Self::reset`] draws a fresh on-device init state per lane.
     fn new(num_envs: usize, seed: u64) -> Self {
         assert!(num_envs >= 1, "num_envs must be >= 1");
         let client = WgpuRuntime::client(&Default::default());
-        let zeros_f = vec![0u8; num_envs * core::mem::size_of::<f32>()];
-        let ones_u: Vec<u32> = vec![1; num_envs];
-        let zeros_u: Vec<u32> = vec![0; num_envs];
+        // Packed `[N, 2]` lane-major state buffer (2·N f32).
+        let zeros_state = vec![0u8; num_envs * 2 * core::mem::size_of::<f32>()];
         Self {
             num_envs,
-            theta: client.create_from_slice(&zeros_f),
-            theta_dot: client.create_from_slice(&zeros_f),
-            done: client.create_from_slice(u32::as_bytes(&ones_u)),
-            episode: client.create_from_slice(u32::as_bytes(&zeros_u)),
-            step_count: client.create_from_slice(u32::as_bytes(&zeros_u)),
+            state: client.create_from_slice(&zeros_state),
+            done: fresh_u32_flag_buffer(&client, num_envs, 1),
+            episode: fresh_u32_flag_buffer(&client, num_envs, 0),
+            step_count: fresh_u32_flag_buffer(&client, num_envs, 0),
             seed_handle: client.create_from_slice(u32::as_bytes(&[seed as u32])),
         }
     }
@@ -250,11 +257,9 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     /// host read — the next `obs_packed_handle`/`step_device` sees the fresh states.
     fn reset(&mut self) {
         let client = WgpuRuntime::client(&Default::default());
-        let ones_u: Vec<u32> = vec![1; self.num_envs];
-        let zeros_u: Vec<u32> = vec![0; self.num_envs];
-        self.done = client.create_from_slice(u32::as_bytes(&ones_u));
-        self.episode = client.create_from_slice(u32::as_bytes(&zeros_u));
-        self.step_count = client.create_from_slice(u32::as_bytes(&zeros_u));
+        self.done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
+        self.episode = fresh_u32_flag_buffer(&client, self.num_envs, 0);
+        self.step_count = fresh_u32_flag_buffer(&client, self.num_envs, 0);
         let _ = self.launch_step(&vec![0.0f32; self.num_envs]);
     }
 
@@ -272,8 +277,7 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
                 &client,
                 cube_grid(num_cubes),
                 CubeDim::new_1d(block),
-                ArrayArg::from_raw_parts(self.theta.clone(), n),
-                ArrayArg::from_raw_parts(self.theta_dot.clone(), n),
+                ArrayArg::from_raw_parts(self.state.clone(), n * 2),
                 ArrayArg::from_raw_parts(out.clone(), n * Self::OBS_DIM),
             );
         }

@@ -2,9 +2,9 @@ use std::f64::consts::PI;
 
 use gymnasium_core::{
     space::BoxSpace, Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode,
-    RenderOutput, ResetReturn, StepReturn,
+    RenderOutput, ResetOptions, ResetReturn, StepReturn,
 };
-use rand::{rngs::SmallRng, Rng};
+use rand::{rngs::StdRng, Rng};
 
 use super::{
     continuous_action, extract_continuous_action, finish_spec, impl_classic_config, observation,
@@ -81,7 +81,7 @@ pub struct PendulumEnv {
     cfg: PendulumConfig,
     action_space: BoxSpace<f32>,
     observation_space: BoxSpace<f32>,
-    rng: SmallRng,
+    rng: StdRng,
     state: Option<PendulumState>,
 }
 
@@ -118,6 +118,15 @@ impl PendulumEnv {
         self.cfg
             .initial_state
             .unwrap_or_else(|| self.sample_initial_state())
+    }
+
+    fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+        let state = self.reset_state();
+        self.state = Some(state);
+        Ok(ResetReturn {
+            observation: state.observation()?,
+            info: Info::new(),
+        })
     }
 
     fn render_text(&self) -> String {
@@ -223,16 +232,25 @@ impl Env for PendulumEnv {
     where
         Self: Sized,
     {
-        let state = self.reset_state();
-        self.state = Some(state);
-        Ok(ResetReturn {
-            observation: state.observation()?,
-            info: Info::new(),
-        })
+        self.reset_core()
+    }
+
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        if let Some(seed) = options.seed() {
+            self.rng = seeded_rng(Some(seed));
+        }
+        self.reset_core()
     }
 
     fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
         render_frame(&self.cfg.render_mode, "Pendulum", || self.render_text())
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        Some((1.0 / DT).round() as u32)
     }
 }
 

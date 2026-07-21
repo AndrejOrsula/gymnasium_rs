@@ -9,6 +9,7 @@ pub(crate) fn make_env<'py>(
     env_id: &str,
     render_mode: &RenderMode,
 ) -> Result<Bound<'py, PyAny>> {
+    check_gymnasium_version(py)?;
     if *render_mode == RenderMode::None {
         Ok(gymnasium_sys::registration::make(
             py, env_id, None, None, None,
@@ -29,7 +30,42 @@ pub(crate) fn from_py_env<C, E, F>(cfg: C, env: Py<PyAny>, build_env: F) -> Resu
 where
     F: for<'py> FnOnce(C, &'py Bound<'py, PyAny>) -> Result<E>,
 {
-    Python::attach(|py| build_env(cfg, env.bind(py)))
+    Python::attach(|py| {
+        check_gymnasium_version(py)?;
+        build_env(cfg, env.bind(py))
+    })
+}
+
+/// Guards the shared construction path of all four Python adapters
+/// (`PythonEnv`/`PythonDiscreteActionEnv`/`PythonMultiDiscreteActionEnv`/
+/// `PythonMultiBinaryActionEnv`, via [`make_env`] and [`from_py_env`]) against
+/// a `gymnasium` install that has drifted from the one `gymnasium_sys` was
+/// generated against. A major-version drift fails fast with a clear error
+/// instead of an opaque `AttributeError` deep inside the generated bindings;
+/// a minor/patch drift is tolerated since Gymnasium keeps that surface
+/// backward compatible.
+pub(crate) fn check_gymnasium_version(py: Python<'_>) -> Result<()> {
+    let installed_version: String = py.import("gymnasium")?.getattr("__version__")?.extract()?;
+    let pinned_version = gymnasium_sys::GYMNASIUM_PACKAGE_VERSION;
+
+    if gymnasium_major_version_mismatch(&installed_version, pinned_version) {
+        return Err(GymnasiumError::VersionMismatchError(format!(
+            "installed Python Gymnasium package version '{installed_version}' has a different \
+             major version than the '{pinned_version}' the gymnasium_sys bindings were \
+             generated against; install a matching `gymnasium` release or regenerate \
+             gymnasium_sys (see gymnasium_sys/generated/README.md)"
+        )));
+    }
+
+    Ok(())
+}
+
+pub(crate) fn gymnasium_major_version_mismatch(installed: &str, pinned: &str) -> bool {
+    leading_version_component(installed) != leading_version_component(pinned)
+}
+
+fn leading_version_component(version: &str) -> &str {
+    version.split('.').next().unwrap_or(version)
 }
 
 pub(crate) fn call_reset<'py>(
@@ -52,6 +88,18 @@ pub(crate) fn close_env(env: &Py<PyAny>) -> Result<()> {
         let env = env.bind(py);
         let _ = env.call_method0("close")?;
         Ok(())
+    })
+}
+
+/// Read `env.metadata["render_fps"]`, mirroring Python Gymnasium's own render-pacing knob
+/// instead of reinventing one. `None` if the env exposes no `metadata` attribute, no
+/// `render_fps` key, or a value that doesn't extract as a non-negative integer.
+pub(crate) fn python_render_fps(env: &Py<PyAny>) -> Option<u32> {
+    Python::attach(|py| {
+        let env = env.bind(py);
+        let metadata = env.getattr("metadata").ok()?;
+        let fps = metadata.get_item("render_fps").ok()?;
+        fps.extract::<u32>().ok()
     })
 }
 
@@ -165,4 +213,32 @@ fn extract_info(output: &Bound<'_, PyTuple>, index: usize, method: &str) -> Resu
     })?;
 
     Ok(info.unbind())
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn identical_versions_do_not_mismatch() {
+        assert!(!gymnasium_major_version_mismatch("1.3.0", "1.3.0"));
+    }
+
+    #[test]
+    fn minor_and_patch_drift_are_not_a_major_mismatch() {
+        assert!(!gymnasium_major_version_mismatch("1.4.2", "1.3.0"));
+        assert!(!gymnasium_major_version_mismatch("1.3.0", "1.4.2"));
+    }
+
+    #[test]
+    fn major_drift_is_a_mismatch_in_either_direction() {
+        assert!(gymnasium_major_version_mismatch("2.0.0", "1.3.0"));
+        assert!(gymnasium_major_version_mismatch("0.29.1", "1.3.0"));
+    }
+
+    #[test]
+    fn malformed_versions_compare_as_whole_strings() {
+        assert!(!gymnasium_major_version_mismatch("dev", "dev"));
+        assert!(gymnasium_major_version_mismatch("dev", "1.3.0"));
+    }
 }

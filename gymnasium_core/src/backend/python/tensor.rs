@@ -140,11 +140,11 @@ where
         Ok(())
     }
 
-    fn as_slice(&self) -> Option<&[T]> {
+    unsafe fn as_slice(&self) -> Option<&[T]> {
         None
     }
 
-    fn as_slice_mut(&mut self) -> Option<&mut [T]> {
+    unsafe fn as_slice_mut(&mut self) -> Option<&mut [T]> {
         None
     }
 

@@ -1,4 +1,6 @@
 use super::{DType, Device, TensorLike};
+#[cfg(any(feature = "burn", feature = "python"))]
+use crate::{GymnasiumError, Result};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 pub enum BackendKind {
@@ -49,3 +51,13 @@ impl TensorMetadata {
 pub type DummyDevice = ();
 
 impl Device for DummyDevice {}
+
+/// Computes the element count implied by `shape`, erroring on `usize` overflow.
+#[cfg(any(feature = "burn", feature = "python"))]
+pub(crate) fn num_elements(shape: &[usize]) -> Result<usize> {
+    shape.iter().try_fold(1usize, |acc, dim| {
+        acc.checked_mul(*dim).ok_or_else(|| {
+            GymnasiumError::ValueError(format!("shape {shape:?} overflows usize element count"))
+        })
+    })
+}

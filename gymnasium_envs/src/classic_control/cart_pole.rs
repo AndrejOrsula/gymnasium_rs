@@ -1,9 +1,9 @@
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
-    ResetReturn, StepReturn,
+    ResetOptions, ResetReturn, StepReturn,
 };
-use rand::{rngs::SmallRng, Rng};
+use rand::{rngs::StdRng, Rng};
 
 use super::{
     discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
@@ -92,7 +92,7 @@ pub struct CartPoleEnv {
     cfg: CartPoleConfig,
     action_space: DiscreteSpace,
     observation_space: BoxSpace<f32>,
-    rng: SmallRng,
+    rng: StdRng,
     state: Option<CartPoleState>,
     steps_beyond_terminated: Option<u64>,
 }
@@ -130,6 +130,16 @@ impl CartPoleEnv {
         self.cfg
             .initial_state
             .unwrap_or_else(|| self.sample_initial_state())
+    }
+
+    fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+        let state = self.reset_state();
+        self.state = Some(state);
+        self.steps_beyond_terminated = None;
+        Ok(ResetReturn {
+            observation: state.observation()?,
+            info: Info::new(),
+        })
     }
 
     fn render_text(&self) -> String {
@@ -266,17 +276,25 @@ impl Env for CartPoleEnv {
     where
         Self: Sized,
     {
-        let state = self.reset_state();
-        self.state = Some(state);
-        self.steps_beyond_terminated = None;
-        Ok(ResetReturn {
-            observation: state.observation()?,
-            info: Info::new(),
-        })
+        self.reset_core()
+    }
+
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        if let Some(seed) = options.seed() {
+            self.rng = seeded_rng(Some(seed));
+        }
+        self.reset_core()
     }
 
     fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
         render_frame(&self.cfg.render_mode, "CartPole", || self.render_text())
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        Some((1.0 / TAU).round() as u32)
     }
 }
 

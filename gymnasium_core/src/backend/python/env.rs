@@ -14,17 +14,19 @@ use super::space_extract::{
 };
 use super::transition::{
     call_reset, close_env, expect_step_output, extract_reset_info, extract_step_metadata,
-    from_py_env as bind_py_env, make_env, validate_python_action,
+    from_py_env as bind_py_env, make_env, python_render_fps, validate_python_action,
 };
 use crate::{
     backend::TensorLike,
     space::{DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace},
-    DynSpaceSampleUniform, Env, EnvConfig, GymnasiumError, RenderMode, RenderOutput, ResetReturn,
-    Result, StepReturn,
+    DynSpaceSampleUniform, Env, EnvConfig, GymnasiumError, RenderMode, RenderOutput, ResetOptions,
+    ResetReturn, Result, StepReturn,
 };
 use pyo3::types::PyAnyMethods;
 
 type ObsDynSpace<T> = DynSpaceSampleUniform<T, ObsTensor<T>>;
+type PythonResetOutput<T> = (ObsTensor<T>, pyo3::Py<pyo3::types::PyDict>);
+type PythonStepOutput<T> = (ObsTensor<T>, f32, bool, bool, pyo3::Py<pyo3::types::PyDict>);
 
 pub struct PythonEnv<T: crate::DType + ObsElement> {
     pub cfg: PythonEnvConfig,
@@ -32,6 +34,11 @@ pub struct PythonEnv<T: crate::DType + ObsElement> {
     pub action_space: ObsDynSpace<T>,
     pub observation_space: ObsDynSpace<T>,
     pub dtype: std::marker::PhantomData<T>,
+    /// The configured seed, consumed (via [`Option::take`]) on the first
+    /// `reset()` call. Mirrors Python Gymnasium: the configured seed applies
+    /// only to the first reset; subsequent resets advance the environment's
+    /// own internal RNG instead of pinning it back to the same seed.
+    pending_seed: Option<u64>,
 }
 
 pub struct PythonDiscreteActionEnv<T: crate::DType + ObsElement> {
@@ -40,6 +47,8 @@ pub struct PythonDiscreteActionEnv<T: crate::DType + ObsElement> {
     pub action_space: DiscreteSpace,
     pub observation_space: ObsDynSpace<T>,
     pub dtype: std::marker::PhantomData<T>,
+    /// See [`PythonEnv::pending_seed`].
+    pending_seed: Option<u64>,
 }
 
 pub struct PythonMultiDiscreteActionEnv<T: crate::DType + ObsElement> {
@@ -48,6 +57,8 @@ pub struct PythonMultiDiscreteActionEnv<T: crate::DType + ObsElement> {
     pub action_space: MultiDiscreteSpace<usize>,
     pub observation_space: ObsDynSpace<T>,
     pub dtype: std::marker::PhantomData<T>,
+    /// See [`PythonEnv::pending_seed`].
+    pending_seed: Option<u64>,
 }
 
 pub struct PythonMultiBinaryActionEnv<T: crate::DType + ObsElement> {
@@ -56,6 +67,8 @@ pub struct PythonMultiBinaryActionEnv<T: crate::DType + ObsElement> {
     pub action_space: MultiBinarySpace,
     pub observation_space: ObsDynSpace<T>,
     pub dtype: std::marker::PhantomData<T>,
+    /// See [`PythonEnv::pending_seed`].
+    pending_seed: Option<u64>,
 }
 
 fn extract_adapter_spaces<T, A, F>(
@@ -84,6 +97,92 @@ where
     )?;
 
     Ok((action_space, observation_space))
+}
+
+/// Shared body of every adapter's `Env::reset`: takes the pending seed,
+/// resets the Python env, and extracts+validates the resulting observation.
+/// Returned as a plain tuple (rather than [`ResetReturn`]) so this stays
+/// generic over `T` alone; call sites convert via [`Into::into`].
+fn python_reset<T>(
+    env: &pyo3::Py<pyo3::types::PyAny>,
+    pending_seed: &mut Option<u64>,
+    obs_space: &ObsDynSpace<T>,
+    label: &str,
+) -> Result<PythonResetOutput<T>>
+where
+    T: Copy
+        + num_traits::FromPrimitive
+        + crate::DType
+        + ObsElement
+        + rand::distr::uniform::SampleUniform
+        + std::cmp::PartialOrd
+        + std::fmt::Debug
+        + 'static,
+    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+{
+    let seed = pending_seed.take();
+    pyo3::Python::attach(|py| {
+        let env = env.bind(py);
+        let output = call_reset(env, seed)?;
+
+        let observation = extract_obs(&output, 0, &format!("{label} reset observation"))?;
+        let info = extract_reset_info(&output)?;
+
+        validate_obs(obs_space, &observation, label, "reset")?;
+
+        Ok((observation, info))
+    })
+}
+
+/// Shared tail of every adapter's `Env::step`, starting right after the
+/// action-specific `env.step(...)` call has produced its raw output: expects
+/// the tuple shape, extracts+validates the observation, and gathers the rest
+/// of the transition. Returned as a plain tuple; call sites convert via
+/// [`Into::into`].
+fn python_step_tail<T>(
+    output: pyo3::Bound<'_, pyo3::PyAny>,
+    obs_space: &ObsDynSpace<T>,
+    label: &str,
+) -> Result<PythonStepOutput<T>>
+where
+    T: Copy
+        + num_traits::FromPrimitive
+        + crate::DType
+        + ObsElement
+        + rand::distr::uniform::SampleUniform
+        + std::cmp::PartialOrd
+        + std::fmt::Debug
+        + 'static,
+    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+{
+    let output = expect_step_output(output)?;
+
+    let observation = extract_obs(&output, 0, &format!("{label} step observation"))?;
+    let (reward, terminated, truncated, info) = extract_step_metadata(&output)?;
+
+    validate_obs(obs_space, &observation, label, "step")?;
+
+    Ok((observation, reward, terminated, truncated, info))
+}
+
+/// Shared tail of every adapter's `from_bound_env`: the `pending_seed`/`cfg`/
+/// `env`/`dtype` fields are always derived from `cfg` and `env` the same way,
+/// only `action_space`/`observation_space` differ per adapter.
+fn python_env_ctor_fields<T>(
+    cfg: PythonEnvConfig,
+    env: &pyo3::Bound<'_, pyo3::PyAny>,
+) -> (
+    Option<u64>,
+    PythonEnvConfig,
+    pyo3::Py<pyo3::types::PyAny>,
+    std::marker::PhantomData<T>,
+) {
+    (
+        cfg.seed,
+        cfg,
+        env.clone().unbind(),
+        std::marker::PhantomData,
+    )
 }
 
 impl<
@@ -138,42 +237,38 @@ where
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
             let output = env.call_method1("step", (action_to_py(&action, py),))?;
-            let output = expect_step_output(output)?;
-
-            let observation = extract_obs(&output, 0, "PythonEnv step observation")?;
-            let (reward, terminated, truncated, info) = extract_step_metadata(&output)?;
-
-            validate_obs(&self.observation_space, &observation, "PythonEnv", "step")?;
-
-            Ok(StepReturn {
-                observation,
-                reward,
-                terminated,
-                truncated,
-                info,
-            })
+            python_step_tail(output, &self.observation_space, "PythonEnv")
         })
+        .map(Into::into)
     }
 
     fn reset(&mut self) -> Result<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        pyo3::Python::attach(|py| {
-            let env = self.env.bind(py);
-            let output = call_reset(env, self.cfg.seed)?;
+        python_reset(
+            &self.env,
+            &mut self.pending_seed,
+            &self.observation_space,
+            "PythonEnv",
+        )
+        .map(Into::into)
+    }
 
-            let observation = extract_obs(&output, 0, "PythonEnv reset observation")?;
-            let info = extract_reset_info(&output)?;
-
-            validate_obs(&self.observation_space, &observation, "PythonEnv", "reset")?;
-
-            Ok(ResetReturn { observation, info })
-        })
+    fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        self.pending_seed = options.seed().or(self.pending_seed);
+        self.reset()
     }
 
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        render_output::<T>(&self.env, &self.cfg.render_mode, "PythonEnv")
+        render_output(&self.env, &self.cfg.render_mode, "PythonEnv")
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        python_render_fps(&self.env)
     }
 
     fn close(&mut self) -> Result<()> {
@@ -233,58 +328,46 @@ where
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
             let output = env.call_method1("step", (action_to_py(&action, py),))?;
-            let output = expect_step_output(output)?;
-
-            let observation =
-                extract_obs(&output, 0, "PythonMultiBinaryActionEnv step observation")?;
-            let (reward, terminated, truncated, info) = extract_step_metadata(&output)?;
-
-            validate_obs(
+            python_step_tail(
+                output,
                 &self.observation_space,
-                &observation,
                 "PythonMultiBinaryActionEnv",
-                "step",
-            )?;
-
-            Ok(StepReturn {
-                observation,
-                reward,
-                terminated,
-                truncated,
-                info,
-            })
+            )
         })
+        .map(Into::into)
     }
 
     fn reset(&mut self) -> Result<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        pyo3::Python::attach(|py| {
-            let env = self.env.bind(py);
-            let output = call_reset(env, self.cfg.seed)?;
+        python_reset(
+            &self.env,
+            &mut self.pending_seed,
+            &self.observation_space,
+            "PythonMultiBinaryActionEnv",
+        )
+        .map(Into::into)
+    }
 
-            let observation =
-                extract_obs(&output, 0, "PythonMultiBinaryActionEnv reset observation")?;
-            let info = extract_reset_info(&output)?;
-
-            validate_obs(
-                &self.observation_space,
-                &observation,
-                "PythonMultiBinaryActionEnv",
-                "reset",
-            )?;
-
-            Ok(ResetReturn { observation, info })
-        })
+    fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        self.pending_seed = options.seed().or(self.pending_seed);
+        self.reset()
     }
 
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        render_output::<T>(
+        render_output(
             &self.env,
             &self.cfg.render_mode,
             "PythonMultiBinaryActionEnv",
         )
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        python_render_fps(&self.env)
     }
 
     fn close(&mut self) -> Result<()> {
@@ -356,52 +439,38 @@ where
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
             let output = env.call_method1("step", (action_value,))?;
-            let output = expect_step_output(output)?;
-
-            let observation = extract_obs(&output, 0, "PythonDiscreteActionEnv step observation")?;
-            let (reward, terminated, truncated, info) = extract_step_metadata(&output)?;
-
-            validate_obs(
-                &self.observation_space,
-                &observation,
-                "PythonDiscreteActionEnv",
-                "step",
-            )?;
-
-            Ok(StepReturn {
-                observation,
-                reward,
-                terminated,
-                truncated,
-                info,
-            })
+            python_step_tail(output, &self.observation_space, "PythonDiscreteActionEnv")
         })
+        .map(Into::into)
     }
 
     fn reset(&mut self) -> Result<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        pyo3::Python::attach(|py| {
-            let env = self.env.bind(py);
-            let output = call_reset(env, self.cfg.seed)?;
+        python_reset(
+            &self.env,
+            &mut self.pending_seed,
+            &self.observation_space,
+            "PythonDiscreteActionEnv",
+        )
+        .map(Into::into)
+    }
 
-            let observation = extract_obs(&output, 0, "PythonDiscreteActionEnv reset observation")?;
-            let info = extract_reset_info(&output)?;
-
-            validate_obs(
-                &self.observation_space,
-                &observation,
-                "PythonDiscreteActionEnv",
-                "reset",
-            )?;
-
-            Ok(ResetReturn { observation, info })
-        })
+    fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        self.pending_seed = options.seed().or(self.pending_seed);
+        self.reset()
     }
 
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        render_output::<T>(&self.env, &self.cfg.render_mode, "PythonDiscreteActionEnv")
+        render_output(&self.env, &self.cfg.render_mode, "PythonDiscreteActionEnv")
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        python_render_fps(&self.env)
     }
 
     fn close(&mut self) -> Result<()> {
@@ -461,58 +530,46 @@ where
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
             let output = env.call_method1("step", (action_to_py(&action, py),))?;
-            let output = expect_step_output(output)?;
-
-            let observation =
-                extract_obs(&output, 0, "PythonMultiDiscreteActionEnv step observation")?;
-            let (reward, terminated, truncated, info) = extract_step_metadata(&output)?;
-
-            validate_obs(
+            python_step_tail(
+                output,
                 &self.observation_space,
-                &observation,
                 "PythonMultiDiscreteActionEnv",
-                "step",
-            )?;
-
-            Ok(StepReturn {
-                observation,
-                reward,
-                terminated,
-                truncated,
-                info,
-            })
+            )
         })
+        .map(Into::into)
     }
 
     fn reset(&mut self) -> Result<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        pyo3::Python::attach(|py| {
-            let env = self.env.bind(py);
-            let output = call_reset(env, self.cfg.seed)?;
+        python_reset(
+            &self.env,
+            &mut self.pending_seed,
+            &self.observation_space,
+            "PythonMultiDiscreteActionEnv",
+        )
+        .map(Into::into)
+    }
 
-            let observation =
-                extract_obs(&output, 0, "PythonMultiDiscreteActionEnv reset observation")?;
-            let info = extract_reset_info(&output)?;
-
-            validate_obs(
-                &self.observation_space,
-                &observation,
-                "PythonMultiDiscreteActionEnv",
-                "reset",
-            )?;
-
-            Ok(ResetReturn { observation, info })
-        })
+    fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        self.pending_seed = options.seed().or(self.pending_seed);
+        self.reset()
     }
 
     fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        render_output::<T>(
+        render_output(
             &self.env,
             &self.cfg.render_mode,
             "PythonMultiDiscreteActionEnv",
         )
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        python_render_fps(&self.env)
     }
 
     fn close(&mut self) -> Result<()> {
@@ -556,12 +613,15 @@ impl<T: crate::DType + ObsElement> PythonEnv<T> {
             "observation_space",
         )?;
 
+        let (pending_seed, cfg, env, dtype) = python_env_ctor_fields(cfg, env);
+
         Ok(PythonEnv {
+            pending_seed,
             cfg,
-            env: env.clone().unbind(),
+            env,
             action_space,
             observation_space,
-            dtype: std::marker::PhantomData,
+            dtype,
         })
     }
 
@@ -614,12 +674,15 @@ impl<T: crate::DType + ObsElement> PythonDiscreteActionEnv<T> {
         let (action_space, observation_space) =
             extract_adapter_spaces::<T, _, _>(env, Self::extract_action_space)?;
 
+        let (pending_seed, cfg, env, dtype) = python_env_ctor_fields(cfg, env);
+
         Ok(PythonDiscreteActionEnv {
+            pending_seed,
             cfg,
-            env: env.clone().unbind(),
+            env,
             action_space,
             observation_space,
-            dtype: std::marker::PhantomData,
+            dtype,
         })
     }
 
@@ -661,12 +724,15 @@ impl<T: crate::DType + ObsElement> PythonMultiBinaryActionEnv<T> {
         let (action_space, observation_space) =
             extract_adapter_spaces::<T, _, _>(env, Self::extract_action_space)?;
 
+        let (pending_seed, cfg, env, dtype) = python_env_ctor_fields(cfg, env);
+
         Ok(PythonMultiBinaryActionEnv {
+            pending_seed,
             cfg,
-            env: env.clone().unbind(),
+            env,
             action_space,
             observation_space,
-            dtype: std::marker::PhantomData,
+            dtype,
         })
     }
 
@@ -708,12 +774,15 @@ impl<T: crate::DType + ObsElement> PythonMultiDiscreteActionEnv<T> {
         let (action_space, observation_space) =
             extract_adapter_spaces::<T, _, _>(env, Self::extract_action_space)?;
 
+        let (pending_seed, cfg, env, dtype) = python_env_ctor_fields(cfg, env);
+
         Ok(PythonMultiDiscreteActionEnv {
+            pending_seed,
             cfg,
-            env: env.clone().unbind(),
+            env,
             action_space,
             observation_space,
-            dtype: std::marker::PhantomData,
+            dtype,
         })
     }
 

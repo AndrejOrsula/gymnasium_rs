@@ -463,7 +463,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 .with_seed(cfg.seed())
                 .with_render_mode(cfg.render_mode().clone()),
         )?;
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(cfg.seed());
+        let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
         let mut recorder =
             ScalarTrajectoryRecorder::<AnyNativeEnv>::new(RecorderOptions::default());
 
@@ -529,7 +529,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 .with_render_mode(cfg.render_mode().clone())
                 .with_auto_reset_mode(cfg.auto_reset_mode()),
         )?;
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(cfg.seed());
+        let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
         let mut recorder = VectorTrajectoryRecorder::<f32, usize, f32>::new(
             cfg.num_envs(),
             RecorderOptions::default()

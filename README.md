@@ -20,6 +20,7 @@ The workspace contains these packages:
 - **[gymnasium](gymnasium):** Public API
 - **[gymnasium_cli](gymnasium_cli):** \[WIP\] CLI tool
 - **[gymnasium_core](gymnasium_core):** Core library
+- **[gymnasium_envs](gymnasium_envs):** Native Rust environment implementations
 - **[gymnasium_py](gymnasium_py):** \[WIP\] Python module named `gymnasium_rs` for interoperability with Rust environments (Rust -> Python)
 - **[gymnasium_sys](gymnasium_sys):** Rust FFI bindings for the official Python implementation of `gymnasium`
 

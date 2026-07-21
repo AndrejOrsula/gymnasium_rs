@@ -65,7 +65,8 @@ fn ndarray_ensure_contiguous_repacks_view_layout() {
 
     assert!(<ArrayI32 as TensorLike<i32>>::is_contiguous(&tensor));
     assert_eq!(
-        <ArrayI32 as TensorLike<i32>>::as_slice(&tensor).unwrap(),
+        // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
+        unsafe { <ArrayI32 as TensorLike<i32>>::as_slice(&tensor) }.unwrap(),
         &[0, 3, 1, 4, 2, 5]
     );
 }
@@ -105,8 +106,10 @@ fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
     assert!(metadata.is_contiguous);
 
     <BurnTensor as TensorLike<f32>>::ensure_contiguous(&mut tensor).unwrap();
-    assert!(<BurnTensor as TensorLike<f32>>::as_slice(&tensor).is_none());
-    assert!(<BurnTensor as TensorLike<f32>>::as_slice_mut(&mut tensor).is_none());
+    // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
+    assert!(unsafe { <BurnTensor as TensorLike<f32>>::as_slice(&tensor) }.is_none());
+    // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
+    assert!(unsafe { <BurnTensor as TensorLike<f32>>::as_slice_mut(&mut tensor) }.is_none());
 
     let ranked: RankedBurnTensor2 = tensor.clone().into_ranked().unwrap();
     assert_eq!(
@@ -236,8 +239,66 @@ fn numpy_shape_errors_and_contiguity_repair_are_fallible() {
 
         assert!(<PyArrayF64 as TensorLike<f64>>::is_contiguous(&tensor));
         assert_eq!(
-            <PyArrayF64 as TensorLike<f64>>::as_slice(&tensor).unwrap(),
+            // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
+            unsafe { <PyArrayF64 as TensorLike<f64>>::as_slice(&tensor) }.unwrap(),
             &[0.0, 2.0, 3.0, 5.0]
+        );
+    });
+}
+
+/// Regression test for a C/F-contiguity bug: NumPy's own `is_contiguous` is true for
+/// EITHER C-contiguous (row-major) OR Fortran-contiguous (column-major) arrays. A
+/// Fortran-contiguous array's raw memory order does not match its logical (row-major)
+/// shape, so treating it as already-contiguous would silently transpose the data instead
+/// of repacking it. `TensorLike::is_contiguous`/`ensure_contiguous`/`as_slice`/`to_vec`
+/// must all be based on C-contiguity specifically.
+#[cfg(feature = "numpy")]
+#[test]
+fn numpy_fortran_contiguous_array_is_not_treated_as_row_major_contiguous() {
+    type PyArrayF64 = pyo3::Py<numpy::PyArray<f64, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+
+        // Fortran-contiguous 2x3 array holding logical row-major values
+        // [[0, 1, 2], [3, 4, 5]], but stored in memory as [0, 3, 1, 4, 2, 5].
+        let view = py
+            .eval(
+                c_str!(
+                    "__import__('numpy').asfortranarray(\
+                     __import__('numpy').arange(6, dtype='float64').reshape(2, 3))"
+                ),
+                None,
+                None,
+            )
+            .unwrap()
+            .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
+            .unwrap();
+        let mut tensor = view.to_owned().unbind();
+
+        // NumPy's array is BOTH "contiguous" in the loose (C-or-F) sense and F-contiguous,
+        // but it is not C-contiguous, so `TensorLike::is_contiguous` must report false.
+        assert!(!<PyArrayF64 as TensorLike<f64>>::is_contiguous(&tensor));
+
+        // `as_slice`/`as_slice_mut` must refuse to hand out the raw (transposed) memory.
+        // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
+        assert!(unsafe { <PyArrayF64 as TensorLike<f64>>::as_slice(&tensor) }.is_none());
+        // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
+        assert!(unsafe { <PyArrayF64 as TensorLike<f64>>::as_slice_mut(&mut tensor) }.is_none());
+
+        // `to_vec` must repack into logical row-major order rather than exporting the raw
+        // column-major memory ([0, 3, 1, 4, 2, 5]).
+        assert_eq!(tensor.to_vec().unwrap(), vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+
+        // `ensure_contiguous` must repack in place to C order for the same reason.
+        <PyArrayF64 as TensorLike<f64>>::ensure_contiguous(&mut tensor).unwrap();
+        assert!(<PyArrayF64 as TensorLike<f64>>::is_contiguous(&tensor));
+        assert_eq!(
+            // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
+            unsafe { <PyArrayF64 as TensorLike<f64>>::as_slice(&tensor) }.unwrap(),
+            &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
         );
     });
 }
@@ -418,6 +479,204 @@ env = Env()
 
 #[cfg(feature = "numpy")]
 #[test]
+fn python_numpy_env_reports_render_fps_from_metadata() {
+    use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class Env:
+    metadata = {"render_modes": ["human"], "render_fps": 50}
+
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = np.array([-1.0], dtype=np.float32)
+        self.action_space.high = np.array([1.0], dtype=np.float32)
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = np.array([-1.0], dtype=np.float32)
+        self.observation_space.high = np.array([1.0], dtype=np.float32)
+
+    def reset(self, seed=None):
+        return np.array([0.0], dtype=np.float32), {}
+
+    def step(self, action):
+        return np.array([0.0], dtype=np.float32), 0.0, False, False, {}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env = PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "numpy-render-fps-metadata".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        // Mirrors Python Gymnasium's own `env.metadata["render_fps"]` instead of reinventing it.
+        assert_eq!(env.render_fps(), Some(50));
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_env_render_fps_is_none_without_metadata() {
+    use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = np.array([-1.0], dtype=np.float32)
+        self.action_space.high = np.array([1.0], dtype=np.float32)
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = np.array([-1.0], dtype=np.float32)
+        self.observation_space.high = np.array([1.0], dtype=np.float32)
+
+    def reset(self, seed=None):
+        return np.array([0.0], dtype=np.float32), {}
+
+    def step(self, action):
+        return np.array([0.0], dtype=np.float32), 0.0, False, False, {}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let env = PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "numpy-render-fps-missing-metadata".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        assert_eq!(env.render_fps(), None);
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_env_render_image_is_not_tied_to_observation_dtype() {
+    use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    type PyArrayU8 = pyo3::Py<numpy::PyArray<u8, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = np.array([-1.0], dtype=np.float32)
+        self.action_space.high = np.array([1.0], dtype=np.float32)
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = np.array([-1.0], dtype=np.float32)
+        self.observation_space.high = np.array([1.0], dtype=np.float32)
+
+    def reset(self, seed=None):
+        return np.array([0.0], dtype=np.float32), {}
+
+    def step(self, action):
+        return np.array([0.0], dtype=np.float32), 0.0, False, False, {}
+
+    def render(self):
+        # Gymnasium's rgb_array render contract always returns a uint8 array,
+        # regardless of the environment's observation dtype (float32 here).
+        return np.array([[[1, 2, 3], [4, 5, 6]]], dtype=np.uint8)
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        // The observation/action element type is `f32`, deliberately different
+        // from the `uint8` render pixel type, to prove image rendering does
+        // not depend on the adapter's `T`.
+        let mut env = PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "numpy-render-image-dtype".to_string(),
+                seed: None,
+                render_mode: RenderMode::Image,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        let render = env.render().unwrap();
+        let image = render
+            .as_any()
+            .downcast_ref::<PyArrayU8>()
+            .expect("render output should be a uint8 NumPy array");
+        assert_eq!(image.to_vec().unwrap(), vec![1, 2, 3, 4, 5, 6]);
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
 fn python_numpy_discrete_action_env_passes_scalar_int_to_python_step() {
     use gymnasium_core::{Env, PythonDiscreteActionEnv, PythonEnvConfig, RenderMode, TensorLike};
     use pyo3::{
@@ -496,6 +755,133 @@ env = Env()
             .unwrap();
         assert_eq!(last_action, 2);
         assert_eq!(last_action_type, "int");
+    });
+}
+
+/// Regression test: the configured seed must apply to the FIRST `reset()` only
+/// (matching Python Gymnasium), not to every reset. Previously every adapter
+/// passed `cfg.seed` unconditionally on every reset, so a seeded env replayed
+/// the exact same episode forever.
+#[cfg(feature = "numpy")]
+#[test]
+fn python_numpy_python_envs_apply_configured_seed_only_on_first_reset() {
+    use gymnasium_core::{
+        Env, PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig, PythonMultiBinaryActionEnv,
+        PythonMultiDiscreteActionEnv, RenderMode,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Discrete = type("Discrete", (), {})
+MultiBinary = type("MultiBinary", (), {})
+MultiDiscrete = type("MultiDiscrete", (), {})
+Box = type("Box", (), {})
+
+class SeedTrackingEnv:
+    def __init__(self, action_space):
+        self.action_space = action_space
+        self.observation_space = Box()
+        self.observation_space.shape = [2]
+        self.observation_space.low = np.array([-10.0, -10.0], dtype=np.float32)
+        self.observation_space.high = np.array([10.0, 10.0], dtype=np.float32)
+        self.seeds_seen = []
+
+    def reset(self, seed=None):
+        self.seeds_seen.append(seed)
+        return np.array([0.0, 0.5], dtype=np.float32), {}
+
+box_action = Box()
+box_action.shape = [1]
+box_action.low = np.array([-1.0], dtype=np.float32)
+box_action.high = np.array([1.0], dtype=np.float32)
+continuous_env = SeedTrackingEnv(box_action)
+
+discrete_action = Discrete()
+discrete_action.n = 3
+discrete_env = SeedTrackingEnv(discrete_action)
+
+multibinary_action = MultiBinary()
+multibinary_action.n = 2
+multibinary_env = SeedTrackingEnv(multibinary_action)
+
+multidiscrete_action = MultiDiscrete()
+multidiscrete_action.nvec = [2, 3]
+multidiscrete_env = SeedTrackingEnv(multidiscrete_action)
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let seeded_config = |env_id: &str| PythonEnvConfig {
+            env_id: env_id.to_string(),
+            seed: Some(13),
+            render_mode: RenderMode::None,
+        };
+
+        let assert_seeded_once_then_unseeded = |py_env: &pyo3::Bound<'_, pyo3::PyAny>| {
+            let seeds_seen: Vec<Option<u64>> =
+                py_env.getattr("seeds_seen").unwrap().extract().unwrap();
+            assert_eq!(seeds_seen, vec![Some(13), None]);
+        };
+
+        let continuous_object = locals.get_item("continuous_env").unwrap().unwrap().unbind();
+        let mut continuous_env =
+            PythonEnv::<f32>::from_py_env(seeded_config("seed-once-continuous"), continuous_object)
+                .unwrap();
+        continuous_env.reset().unwrap();
+        continuous_env.reset().unwrap();
+        assert_seeded_once_then_unseeded(continuous_env.env.bind(py));
+
+        let discrete_object = locals.get_item("discrete_env").unwrap().unwrap().unbind();
+        let mut discrete_env = PythonDiscreteActionEnv::<f32>::from_py_env(
+            seeded_config("seed-once-discrete"),
+            discrete_object,
+        )
+        .unwrap();
+        discrete_env.reset().unwrap();
+        discrete_env.reset().unwrap();
+        assert_seeded_once_then_unseeded(discrete_env.env.bind(py));
+
+        let multibinary_object = locals
+            .get_item("multibinary_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let mut multibinary_env = PythonMultiBinaryActionEnv::<f32>::from_py_env(
+            seeded_config("seed-once-multibinary"),
+            multibinary_object,
+        )
+        .unwrap();
+        multibinary_env.reset().unwrap();
+        multibinary_env.reset().unwrap();
+        assert_seeded_once_then_unseeded(multibinary_env.env.bind(py));
+
+        let multidiscrete_object = locals
+            .get_item("multidiscrete_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let mut multidiscrete_env = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+            seeded_config("seed-once-multidiscrete"),
+            multidiscrete_object,
+        )
+        .unwrap();
+        multidiscrete_env.reset().unwrap();
+        multidiscrete_env.reset().unwrap();
+        assert_seeded_once_then_unseeded(multidiscrete_env.env.bind(py));
     });
 }
 
@@ -2381,6 +2767,132 @@ env = Env()
             .unwrap();
         assert_eq!(last_action, 2);
         assert_eq!(last_action_type, "int");
+    });
+}
+
+/// Regression test: the configured seed must apply to the FIRST `reset()` only
+/// (matching Python Gymnasium), not to every reset. Previously every adapter
+/// passed `cfg.seed` unconditionally on every reset, so a seeded env replayed
+/// the exact same episode forever. This is the object-observation-backend twin
+/// of `python_numpy_python_envs_apply_configured_seed_only_on_first_reset`.
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_python_envs_apply_configured_seed_only_on_first_reset() {
+    use gymnasium_core::{
+        Env, PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig, PythonMultiBinaryActionEnv,
+        PythonMultiDiscreteActionEnv, RenderMode,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+Discrete = type("Discrete", (), {})
+MultiBinary = type("MultiBinary", (), {})
+MultiDiscrete = type("MultiDiscrete", (), {})
+Box = type("Box", (), {})
+
+class SeedTrackingEnv:
+    def __init__(self, action_space):
+        self.action_space = action_space
+        self.observation_space = Box()
+        self.observation_space.shape = [2]
+        self.observation_space.low = [-10.0, -10.0]
+        self.observation_space.high = [10.0, 10.0]
+        self.seeds_seen = []
+
+    def reset(self, seed=None):
+        self.seeds_seen.append(seed)
+        return [0.0, 0.5], {}
+
+box_action = Box()
+box_action.shape = [1]
+box_action.low = [-1.0]
+box_action.high = [1.0]
+continuous_env = SeedTrackingEnv(box_action)
+
+discrete_action = Discrete()
+discrete_action.n = 3
+discrete_env = SeedTrackingEnv(discrete_action)
+
+multibinary_action = MultiBinary()
+multibinary_action.n = 2
+multibinary_env = SeedTrackingEnv(multibinary_action)
+
+multidiscrete_action = MultiDiscrete()
+multidiscrete_action.nvec = [2, 3]
+multidiscrete_env = SeedTrackingEnv(multidiscrete_action)
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let seeded_config = |env_id: &str| PythonEnvConfig {
+            env_id: env_id.to_string(),
+            seed: Some(13),
+            render_mode: RenderMode::None,
+        };
+
+        let assert_seeded_once_then_unseeded = |py_env: &pyo3::Bound<'_, pyo3::PyAny>| {
+            let seeds_seen: Vec<Option<u64>> =
+                py_env.getattr("seeds_seen").unwrap().extract().unwrap();
+            assert_eq!(seeds_seen, vec![Some(13), None]);
+        };
+
+        let continuous_object = locals.get_item("continuous_env").unwrap().unwrap().unbind();
+        let mut continuous_env =
+            PythonEnv::<f32>::from_py_env(seeded_config("seed-once-continuous"), continuous_object)
+                .unwrap();
+        continuous_env.reset().unwrap();
+        continuous_env.reset().unwrap();
+        assert_seeded_once_then_unseeded(continuous_env.env.bind(py));
+
+        let discrete_object = locals.get_item("discrete_env").unwrap().unwrap().unbind();
+        let mut discrete_env = PythonDiscreteActionEnv::<f32>::from_py_env(
+            seeded_config("seed-once-discrete"),
+            discrete_object,
+        )
+        .unwrap();
+        discrete_env.reset().unwrap();
+        discrete_env.reset().unwrap();
+        assert_seeded_once_then_unseeded(discrete_env.env.bind(py));
+
+        let multibinary_object = locals
+            .get_item("multibinary_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let mut multibinary_env = PythonMultiBinaryActionEnv::<f32>::from_py_env(
+            seeded_config("seed-once-multibinary"),
+            multibinary_object,
+        )
+        .unwrap();
+        multibinary_env.reset().unwrap();
+        multibinary_env.reset().unwrap();
+        assert_seeded_once_then_unseeded(multibinary_env.env.bind(py));
+
+        let multidiscrete_object = locals
+            .get_item("multidiscrete_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let mut multidiscrete_env = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+            seeded_config("seed-once-multidiscrete"),
+            multidiscrete_object,
+        )
+        .unwrap();
+        multidiscrete_env.reset().unwrap();
+        multidiscrete_env.reset().unwrap();
+        assert_seeded_once_then_unseeded(multidiscrete_env.env.bind(py));
     });
 }
 

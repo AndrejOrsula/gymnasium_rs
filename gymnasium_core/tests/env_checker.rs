@@ -3,7 +3,7 @@
 use gymnasium_core::{
     check_env,
     space::{BoxSpace, SpaceSampleUniform},
-    Env, EnvCheckOptions, EnvCheckReport, EnvConfig, EnvExt, EnvLifecycleState, GymnasiumResult,
+    CheckOptions, CheckReport, Env, EnvConfig, EnvExt, EnvLifecycleState, GymnasiumResult,
     RenderOutput, ResetReturn, StepReturn,
 };
 
@@ -92,7 +92,7 @@ fn action(env: &LooseTerminalEnv) -> ArrayF32 {
     env.action_space().sample_seeded(7).unwrap()
 }
 
-fn has_issue(report: &EnvCheckReport, check: &str) -> bool {
+fn has_issue(report: &CheckReport, check: &str) -> bool {
     report.issues().iter().any(|issue| issue.check == check)
 }
 
@@ -140,7 +140,7 @@ fn checked_env_reports_explicit_lifecycle_errors() {
 fn check_env_warning_mode_reports_raw_lifecycle_issues() {
     let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
 
-    let report = check_env(&mut env, EnvCheckOptions::warning().with_seed(11)).unwrap();
+    let report = check_env(&mut env, CheckOptions::warning().with_seed(11)).unwrap();
 
     assert!(has_issue(&report, "step_before_reset"));
     assert!(has_issue(&report, "step_after_done"));
@@ -153,7 +153,7 @@ fn check_env_warning_mode_reports_raw_lifecycle_issues() {
 fn check_env_strict_mode_fails_on_raw_lifecycle_issues() {
     let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
 
-    let error = check_env(&mut env, EnvCheckOptions::strict())
+    let error = check_env(&mut env, CheckOptions::strict())
         .unwrap_err()
         .to_string();
 
@@ -166,7 +166,7 @@ fn check_env_strict_mode_passes_checked_env() {
     let env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
     let mut env = env.checked();
 
-    let report = check_env(&mut env, EnvCheckOptions::strict().with_seed(13)).unwrap();
+    let report = check_env(&mut env, CheckOptions::strict().with_seed(13)).unwrap();
 
     assert!(report.is_ok());
     assert_eq!(env.state(), EnvLifecycleState::Closed);

@@ -1,8 +1,15 @@
+use std::time::Instant;
+
 use gymnasium::{
-    space::SpaceSampleUniform, Env, EnvCheckOptions, EnvExt, GymnasiumResult, RenderMode,
+    space::SpaceSampleUniform, CheckOptions, Env, EnvExt, GymnasiumResult, RenderMode,
 };
 
-use crate::{availability::python_envs_unavailable, formatting::summarize_tensor, CliResult};
+use crate::{
+    availability::python_envs_unavailable,
+    formatting::summarize_tensor,
+    pacing::{frame_interval, pace_frame},
+    CliResult,
+};
 
 pub(super) fn catalog() -> CliResult<gymnasium::envs::NativeEnvCatalog> {
     Ok(gymnasium::envs::NativeEnvCatalog::new()?)
@@ -32,9 +39,9 @@ pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> 
         .make(gymnasium::envs::NativeEnvConfig::new(env_id).with_seed(seed))?
         .checked();
     let options = if strict {
-        EnvCheckOptions::strict()
+        CheckOptions::strict()
     } else {
-        EnvCheckOptions::warning()
+        CheckOptions::warning()
     }
     .with_seed(seed);
     let report = gymnasium::check_env(&mut env, options)?;
@@ -65,10 +72,12 @@ pub(super) fn rollout(
     let mut env = catalog.make(
         gymnasium::envs::NativeEnvConfig::new(env_id)
             .with_seed(seed)
-            .with_render_mode(render_mode),
+            .with_render_mode(render_mode.clone()),
     )?;
-    let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
+    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+    let frame_interval = frame_interval(env.render_fps(), &render_mode);
 
+    let frame_started = Instant::now();
     let reset = env.reset()?;
     println!("env_id: {}", spec.id());
     println!(
@@ -76,8 +85,10 @@ pub(super) fn rollout(
         summarize_tensor::<f32, gymnasium::envs::Observation>(&reset.observation)
     );
     render_text_if_available(&mut env)?;
+    pace_frame(frame_interval, frame_started);
 
     for step_index in 1..=steps {
+        let frame_started = Instant::now();
         let action = env.action_space().sample(&mut rng)?;
         let step = env.step(action)?;
         println!(
@@ -88,6 +99,7 @@ pub(super) fn rollout(
             summarize_tensor::<f32, gymnasium::envs::Observation>(&step.observation)
         );
         render_text_if_available(&mut env)?;
+        pace_frame(frame_interval, frame_started);
 
         if step.terminated || step.truncated {
             break;

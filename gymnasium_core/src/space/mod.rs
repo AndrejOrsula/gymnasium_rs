@@ -13,14 +13,17 @@ pub use fundamental::{
     AlphanumericSpace, BoxBounds, BoxSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace,
     TextSpace,
 };
-pub use r#dyn::{DynSpace, DynSpaceSampleUniform};
+pub use r#dyn::DynSpaceSampleUniform;
 
 pub(crate) fn tensor_values<A, T>(value: &T) -> std::result::Result<Cow<'_, [A]>, String>
 where
     A: DType,
     T: TensorLike<A>,
 {
-    if let Some(values) = value.as_slice() {
+    // SAFETY: this helper only reads through the caller-supplied `&T` borrow for
+    // synchronous validation (space membership/sampling checks); call sites hold no
+    // other mutable alias to the same tensor while the returned Cow is in use.
+    if let Some(values) = unsafe { value.as_slice() } {
         return Ok(Cow::Borrowed(values));
     }
 
@@ -86,7 +89,7 @@ pub trait SpaceSampleUniform<A: DType, T: TensorLike<A>>: Space<A, T> {
     /// # Returns
     ///
     /// A random value from the space.
-    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T>;
+    fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T>;
 
     /// Uniformly sample a random value from the space using a deterministic seed.
     ///
@@ -96,7 +99,7 @@ pub trait SpaceSampleUniform<A: DType, T: TensorLike<A>>: Space<A, T> {
     fn sample_seeded(&self, seed: u64) -> Result<T> {
         use rand::SeedableRng;
 
-        let mut rng = rand::rngs::SmallRng::seed_from_u64(seed);
+        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
         self.sample(&mut rng)
     }
 }

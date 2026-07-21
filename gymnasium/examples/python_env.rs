@@ -10,7 +10,7 @@ pub fn main() -> GymnasiumResult<()> {
         seed: None,
     })?;
 
-    let mut rng = rand::rngs::SmallRng::from_os_rng();
+    let mut rng = rand::rngs::StdRng::from_os_rng();
 
     let _reset_return = env.reset()?;
     for _ in 0..1000 {

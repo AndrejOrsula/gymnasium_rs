@@ -8,8 +8,10 @@ where
     A: TensorLike<T>,
 {
     let shape = tensor.shape();
-    let values = tensor
-        .as_slice()
+    // SAFETY: `tensor` is a shared reference exclusively borrowed by this call, used only
+    // for this synchronous formatting read; no other handle to the same underlying buffer
+    // is created or used here.
+    let values = unsafe { tensor.as_slice() }
         .map(|values| {
             let preview = values
                 .iter()

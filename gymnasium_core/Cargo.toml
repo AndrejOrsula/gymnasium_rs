@@ -48,3 +48,6 @@ cubecl-wgpu = ["dep:cubecl", "cubecl/wgpu"]
 envs = []
 ratatui = []
 serde = ["dep:serde"]
+
+[package.metadata.docs.rs]
+all-features = true

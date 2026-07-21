@@ -3,8 +3,8 @@
 #![cfg(feature = "cubecl-cpu")]
 
 use gymnasium_core::{
-    batch_tensors, check_vector_env, split_batched_tensor, Env, VectorAutoResetMode, VectorEnv,
-    VectorEnvCheckOptions, VectorResetOptions, VectorWorkerStepKind,
+    batch_tensors, check_vector_env, split_batched_tensor, CheckOptions, Env, VectorAutoResetMode,
+    VectorEnv, VectorResetOptions, VectorWorkerStepKind,
 };
 use gymnasium_envs::{
     CartPoleConfig, CartPoleEnv, CartPoleState, CubeCartPoleVectorEnv, DiscreteAction, Observation,
@@ -177,8 +177,7 @@ fn cube_cart_pole_passes_strict_vector_checker() {
     ] {
         let cfg = CartPoleConfig::default().with_seed(7);
         let mut env = CubeCartPoleVectorEnv::new(cfg, 2, mode).unwrap();
-        let report =
-            check_vector_env(&mut env, VectorEnvCheckOptions::strict().with_seed(1)).unwrap();
+        let report = check_vector_env(&mut env, CheckOptions::strict().with_seed(1)).unwrap();
         assert!(report.is_ok(), "mode {mode:?}: {:?}", report.issues());
     }
 }

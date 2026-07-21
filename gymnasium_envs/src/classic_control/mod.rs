@@ -1,6 +1,6 @@
 //! Classic-control environments with Gymnasium-compatible physics.
 
-use rand::{rngs::SmallRng, SeedableRng};
+use rand::{rngs::StdRng, SeedableRng};
 
 pub mod acrobot;
 pub mod cart_pole;
@@ -16,9 +16,17 @@ pub mod pendulum;
 #[cfg(feature = "cubecl-wgpu")]
 pub mod pendulum_cubecl;
 /// Shared surface for the GPU-resident wedge envs (the [`resident::ResidentPixelEnv`] and
-/// [`resident::ResidentContinuousEnv`] traits).
+/// [`resident::ResidentContinuousEnv`] traits, plus the `hash_draw`/`cube_grid` kernel helpers and
+/// the `fresh_u32_flag_buffer` host helper shared by `cart_pole_cubecl`/`pendulum_cubecl`/
+/// `mountain_car_continuous_cubecl`/`flappy_cubecl`). `pub` under `cubecl-wgpu` (unchanged public
+/// surface); under `cubecl-cpu` alone it is a private module that exists only so
+/// `cart_pole_cubecl`'s `cubecl-cpu` physics backend can reach `resident::cube_grid`.
 #[cfg(feature = "cubecl-wgpu")]
 pub mod resident;
+#[cfg(all(feature = "cubecl-cpu", not(feature = "cubecl-wgpu")))]
+mod resident;
+/// UI-agnostic drawable [`gymnasium_core::Scene`]s built from a live observation vector.
+mod scene;
 
 #[cfg(feature = "cubecl-wgpu")]
 pub use flappy_cubecl::WgpuResidentFlappy;
@@ -50,6 +58,7 @@ pub use pendulum::{
     register as register_pendulum, PendulumConfig, PendulumEnv, PendulumState, PENDULUM_ID,
     PENDULUM_MAX_EPISODE_STEPS,
 };
+pub use scene::scene_from_obs;
 
 pub type Observation = ndarray::Array<f32, ndarray::IxDyn>;
 pub type DiscreteAction = ndarray::Array<usize, ndarray::IxDyn>;
@@ -129,10 +138,15 @@ pub fn register_all(
     Ok(())
 }
 
-/// Construct the per-env RNG: a seeded `SmallRng` when a seed is given, else one
+/// Construct the per-env RNG: a seeded `StdRng` when a seed is given, else one
 /// seeded from OS entropy. Shared so the seeding policy lives in one place.
-pub(crate) fn seeded_rng(seed: Option<u64>) -> SmallRng {
-    seed.map_or_else(SmallRng::from_os_rng, SmallRng::seed_from_u64)
+///
+/// `StdRng` (not `SmallRng`) is used deliberately: `SmallRng` is documented by
+/// `rand` as non-portable (it picks a different algorithm per target word
+/// size), so the same seed would diverge between native and wasm32 builds.
+/// `StdRng` is portable/reproducible across all targets.
+pub(crate) fn seeded_rng(seed: Option<u64>) -> StdRng {
+    seed.map_or_else(StdRng::from_os_rng, StdRng::seed_from_u64)
 }
 
 /// Apply the provider tag and the standard headless render-mode set that every

@@ -27,20 +27,20 @@ pub use dataset::{
 };
 pub use env::{
     batch_tensors, check_env, check_vector_env, split_batched_tensor, BatchSpace, BoxDynEnv,
-    BoxDynEnvFor, CheckedEnv, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn, Env, EnvCheckIssue,
-    EnvCheckMode, EnvCheckOptions, EnvCheckReport, EnvConfig, EnvExt, EnvLifecycleState, Info,
-    InfoValue, IntoInfo, RenderFrame, RenderMode, RenderOutput, ResetReturn, StepReturn,
-    SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorEnvCheckIssue, VectorEnvCheckOptions,
-    VectorEnvCheckReport, VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepInfoSource,
-    VectorStepObservationSource, VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
+    BoxDynEnvFor, CheckIssue, CheckOptions, CheckReport, CheckedEnv, DynEnv, DynEnvExt,
+    DynResetReturn, DynStepReturn, Env, EnvCheckMode, EnvConfig, EnvExt, EnvLifecycleState, Info,
+    InfoValue, IntoInfo, Primitive, RenderFrame, RenderMode, RenderOutput, ResetOptions,
+    ResetReturn, Scene, StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo,
+    VectorResetOptions, VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource,
+    VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
 };
 pub use registration::{
     global_registry, make, make_dyn, make_raw, register, register_with_spec, spec,
     validate_rust_env_id, EnvSource, EnvSpec, Registry, RewardRange,
 };
 pub use space::{
-    DictSpace, DynSpace, DynSpaceSampleUniform, MultiBinarySpace, MultiDiscreteSpace, Space,
-    SpaceCheck, SpaceCheckIssue, TextSpace, TupleSpace,
+    DictSpace, DynSpaceSampleUniform, MultiBinarySpace, MultiDiscreteSpace, Space, SpaceCheck,
+    SpaceCheckIssue, TextSpace, TupleSpace,
 };
 pub use utils::{error::GymnasiumError, result::GymnasiumResult};
 pub use wrappers::{clipping::ActionClipping, time_limit::TimeLimit, WrappedEnv, Wrapper};

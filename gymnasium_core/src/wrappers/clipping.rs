@@ -29,7 +29,10 @@ impl<T: PartialOrd + Copy> ActionClipping<T> {
 
 impl<E: Env<ActionDType = T>, T: PartialOrd + Copy + DType> Wrapper<E> for ActionClipping<T> {
     fn wrap_action(&self, _env: &E, action: &mut <E as Env>::ActionTensorLike) -> Result<()> {
-        let Some(action) = action.as_slice_mut() else {
+        // SAFETY: `action` is an exclusive `&mut` reference for the duration of this
+        // call; no other handle to the same underlying buffer is alive here.
+        let action_slice = unsafe { action.as_slice_mut() };
+        let Some(action) = action_slice else {
             return Err(GymnasiumError::ValueError(
                 "ActionClipping requires a contiguous action tensor".to_string(),
             ));

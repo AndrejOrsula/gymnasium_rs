@@ -77,7 +77,7 @@ where
     V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
-    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
+    fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
         let data = self
             .dist
             .iter()

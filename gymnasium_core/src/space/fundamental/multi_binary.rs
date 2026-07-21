@@ -60,7 +60,7 @@ impl<T> SpaceSampleUniform<u8, T> for MultiBinarySpace
 where
     T: TensorLike<u8>,
 {
-    fn sample(&self, rng: &mut rand::rngs::SmallRng) -> Result<T> {
+    fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
         let data = rand::distr::Distribution::sample_iter(&self.dist, rng)
             .take(self.num_elements())
             .collect::<Vec<u8>>();
