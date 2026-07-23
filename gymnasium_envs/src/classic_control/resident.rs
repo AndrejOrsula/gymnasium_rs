@@ -66,6 +66,21 @@ pub(super) fn cube_grid(num_cubes: u32) -> CubeCount {
     }
 }
 
+/// Split `count` cubes into a `(CubeCount, CubeDim)` for a tiled 1D launch: the block is `count`
+/// clamped to `[1, block]` (so `num_envs < block` still launches one right-sized cube) and the
+/// grid is `⌈count / block⌉` cubes via [`cube_grid`] (2D past 65535). The ONE dimensioning shared
+/// by every resident-env kernel launch (autoreset step, obs/pixel pack, render) — each previously
+/// inlined this same `clamp`/`div_ceil` pair. `count` is `num_envs` for a per-lane launch, or the
+/// element count (`N·OBS_DIM`, `N·C·H·W`) for a per-element pack/render launch. (The `cubecl-cpu`
+/// [`super::cart_pole_cubecl`] `CartPolePhysics` backend keeps its own inline dimensioning — the
+/// resident envs it does not share are wgpu-only, so this stays `cubecl-wgpu`-gated.)
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) fn launch_dims(count: u32, block: u32) -> (CubeCount, CubeDim) {
+    let block = count.clamp(1, block);
+    let num_cubes = count.div_ceil(block);
+    (cube_grid(num_cubes), CubeDim::new_1d(block))
+}
+
 /// A uniform draw in `[lo, lo+span)` from a hashed counter — the in-kernel murmur3 PRNG (u32-only;
 /// WGSL has no u64), drawing a fresh on-device init/respawn value at each episode reset (or, for
 /// [`super::flappy_cubecl`], each pipe respawn). The ONE canonical finalizer shared by every
@@ -100,6 +115,132 @@ pub(super) fn fresh_u32_flag_buffer(
 ) -> Handle {
     let flags: Vec<u32> = vec![value; num_envs];
     client.create_from_slice(u32::as_bytes(&flags))
+}
+
+/// The device buffers one on-device autoreset step reads and writes, handed to an env's launch
+/// closure by [`ResidentCore::step`]. The four `in_*` handles are clones of the resident state the
+/// core holds; the four `out_*` handles are the fresh per-step outputs the core allocates and then
+/// commits (`out_state`→state, `out_terminated`→done). An env's closure passes these to its own
+/// `#[cube(launch)]` kernel alongside the env-specific extras it owns (the action handle, and — for
+/// the continuous envs — the per-lane `step_count`), so ONLY the kernel call and those extras stay
+/// per-env; the buffer alloc / grid dimensioning / state commit / [`DeviceStep`] assembly are shared.
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) struct StepBuffers {
+    /// `[N·state_dim]` packed lane-major current state (clone of [`ResidentCore::state`]).
+    pub in_state: Handle,
+    /// `[N]` prior-step termination flags driving this step's autoreset (clone of `done`).
+    pub in_done: Handle,
+    /// `[1]` RNG seed (clone of `seed_handle`).
+    pub seed: Handle,
+    /// `[N]` per-lane episode counter, advanced in place on a reset lane (clone of `episode`).
+    pub episode: Handle,
+    /// `[N·state_dim]` fresh packed state this step writes (becomes the next `state`).
+    pub out_state: Handle,
+    /// `[N]` this step's termination flags (becomes the next `done`).
+    pub out_terminated: Handle,
+    /// `[N]` this step's reward.
+    pub out_reward: Handle,
+    /// `[N]` this step's episode-start (`first`) flags.
+    pub out_first: Handle,
+}
+
+/// The host-side plumbing every GPU-resident wedge env shares: the packed `[N·state_dim]` device
+/// state, the `done`/`episode` autoreset flag buffers, and the RNG `seed` handle — plus the
+/// buffer-management around one on-device autoreset step. Each resident env embeds a `ResidentCore`
+/// and keeps only its env-specific pieces (its `#[cube(launch)]` kernels, associated consts and
+/// spaces, and — for the continuous envs — a per-lane `step_count` handle). `pub(super)` internal
+/// detail: it adds no public API (the envs' public surface is unchanged).
+///
+/// Determinism: the outputs an env reads back (obs / reward / terminated / first) depend only on
+/// the buffer CONTENTS and the kernel logic, both unchanged here — `ResidentCore` only relocates the
+/// identical alloc/commit sequence, preserving byte-exact trajectories for the golden consumers.
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) struct ResidentCore {
+    /// Number of parallel lanes.
+    pub num_envs: usize,
+    /// Per-lane packed-state width (`OBS_DIM` for the pixel envs, `2` for the continuous envs):
+    /// the state buffer is `[N·state_dim]` lane-major.
+    state_dim: usize,
+    /// Packed `[N·state_dim]` lane-major resident state (reassigned to each step's fresh output).
+    pub state: Handle,
+    /// `[N]` autoreset flags: a set lane resets next step. Starts all-1s so the first step inits.
+    pub done: Handle,
+    /// `[N]` per-lane episode counter, advanced on-device on each reset (drives the reset PRNG).
+    pub episode: Handle,
+    /// `[1]` RNG seed feeding the in-kernel murmur3 reset draws.
+    pub seed_handle: Handle,
+}
+
+#[cfg(feature = "cubecl-wgpu")]
+impl ResidentCore {
+    /// Build the shared resident state for `num_envs` lanes with per-lane width `state_dim` and RNG
+    /// `seed`. State starts all-zeros; `done` starts all-1s (so the first launch autoresets every
+    /// lane, drawing a fresh on-device init state) and `episode` all-0s. The continuous envs create
+    /// their own `step_count` (all-0s) alongside this.
+    pub fn new(num_envs: usize, state_dim: usize, seed: u64) -> Self {
+        assert!(num_envs >= 1, "num_envs must be >= 1");
+        let client = WgpuRuntime::client(&Default::default());
+        let zeros_state = vec![0u8; num_envs * state_dim * core::mem::size_of::<f32>()];
+        Self {
+            num_envs,
+            state_dim,
+            state: client.create_from_slice(&zeros_state),
+            done: fresh_u32_flag_buffer(&client, num_envs, 1),
+            episode: fresh_u32_flag_buffer(&client, num_envs, 0),
+            seed_handle: client.create_from_slice(u32::as_bytes(&[seed as u32])),
+        }
+    }
+
+    /// Reset the shared autoreset flags for an all-lanes reset: `done` all-1s (so the next launch
+    /// autoresets every lane) and `episode` all-0s. The caller then launches one zero-action step
+    /// (its own kernel) to draw fresh on-device init states; the continuous envs additionally
+    /// re-zero their `step_count`.
+    pub fn reset_flags(&mut self) {
+        let client = WgpuRuntime::client(&Default::default());
+        self.done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
+        self.episode = fresh_u32_flag_buffer(&client, self.num_envs, 0);
+    }
+
+    /// Run one on-device autoreset step. Allocates this step's four output buffers (`[N·state_dim]`
+    /// state + `[N]` terminated/reward/first, in that order), computes the tiled launch grid at
+    /// `block` units per cube, hands the input+output handles to `launch` (which calls the env's own
+    /// kernel with its action/step_count extras), then commits the fresh state (`out_state`→`state`,
+    /// `out_terminated`→`done`) and returns this transition's [`DeviceStep`]. The alloc order, grid
+    /// dimensioning and commit are identical to the per-env code they replace, so trajectories stay
+    /// byte-exact.
+    pub fn step<F>(&mut self, block: u32, launch: F) -> DeviceStep
+    where
+        F: FnOnce(&ComputeClient<WgpuRuntime>, CubeCount, CubeDim, &StepBuffers),
+    {
+        let client = WgpuRuntime::client(&Default::default());
+        let n = self.num_envs;
+        let out_state = client.empty(n * self.state_dim * core::mem::size_of::<f32>());
+        let out_terminated = client.empty(n * core::mem::size_of::<u32>());
+        let out_reward = client.empty(n * core::mem::size_of::<f32>());
+        let out_first = client.empty(n * core::mem::size_of::<u32>());
+        let (cubes, dim) = launch_dims(n as u32, block);
+        let buffers = StepBuffers {
+            in_state: self.state.clone(),
+            in_done: self.done.clone(),
+            seed: self.seed_handle.clone(),
+            episode: self.episode.clone(),
+            out_state: out_state.clone(),
+            out_terminated: out_terminated.clone(),
+            out_reward: out_reward.clone(),
+            out_first: out_first.clone(),
+        };
+        launch(&client, cubes, dim, &buffers);
+        // Resident: the packed output becomes the next step's state; `done` = this step's
+        // terminated. A fresh `out_state` is allocated each launch, so a handle returned to a
+        // consumer (e.g. `obs_packed_handle`'s copy source) is never mutated in place afterwards.
+        self.state = out_state;
+        self.done = out_terminated.clone();
+        DeviceStep {
+            reward: out_reward,
+            terminated: out_terminated,
+            first: out_first,
+        }
+    }
 }
 
 /// A GPU-resident environment whose observation is an on-device pixel render, drivable fully

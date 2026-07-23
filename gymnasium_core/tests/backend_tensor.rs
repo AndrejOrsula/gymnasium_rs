@@ -331,6 +331,71 @@ fn numpy_to_vec_exports_noncontiguous_views_without_mutating() {
     });
 }
 
+/// A zero-length NumPy array may carry a null or dangling data pointer, which
+/// `slice::from_raw_parts` forbids even for length zero. `as_slice`/`as_slice_mut`
+/// must return an empty slice for such arrays rather than construct a slice from an
+/// invalid pointer.
+#[cfg(feature = "numpy")]
+#[test]
+fn numpy_empty_array_as_slice_is_empty_not_undefined_behaviour() {
+    type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    let mut empty = <PyArrayF32 as TensorLike<f32>>::from_vec(Vec::<f32>::new()).unwrap();
+    assert_eq!(empty.shape().as_ref(), &[0]);
+    assert!(<PyArrayF32 as TensorLike<f32>>::is_contiguous(&empty));
+
+    // SAFETY: `empty` is a local, exclusively owned binding with no other alias.
+    let slice = unsafe { <PyArrayF32 as TensorLike<f32>>::as_slice(&empty) };
+    assert_eq!(slice, Some(&[] as &[f32]));
+
+    // SAFETY: `empty` is a local, exclusively owned binding with no other alias.
+    let mutable = unsafe { <PyArrayF32 as TensorLike<f32>>::as_slice_mut(&mut empty) };
+    assert!(mutable.is_some_and(|slice| slice.is_empty()));
+}
+
+/// NumPy can expose contiguous arrays whose data pointer is not aligned for the element
+/// type (e.g. a `frombuffer` view starting at a non-aligned byte offset).
+/// `slice::from_raw_parts` requires an aligned pointer, so `as_slice`/`as_slice_mut` must
+/// refuse such arrays rather than construct an unaligned slice.
+#[cfg(feature = "numpy")]
+#[test]
+fn numpy_unaligned_contiguous_array_is_refused_by_as_slice() {
+    type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+
+        // A 12-byte window (three `float32`s) viewed from a writable byte buffer starting
+        // at byte offset 1: C-contiguous, but its data pointer is odd and therefore never
+        // 4-byte aligned for `f32`.
+        let view = py
+            .eval(
+                c_str!(
+                    "__import__('numpy').frombuffer(bytearray(13), dtype='float32', offset=1)"
+                ),
+                None,
+                None,
+            )
+            .unwrap()
+            .cast_into::<numpy::PyArray<f32, numpy::IxDyn>>()
+            .unwrap();
+        let mut tensor = view.to_owned().unbind();
+
+        // The array is contiguous in the C sense, so the contiguity gate alone would let
+        // it through; the alignment gate is what must reject it.
+        assert!(<PyArrayF32 as TensorLike<f32>>::is_contiguous(&tensor));
+
+        // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
+        assert!(unsafe { <PyArrayF32 as TensorLike<f32>>::as_slice(&tensor) }.is_none());
+        // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
+        assert!(unsafe { <PyArrayF32 as TensorLike<f32>>::as_slice_mut(&mut tensor) }.is_none());
+    });
+}
+
 #[cfg(feature = "numpy")]
 #[test]
 fn numpy_scalar_metadata_and_dtype_mismatch_are_explicit() {
@@ -3943,6 +4008,115 @@ bad_env = DiscreteActionEnv()
         assert!(err
             .to_string()
             .contains("Discrete Python spaces need typed integer action support"));
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_env_render_image_requires_uint8_dtype() {
+    use gymnasium_core::{Env, PyTensor, PythonEnv, PythonEnvConfig, RenderMode, TensorLike};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        if py.import("gymnasium").is_err() || py.import("numpy").is_err() {
+            eprintln!(
+                "Skipping Python object render dtype smoke because gymnasium/numpy is not \
+                 installed"
+            );
+            return;
+        }
+
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import gymnasium as gym
+import numpy as np
+
+class ImageEnv:
+    def __init__(self):
+        self.action_space = gym.spaces.Box(
+            low=np.array([-1.0], dtype=np.float32),
+            high=np.array([1.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+        self.observation_space = gym.spaces.Box(
+            low=np.array([-1.0], dtype=np.float32),
+            high=np.array([1.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+
+    def reset(self, seed=None):
+        return [0.0], {}
+
+    def step(self, action):
+        return [float(action[0])], 0.0, False, False, {}
+
+class Uint8ImageEnv(ImageEnv):
+    def render(self):
+        # A well-formed rgb_array frame: (H, W, 3) uint8.
+        return np.array([[[1, 2, 3], [4, 5, 6]]], dtype=np.uint8)
+
+class Float32ImageEnv(ImageEnv):
+    def render(self):
+        # Same shape, wrong dtype: must be rejected, not silently coerced.
+        return np.array([[[0.1, 0.2, 0.3]]], dtype=np.float32)
+
+good_env = Uint8ImageEnv()
+bad_env = Float32ImageEnv()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let good_env_object = locals.get_item("good_env").unwrap().unwrap().unbind();
+        let mut good_env = PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-render-image-uint8".to_string(),
+                seed: None,
+                render_mode: RenderMode::Image,
+            },
+            good_env_object,
+        )
+        .unwrap();
+
+        let render = good_env.render().unwrap();
+        let image = render
+            .as_any()
+            .downcast_ref::<PyTensor<u8>>()
+            .expect("valid uint8 render output should convert to PyTensor<u8>");
+        assert_eq!(image.to_vec().unwrap(), vec![1, 2, 3, 4, 5, 6]);
+
+        let bad_env_object = locals.get_item("bad_env").unwrap().unwrap().unbind();
+        let mut bad_env = PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-render-image-float32".to_string(),
+                seed: None,
+                render_mode: RenderMode::Image,
+            },
+            bad_env_object,
+        )
+        .unwrap();
+
+        let err = match bad_env.render() {
+            Ok(_) => panic!("float32 render output should be rejected, not silently coerced"),
+            Err(err) => err,
+        };
+        assert!(
+            err.to_string().contains("float32"),
+            "error should name the offending dtype: {err}"
+        );
+        assert!(
+            err.to_string().contains("uint8"),
+            "error should name the expected dtype: {err}"
+        );
     });
 }
 

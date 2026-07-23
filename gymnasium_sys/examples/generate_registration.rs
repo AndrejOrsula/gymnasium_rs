@@ -11,12 +11,14 @@ const MODULE_NAME: &str = "gymnasium.envs.registration";
 const DEFAULT_OUTPUT: &str = "generated/gymnasium_envs_registration.rs";
 const DEFAULT_REPORT: &str = "generated/gymnasium_envs_registration.report.json";
 const DEFAULT_PACKAGE_VERSION: &str = "generated/gymnasium_package_version.txt";
+const DEFAULT_GENERATOR_COMMIT: &str = "generated/pyo3_bindgen_commit.txt";
 
 #[derive(Debug)]
 struct Args {
     output: PathBuf,
     report: PathBuf,
     package_version: PathBuf,
+    generator_commit: PathBuf,
     check: bool,
 }
 
@@ -44,6 +46,7 @@ fn main() -> Result<(), Box<dyn Error>> {
             )
             .into());
         }
+        check_generator_commit_pin(&args.generator_commit)?;
         println!(
             "checked generated Gymnasium registration bindings at {}",
             args.output.display()
@@ -71,6 +74,23 @@ fn main() -> Result<(), Box<dyn Error>> {
         args.package_version.display()
     );
 
+    match resolve_generator_commit() {
+        Some(commit) => {
+            write_generator_commit_pin(&args.generator_commit, &commit)?;
+            println!(
+                "wrote pinned pyo3_bindgen generator commit ({commit}) to {}",
+                args.generator_commit.display()
+            );
+        }
+        None => {
+            eprintln!(
+                "warning: could not resolve the current pyo3_bindgen generator commit \
+(PYO3_BINDGEN_BIN is set, or git resolution failed); leaving {} unchanged",
+                args.generator_commit.display()
+            );
+        }
+    }
+
     Ok(())
 }
 
@@ -80,6 +100,7 @@ impl Args {
         let mut output = manifest_dir.join(DEFAULT_OUTPUT);
         let mut report = manifest_dir.join(DEFAULT_REPORT);
         let mut package_version = manifest_dir.join(DEFAULT_PACKAGE_VERSION);
+        let mut generator_commit = manifest_dir.join(DEFAULT_GENERATOR_COMMIT);
         let mut check = false;
 
         while let Some(arg) = raw_args.next() {
@@ -92,6 +113,9 @@ impl Args {
                 }
                 "--package-version" => {
                     package_version = path_arg(raw_args.next(), "--package-version")?;
+                }
+                "--generator-commit" => {
+                    generator_commit = path_arg(raw_args.next(), "--generator-commit")?;
                 }
                 "--check" => check = true,
                 "--help" | "-h" => {
@@ -110,6 +134,7 @@ impl Args {
             output,
             report,
             package_version,
+            generator_commit,
             check,
         })
     }
@@ -174,6 +199,81 @@ fn pyo3_bindgen_manifest_path() -> PathBuf {
         })
 }
 
+/// Resolves the current commit of the `pyo3_bindgen` checkout that would
+/// produce these bindings, so it can be pinned alongside the artifact and
+/// later compared against by `--check`. Returns `None` (unresolvable) when a
+/// pre-built `PYO3_BINDGEN_BIN` is used instead of the sibling checkout, or
+/// when the checkout's commit cannot be resolved via `git`.
+fn resolve_generator_commit() -> Option<String> {
+    if env::var_os("PYO3_BINDGEN_BIN").is_some() {
+        return None;
+    }
+
+    let manifest_dir = pyo3_bindgen_manifest_path().parent()?.to_path_buf();
+    let output = Command::new("git")
+        .arg("-C")
+        .arg(&manifest_dir)
+        .args(["rev-parse", "HEAD"])
+        .output()
+        .ok()?;
+    if !output.status.success() {
+        return None;
+    }
+
+    let commit = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    if commit.is_empty() {
+        None
+    } else {
+        Some(commit)
+    }
+}
+
+fn write_generator_commit_pin(path: &Path, commit: &str) -> Result<(), Box<dyn Error>> {
+    if let Some(parent) = path.parent() {
+        fs::create_dir_all(parent)?;
+    }
+    fs::write(path, format!("{commit}\n"))?;
+    Ok(())
+}
+
+/// Compares the committed generator-commit pin against the currently
+/// resolvable `pyo3_bindgen` commit. Mismatches are hard errors (the artifact
+/// may have been produced by a different generator version than the one
+/// pinned, which the byte comparison alone cannot detect). Missing pin files
+/// or an unresolvable current commit are environmental gaps, not drift, so
+/// they only produce a warning and the comparison is skipped.
+fn check_generator_commit_pin(path: &Path) -> Result<(), Box<dyn Error>> {
+    let pinned_commit = match fs::read_to_string(path) {
+        Ok(contents) => contents.trim().to_string(),
+        Err(_) => {
+            eprintln!(
+                "warning: pinned pyo3_bindgen generator commit file {} not found; skipping the generator-commit check",
+                path.display()
+            );
+            return Ok(());
+        }
+    };
+
+    let Some(current_commit) = resolve_generator_commit() else {
+        eprintln!(
+            "warning: could not resolve the current pyo3_bindgen generator commit \
+(PYO3_BINDGEN_BIN is set, or git resolution failed); skipping the generator-commit check"
+        );
+        return Ok(());
+    };
+
+    if pinned_commit != current_commit {
+        return Err(format!(
+            "generated Gymnasium registration bindings are pinned to pyo3_bindgen commit {pinned_commit}, \
+but the current generator is at commit {current_commit}; regenerate with \
+`cargo run -p gymnasium_sys --example generate_registration --features python` to update the pin"
+        )
+        .into());
+    }
+
+    Ok(())
+}
+
 /// Reads the just-written `report`, resolves the installed `gymnasium` PyPI
 /// package version via the same Python interpreter `pyo3_bindgen` introspected
 /// (recorded as `python.executable`), and appends it to the report JSON as
@@ -235,6 +335,6 @@ fn print_help() {
     println!(
         "Generate packaged Gymnasium registration bindings.\n\n\
 Usage:\n  cargo run -p gymnasium_sys --example generate_registration --features python -- [OPTIONS]\n\n\
-Options:\n  -o, --output <PATH>          Rust binding output path\n      --report <PATH>          JSON generation report output path\n      --package-version <PATH> Pinned Gymnasium package version output path\n      --check                  Verify the Rust binding output without writing files\n  -h, --help                   Show this help"
+Options:\n  -o, --output <PATH>          Rust binding output path\n      --report <PATH>          JSON generation report output path\n      --package-version <PATH> Pinned Gymnasium package version output path\n      --generator-commit <PATH> Pinned pyo3_bindgen generator commit output path\n      --check                  Verify the Rust binding output without writing files\n  -h, --help                   Show this help"
     );
 }

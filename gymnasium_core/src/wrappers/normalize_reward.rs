@@ -28,6 +28,25 @@ pub struct NormalizeReward<E: Env> {
     marker: PhantomData<fn() -> E>,
 }
 
+/// A checkpointable snapshot of [`NormalizeReward`]'s running statistics.
+///
+/// Obtained via [`NormalizeReward::state`] and installed via [`NormalizeReward::set_state`] so a
+/// training run can persist and resume the reward-normalization statistics — including the
+/// in-flight per-episode discounted-return accumulator — across a process restart instead of
+/// silently restarting them from scratch.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq)]
+pub struct NormalizeRewardState {
+    /// Per-episode discounted return accumulator (the value [`Wrapper::post_reset`] zeroes).
+    pub discounted_return: f64,
+    /// Running mean of the discounted return.
+    pub mean: f64,
+    /// Welford `m2` (sum of squared differences from the running mean) of the discounted return.
+    pub m2: f64,
+    /// Number of discounted returns folded into the running statistics so far.
+    pub count: u64,
+}
+
 impl<E: Env> NormalizeReward<E> {
     /// Create a normalizer with the default discount factor (`0.99`) and numerical-stability
     /// epsilon (`1e-8`).
@@ -62,6 +81,33 @@ impl<E: Env> NormalizeReward<E> {
     #[must_use]
     pub fn count(&self) -> u64 {
         self.count
+    }
+
+    /// Snapshot the running statistics (including the in-flight per-episode discounted-return
+    /// accumulator) for checkpointing.
+    #[must_use]
+    pub fn state(&self) -> NormalizeRewardState {
+        NormalizeRewardState {
+            discounted_return: self.discounted_return,
+            mean: self.mean,
+            m2: self.m2,
+            count: self.count,
+        }
+    }
+
+    /// Restore previously snapshotted running statistics, e.g. when resuming training from a
+    /// checkpoint.
+    ///
+    /// Every field of [`NormalizeRewardState`] is a scalar, so unlike
+    /// [`super::normalize::NormalizeObservation::set_state`] there is no dimensionality to
+    /// validate; this always succeeds. It returns [`Result`] rather than `()` to keep the two
+    /// wrappers' checkpointing APIs uniform.
+    pub fn set_state(&mut self, state: NormalizeRewardState) -> Result<()> {
+        self.discounted_return = state.discounted_return;
+        self.mean = state.mean;
+        self.m2 = state.m2;
+        self.count = state.count;
+        Ok(())
     }
 }
 
@@ -272,5 +318,74 @@ mod tests {
             next_reward.is_finite(),
             "subsequent normalization must not be poisoned by the earlier NaN"
         );
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn state_round_trip_reproduces_bit_identical_normalization() {
+        let env = TestEnv::new(TestEnvConfig).expect("env construction");
+        let mut original = NormalizeReward::<TestEnv>::new().with_gamma(0.9);
+
+        // Fold a handful of rewards into the running statistics, across an episode boundary.
+        for reward in [1.0_f32, 2.0, -0.5] {
+            let mut r = reward;
+            original
+                .wrap_reward(&env, &mut r)
+                .expect("reward must normalize successfully");
+        }
+        original.post_reset(&env).expect("post_reset succeeds");
+        original
+            .wrap_reward(&env, &mut 0.75_f32)
+            .expect("reward must normalize successfully");
+
+        // Snapshot mid-training, then restore onto a completely fresh wrapper.
+        let snapshot = original.state();
+        let mut restored = NormalizeReward::<TestEnv>::new().with_gamma(0.9);
+        restored
+            .set_state(snapshot.clone())
+            .expect("restoring a freshly snapshotted state must succeed");
+        assert_eq!(
+            restored.state(),
+            snapshot,
+            "state() immediately after set_state() must equal the snapshot"
+        );
+
+        // Drive both wrappers with an identical subsequent reward and compare bit-for-bit.
+        let mut original_next = 3.0_f32;
+        let mut restored_next = 3.0_f32;
+        original
+            .wrap_reward(&env, &mut original_next)
+            .expect("original wrapper must normalize successfully");
+        restored
+            .wrap_reward(&env, &mut restored_next)
+            .expect("restored wrapper must normalize successfully");
+
+        assert_eq!(
+            original_next.to_bits(),
+            restored_next.to_bits(),
+            "restored wrapper must reproduce bit-identical output"
+        );
+        assert_eq!(
+            original.state(),
+            restored.state(),
+            "running statistics must stay in lockstep after the restore"
+        );
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn state_serde_round_trip() {
+        let state = NormalizeRewardState {
+            discounted_return: 1.25,
+            mean: 0.5,
+            m2: 3.75,
+            count: 9,
+        };
+
+        let json = serde_json::to_string(&state).expect("state must serialize");
+        let restored: NormalizeRewardState =
+            serde_json::from_str(&json).expect("state must deserialize");
+
+        assert_eq!(state, restored, "serde round-trip must be lossless");
     }
 }

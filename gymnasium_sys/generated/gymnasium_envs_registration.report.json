@@ -7,14 +7,14 @@
   },
   "python": {
     "implementation": "CPython",
-    "version": "3.10.12 (main, Mar  3 2026, 11:56:32) [GCC 11.4.0]",
+    "version": "3.10.12 (main, Jun 22 2026, 18:55:27) [GCC 11.4.0]",
     "executable": "/usr/bin/python3"
   },
   "modules": [
     {
       "name": "gymnasium",
       "input_kind": "imported_module",
-      "input_hash": "fnv1a64:9170049ed2784c0f",
+      "input_hash": "fnv1a64:2033a06ecff10d60",
       "source_hash": null,
       "enums": [],
       "counts": {
@@ -30,7 +30,7 @@
     {
       "name": "gymnasium.envs",
       "input_kind": "imported_module",
-      "input_hash": "fnv1a64:8d4255822f4f2ebf",
+      "input_hash": "fnv1a64:80ded59ab9240131",
       "source_hash": null,
       "enums": [],
       "counts": {
@@ -46,7 +46,7 @@
     {
       "name": "gymnasium.envs.registration",
       "input_kind": "imported_module",
-      "input_hash": "fnv1a64:b09fbee569289cbe",
+      "input_hash": "fnv1a64:8fd9bcf0cc31fb03",
       "source_hash": null,
       "enums": [
         {
@@ -73,7 +73,7 @@
         }
       ],
       "counts": {
-        "imports": 22,
+        "imports": 0,
         "submodules": 0,
         "enums": 1,
         "classes": 4,
@@ -88,8 +88,8 @@
     {
       "kind": "file",
       "path": "gymnasium_sys/generated/gymnasium_envs_registration.rs",
-      "hash": "fnv1a64:620b8cd3ace3ab02",
-      "bytes": 80988
+      "hash": "fnv1a64:329c95ee985d17d7",
+      "bytes": 80302
     }
   ],
   "gymnasium_package_version": "1.3.0"

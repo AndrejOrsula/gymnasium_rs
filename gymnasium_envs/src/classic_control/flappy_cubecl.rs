@@ -22,7 +22,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl::wgpu::WgpuRuntime;
 
-use super::resident::{cube_grid, fresh_u32_flag_buffer, hash_draw, DeviceStep, ResidentPixelEnv};
+use super::resident::{hash_draw, launch_dims, DeviceStep, ResidentCore, ResidentPixelEnv};
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count and stays
 /// valid on capped-block GPU backends. Lanes/pixels tile across a `CubeCount` grid.
@@ -181,16 +181,12 @@ fn render_flappy(in_state: &Array<f32>, out: &mut Array<f32>) {
 /// the `[3, 13]` gap range are baked into the kernels. `num_envs` is unbounded — the kernels
 /// length-guard every lane (`ABSOLUTE_POS < len`) and tile across a `CubeCount` grid.
 pub struct WgpuResidentFlappy {
-    num_envs: usize,
-    /// Packed resident state: one `[N, OBS_DIM]` lane-major device buffer (lane `i`'s dims at
-    /// `state[i*OBS_DIM + d]`, d = 0:bird_y, 1:bird_vy, 2:pipe_x, 3:gap_y). Packing the four
-    /// per-dim arrays into one buffer keeps the autoreset kernel's storage-buffer count under
-    /// WebGPU's 10-per-stage limit, mirroring
-    /// [`super::cart_pole_cubecl::WgpuResidentCartPole::state`].
-    state: Handle,
-    done: Handle,
-    episode: Handle,
-    seed_handle: Handle,
+    /// Shared resident plumbing: the packed `[N, OBS_DIM]` lane-major state (lane `i`'s dims at
+    /// `state[i*OBS_DIM + d]`, d = 0:bird_y, 1:bird_vy, 2:pipe_x, 3:gap_y), the `done`/`episode`
+    /// autoreset flags and the RNG seed. Packing the four per-dim arrays into one buffer keeps the
+    /// autoreset kernel's storage-buffer count under WebGPU's 10-per-stage limit, mirroring
+    /// [`super::cart_pole_cubecl::WgpuResidentCartPole`].
+    core: ResidentCore,
 }
 
 impl WgpuResidentFlappy {
@@ -200,16 +196,10 @@ impl WgpuResidentFlappy {
     /// Build a resident Flappy for `num_envs` lanes with RNG `seed`. All lanes start "done", so
     /// the first [`Self::reset_env`] draws a fresh on-device init state per lane.
     pub fn new(num_envs: usize, seed: u64) -> Self {
-        assert!(num_envs >= 1, "num_envs must be >= 1");
-        let client = WgpuRuntime::client(&Default::default());
-        // Packed `[N, OBS_DIM]` lane-major state buffer (4·N f32).
-        let zeros_state = vec![0u8; num_envs * Self::OBS_DIM * core::mem::size_of::<f32>()];
         Self {
-            num_envs,
-            state: client.create_from_slice(&zeros_state),
-            done: fresh_u32_flag_buffer(&client, num_envs, 1),
-            episode: fresh_u32_flag_buffer(&client, num_envs, 0),
-            seed_handle: client.create_from_slice(u32::as_bytes(&[seed as u32])),
+            // Packed `[N, OBS_DIM]` lane-major state buffer (4·N f32), plus the shared
+            // done/episode/seed.
+            core: ResidentCore::new(num_envs, Self::OBS_DIM, seed),
         }
     }
 
@@ -217,48 +207,34 @@ impl WgpuResidentFlappy {
     /// bytes; the caller guarantees length N), advance the resident state + `done` in place, and
     /// return this transition's reward/terminated/first device signals.
     fn launch_step_handle(&mut self, action_h: Handle) -> DeviceStep {
-        let client = WgpuRuntime::client(&Default::default());
-        let n = self.num_envs;
-        let bf = n * core::mem::size_of::<f32>();
-        let bu = n * core::mem::size_of::<u32>();
-        // ONE packed `[N, OBS_DIM]` lane-major output buffer replaces the four per-dim arrays,
-        // dropping the autoreset kernel to 9 storage buffers (fits WebGPU's 10-per-stage limit).
-        let out_state = client.empty(n * Self::OBS_DIM * core::mem::size_of::<f32>());
-        let oterm = client.empty(bu);
-        let orew = client.empty(bf);
-        let ofirst = client.empty(bu);
-        let block = (n as u32).clamp(1, FLAPPY_CUBE_BLOCK);
-        let num_cubes = (n as u32).div_ceil(block);
-        unsafe {
+        // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
+        // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call stays here.
+        // The ONE packed `[N, OBS_DIM]` lane-major output buffer keeps the kernel at 9 storage
+        // buffers (fits WebGPU's 10-per-stage limit).
+        let n = self.core.num_envs;
+        self.core.step(FLAPPY_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
             flappy_autoreset_step::launch::<WgpuRuntime>(
-                &client,
-                cube_grid(num_cubes),
-                CubeDim::new_1d(block),
-                ArrayArg::from_raw_parts(self.state.clone(), n * Self::OBS_DIM),
+                client,
+                cubes,
+                dim,
+                ArrayArg::from_raw_parts(b.in_state.clone(), n * Self::OBS_DIM),
                 ArrayArg::from_raw_parts(action_h, n),
-                ArrayArg::from_raw_parts(self.done.clone(), n),
-                ArrayArg::from_raw_parts(self.seed_handle.clone(), 1),
-                ArrayArg::from_raw_parts(self.episode.clone(), n),
-                ArrayArg::from_raw_parts(out_state.clone(), n * Self::OBS_DIM),
-                ArrayArg::from_raw_parts(oterm.clone(), n),
-                ArrayArg::from_raw_parts(orew.clone(), n),
-                ArrayArg::from_raw_parts(ofirst.clone(), n),
+                ArrayArg::from_raw_parts(b.in_done.clone(), n),
+                ArrayArg::from_raw_parts(b.seed.clone(), 1),
+                ArrayArg::from_raw_parts(b.episode.clone(), n),
+                ArrayArg::from_raw_parts(b.out_state.clone(), n * Self::OBS_DIM),
+                ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
+                ArrayArg::from_raw_parts(b.out_reward.clone(), n),
+                ArrayArg::from_raw_parts(b.out_first.clone(), n),
             );
-        }
-        self.state = out_state;
-        self.done = oterm.clone();
-        DeviceStep {
-            reward: orew,
-            terminated: oterm,
-            first: ofirst,
-        }
+        })
     }
 
     /// [`Self::launch_step_handle`] with a host-provided action slice (uploads it first).
     fn launch_step(&mut self, actions: &[u32]) -> DeviceStep {
         assert_eq!(
             actions.len(),
-            self.num_envs,
+            self.core.num_envs,
             "actions len must equal num_envs"
         );
         let client = WgpuRuntime::client(&Default::default());
@@ -280,31 +256,28 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
     }
 
     fn num_envs(&self) -> usize {
-        self.num_envs
+        self.core.num_envs
     }
 
     fn reset_env(&mut self) {
-        let client = WgpuRuntime::client(&Default::default());
-        self.done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
-        self.episode = fresh_u32_flag_buffer(&client, self.num_envs, 0);
+        self.core.reset_flags();
         // One all-lanes-done autoreset draws every lane's fresh init state on-device; discard the
         // output handles (no host read — the next render/step sees the fresh states).
-        let _ = self.launch_step(&vec![0u32; self.num_envs]);
+        let _ = self.launch_step(&vec![0u32; self.core.num_envs]);
     }
 
     fn render_packed_handle(&self) -> Handle {
         let client = WgpuRuntime::client(&Default::default());
-        let n = self.num_envs;
+        let n = self.core.num_envs;
         let elems = n * Self::RENDER_C * Self::RENDER_H * Self::RENDER_W;
         let out = client.empty(elems * core::mem::size_of::<f32>());
-        let block = (elems as u32).clamp(1, FLAPPY_CUBE_BLOCK);
-        let num_cubes = (elems as u32).div_ceil(block);
+        let (cubes, dim) = launch_dims(elems as u32, FLAPPY_CUBE_BLOCK);
         unsafe {
             render_flappy::launch::<WgpuRuntime>(
                 &client,
-                cube_grid(num_cubes),
-                CubeDim::new_1d(block),
-                ArrayArg::from_raw_parts(self.state.clone(), n * Self::OBS_DIM),
+                cubes,
+                dim,
+                ArrayArg::from_raw_parts(self.core.state.clone(), n * Self::OBS_DIM),
                 ArrayArg::from_raw_parts(out.clone(), elems),
             );
         }
@@ -361,11 +334,12 @@ mod tests {
             // Packed `[N, OBS_DIM]` lane-major state (N=1): bird_y=8 (rest), bird_vy=0,
             // pipe_x=0.5 (one step from a mid-episode respawn), gap_y=8 (overwritten by the
             // respawn draw this step).
-            env.state = client.create_from_slice(f32::as_bytes(&[8.0f32, 0.0f32, 0.5f32, 8.0f32]));
-            env.done = client.create_from_slice(u32::as_bytes(&[0u32]));
-            env.episode = client.create_from_slice(u32::as_bytes(&[episode]));
+            env.core.state =
+                client.create_from_slice(f32::as_bytes(&[8.0f32, 0.0f32, 0.5f32, 8.0f32]));
+            env.core.done = client.create_from_slice(u32::as_bytes(&[0u32]));
+            env.core.episode = client.create_from_slice(u32::as_bytes(&[episode]));
             let _ = env.launch_step(&[0u32]);
-            f32::from_bytes(&client.read_one_unchecked(env.state.clone())).to_vec()[3]
+            f32::from_bytes(&client.read_one_unchecked(env.core.state.clone())).to_vec()[3]
         };
 
         let gap_ep0 = respawn_gap_for(0);

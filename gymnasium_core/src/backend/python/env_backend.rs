@@ -251,11 +251,14 @@ where
 /// Image-mode output is always a NumPy `uint8` array under Python Gymnasium's
 /// `rgb_array` render contract, regardless of the adapter's observation/action
 /// element type — so this is deliberately *not* generic over the adapter's `T`.
-/// (`PyTensor::<T>::from_py_any` would previously round-trip pixel values
-/// through `tolist()` into whatever `T` the adapter happened to use; that only
-/// avoided erroring because Python's dynamic int/float conversion tolerates
-/// the mismatch for the numeric `T`s this crate actually instantiates, not
-/// because it was dtype-correct.)
+/// `dtype` is validated *before* the `PyTensor::<u8>::from_py_any` conversion
+/// below, which round-trips pixel values through `tolist()`: without the
+/// upfront check, that conversion would silently coerce e.g. `float32` pixels
+/// in `0..1` into `u8` (via each element's `FromPyObject` extraction) instead
+/// of erroring, producing a corrupt frame rather than a clear failure. This
+/// mirrors the strictness of the numpy-enabled `render_output` above, whose
+/// `cast_into::<PyArray<u8, _>>` rejects any non-`uint8` dtype outright (but,
+/// like that path, does not additionally constrain the array's shape).
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 pub(crate) fn render_output(
     env: &pyo3::Py<pyo3::types::PyAny>,
@@ -263,12 +266,48 @@ pub(crate) fn render_output(
     adapter_name: &str,
 ) -> Result<Box<dyn RenderOutput>> {
     render_env_output(env, render_mode, |render_output| {
+        ensure_uint8_render_dtype(&render_output, adapter_name)?;
         let render_output = super::tensor::PyTensor::<u8>::from_py_any_with_context(
             &render_output,
             &format!("{adapter_name} render output"),
         )?;
         Ok(Box::new(render_output) as Box<dyn RenderOutput>)
     })
+}
+
+/// Reject a Python render output whose NumPy `dtype` is not `uint8`, without
+/// requiring the `numpy` Rust crate to introspect it: `dtype` (and `dtype.name`)
+/// are plain Python attributes on any NumPy array regardless of which language
+/// binding reads them.
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+fn ensure_uint8_render_dtype(
+    render_output: &pyo3::Bound<'_, pyo3::types::PyAny>,
+    adapter_name: &str,
+) -> Result<()> {
+    let dtype = render_output.getattr("dtype").map_err(|err| {
+        GymnasiumError::TypeError(format!(
+            "Python Gymnasium {adapter_name} render output is not a NumPy array (no `dtype` \
+             attribute): {err}"
+        ))
+    })?;
+    let dtype_name: String = dtype
+        .getattr("name")
+        .and_then(|name| name.extract())
+        .map_err(|err| {
+            GymnasiumError::TypeError(format!(
+                "Python Gymnasium {adapter_name} render output `dtype` has no readable `name`: \
+                 {err}"
+            ))
+        })?;
+
+    if dtype_name != "uint8" {
+        return Err(GymnasiumError::TypeError(format!(
+            "Python Gymnasium {adapter_name} render output has dtype '{dtype_name}', expected \
+             'uint8' for rgb_array render frames"
+        )));
+    }
+
+    Ok(())
 }
 
 /// Convert an action tensor into a Python object for `env.step`.

@@ -1,4 +1,4 @@
-use crate::space::{tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform};
+use crate::space::{checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform};
 use crate::{backend::TensorLike, GymnasiumError, Result};
 
 /// Multi-dimensional binary space with values in `{0, 1}`.
@@ -29,15 +29,9 @@ where
             });
         }
 
-        if !value.is_contiguous() {
-            return SpaceCheck::Invalid(SpaceCheckIssue::NonContiguous);
-        }
-
-        let values = match tensor_values(value) {
+        let values = match checked_tensor_values(value) {
             Ok(values) => values,
-            Err(reason) => {
-                return SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError { reason });
-            }
+            Err(check) => return check,
         };
 
         if values.len() != self.num_elements() {

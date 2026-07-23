@@ -27,6 +27,23 @@ pub struct NormalizeObservation<E: Env> {
     marker: PhantomData<fn() -> E>,
 }
 
+/// A checkpointable snapshot of [`NormalizeObservation`]'s running mean/variance statistics.
+///
+/// Obtained via [`NormalizeObservation::state`] and installed via
+/// [`NormalizeObservation::set_state`] so a training run can persist and resume the
+/// normalization statistics across a process restart instead of silently restarting them from
+/// scratch.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq)]
+pub struct NormalizeObservationState {
+    /// Per-dimension running mean.
+    pub mean: Vec<f64>,
+    /// Per-dimension Welford `m2` (sum of squared differences from the running mean).
+    pub m2: Vec<f64>,
+    /// Number of observations folded into the running statistics so far.
+    pub count: u64,
+}
+
 impl<E: Env> NormalizeObservation<E> {
     /// Create a normalizer with the default numerical-stability epsilon (`1e-8`).
     #[must_use]
@@ -51,6 +68,51 @@ impl<E: Env> NormalizeObservation<E> {
     #[must_use]
     pub fn count(&self) -> u64 {
         self.count
+    }
+
+    /// Snapshot the running mean/variance statistics for checkpointing.
+    #[must_use]
+    pub fn state(&self) -> NormalizeObservationState {
+        NormalizeObservationState {
+            mean: self.mean.clone(),
+            m2: self.m2.clone(),
+            count: self.count,
+        }
+    }
+
+    /// Restore previously snapshotted running statistics, e.g. when resuming training from a
+    /// checkpoint.
+    ///
+    /// Returns [`GymnasiumError::ValueError`] instead of panicking when `state` cannot be
+    /// installed:
+    /// - `state.mean` and `state.m2` disagree in length (an internally inconsistent state), or
+    /// - this wrapper has already established a dimensionality (from a prior
+    ///   [`Wrapper::wrap_observation`] call) that differs from `state.mean`'s length.
+    ///
+    /// A wrapper that has not yet observed anything (fresh, or newly constructed for restoring a
+    /// checkpoint) has no established dimensionality yet, so it accepts any internally consistent
+    /// state and adopts its dimensionality.
+    pub fn set_state(&mut self, state: NormalizeObservationState) -> Result<()> {
+        if state.mean.len() != state.m2.len() {
+            return Err(GymnasiumError::ValueError(format!(
+                "NormalizeObservationState is internally inconsistent: mean has {} element(s) \
+                 but m2 has {}",
+                state.mean.len(),
+                state.m2.len()
+            )));
+        }
+        if !self.mean.is_empty() && self.mean.len() != state.mean.len() {
+            return Err(GymnasiumError::ValueError(format!(
+                "NormalizeObservationState dimensionality mismatch: wrapper expects {} \
+                 element(s), state has {}",
+                self.mean.len(),
+                state.mean.len()
+            )));
+        }
+        self.mean = state.mean;
+        self.m2 = state.m2;
+        self.count = state.count;
+        Ok(())
     }
 }
 
@@ -260,5 +322,122 @@ mod tests {
             next_observation[0].is_finite(),
             "subsequent normalization must not be poisoned by the earlier NaN"
         );
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn state_round_trip_reproduces_bit_identical_normalization() {
+        let env = TestEnv::<ArrayF32>::new(TestEnvConfig).expect("env construction");
+        let mut original = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+
+        // Fold a handful of observations into the running statistics.
+        for values in [vec![1.0, -2.0], vec![3.0, 4.0], vec![-1.5, 0.5]] {
+            original
+                .wrap_observation(&env, &mut array(values))
+                .expect("observation must normalize successfully");
+        }
+
+        // Snapshot mid-training, then restore onto a completely fresh wrapper.
+        let snapshot = original.state();
+        let mut restored = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+        restored
+            .set_state(snapshot.clone())
+            .expect("restoring a freshly snapshotted state must succeed");
+        assert_eq!(
+            restored.state(),
+            snapshot,
+            "state() immediately after set_state() must equal the snapshot"
+        );
+
+        // Drive both wrappers with identical subsequent inputs and compare outputs bit-for-bit.
+        let mut original_next = array(vec![2.0, -3.0]);
+        let mut restored_next = array(vec![2.0, -3.0]);
+        original
+            .wrap_observation(&env, &mut original_next)
+            .expect("original wrapper must normalize successfully");
+        restored
+            .wrap_observation(&env, &mut restored_next)
+            .expect("restored wrapper must normalize successfully");
+
+        assert_eq!(
+            original_next[0].to_bits(),
+            restored_next[0].to_bits(),
+            "restored wrapper must reproduce bit-identical output (dim 0)"
+        );
+        assert_eq!(
+            original_next[1].to_bits(),
+            restored_next[1].to_bits(),
+            "restored wrapper must reproduce bit-identical output (dim 1)"
+        );
+        assert_eq!(
+            original.state(),
+            restored.state(),
+            "running statistics must stay in lockstep after the restore"
+        );
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn set_state_rejects_dimensionality_mismatch_against_established_shape() {
+        let env = TestEnv::<ArrayF32>::new(TestEnvConfig).expect("env construction");
+        let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+        wrapper
+            .wrap_observation(&env, &mut array(vec![1.0, 2.0]))
+            .expect("observation must normalize successfully");
+
+        let mismatched_state = NormalizeObservationState {
+            mean: vec![0.0, 0.0, 0.0],
+            m2: vec![0.0, 0.0, 0.0],
+            count: 3,
+        };
+
+        let result = wrapper.set_state(mismatched_state);
+
+        let err = result.expect_err(
+            "restoring a state with a different dimensionality than the wrapper's established \
+             shape must be rejected, not silently accepted or panicked on",
+        );
+        assert!(
+            matches!(err, GymnasiumError::ValueError(_)),
+            "unexpected error variant: {err:?}"
+        );
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn set_state_rejects_internally_inconsistent_state() {
+        let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+
+        let inconsistent_state = NormalizeObservationState {
+            mean: vec![0.0, 0.0],
+            m2: vec![0.0, 0.0, 0.0],
+            count: 1,
+        };
+
+        let result = wrapper.set_state(inconsistent_state);
+
+        let err = result.expect_err(
+            "a state whose mean/m2 lengths disagree with each other must be rejected",
+        );
+        assert!(
+            matches!(err, GymnasiumError::ValueError(_)),
+            "unexpected error variant: {err:?}"
+        );
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn state_serde_round_trip() {
+        let state = NormalizeObservationState {
+            mean: vec![1.0, -2.5, 3.75],
+            m2: vec![0.25, 4.0, 0.0],
+            count: 7,
+        };
+
+        let json = serde_json::to_string(&state).expect("state must serialize");
+        let restored: NormalizeObservationState =
+            serde_json::from_str(&json).expect("state must deserialize");
+
+        assert_eq!(state, restored, "serde round-trip must be lossless");
     }
 }

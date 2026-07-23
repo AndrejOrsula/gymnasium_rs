@@ -18,7 +18,7 @@ use cubecl::server::Handle;
 use cubecl::wgpu::WgpuRuntime;
 
 use super::resident::{
-    cube_grid, fresh_u32_flag_buffer, hash_draw, DeviceStep, ResidentContinuousEnv,
+    fresh_u32_flag_buffer, hash_draw, launch_dims, DeviceStep, ResidentContinuousEnv, ResidentCore,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count.
@@ -138,16 +138,15 @@ fn pack_obs_pendulum(state: &Array<f32>, out: &mut Array<f32>) {
 /// f32/wgpu → seed-stable + within-tolerance, not bit-exact. `num_envs` is unbounded (kernels tile
 /// across a `CubeCount` grid + length-guard every lane).
 pub struct WgpuResidentPendulum {
-    num_envs: usize,
-    /// Packed resident state: one `[N, 2]` lane-major device buffer (lane `i`'s dims at
-    /// `state[i*2 + d]`, d = 0:theta, 1:theta_dot). Packing the two per-dim arrays into one
-    /// buffer drops the autoreset kernel's storage-buffer count so it fits WebGPU's 10-per-stage
-    /// limit (native Vulkan allowed the 12-buffer per-dim form).
-    state: Handle,
-    done: Handle,
-    episode: Handle,
+    /// Shared resident plumbing: the packed `[N, 2]` lane-major state (lane `i`'s dims at
+    /// `state[i*2 + d]`, d = 0:theta, 1:theta_dot), the `done`/`episode` autoreset flags and the RNG
+    /// seed. Packing the two per-dim arrays into one buffer drops the autoreset kernel's
+    /// storage-buffer count so it fits WebGPU's 10-per-stage limit (native Vulkan allowed the
+    /// 12-buffer per-dim form).
+    core: ResidentCore,
+    /// `[N]` per-lane step counter (Pendulum-specific: drives the 200-step-cap autoreset). Kept out
+    /// of [`ResidentCore`] because the pixel envs have no step cap.
     step_count: Handle,
-    seed_handle: Handle,
 }
 
 impl WgpuResidentPendulum {
@@ -155,49 +154,36 @@ impl WgpuResidentPendulum {
     /// f32 bytes), advance the resident state + `done` in place, and return this transition's
     /// reward/terminated/first device signals.
     fn launch_step_handle(&mut self, action_h: Handle) -> DeviceStep {
-        let client = WgpuRuntime::client(&Default::default());
-        let n = self.num_envs;
-        let bf = n * core::mem::size_of::<f32>();
-        let bu = n * core::mem::size_of::<u32>();
-        // ONE packed `[N, 2]` lane-major output buffer replaces the two per-dim arrays, dropping
-        // the autoreset kernel to 10 storage buffers (fits WebGPU's 10-per-stage limit).
-        let out_state = client.empty(n * 2 * core::mem::size_of::<f32>());
-        let oterm = client.empty(bu);
-        let orew = client.empty(bf);
-        let ofirst = client.empty(bu);
-        let block = (n as u32).clamp(1, PENDULUM_CUBE_BLOCK);
-        let num_cubes = (n as u32).div_ceil(block);
-        unsafe {
+        // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
+        // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
+        // Pendulum-specific `step_count` extra (10th storage buffer) — stays here. The ONE packed
+        // `[N, 2]` lane-major output buffer keeps the kernel at 10 storage buffers (WebGPU's limit).
+        let n = self.core.num_envs;
+        let step_count = self.step_count.clone();
+        self.core.step(PENDULUM_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
             pendulum_autoreset_step::launch::<WgpuRuntime>(
-                &client,
-                cube_grid(num_cubes),
-                CubeDim::new_1d(block),
-                ArrayArg::from_raw_parts(self.state.clone(), n * 2),
+                client,
+                cubes,
+                dim,
+                ArrayArg::from_raw_parts(b.in_state.clone(), n * 2),
                 ArrayArg::from_raw_parts(action_h, n),
-                ArrayArg::from_raw_parts(self.done.clone(), n),
-                ArrayArg::from_raw_parts(self.seed_handle.clone(), 1),
-                ArrayArg::from_raw_parts(self.episode.clone(), n),
-                ArrayArg::from_raw_parts(self.step_count.clone(), n),
-                ArrayArg::from_raw_parts(out_state.clone(), n * 2),
-                ArrayArg::from_raw_parts(oterm.clone(), n),
-                ArrayArg::from_raw_parts(orew.clone(), n),
-                ArrayArg::from_raw_parts(ofirst.clone(), n),
+                ArrayArg::from_raw_parts(b.in_done.clone(), n),
+                ArrayArg::from_raw_parts(b.seed.clone(), 1),
+                ArrayArg::from_raw_parts(b.episode.clone(), n),
+                ArrayArg::from_raw_parts(step_count.clone(), n),
+                ArrayArg::from_raw_parts(b.out_state.clone(), n * 2),
+                ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
+                ArrayArg::from_raw_parts(b.out_reward.clone(), n),
+                ArrayArg::from_raw_parts(b.out_first.clone(), n),
             );
-        }
-        self.state = out_state;
-        self.done = oterm.clone();
-        DeviceStep {
-            reward: orew,
-            terminated: oterm,
-            first: ofirst,
-        }
+        })
     }
 
     /// [`Self::launch_step_handle`] with a host-provided action slice (uploads it first).
     fn launch_step(&mut self, actions: &[f32]) -> DeviceStep {
         assert_eq!(
             actions.len(),
-            self.num_envs,
+            self.core.num_envs,
             "actions len must equal num_envs"
         );
         let client = WgpuRuntime::client(&Default::default());
@@ -212,11 +198,10 @@ impl WgpuResidentPendulum {
     /// host and this never triggers the wasm-unsafe blocking `read_one_unchecked`. A wasm caller
     /// reads the fresh state later via [`ResidentContinuousEnv::obs_packed_handle`].
     pub fn reset_device(&mut self) {
+        self.core.reset_flags();
         let client = WgpuRuntime::client(&Default::default());
-        self.done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
-        self.episode = fresh_u32_flag_buffer(&client, self.num_envs, 0);
-        self.step_count = fresh_u32_flag_buffer(&client, self.num_envs, 0);
-        let _ = self.launch_step(&vec![0.0f32; self.num_envs]);
+        self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
+        let _ = self.launch_step(&vec![0.0f32; self.core.num_envs]);
     }
 }
 
@@ -234,33 +219,26 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     /// Build a resident Pendulum for `num_envs` lanes with RNG `seed`. All lanes start "done", so
     /// the first [`Self::reset`] draws a fresh on-device init state per lane.
     fn new(num_envs: usize, seed: u64) -> Self {
-        assert!(num_envs >= 1, "num_envs must be >= 1");
         let client = WgpuRuntime::client(&Default::default());
-        // Packed `[N, 2]` lane-major state buffer (2·N f32).
-        let zeros_state = vec![0u8; num_envs * 2 * core::mem::size_of::<f32>()];
         Self {
-            num_envs,
-            state: client.create_from_slice(&zeros_state),
-            done: fresh_u32_flag_buffer(&client, num_envs, 1),
-            episode: fresh_u32_flag_buffer(&client, num_envs, 0),
+            // Packed `[N, 2]` lane-major state buffer (2·N f32), plus the shared done/episode/seed.
+            core: ResidentCore::new(num_envs, 2, seed),
             step_count: fresh_u32_flag_buffer(&client, num_envs, 0),
-            seed_handle: client.create_from_slice(u32::as_bytes(&[seed as u32])),
         }
     }
 
     /// Number of parallel lanes.
     fn num_envs(&self) -> usize {
-        self.num_envs
+        self.core.num_envs
     }
 
     /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step). No
     /// host read — the next `obs_packed_handle`/`step_device` sees the fresh states.
     fn reset(&mut self) {
+        self.core.reset_flags();
         let client = WgpuRuntime::client(&Default::default());
-        self.done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
-        self.episode = fresh_u32_flag_buffer(&client, self.num_envs, 0);
-        self.step_count = fresh_u32_flag_buffer(&client, self.num_envs, 0);
-        let _ = self.launch_step(&vec![0.0f32; self.num_envs]);
+        self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
+        let _ = self.launch_step(&vec![0.0f32; self.core.num_envs]);
     }
 
     /// The CURRENT resident state as one row-major `[N, 3]` device obs buffer `[cos θ, sin θ, θ̇]`,
@@ -268,16 +246,15 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     /// resident state, so reading it never blocks a later step.
     fn obs_packed_handle(&self) -> Handle {
         let client = WgpuRuntime::client(&Default::default());
-        let n = self.num_envs;
+        let n = self.core.num_envs;
         let out = client.empty(n * Self::OBS_DIM * core::mem::size_of::<f32>());
-        let block = (n as u32).clamp(1, PENDULUM_CUBE_BLOCK);
-        let num_cubes = (n as u32).div_ceil(block);
+        let (cubes, dim) = launch_dims(n as u32, PENDULUM_CUBE_BLOCK);
         unsafe {
             pack_obs_pendulum::launch::<WgpuRuntime>(
                 &client,
-                cube_grid(num_cubes),
-                CubeDim::new_1d(block),
-                ArrayArg::from_raw_parts(self.state.clone(), n * 2),
+                cubes,
+                dim,
+                ArrayArg::from_raw_parts(self.core.state.clone(), n * 2),
                 ArrayArg::from_raw_parts(out.clone(), n * Self::OBS_DIM),
             );
         }

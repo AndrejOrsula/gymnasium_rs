@@ -33,6 +33,25 @@ where
         .map_err(|err| err.to_string())
 }
 
+/// Shared `check()` preamble: reject non-contiguous tensors, then read the values.
+///
+/// Callers run their (per-space) shape/rank check first, then call this to get the
+/// flattened values or an early `SpaceCheck::Invalid` on `NonContiguous`/`TensorReadError`.
+pub(crate) fn checked_tensor_values<A, T>(
+    value: &T,
+) -> std::result::Result<Cow<'_, [A]>, SpaceCheck>
+where
+    A: DType,
+    T: TensorLike<A>,
+{
+    if !value.is_contiguous() {
+        return Err(SpaceCheck::Invalid(SpaceCheckIssue::NonContiguous));
+    }
+
+    tensor_values(value)
+        .map_err(|reason| SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError { reason }))
+}
+
 /// Interface for all spaces that specify the valid values of actions and observations for each
 /// environment.
 ///

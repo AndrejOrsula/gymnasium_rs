@@ -31,6 +31,9 @@ burn = { workspace = true, optional = true }
 burn-ndarray = { workspace = true, optional = true }
 cubecl = { workspace = true, optional = true }
 
+[dev-dependencies]
+serde_json = { workspace = true }
+
 [features]
 default = ["ndarray"]
 python = ["dep:pyo3", "gymnasium_sys"]

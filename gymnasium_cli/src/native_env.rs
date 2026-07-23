@@ -1,5 +1,3 @@
-use std::time::Instant;
-
 use gymnasium::{
     space::SpaceSampleUniform, CheckOptions, Env, EnvExt, GymnasiumResult, RenderMode,
 };
@@ -7,7 +5,7 @@ use gymnasium::{
 use crate::{
     availability::python_envs_unavailable,
     formatting::summarize_tensor,
-    pacing::{frame_interval, pace_frame},
+    pacing::{frame_interval, Pacer},
     CliResult,
 };
 
@@ -76,8 +74,8 @@ pub(super) fn rollout(
     )?;
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
     let frame_interval = frame_interval(env.render_fps(), &render_mode);
+    let mut pacer = Pacer::new(frame_interval);
 
-    let frame_started = Instant::now();
     let reset = env.reset()?;
     println!("env_id: {}", spec.id());
     println!(
@@ -85,10 +83,9 @@ pub(super) fn rollout(
         summarize_tensor::<f32, gymnasium::envs::Observation>(&reset.observation)
     );
     render_text_if_available(&mut env)?;
-    pace_frame(frame_interval, frame_started);
+    pacer.pace();
 
     for step_index in 1..=steps {
-        let frame_started = Instant::now();
         let action = env.action_space().sample(&mut rng)?;
         let step = env.step(action)?;
         println!(
@@ -99,7 +96,7 @@ pub(super) fn rollout(
             summarize_tensor::<f32, gymnasium::envs::Observation>(&step.observation)
         );
         render_text_if_available(&mut env)?;
-        pace_frame(frame_interval, frame_started);
+        pacer.pace();
 
         if step.terminated || step.truncated {
             break;

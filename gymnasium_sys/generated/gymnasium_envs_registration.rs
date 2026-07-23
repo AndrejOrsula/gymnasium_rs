@@ -14,7 +14,7 @@ pub mod gymnasium {
     #[doc(hidden)]
     pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium";
     #[doc(hidden)]
-    pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:9170049ed2784c0f";
+    pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:2033a06ecff10d60";
     /// Registers the internal gym envs then loads the env plugins for module using the entry point.
     pub mod envs {
         #[doc(hidden)]
@@ -22,7 +22,7 @@ pub mod gymnasium {
         #[doc(hidden)]
         pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium.envs";
         #[doc(hidden)]
-        pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:8d4255822f4f2ebf";
+        pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:80ded59ab9240131";
         /// Functions for registering environments within gymnasium using public functions `make`, `register` and `spec`.
         pub mod registration {
             #[doc(hidden)]
@@ -30,13 +30,7 @@ pub mod gymnasium {
             #[doc(hidden)]
             pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium.envs.registration";
             #[doc(hidden)]
-            pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:b09fbee569289cbe";
-            pub mod call {
-                pub use super::{
-                    EnvSpec, WrapperSpec, VectorizeMode, register, make, make_vec, spec,
-                    pprint_registry, register_envs,
-                };
-            }
+            pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:8fd9bcf0cc31fb03";
             /// Python enum mirror for `gymnasium.envs.registration.VectorizeMode`.
             /// All possible vectorization modes used in `make_vec`.
             #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash)]
@@ -83,31 +77,16 @@ pub mod gymnasium {
                     self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
-                    let instance: ::pyo3::PyResult<
-                        ::pyo3::Bound<'py, ::pyo3::types::PyAny>,
-                    > = (|| {
-                        let enum_type = ::pyo3::types::PyAnyMethods::getattr(
-                            py
-                                .import(::pyo3::intern!(py, "gymnasium.envs.registration"))?
-                                .as_any(),
-                            ::pyo3::intern!(py, "VectorizeMode"),
-                        )?;
-                        ::pyo3::types::PyAnyMethods::getattr(
-                            enum_type.as_any(),
-                            self.as_py_name(),
-                        )
-                    })();
-                    match instance {
-                        ::std::result::Result::Ok(member) => {
-                            ::std::result::Result::Ok(member)
-                        }
-                        ::std::result::Result::Err(_) => {
-                            ::std::result::Result::Ok(
-                                ::pyo3::types::PyString::new(py, self.as_py_name())
-                                    .into_any(),
-                            )
-                        }
-                    }
+                    let enum_type = ::pyo3::types::PyAnyMethods::getattr(
+                        py
+                            .import(::pyo3::intern!(py, "gymnasium.envs.registration"))?
+                            .as_any(),
+                        ::pyo3::intern!(py, "VectorizeMode"),
+                    )?;
+                    ::pyo3::types::PyAnyMethods::getattr(
+                        enum_type.as_any(),
+                        self.as_py_name(),
+                    )
                 }
             }
             #[automatically_derived]
@@ -116,22 +95,33 @@ pub mod gymnasium {
                 fn extract(
                     obj: ::pyo3::Borrowed<'_, 'py, ::pyo3::types::PyAny>,
                 ) -> ::std::result::Result<Self, ::pyo3::PyErr> {
-                    if let ::std::result::Result::Ok(name) = ::pyo3::types::PyAnyMethods::extract::<
-                        ::std::string::String,
-                    >(obj.as_any()) {
-                        if let ::std::result::Result::Ok(value) = Self::from_py_name(
-                            &name,
-                        ) {
-                            return ::std::result::Result::Ok(value);
-                        }
-                    }
                     let py = obj.py();
-                    let member_name: ::std::string::String = ::pyo3::types::PyAnyMethods::extract(
-                        &::pyo3::types::PyAnyMethods::getattr(
-                            obj.as_any(),
-                            ::pyo3::intern!(py, "name"),
-                        )?,
+                    let expected_type = ::pyo3::types::PyAnyMethods::getattr(
+                        py
+                            .import(::pyo3::intern!(py, "gymnasium.envs.registration"))?
+                            .as_any(),
+                        ::pyo3::intern!(py, "VectorizeMode"),
                     )?;
+                    if !::pyo3::types::PyAnyMethods::is_instance(
+                        obj.as_any(),
+                        expected_type.as_any(),
+                    )? {
+                        return ::std::result::Result::Err(
+                            ::pyo3::exceptions::PyTypeError::new_err(
+                                ::std::format!(
+                                    "expected Python enum member of '{}'",
+                                    "gymnasium.envs.registration.VectorizeMode"
+                                ),
+                            ),
+                        );
+                    }
+                    let name_attr = ::pyo3::types::PyAnyMethods::getattr(
+                        obj.as_any(),
+                        ::pyo3::intern!(py, "name"),
+                    )?;
+                    let member_name = ::pyo3::types::PyAnyMethods::extract::<
+                        ::std::string::String,
+                    >(&name_attr)?;
                     Self::from_py_name(&member_name)
                 }
             }
@@ -197,23 +187,27 @@ pub mod gymnasium {
                     }
                     ::std::result::Result::Ok(Self { obj: obj.unbind() })
                 }
+                #[inline]
                 pub fn bind<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> &::pyo3::Bound<'py, ::pyo3::types::PyAny> {
                     self.obj.bind(py)
                 }
+                #[inline]
                 pub fn as_any<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> &::pyo3::Bound<'py, ::pyo3::types::PyAny> {
                     self.bind(py)
                 }
+                #[inline]
                 pub fn clone_ref(&self, py: ::pyo3::marker::Python<'_>) -> Self {
                     Self {
                         obj: self.obj.clone_ref(py),
                     }
                 }
+                #[inline]
                 pub fn into_py_any(self) -> ::pyo3::Py<::pyo3::types::PyAny> {
                     self.obj
                 }
@@ -313,7 +307,7 @@ pub mod gymnasium {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::call(
-                                self.bind(py).as_any(),
+                                self.bind(py),
                                 (),
                                 Some(&p_kwargs),
                             )?,
@@ -368,23 +362,27 @@ v1.0.0 - Autoreset attribute removed
                     }
                     ::std::result::Result::Ok(Self { obj: obj.unbind() })
                 }
+                #[inline]
                 pub fn bind<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> &::pyo3::Bound<'py, ::pyo3::types::PyAny> {
                     self.obj.bind(py)
                 }
+                #[inline]
                 pub fn as_any<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> &::pyo3::Bound<'py, ::pyo3::types::PyAny> {
                     self.bind(py)
                 }
+                #[inline]
                 pub fn clone_ref(&self, py: ::pyo3::marker::Python<'_>) -> Self {
                     Self {
                         obj: self.obj.clone_ref(py),
                     }
                 }
+                #[inline]
                 pub fn into_py_any(self) -> ::pyo3::Py<::pyo3::types::PyAny> {
                     self.obj
                 }
@@ -437,17 +435,13 @@ v1.0.0 - Autoreset attribute removed
                     p_additional_wrappers: &[::pyo3::Bound<'py, ::pyo3::types::PyAny>],
                     p_vector_entry_point: impl ::pyo3::IntoPyObject<'py>,
                 ) -> ::pyo3::PyResult<Self> {
-                    let p_entry_point = ::pyo3::IntoPyObjectExt::into_bound_py_any(
-                        p_entry_point,
-                        py,
-                    )?;
                     let p_kwargs = ::pyo3::types::IntoPyDict::into_py_dict(
                         p_kwargs,
                         py,
                     )?;
-                    let p_vector_entry_point = ::pyo3::IntoPyObjectExt::into_bound_py_any(
-                        p_vector_entry_point,
+                    let p_additional_wrappers = ::pyo3::types::PyTuple::new(
                         py,
+                        p_additional_wrappers,
                     )?;
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
@@ -608,7 +602,7 @@ An environment spec
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::call_method(
-                                self.bind(py).as_any(),
+                                self.bind(py),
                                 ::pyo3::intern!(py, "make"),
                                 (),
                                 Some(&p_kwargs),
@@ -636,7 +630,7 @@ If `disable_print is True` a string otherwise `None`
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::call_method1(
-                                self.bind(py).as_any(),
+                                self.bind(py),
                                 ::pyo3::intern!(py, "pprint"),
                                 ::pyo3::types::PyTuple::new(
                                     py,
@@ -668,7 +662,7 @@ A jsonifyied string for the environment spec
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::call_method0(
-                                self.bind(py).as_any(),
+                                self.bind(py),
                                 ::pyo3::intern!(py, "to_json"),
                             )?,
                         )?,
@@ -798,23 +792,27 @@ A jsonifyied string for the environment spec
                     }
                     ::std::result::Result::Ok(Self { obj: obj.unbind() })
                 }
+                #[inline]
                 pub fn bind<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> &::pyo3::Bound<'py, ::pyo3::types::PyAny> {
                     self.obj.bind(py)
                 }
+                #[inline]
                 pub fn as_any<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> &::pyo3::Bound<'py, ::pyo3::types::PyAny> {
                     self.bind(py)
                 }
+                #[inline]
                 pub fn clone_ref(&self, py: ::pyo3::marker::Python<'_>) -> Self {
                     Self {
                         obj: self.obj.clone_ref(py),
                     }
                 }
+                #[inline]
                 pub fn into_py_any(self) -> ::pyo3::Py<::pyo3::types::PyAny> {
                     self.obj
                 }
@@ -914,7 +912,7 @@ A jsonifyied string for the environment spec
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::call(
-                                self.bind(py).as_any(),
+                                self.bind(py),
                                 (),
                                 Some(&p_kwargs),
                             )?,
@@ -959,23 +957,27 @@ A jsonifyied string for the environment spec
                     }
                     ::std::result::Result::Ok(Self { obj: obj.unbind() })
                 }
+                #[inline]
                 pub fn bind<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> &::pyo3::Bound<'py, ::pyo3::types::PyAny> {
                     self.obj.bind(py)
                 }
+                #[inline]
                 pub fn as_any<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> &::pyo3::Bound<'py, ::pyo3::types::PyAny> {
                     self.bind(py)
                 }
+                #[inline]
                 pub fn clone_ref(&self, py: ::pyo3::marker::Python<'_>) -> Self {
                     Self {
                         obj: self.obj.clone_ref(py),
                     }
                 }
+                #[inline]
                 pub fn into_py_any(self) -> ::pyo3::Py<::pyo3::types::PyAny> {
                     self.obj
                 }
@@ -1023,11 +1025,12 @@ A jsonifyied string for the environment spec
                         ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                     >,
                 ) -> ::pyo3::PyResult<Self> {
-                    let p_kwargs = if let Some(p_kwargs) = p_kwargs {
-                        ::pyo3::types::IntoPyDict::into_py_dict(p_kwargs, py)?
-                    } else {
-                        ::pyo3::types::PyDict::new(py)
-                    };
+                    let p_kwargs = p_kwargs
+                        .map(|p_kwargs| ::pyo3::types::IntoPyDict::into_py_dict(
+                            p_kwargs,
+                            py,
+                        ))
+                        .transpose()?;
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::call1(
@@ -1192,7 +1195,6 @@ v1.0.0 - `autoreset` and `apply_api_compatibility` was removed
                     ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                 >,
             ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
-                let p_id = ::pyo3::IntoPyObjectExt::into_bound_py_any(p_id, py)?;
                 let p_kwargs = if let Some(p_kwargs) = p_kwargs {
                     ::pyo3::types::IntoPyDict::into_py_dict(p_kwargs, py)?
                 } else {
@@ -1256,22 +1258,18 @@ Error: If the `id` doesn't exist then an error is raised
                     ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                 >,
                 p_wrappers: ::std::option::Option<
-                    Vec<::pyo3::Bound<'py, ::pyo3::types::PyFunction>>,
+                    Vec<::pyo3::Bound<'py, ::pyo3::types::PyAny>>,
                 >,
                 p_kwargs: ::std::option::Option<
                     ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                 >,
             ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
-                let p_id = ::pyo3::IntoPyObjectExt::into_bound_py_any(p_id, py)?;
-                let p_vectorization_mode = ::pyo3::IntoPyObjectExt::into_bound_py_any(
-                    p_vectorization_mode,
-                    py,
-                )?;
-                let p_vector_kwargs = if let Some(p_vector_kwargs) = p_vector_kwargs {
-                    ::pyo3::types::IntoPyDict::into_py_dict(p_vector_kwargs, py)?
-                } else {
-                    ::pyo3::types::PyDict::new(py)
-                };
+                let p_vector_kwargs = p_vector_kwargs
+                    .map(|p_vector_kwargs| ::pyo3::types::IntoPyDict::into_py_dict(
+                        p_vector_kwargs,
+                        py,
+                    ))
+                    .transpose()?;
                 let p_kwargs = if let Some(p_kwargs) = p_kwargs {
                     ::pyo3::types::IntoPyDict::into_py_dict(p_kwargs, py)?
                 } else {
@@ -1343,7 +1341,13 @@ Error: If the environment id is not valid environment regex
             pub fn parse_env_id<'py>(
                 py: ::pyo3::marker::Python<'py>,
                 p_env_id: &str,
-            ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
+            ) -> ::pyo3::PyResult<
+                (
+                    ::std::option::Option<::std::string::String>,
+                    ::std::string::String,
+                    ::std::option::Option<i64>,
+                ),
+            > {
                 ::std::result::Result::Ok(
                     ::pyo3::types::PyAnyMethods::extract(
                         &::pyo3::types::PyAnyMethods::call_method1(
@@ -1465,19 +1469,16 @@ v1.0.0 - `autoreset` and `apply_api_compatibility` parameter was removed
                     ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                 >,
             ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
-                let p_entry_point = ::pyo3::IntoPyObjectExt::into_bound_py_any(
-                    p_entry_point,
+                let p_additional_wrappers = ::pyo3::types::PyTuple::new(
                     py,
+                    p_additional_wrappers,
                 )?;
-                let p_vector_entry_point = ::pyo3::IntoPyObjectExt::into_bound_py_any(
-                    p_vector_entry_point,
-                    py,
-                )?;
-                let p_kwargs = if let Some(p_kwargs) = p_kwargs {
-                    ::pyo3::types::IntoPyDict::into_py_dict(p_kwargs, py)?
-                } else {
-                    ::pyo3::types::PyDict::new(py)
-                };
+                let p_kwargs = p_kwargs
+                    .map(|p_kwargs| ::pyo3::types::IntoPyDict::into_py_dict(
+                        p_kwargs,
+                        py,
+                    ))
+                    .transpose()?;
                 ::std::result::Result::Ok(
                     ::pyo3::types::PyAnyMethods::extract(
                         &::pyo3::types::PyAnyMethods::call_method1(
@@ -1535,10 +1536,6 @@ v1.0.0 - `autoreset` and `apply_api_compatibility` parameter was removed
                 py: ::pyo3::marker::Python<'py>,
                 p_env_module: impl ::pyo3::IntoPyObject<'py>,
             ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
-                let p_env_module = ::pyo3::IntoPyObjectExt::into_bound_py_any(
-                    p_env_module,
-                    py,
-                )?;
                 ::std::result::Result::Ok(
                     ::pyo3::types::PyAnyMethods::extract(
                         &::pyo3::types::PyAnyMethods::call_method1(
@@ -1613,7 +1610,6 @@ Error: If the environment id doesn't exist
                 py: ::pyo3::marker::Python<'py>,
                 p_value: impl ::pyo3::IntoPyObject<'py>,
             ) -> ::pyo3::PyResult<()> {
-                let p_value = ::pyo3::IntoPyObjectExt::into_bound_py_any(p_value, py)?;
                 ::pyo3::types::PyAnyMethods::setattr(
                     ::pyo3::types::PyAnyMethods::getattr(
                             py.import(::pyo3::intern!(py, "gymnasium.envs"))?.as_any(),
@@ -1644,7 +1640,6 @@ Error: If the environment id doesn't exist
                 py: ::pyo3::marker::Python<'py>,
                 p_value: impl ::pyo3::IntoPyObject<'py>,
             ) -> ::pyo3::PyResult<()> {
-                let p_value = ::pyo3::IntoPyObjectExt::into_bound_py_any(p_value, py)?;
                 ::pyo3::types::PyAnyMethods::setattr(
                     ::pyo3::types::PyAnyMethods::getattr(
                             py.import(::pyo3::intern!(py, "gymnasium.envs"))?.as_any(),
@@ -1685,6 +1680,12 @@ Error: If the environment id doesn't exist
                     ::pyo3::intern!(py, "registry"),
                     p_value,
                 )
+            }
+            pub mod prelude {
+                pub use super::{
+                    EnvSpec, VectorizeMode, WrapperSpec, make, make_vec, pprint_registry,
+                    register, register_envs, spec,
+                };
             }
         }
     }
