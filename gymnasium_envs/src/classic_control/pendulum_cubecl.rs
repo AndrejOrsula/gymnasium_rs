@@ -24,6 +24,16 @@ use super::resident::{
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count.
 const PENDULUM_CUBE_BLOCK: u32 = 64;
 
+/// The step cap at which the never-terminating Pendulum autoresets — Gymnasium's `Pendulum-v1`
+/// `max_episode_steps`. Baked into the kernel AND re-exported as
+/// [`ResidentContinuousEnv::MAX_EPISODE_STEPS`] from the SAME const (the resident MCC's pattern),
+/// so the two can never drift. Consumers rely on that identity: oniro's resident continuous
+/// collectors mirror this counter host-side to tell a real termination from a time-limit truncation
+/// (`wedge::tdmpc2_continuous::strip_truncation`), and they read the cap from the trait const while
+/// the kernel enforces the literal. Two independent `200`s would let a cap change silently
+/// re-introduce truncation-as-termination in every continuous resident trainer.
+const PENDULUM_STEP_CAP: u32 = 200;
+
 /// Fully on-device Pendulum step WITH step-cap autoreset. A live lane steps the physics (torque
 /// clamped to `[-2, 2]`, `θ̇` clamped to `[-8, 8]`) + the dense cost reward `-(θ² + 0.1·θ̇² +
 /// 0.001·u²)` on the current (normalised) state; a lane whose `in_done` is set (it hit the 200-step
@@ -101,7 +111,7 @@ fn pendulum_autoreset_step(
             let sc = step_count[idx] + 1u32;
             out_state[idx * 2] = nth;
             out_state[idx * 2 + 1] = newthdot;
-            out_terminated[idx] = select(sc >= 200u32, 1u32, 0u32);
+            out_terminated[idx] = select(sc >= PENDULUM_STEP_CAP, 1u32, 0u32);
             out_reward[idx] = reward;
             out_first[idx] = 0u32;
             step_count[idx] = sc;
@@ -160,23 +170,24 @@ impl WgpuResidentPendulum {
         // `[N, 2]` lane-major output buffer keeps the kernel at 10 storage buffers (WebGPU's limit).
         let n = self.core.num_envs;
         let step_count = self.step_count.clone();
-        self.core.step(PENDULUM_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
-            pendulum_autoreset_step::launch::<WgpuRuntime>(
-                client,
-                cubes,
-                dim,
-                ArrayArg::from_raw_parts(b.in_state.clone(), n * 2),
-                ArrayArg::from_raw_parts(action_h, n),
-                ArrayArg::from_raw_parts(b.in_done.clone(), n),
-                ArrayArg::from_raw_parts(b.seed.clone(), 1),
-                ArrayArg::from_raw_parts(b.episode.clone(), n),
-                ArrayArg::from_raw_parts(step_count.clone(), n),
-                ArrayArg::from_raw_parts(b.out_state.clone(), n * 2),
-                ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
-                ArrayArg::from_raw_parts(b.out_reward.clone(), n),
-                ArrayArg::from_raw_parts(b.out_first.clone(), n),
-            );
-        })
+        self.core
+            .step(PENDULUM_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
+                pendulum_autoreset_step::launch::<WgpuRuntime>(
+                    client,
+                    cubes,
+                    dim,
+                    ArrayArg::from_raw_parts(b.in_state.clone(), n * 2),
+                    ArrayArg::from_raw_parts(action_h, n),
+                    ArrayArg::from_raw_parts(b.in_done.clone(), n),
+                    ArrayArg::from_raw_parts(b.seed.clone(), 1),
+                    ArrayArg::from_raw_parts(b.episode.clone(), n),
+                    ArrayArg::from_raw_parts(step_count.clone(), n),
+                    ArrayArg::from_raw_parts(b.out_state.clone(), n * 2),
+                    ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
+                    ArrayArg::from_raw_parts(b.out_reward.clone(), n),
+                    ArrayArg::from_raw_parts(b.out_first.clone(), n),
+                );
+            })
     }
 
     /// [`Self::launch_step_handle`] with a host-provided action slice (uploads it first).
@@ -213,8 +224,10 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     /// Per-dimension action bounds (torque in `[-2, 2]`).
     const ACTION_LOW: f32 = -2.0;
     const ACTION_HIGH: f32 = 2.0;
-    /// Pendulum never self-terminates; the resident kernel resets at this fixed step cap.
-    const MAX_EPISODE_STEPS: usize = 200;
+    /// Pendulum never self-terminates; the resident kernel resets at this fixed step cap. Defined
+    /// from the in-kernel [`PENDULUM_STEP_CAP`] so the two cannot drift (see that const for the
+    /// host-side mirroring that depends on the identity).
+    const MAX_EPISODE_STEPS: usize = PENDULUM_STEP_CAP as usize;
 
     /// Build a resident Pendulum for `num_envs` lanes with RNG `seed`. All lanes start "done", so
     /// the first [`Self::reset`] draws a fresh on-device init state per lane.

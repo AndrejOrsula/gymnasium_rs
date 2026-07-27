@@ -189,23 +189,24 @@ impl WgpuResidentMountainCarContinuous {
         // lane-major output buffer keeps the kernel at 10 storage buffers (WebGPU's limit).
         let n = self.core.num_envs;
         let step_count = self.step_count.clone();
-        self.core.step(MCC_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
-            mcc_autoreset_step::launch::<WgpuRuntime>(
-                client,
-                cubes,
-                dim,
-                ArrayArg::from_raw_parts(b.in_state.clone(), n * 2),
-                ArrayArg::from_raw_parts(action_h, n),
-                ArrayArg::from_raw_parts(b.in_done.clone(), n),
-                ArrayArg::from_raw_parts(b.seed.clone(), 1),
-                ArrayArg::from_raw_parts(b.episode.clone(), n),
-                ArrayArg::from_raw_parts(step_count.clone(), n),
-                ArrayArg::from_raw_parts(b.out_state.clone(), n * 2),
-                ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
-                ArrayArg::from_raw_parts(b.out_reward.clone(), n),
-                ArrayArg::from_raw_parts(b.out_first.clone(), n),
-            );
-        })
+        self.core
+            .step(MCC_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
+                mcc_autoreset_step::launch::<WgpuRuntime>(
+                    client,
+                    cubes,
+                    dim,
+                    ArrayArg::from_raw_parts(b.in_state.clone(), n * 2),
+                    ArrayArg::from_raw_parts(action_h, n),
+                    ArrayArg::from_raw_parts(b.in_done.clone(), n),
+                    ArrayArg::from_raw_parts(b.seed.clone(), 1),
+                    ArrayArg::from_raw_parts(b.episode.clone(), n),
+                    ArrayArg::from_raw_parts(step_count.clone(), n),
+                    ArrayArg::from_raw_parts(b.out_state.clone(), n * 2),
+                    ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
+                    ArrayArg::from_raw_parts(b.out_reward.clone(), n),
+                    ArrayArg::from_raw_parts(b.out_first.clone(), n),
+                );
+            })
     }
 
     /// [`Self::launch_step_handle`] with a host-provided action slice (uploads it first).

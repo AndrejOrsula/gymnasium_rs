@@ -374,9 +374,7 @@ fn numpy_unaligned_contiguous_array_is_refused_by_as_slice() {
         // 4-byte aligned for `f32`.
         let view = py
             .eval(
-                c_str!(
-                    "__import__('numpy').frombuffer(bytearray(13), dtype='float32', offset=1)"
-                ),
+                c_str!("__import__('numpy').frombuffer(bytearray(13), dtype='float32', offset=1)"),
                 None,
                 None,
             )

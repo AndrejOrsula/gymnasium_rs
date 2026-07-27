@@ -1025,22 +1025,23 @@ impl WgpuResidentCartPole {
     /// `ABSOLUTE_POS < in_action.len()`), mirroring `CartPolePhysics::step`.
     fn launch_step_handle(&mut self, action_h: Handle) -> DeviceStep {
         let n = self.core.num_envs;
-        self.core.step(CARTPOLE_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
-            cartpole_autoreset_step::launch::<WgpuRuntime>(
-                client,
-                cubes,
-                dim,
-                ArrayArg::from_raw_parts(b.in_state.clone(), n * Self::OBS_DIM),
-                ArrayArg::from_raw_parts(action_h, n),
-                ArrayArg::from_raw_parts(b.in_done.clone(), n),
-                ArrayArg::from_raw_parts(b.seed.clone(), 1),
-                ArrayArg::from_raw_parts(b.episode.clone(), n),
-                ArrayArg::from_raw_parts(b.out_state.clone(), n * Self::OBS_DIM),
-                ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
-                ArrayArg::from_raw_parts(b.out_reward.clone(), n),
-                ArrayArg::from_raw_parts(b.out_first.clone(), n),
-            );
-        })
+        self.core
+            .step(CARTPOLE_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
+                cartpole_autoreset_step::launch::<WgpuRuntime>(
+                    client,
+                    cubes,
+                    dim,
+                    ArrayArg::from_raw_parts(b.in_state.clone(), n * Self::OBS_DIM),
+                    ArrayArg::from_raw_parts(action_h, n),
+                    ArrayArg::from_raw_parts(b.in_done.clone(), n),
+                    ArrayArg::from_raw_parts(b.seed.clone(), 1),
+                    ArrayArg::from_raw_parts(b.episode.clone(), n),
+                    ArrayArg::from_raw_parts(b.out_state.clone(), n * Self::OBS_DIM),
+                    ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
+                    ArrayArg::from_raw_parts(b.out_reward.clone(), n),
+                    ArrayArg::from_raw_parts(b.out_first.clone(), n),
+                );
+            })
     }
 
     /// Reset all lanes to fresh on-device init states; return the initial `[N]`

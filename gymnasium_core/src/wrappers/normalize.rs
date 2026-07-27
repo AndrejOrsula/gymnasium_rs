@@ -416,9 +416,8 @@ mod tests {
 
         let result = wrapper.set_state(inconsistent_state);
 
-        let err = result.expect_err(
-            "a state whose mean/m2 lengths disagree with each other must be rejected",
-        );
+        let err = result
+            .expect_err("a state whose mean/m2 lengths disagree with each other must be rejected");
         assert!(
             matches!(err, GymnasiumError::ValueError(_)),
             "unexpected error variant: {err:?}"

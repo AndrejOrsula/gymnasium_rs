@@ -212,22 +212,23 @@ impl WgpuResidentFlappy {
         // The ONE packed `[N, OBS_DIM]` lane-major output buffer keeps the kernel at 9 storage
         // buffers (fits WebGPU's 10-per-stage limit).
         let n = self.core.num_envs;
-        self.core.step(FLAPPY_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
-            flappy_autoreset_step::launch::<WgpuRuntime>(
-                client,
-                cubes,
-                dim,
-                ArrayArg::from_raw_parts(b.in_state.clone(), n * Self::OBS_DIM),
-                ArrayArg::from_raw_parts(action_h, n),
-                ArrayArg::from_raw_parts(b.in_done.clone(), n),
-                ArrayArg::from_raw_parts(b.seed.clone(), 1),
-                ArrayArg::from_raw_parts(b.episode.clone(), n),
-                ArrayArg::from_raw_parts(b.out_state.clone(), n * Self::OBS_DIM),
-                ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
-                ArrayArg::from_raw_parts(b.out_reward.clone(), n),
-                ArrayArg::from_raw_parts(b.out_first.clone(), n),
-            );
-        })
+        self.core
+            .step(FLAPPY_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
+                flappy_autoreset_step::launch::<WgpuRuntime>(
+                    client,
+                    cubes,
+                    dim,
+                    ArrayArg::from_raw_parts(b.in_state.clone(), n * Self::OBS_DIM),
+                    ArrayArg::from_raw_parts(action_h, n),
+                    ArrayArg::from_raw_parts(b.in_done.clone(), n),
+                    ArrayArg::from_raw_parts(b.seed.clone(), 1),
+                    ArrayArg::from_raw_parts(b.episode.clone(), n),
+                    ArrayArg::from_raw_parts(b.out_state.clone(), n * Self::OBS_DIM),
+                    ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
+                    ArrayArg::from_raw_parts(b.out_reward.clone(), n),
+                    ArrayArg::from_raw_parts(b.out_first.clone(), n),
+                );
+            })
     }
 
     /// [`Self::launch_step_handle`] with a host-provided action slice (uploads it first).
