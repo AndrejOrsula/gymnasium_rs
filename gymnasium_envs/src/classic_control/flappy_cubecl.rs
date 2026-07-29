@@ -48,7 +48,7 @@ const FLAPPY_CUBE_BLOCK: u32 = 64;
 ///
 /// `in_state`/`out_state` are packed `[N, 4]` lane-major (lane `i`'s dims at `state[i*4 + d]`,
 /// d = 0:bird_y, 1:bird_vy, 2:pipe_x, 3:gap_y), mirroring
-/// [`super::cart_pole_cubecl::cartpole_autoreset_step`]'s packing scheme — this keeps the kernel at
+/// `cartpole_autoreset_step`'s packing scheme — this keeps the kernel at
 /// 9 storage buffers (state, action, done, seed, episode, out_state, out_terminated, out_reward,
 /// out_first), under WebGPU's 10-per-stage limit.
 #[cube(launch)]
@@ -132,7 +132,7 @@ fn flappy_autoreset_step(
 /// stack frames to recover it (the wedge's real-image regime). Baked 16×16×1 (must match
 /// `WgpuResidentFlappy::RENDER_{C,H,W}`).
 ///
-/// `in_state` is packed `[N, 4]` lane-major (see [`flappy_autoreset_step`]'s doc for the field
+/// `in_state` is packed `[N, 4]` lane-major (see [`flappy_autoreset_step()`]'s doc for the field
 /// order); `bird_vy` (d=1) isn't needed for rendering.
 #[cube(launch)]
 fn render_flappy(in_state: &Array<f32>, out: &mut Array<f32>) {

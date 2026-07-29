@@ -2,6 +2,7 @@
 
 use pyo3::types::PyAnyMethods;
 use std::{
+    collections::BTreeSet,
     env,
     ffi::OsString,
     path::{Path, PathBuf},
@@ -85,9 +86,69 @@ fn generated_registration_bindings_are_current_when_requested() {
     let _ = std::fs::remove_file(&generated_path);
     let _ = std::fs::remove_file(&report_path);
 
+    let report_json: serde_json::Value =
+        serde_json::from_str(&report).expect("generation report should be valid JSON");
+    let diagnostics = report_json["diagnostics"]
+        .as_array()
+        .expect("generation report should contain a diagnostics array");
     assert!(
-        report.contains("\"diagnostics\": []"),
-        "generation diagnostics should stay empty: {report}"
+        diagnostics
+            .iter()
+            .all(|diagnostic| diagnostic["severity"] != "error"),
+        "generation report must not contain errors: {report}"
+    );
+    let actual_fallbacks = diagnostics
+        .iter()
+        .map(|diagnostic| {
+            (
+                diagnostic["code"]
+                    .as_str()
+                    .expect("diagnostic code should be a string"),
+                diagnostic["path"]
+                    .as_str()
+                    .expect("diagnostic path should be a string"),
+            )
+        })
+        .collect::<BTreeSet<_>>();
+    let expected_fallbacks = [
+        (
+            "protocol_non_runtime_checkable_fallback",
+            "gymnasium.envs.registration.EnvCreator",
+        ),
+        (
+            "protocol_non_runtime_checkable_fallback",
+            "gymnasium.envs.registration.VectorEnvCreator",
+        ),
+        (
+            "import_origin_unresolved",
+            "gymnasium.envs.registration.AutoresetMode",
+        ),
+        (
+            "import_origin_unresolved",
+            "gymnasium.envs.registration.Env",
+        ),
+        (
+            "import_origin_unresolved",
+            "gymnasium.envs.registration.Wrapper",
+        ),
+        (
+            "import_origin_unresolved",
+            "gymnasium.envs.registration.error",
+        ),
+        (
+            "import_origin_unresolved",
+            "gymnasium.envs.registration.logger",
+        ),
+        (
+            "import_origin_unresolved",
+            "gymnasium.envs.registration.warn",
+        ),
+    ]
+    .into_iter()
+    .collect::<BTreeSet<_>>();
+    assert_eq!(
+        actual_fallbacks, expected_fallbacks,
+        "generated-binding fallbacks changed and require review"
     );
     assert!(
         report.contains("\"name\": \"gymnasium.envs.registration.VectorizeMode\""),

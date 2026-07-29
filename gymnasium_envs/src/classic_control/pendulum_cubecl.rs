@@ -225,7 +225,7 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     const ACTION_LOW: f32 = -2.0;
     const ACTION_HIGH: f32 = 2.0;
     /// Pendulum never self-terminates; the resident kernel resets at this fixed step cap. Defined
-    /// from the in-kernel [`PENDULUM_STEP_CAP`] so the two cannot drift (see that const for the
+    /// from the in-kernel `PENDULUM_STEP_CAP` so the two cannot drift (see that const for the
     /// host-side mirroring that depends on the identity).
     const MAX_EPISODE_STEPS: usize = PENDULUM_STEP_CAP as usize;
 
@@ -255,7 +255,7 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     }
 
     /// The CURRENT resident state as one row-major `[N, 3]` device obs buffer `[cos θ, sin θ, θ̇]`,
-    /// packed on-device via [`pack_obs_pendulum`] — no host read. A fresh buffer independent of the
+    /// packed on-device via `pack_obs_pendulum` — no host read. A fresh buffer independent of the
     /// resident state, so reading it never blocks a later step.
     fn obs_packed_handle(&self) -> Handle {
         let client = WgpuRuntime::client(&Default::default());

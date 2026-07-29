@@ -13,7 +13,7 @@ use crate::{backend::TensorLike, env::Env, wrappers::Wrapper, GymnasiumError, Re
 /// The transform only rescales values, so it is shape-preserving and fits the standard
 /// [`Wrapper`] contract without changing the observation space. It applies to float observations
 /// (`E::DType: Float`) and updates on every observation returned by both
-/// [`Env::reset`](crate::env::Env::reset) and [`Env::step`](crate::env::Env::step).
+/// [`Env::reset`] and [`Env::step`].
 ///
 /// Statistics accumulate across episodes (never reset), matching Gymnasium. The running vectors
 /// are sized lazily on the first observation and require contiguous storage:

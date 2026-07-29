@@ -14,7 +14,7 @@
     {
       "name": "gymnasium",
       "input_kind": "imported_module",
-      "input_hash": "fnv1a64:2033a06ecff10d60",
+      "input_hash": "fnv1a64:f7df3565d3bf45c5",
       "source_hash": null,
       "enums": [],
       "counts": {
@@ -30,7 +30,7 @@
     {
       "name": "gymnasium.envs",
       "input_kind": "imported_module",
-      "input_hash": "fnv1a64:80ded59ab9240131",
+      "input_hash": "fnv1a64:f2493b26d9601de0",
       "source_hash": null,
       "enums": [],
       "counts": {
@@ -46,7 +46,7 @@
     {
       "name": "gymnasium.envs.registration",
       "input_kind": "imported_module",
-      "input_hash": "fnv1a64:8fd9bcf0cc31fb03",
+      "input_hash": "fnv1a64:233fda170464bdb0",
       "source_hash": null,
       "enums": [
         {
@@ -73,23 +73,72 @@
         }
       ],
       "counts": {
-        "imports": 0,
+        "imports": 1,
         "submodules": 0,
         "enums": 1,
-        "classes": 4,
-        "type_vars": 0,
+        "classes": 2,
+        "type_vars": 2,
         "functions": 11,
         "properties": 3
       }
     }
   ],
-  "diagnostics": [],
+  "diagnostics": [
+    {
+      "severity": "warning",
+      "code": "protocol_non_runtime_checkable_fallback",
+      "path": "gymnasium.envs.registration.EnvCreator",
+      "message": "Protocol 'gymnasium.envs.registration.EnvCreator' is not runtime-checkable. Emitting an untyped alias instead of a nominal wrapper whose isinstance check would raise TypeError."
+    },
+    {
+      "severity": "warning",
+      "code": "protocol_non_runtime_checkable_fallback",
+      "path": "gymnasium.envs.registration.VectorEnvCreator",
+      "message": "Protocol 'gymnasium.envs.registration.VectorEnvCreator' is not runtime-checkable. Emitting an untyped alias instead of a nominal wrapper whose isinstance check would raise TypeError."
+    },
+    {
+      "severity": "warning",
+      "code": "import_origin_unresolved",
+      "path": "gymnasium.envs.registration.AutoresetMode",
+      "message": "re-exported import 'gymnasium.envs.registration.AutoresetMode' -> 'gymnasium.vector.vector_env.AutoresetMode' was dropped: its origin is not an emitted symbol in any top-level module."
+    },
+    {
+      "severity": "warning",
+      "code": "import_origin_unresolved",
+      "path": "gymnasium.envs.registration.Env",
+      "message": "re-exported import 'gymnasium.envs.registration.Env' -> 'gymnasium.core.Env' was dropped: its origin is not an emitted symbol in any top-level module."
+    },
+    {
+      "severity": "warning",
+      "code": "import_origin_unresolved",
+      "path": "gymnasium.envs.registration.Wrapper",
+      "message": "re-exported import 'gymnasium.envs.registration.Wrapper' -> 'gymnasium.core.Wrapper' was dropped: its origin is not an emitted symbol in any top-level module."
+    },
+    {
+      "severity": "warning",
+      "code": "import_origin_unresolved",
+      "path": "gymnasium.envs.registration.error",
+      "message": "re-exported import 'gymnasium.envs.registration.error' -> 'gymnasium.error' was dropped: its origin is not an emitted symbol in any top-level module."
+    },
+    {
+      "severity": "warning",
+      "code": "import_origin_unresolved",
+      "path": "gymnasium.envs.registration.logger",
+      "message": "re-exported import 'gymnasium.envs.registration.logger' -> 'gymnasium.logger' was dropped: its origin is not an emitted symbol in any top-level module."
+    },
+    {
+      "severity": "warning",
+      "code": "import_origin_unresolved",
+      "path": "gymnasium.envs.registration.warn",
+      "message": "re-exported import 'gymnasium.envs.registration.warn' -> 'gymnasium.logger.warn' was dropped: its origin is not an emitted symbol in any top-level module."
+    }
+  ],
   "outputs": [
     {
       "kind": "file",
       "path": "gymnasium_sys/generated/gymnasium_envs_registration.rs",
-      "hash": "fnv1a64:329c95ee985d17d7",
-      "bytes": 80302
+      "hash": "fnv1a64:f162f133551efac3",
+      "bytes": 65507
     }
   ],
   "gymnasium_package_version": "1.3.0"

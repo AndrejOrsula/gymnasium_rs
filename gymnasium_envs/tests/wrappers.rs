@@ -1,5 +1,6 @@
 //! Integration coverage for [`WrappedEnv`] over a real env: the stateful
 //! [`NormalizeObservation`] wrapper, and `reset_with` options forwarding.
+#![cfg(feature = "ndarray")]
 
 use gymnasium_core::backend::TensorLike;
 use gymnasium_core::env::{Env, ResetOptions};

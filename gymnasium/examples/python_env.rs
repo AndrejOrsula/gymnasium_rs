@@ -1,7 +1,6 @@
 use gymnasium::{
     space::SpaceSampleUniform, Env, GymnasiumResult, PythonEnv, PythonEnvConfig, RenderMode,
 };
-use rand::SeedableRng;
 
 pub fn main() -> GymnasiumResult<()> {
     let mut env = PythonEnv::<f32>::new(PythonEnvConfig {
@@ -10,7 +9,7 @@ pub fn main() -> GymnasiumResult<()> {
         seed: None,
     })?;
 
-    let mut rng = rand::rngs::StdRng::from_os_rng();
+    let mut rng = rand::make_rng::<rand::rngs::StdRng>();
 
     let _reset_return = env.reset()?;
     for _ in 0..1000 {

@@ -1,7 +1,8 @@
 //! UI-agnostic drawable scenes for the classic-control environments.
 //!
 //! [`scene_from_obs`] turns an environment's name plus a live observation vector into a
-//! [`Scene`] of normalized 2D [`Primitive`]s that any frontend (e.g. an egui web app) can
+//! [`gymnasium_core::Scene`] of normalized 2D [`gymnasium_core::Primitive`]s that any
+//! frontend (e.g. an egui web app) can
 //! paint without knowing anything about the physics. The renderer is stateless: it only
 //! needs the observation, because every classic-control env's observation layout is
 //! state-sufficient for drawing (the angle envs trig-encode their angles, which we recover

@@ -74,17 +74,17 @@ fn main() -> Result<(), Box<dyn Error>> {
         args.package_version.display()
     );
 
-    match resolve_generator_commit() {
-        Some(commit) => {
-            write_generator_commit_pin(&args.generator_commit, &commit)?;
+    match resolve_generator_revision() {
+        Some(revision) => {
+            write_generator_commit_pin(&args.generator_commit, &revision)?;
             println!(
-                "wrote pinned pyo3_bindgen generator commit ({commit}) to {}",
+                "wrote pinned pyo3_bindgen generator revision ({revision}) to {}",
                 args.generator_commit.display()
             );
         }
         None => {
             eprintln!(
-                "warning: could not resolve the current pyo3_bindgen generator commit \
+                "warning: could not resolve the current pyo3_bindgen generator revision \
 (PYO3_BINDGEN_BIN is set, or git resolution failed); leaving {} unchanged",
                 args.generator_commit.display()
             );
@@ -199,73 +199,108 @@ fn pyo3_bindgen_manifest_path() -> PathBuf {
         })
 }
 
-/// Resolves the current commit of the `pyo3_bindgen` checkout that would
-/// produce these bindings, so it can be pinned alongside the artifact and
-/// later compared against by `--check`. Returns `None` (unresolvable) when a
-/// pre-built `PYO3_BINDGEN_BIN` is used instead of the sibling checkout, or
-/// when the checkout's commit cannot be resolved via `git`.
-fn resolve_generator_commit() -> Option<String> {
+/// Resolves the current revision of the `pyo3_bindgen` checkout that produces
+/// these bindings. A clean checkout is represented by its commit. A dirty
+/// checkout appends a fingerprint of its binary diff and porcelain status, so
+/// an uncommitted generator is never misreported as the clean HEAD commit.
+fn resolve_generator_revision() -> Option<String> {
     if env::var_os("PYO3_BINDGEN_BIN").is_some() {
         return None;
     }
 
     let manifest_dir = pyo3_bindgen_manifest_path().parent()?.to_path_buf();
-    let output = Command::new("git")
+    let commit_output = Command::new("git")
         .arg("-C")
         .arg(&manifest_dir)
         .args(["rev-parse", "HEAD"])
         .output()
         .ok()?;
-    if !output.status.success() {
+    if !commit_output.status.success() {
         return None;
     }
 
-    let commit = String::from_utf8(output.stdout).ok()?.trim().to_string();
+    let commit = String::from_utf8(commit_output.stdout)
+        .ok()?
+        .trim()
+        .to_string();
     if commit.is_empty() {
-        None
-    } else {
-        Some(commit)
+        return None;
     }
+
+    let status = Command::new("git")
+        .arg("-C")
+        .arg(&manifest_dir)
+        .args(["status", "--porcelain=v1", "--untracked-files=all"])
+        .output()
+        .ok()?;
+    let diff = Command::new("git")
+        .arg("-C")
+        .arg(&manifest_dir)
+        .args(["diff", "--binary", "HEAD", "--"])
+        .output()
+        .ok()?;
+    if !status.status.success() || !diff.status.success() {
+        return None;
+    }
+    if status.stdout.is_empty() {
+        return Some(commit);
+    }
+
+    let mut fingerprint = fnv1a64(&diff.stdout);
+    fingerprint = fnv1a64_continue(fingerprint, &status.stdout);
+    Some(format!("{commit}-dirty-fnv1a64-{fingerprint:016x}"))
 }
 
-fn write_generator_commit_pin(path: &Path, commit: &str) -> Result<(), Box<dyn Error>> {
+fn fnv1a64(bytes: &[u8]) -> u64 {
+    fnv1a64_continue(0xcbf29ce484222325, bytes)
+}
+
+fn fnv1a64_continue(mut hash: u64, bytes: &[u8]) -> u64 {
+    for byte in bytes {
+        hash ^= u64::from(*byte);
+        hash = hash.wrapping_mul(0x100000001b3);
+    }
+    hash
+}
+
+fn write_generator_commit_pin(path: &Path, revision: &str) -> Result<(), Box<dyn Error>> {
     if let Some(parent) = path.parent() {
         fs::create_dir_all(parent)?;
     }
-    fs::write(path, format!("{commit}\n"))?;
+    fs::write(path, format!("{revision}\n"))?;
     Ok(())
 }
 
-/// Compares the committed generator-commit pin against the currently
-/// resolvable `pyo3_bindgen` commit. Mismatches are hard errors (the artifact
-/// may have been produced by a different generator version than the one
+/// Compares the committed generator-revision pin against the currently
+/// resolvable `pyo3_bindgen` revision. Mismatches are hard errors (the artifact
+/// may have been produced by a different generator state than the one
 /// pinned, which the byte comparison alone cannot detect). Missing pin files
-/// or an unresolvable current commit are environmental gaps, not drift, so
+/// or an unresolvable current revision are environmental gaps, not drift, so
 /// they only produce a warning and the comparison is skipped.
 fn check_generator_commit_pin(path: &Path) -> Result<(), Box<dyn Error>> {
-    let pinned_commit = match fs::read_to_string(path) {
+    let pinned_revision = match fs::read_to_string(path) {
         Ok(contents) => contents.trim().to_string(),
         Err(_) => {
             eprintln!(
-                "warning: pinned pyo3_bindgen generator commit file {} not found; skipping the generator-commit check",
+                "warning: pinned pyo3_bindgen generator revision file {} not found; skipping the generator-revision check",
                 path.display()
             );
             return Ok(());
         }
     };
 
-    let Some(current_commit) = resolve_generator_commit() else {
+    let Some(current_revision) = resolve_generator_revision() else {
         eprintln!(
-            "warning: could not resolve the current pyo3_bindgen generator commit \
-(PYO3_BINDGEN_BIN is set, or git resolution failed); skipping the generator-commit check"
+            "warning: could not resolve the current pyo3_bindgen generator revision \
+(PYO3_BINDGEN_BIN is set, or git resolution failed); skipping the generator-revision check"
         );
         return Ok(());
     };
 
-    if pinned_commit != current_commit {
+    if pinned_revision != current_revision {
         return Err(format!(
-            "generated Gymnasium registration bindings are pinned to pyo3_bindgen commit {pinned_commit}, \
-but the current generator is at commit {current_commit}; regenerate with \
+            "generated Gymnasium registration bindings are pinned to pyo3_bindgen revision {pinned_revision}, \
+but the current generator is at revision {current_revision}; regenerate with \
 `cargo run -p gymnasium_sys --example generate_registration --features python` to update the pin"
         )
         .into());
@@ -335,6 +370,6 @@ fn print_help() {
     println!(
         "Generate packaged Gymnasium registration bindings.\n\n\
 Usage:\n  cargo run -p gymnasium_sys --example generate_registration --features python -- [OPTIONS]\n\n\
-Options:\n  -o, --output <PATH>          Rust binding output path\n      --report <PATH>          JSON generation report output path\n      --package-version <PATH> Pinned Gymnasium package version output path\n      --generator-commit <PATH> Pinned pyo3_bindgen generator commit output path\n      --check                  Verify the Rust binding output without writing files\n  -h, --help                   Show this help"
+Options:\n  -o, --output <PATH>          Rust binding output path\n      --report <PATH>          JSON generation report output path\n      --package-version <PATH> Pinned Gymnasium package version output path\n      --generator-commit <PATH> Pinned pyo3_bindgen generator revision output path\n      --check                  Verify the Rust binding output without writing files\n  -h, --help                   Show this help"
     );
 }

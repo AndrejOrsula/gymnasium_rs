@@ -244,7 +244,7 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
     const ACTION_LOW: f32 = -1.0;
     const ACTION_HIGH: f32 = 1.0;
     /// The goal-or-cap autoreset horizon (Gymnasium's `max_episode_steps`); matches the in-kernel
-    /// [`MCC_STEP_CAP`].
+    /// `MCC_STEP_CAP`.
     const MAX_EPISODE_STEPS: usize = MCC_STEP_CAP as usize;
 
     /// Build a resident MountainCarContinuous for `num_envs` lanes with RNG `seed`. All lanes start
@@ -273,7 +273,7 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
     }
 
     /// The CURRENT resident state as one row-major `[N, 2]` device obs buffer `[position, velocity]`,
-    /// packed on-device via [`pack_obs_mcc`] — no host read. A fresh buffer independent of the
+    /// packed on-device via `pack_obs_mcc` — no host read. A fresh buffer independent of the
     /// resident state, so reading it never blocks a later step.
     fn obs_packed_handle(&self) -> Handle {
         let client = WgpuRuntime::client(&Default::default());

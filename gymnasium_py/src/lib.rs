@@ -1312,3 +1312,20 @@ fn gymnasium_error_to_py(err: GymnasiumError) -> PyErr {
         GymnasiumError::NdarrayShapeError(err) => PyValueError::new_err(err.to_string()),
     }
 }
+
+#[cfg(all(test, feature = "envs"))]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn version_mismatch_maps_to_python_runtime_error() {
+        Python::initialize();
+        Python::attach(|py| {
+            let error = gymnasium_error_to_py(GymnasiumError::VersionMismatchError(
+                "generated bindings are stale".to_owned(),
+            ));
+            assert!(error.is_instance_of::<PyRuntimeError>(py));
+            assert!(error.to_string().contains("generated bindings are stale"));
+        });
+    }
+}

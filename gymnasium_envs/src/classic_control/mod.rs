@@ -146,7 +146,7 @@ pub fn register_all(
 /// size), so the same seed would diverge between native and wasm32 builds.
 /// `StdRng` is portable/reproducible across all targets.
 pub(crate) fn seeded_rng(seed: Option<u64>) -> StdRng {
-    seed.map_or_else(StdRng::from_os_rng, StdRng::seed_from_u64)
+    seed.map_or_else(rand::make_rng::<StdRng>, StdRng::seed_from_u64)
 }
 
 /// Apply the provider tag and the standard headless render-mode set that every

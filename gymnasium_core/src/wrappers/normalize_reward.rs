@@ -100,7 +100,7 @@ impl<E: Env> NormalizeReward<E> {
     ///
     /// Every field of [`NormalizeRewardState`] is a scalar, so unlike
     /// [`super::normalize::NormalizeObservation::set_state`] there is no dimensionality to
-    /// validate; this always succeeds. It returns [`Result`] rather than `()` to keep the two
+    /// validate; this always succeeds. It returns `Result` rather than `()` to keep the two
     /// wrappers' checkpointing APIs uniform.
     pub fn set_state(&mut self, state: NormalizeRewardState) -> Result<()> {
         self.discounted_return = state.discounted_return;

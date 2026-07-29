@@ -1,8 +1,8 @@
 //! Shared surface for the GPU-resident "wedge" environments (feature `cubecl-wgpu`): the
 //! [`ResidentPixelEnv`] and [`ResidentContinuousEnv`] traits every on-device env implements, the
 //! env-agnostic [`DeviceStep`] transition signals, and the small on-device/host-side helpers every
-//! resident env's kernels and constructors share ([`hash_draw`], [`cube_grid`],
-//! [`fresh_u32_flag_buffer`]).
+//! resident env's kernels and constructors share (`hash_draw`, `cube_grid`,
+//! `fresh_u32_flag_buffer`).
 //!
 //! A resident env holds its whole state as device tensors and exposes an on-device observation
 //! (a pixel render for [`ResidentPixelEnv`], a packed state vector for [`ResidentContinuousEnv`])
@@ -10,15 +10,16 @@
 //! crosses to the host between steps, so a consumer (e.g. oniro's conv-DQN or continuous
 //! actor-critic collector) can observe → act → step entirely on the GPU. Generic trainers are
 //! written once over a trait and monomorphized per env: pixel envs over [`ResidentPixelEnv`]
-//! ([`super::cart_pole_cubecl::WgpuResidentCartPole`], [`super::flappy_cubecl::WgpuResidentFlappy`]),
+//! ([`crate::classic_control::cart_pole_cubecl::WgpuResidentCartPole`],
+//! [`crate::classic_control::flappy_cubecl::WgpuResidentFlappy`]),
 //! continuous-action envs over [`ResidentContinuousEnv`]
-//! ([`super::pendulum_cubecl::WgpuResidentPendulum`],
-//! [`super::mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous`]).
+//! ([`crate::classic_control::pendulum_cubecl::WgpuResidentPendulum`],
+//! [`crate::classic_control::mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous`]).
 //!
-//! [`cube_grid`] is also used by [`super::cart_pole_cubecl`]'s `cubecl-cpu` physics backend, so
+//! `cube_grid` is also used by `cart_pole_cubecl`'s `cubecl-cpu` physics backend, so
 //! this module compiles under EITHER `cubecl-cpu` or `cubecl-wgpu` (see its two-armed `pub mod
 //! resident` declaration in `mod.rs`) — but everything else here (the traits, [`DeviceStep`],
-//! [`hash_draw`], [`fresh_u32_flag_buffer`]) is `cubecl-wgpu`-only, matching the pre-refactor
+//! `hash_draw`, `fresh_u32_flag_buffer`) is `cubecl-wgpu`-only, matching the pre-refactor
 //! reachability exactly (no dead-code surface added to a `cubecl-cpu`-only build).
 
 use cubecl::prelude::*;

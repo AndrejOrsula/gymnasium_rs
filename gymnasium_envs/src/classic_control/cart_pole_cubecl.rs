@@ -43,7 +43,7 @@ use gymnasium_core::{
     VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn,
     VectorStepReturn,
 };
-use rand::{rngs::StdRng, Rng};
+use rand::{rngs::StdRng, RngExt};
 
 use super::cart_pole::{CartPoleConfig, CartPoleState};
 use super::resident::cube_grid;
@@ -354,7 +354,7 @@ impl CartPolePhysics for CpuPhysics {
         let h_theta_dot = client.create_from_slice(f64::as_bytes(in_theta_dot));
         let h_action = client.create_from_slice(u32::as_bytes(in_action));
 
-        let bytes = n * core::mem::size_of::<f64>();
+        let bytes = core::mem::size_of_val(in_x);
         let o_x = client.empty(bytes);
         let o_x_dot = client.empty(bytes);
         let o_theta = client.empty(bytes);
@@ -876,7 +876,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
 
 /// A fully GPU-RESIDENT batched CartPole on the wgpu runtime — the multi-step wedge API.
 /// State (`x, x_dot, theta, theta_dot`) lives as device tensors held across steps;
-/// [`Self::step_k`] runs K steps via [`cartpole_autoreset_step`] with NO host read between
+/// [`Self::step_k`] runs K steps via `cartpole_autoreset_step` with NO host read between
 /// them (physics + termination + reward + on-device NextStep autoreset via an in-kernel
 /// murmur3 PRNG), reading the whole K-step sequence in ONE batch at the end. This is the
 /// shape oniro's driver calls for GPU-resident collection.
@@ -951,7 +951,7 @@ impl WgpuResidentCartPole {
 
     /// The CURRENT resident observation as ONE row-major `[N, OBS_DIM]` device buffer (lane
     /// `i` at `out[i*OBS_DIM ..][..OBS_DIM]`), packed on-device from the four per-dim state
-    /// handles via [`pack_obs`] — no host read. This is the obs `Handle` a policy net wraps
+    /// handles via `pack_obs` — no host read. This is the obs `Handle` a policy net wraps
     /// (bridge it to a Burn `Tensor<Wgpu>`); it is a fresh buffer independent of the resident
     /// state, so holding/reading it never blocks a later step.
     pub fn obs_packed_handle(&self) -> Handle {
@@ -978,7 +978,7 @@ impl WgpuResidentCartPole {
     }
 
     /// The CURRENT resident state RENDERED as pixels — one `[N, C, H, W]` (C·H·W = 2·16·16)
-    /// row-major device buffer, drawn on-device by [`render_pixels`] (no host render). This is
+    /// row-major device buffer, drawn on-device by `render_pixels` (no host render). This is
     /// the PIXEL obs `Handle` a conv policy wraps (bridge to a Burn `Tensor<Wgpu, 4>`); the
     /// pixel regime where the wedge compounds — GPU-parallel rendering AND a GPU-favorable
     /// Conv2d update. Independent fresh buffer, so reading it never blocks a later step.
@@ -1126,7 +1126,7 @@ impl WgpuResidentCartPole {
     }
 }
 
-/// The resident CartPole as a generic [`ResidentPixelEnv`] (its pixel render bakes a lookahead
+/// The resident CartPole as a generic [`super::resident::ResidentPixelEnv`] (its pixel render bakes a lookahead
 /// frame; contrast the honest single-frame [`super::flappy_cubecl::WgpuResidentFlappy`]). Lets
 /// oniro's generic conv-DQN collector drive CartPole and Flappy through one code path. Methods
 /// forward to the inherent impls (fully-qualified to disambiguate from these same-named trait

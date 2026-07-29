@@ -2,7 +2,7 @@ use gymnasium_core::{
     space::BoxSpace, Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode,
     RenderOutput, ResetOptions, ResetReturn, StepReturn,
 };
-use rand::{rngs::StdRng, Rng};
+use rand::{rngs::StdRng, RngExt};
 
 use super::{
     continuous_action, extract_continuous_action, finish_spec, impl_classic_config, observation,
