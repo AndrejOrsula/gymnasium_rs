@@ -1,19 +1,19 @@
 [workspace]
 members = [
     # Public API
-    "gymnasium",
+    "crates/gymnasium",
     # CLI tool
-    "gymnasium_cli",
+    "crates/gymnasium_cli",
     # Core library
-    "gymnasium_core",
+    "crates/gymnasium_core",
     # Native environment implementations
-    "gymnasium_envs",
+    "crates/gymnasium_envs",
     # Terminal visualization widgets and runners
-    "gymnasium_tui",
+    "crates/gymnasium_tui",
     # Python module
-    "gymnasium_py",
+    "crates/gymnasium_py",
     # Rust FFI bindings
-    "gymnasium_sys",
+    "crates/gymnasium_sys",
 ]
 resolver = "2"
 
@@ -30,11 +30,11 @@ rust-version = "1.92"
 version = "0.1.0"
 
 [workspace.dependencies]
-gymnasium = { path = "gymnasium", version = "0.1.0", default-features = false }
-gymnasium_core = { path = "gymnasium_core", version = "0.1.0", default-features = false }
-gymnasium_envs = { path = "gymnasium_envs", version = "0.1.0", default-features = false }
-gymnasium_sys = { path = "gymnasium_sys", version = "0.1.0" }
-gymnasium_tui = { path = "gymnasium_tui", version = "0.1.0", default-features = false }
+gymnasium = { path = "crates/gymnasium", version = "0.1.0", default-features = false }
+gymnasium_core = { path = "crates/gymnasium_core", version = "0.1.0", default-features = false }
+gymnasium_envs = { path = "crates/gymnasium_envs", version = "0.1.0", default-features = false }
+gymnasium_sys = { path = "crates/gymnasium_sys", version = "0.1.0" }
+gymnasium_tui = { path = "crates/gymnasium_tui", version = "0.1.0", default-features = false }
 
 clap = { version = "4.6", features = ["derive"] }
 itertools = { version = "0.15" }

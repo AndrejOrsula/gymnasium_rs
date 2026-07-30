@@ -155,7 +155,7 @@ jobs:
           files: lcov.info
           fail_ci_if_error: false
 
-      ## Generated gymnasium_sys binding drift gate (see gymnasium_sys/generated/README.md)
+      ## Generated gymnasium_sys binding drift gate (see crates/gymnasium_sys/generated/README.md)
       ## Placed last so doctest/clippy/doc/coverage above still run even if this gate fails.
       - name: gymnasium_sys generated bindings are current
         run: GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test -p ${{ env.SYS_LIB_PACKAGE_NAME }} --features python --verbose

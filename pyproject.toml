@@ -20,8 +20,8 @@ test = ["pytest"]
 
 [tool.maturin]
 features = ["python", "envs", "pyo3/extension-module"]
-manifest-path = "gymnasium_py/Cargo.toml"
-python-source = "gymnasium_py/python"
+manifest-path = "crates/gymnasium_py/Cargo.toml"
+python-source = "crates/gymnasium_py/python"
 
 [tool.isort]
 profile = "black"
