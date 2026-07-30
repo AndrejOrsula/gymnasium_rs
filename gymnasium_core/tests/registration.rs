@@ -2,8 +2,9 @@
 
 use gymnasium_core::{
     registration, space::BoxSpace, BoxDynEnv, Env, EnvConfig, EnvSource, EnvSpec, GymnasiumResult,
-    Registry, ResetReturn, StepReturn,
+    Registry, ResetReturn, RewardSemantics, StepReturn,
 };
+use std::{num::NonZeroU32, time::Duration};
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
 
@@ -124,6 +125,28 @@ fn env_spec_preserves_python_ids_and_rejects_invalid_rust_ids() {
     assert_eq!(py_spec.id(), "CartPole-v1");
     assert_eq!(py_spec.aliases(), &["CartPole-v0".to_string()]);
     assert_eq!(py_spec.source(), &EnvSource::Python);
+}
+
+#[test]
+fn env_spec_timing_and_reward_semantics_are_explicit_and_validated() {
+    let base = rust_spec("rs/registration/timing");
+    assert_eq!(base.decision_interval(), None);
+    assert_eq!(base.action_repeat(), None);
+    assert_eq!(base.reward_semantics(), None);
+
+    let spec = base
+        .with_decision_interval(Duration::from_millis(20))
+        .unwrap()
+        .with_action_repeat(NonZeroU32::new(4).unwrap())
+        .with_reward_semantics(RewardSemantics::Rate);
+    assert_eq!(spec.decision_interval(), Some(Duration::from_millis(20)));
+    assert_eq!(spec.action_repeat(), NonZeroU32::new(4));
+    assert_eq!(spec.reward_semantics(), Some(RewardSemantics::Rate));
+
+    let error = error_string(
+        rust_spec("rs/registration/zero_interval").with_decision_interval(Duration::ZERO),
+    );
+    assert!(error.contains("decision_interval must be greater than zero"));
 }
 
 #[test]

@@ -15,10 +15,10 @@ use crate::{backend::TensorLike, env::Env, wrappers::Wrapper, GymnasiumError, Re
 /// (`E::DType: Float`) and updates on every observation returned by both
 /// [`Env::reset`] and [`Env::step`].
 ///
-/// Statistics accumulate across episodes (never reset), matching Gymnasium. The running vectors
-/// are sized lazily on the first observation and require contiguous storage:
-/// [`Wrapper::wrap_observation`] returns a [`crate::GymnasiumError::ValueError`] for a
-/// non-contiguous observation rather than silently skipping normalization.
+/// Statistics accumulate across episodes (never reset), matching Gymnasium. Running vectors are
+/// sized lazily on the first observation. Values move through [`TensorLike::to_vec`] and
+/// [`TensorLike::replace_from_vec`], so backends retain responsibility for safe synchronization,
+/// copying, repacking, and device-preserving replacement.
 pub struct NormalizeObservation<E: Env> {
     mean: Vec<f64>,
     m2: Vec<f64>,
@@ -127,26 +127,30 @@ where
     E::DType: Float,
 {
     fn wrap_observation(&mut self, _env: &E, observation: &mut E::TensorLike) -> Result<()> {
-        // SAFETY: `observation` is an exclusive `&mut` reference for the duration of this
-        // call; no other handle to the same underlying buffer is alive here.
-        let observation_slice = unsafe { observation.as_slice_mut() };
-        let Some(values) = observation_slice else {
-            return Err(GymnasiumError::ValueError(
-                "NormalizeObservation requires a contiguous observation tensor".to_string(),
-            ));
-        };
+        let mut values = observation.to_vec()?;
         let n = values.len();
         if n == 0 {
             return Ok(());
         }
-        // (Re)size the running vectors to the observation dimensionality on first use.
-        if self.mean.len() != n {
-            self.mean = vec![0.0; n];
-            self.m2 = vec![0.0; n];
-            self.count = 0;
-        }
-        self.count += 1;
-        let count = self.count as f64;
+
+        // Stage statistics until backend replacement succeeds, so an export/import
+        // error cannot advance wrapper state without changing the observation.
+        let mut mean = if self.mean.len() == n {
+            self.mean.clone()
+        } else {
+            vec![0.0; n]
+        };
+        let mut m2 = if self.m2.len() == n {
+            self.m2.clone()
+        } else {
+            vec![0.0; n]
+        };
+        let next_count = if self.mean.len() == n {
+            self.count + 1
+        } else {
+            1
+        };
+        let count = next_count as f64;
         for (index, value) in values.iter_mut().enumerate() {
             let x = value.to_f64().unwrap_or(0.0);
             if x.is_nan() {
@@ -157,45 +161,57 @@ where
                 continue;
             }
             // Welford online mean/variance.
-            let delta = x - self.mean[index];
-            self.mean[index] += delta / count;
-            let delta2 = x - self.mean[index];
-            self.m2[index] += delta * delta2;
-            let variance = if self.count > 1 {
-                self.m2[index] / count
+            let delta = x - mean[index];
+            mean[index] += delta / count;
+            let delta2 = x - mean[index];
+            m2[index] += delta * delta2;
+            let variance = if next_count > 1 {
+                m2[index] / count
             } else {
                 0.0
             };
-            let normalized = (x - self.mean[index]) / (variance + self.epsilon).sqrt();
+            let normalized = (x - mean[index]) / (variance + self.epsilon).sqrt();
             if let Some(converted) = num_traits::cast(normalized) {
                 *value = converted;
             }
         }
+
+        observation.replace_from_vec(values)?;
+        self.mean = mean;
+        self.m2 = m2;
+        self.count = next_count;
         Ok(())
     }
 }
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(feature = "burn", feature = "ndarray", feature = "serde"))]
     use super::*;
+    #[cfg(any(feature = "burn", feature = "ndarray"))]
     use crate::env::{EnvConfig, ResetReturn, StepReturn};
+    #[cfg(any(feature = "burn", feature = "ndarray"))]
     use crate::space::BoxSpace;
 
+    #[cfg(any(feature = "burn", feature = "ndarray"))]
     #[derive(Clone, Copy)]
     struct TestEnvConfig;
 
+    #[cfg(any(feature = "burn", feature = "ndarray"))]
     impl EnvConfig for TestEnvConfig {}
 
     /// Minimal [`Env`] whose observation/action tensor backend is generic, so the same
     /// scaffolding can be reused with any [`TensorLike`] implementation under test. Its
     /// `step`/`reset` are never exercised here: [`NormalizeObservation::wrap_observation`] is
     /// called directly against a hand-built observation.
+    #[cfg(any(feature = "burn", feature = "ndarray"))]
     struct TestEnv<T> {
         action_space: BoxSpace<f32>,
         observation_space: BoxSpace<f32>,
         marker: PhantomData<fn() -> T>,
     }
 
+    #[cfg(any(feature = "burn", feature = "ndarray"))]
     impl<T> Env for TestEnv<T>
     where
         T: TensorLike<f32>,
@@ -253,30 +269,55 @@ mod tests {
             .expect("valid test array")
     }
 
+    #[cfg(feature = "ndarray")]
+    struct RejectingReplacementTensor {
+        shape: Vec<usize>,
+        values: Vec<f32>,
+    }
+
+    #[cfg(feature = "ndarray")]
+    impl TensorLike<f32> for RejectingReplacementTensor {
+        fn shape(&self) -> std::borrow::Cow<'_, [usize]> {
+            std::borrow::Cow::Borrowed(&self.shape)
+        }
+
+        fn from_shape_vec(_shape: &[usize], _data: Vec<f32>) -> Result<Self> {
+            Err(GymnasiumError::ValueError(
+                "replacement deliberately rejected".to_string(),
+            ))
+        }
+
+        fn is_contiguous(&self) -> bool {
+            true
+        }
+
+        fn ensure_contiguous(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn to_vec(&self) -> Result<Vec<f32>> {
+            Ok(self.values.clone())
+        }
+    }
+
     #[cfg(feature = "burn")]
     #[test]
-    fn non_contiguous_observation_returns_error_instead_of_silently_passing_through() {
+    fn owned_export_normalizes_backend_without_borrowed_slices() {
         use crate::backend::burn::BurnTensor;
 
         let env = TestEnv::<BurnTensor<f32>>::new(TestEnvConfig).expect("env construction");
         let mut wrapper = NormalizeObservation::<TestEnv<BurnTensor<f32>>>::new();
-        // `BurnTensor::as_slice_mut` always returns `None`: an entire backend that never
-        // exposes contiguous storage, matching the real Burn/PyTensor case this guards.
         let mut observation =
             BurnTensor::<f32>::from_shape_vec(&[2], vec![1.0, 2.0]).expect("valid burn tensor");
 
-        let result = wrapper.wrap_observation(&env, &mut observation);
+        wrapper
+            .wrap_observation(&env, &mut observation)
+            .expect("owned tensor export/import must support normalization");
 
-        let err =
-            result.expect_err("non-contiguous observation must be rejected, not passed through");
-        assert!(
-            err.to_string().contains("contiguous"),
-            "unexpected error message: {err}"
-        );
+        assert_eq!(wrapper.count(), 1);
         assert_eq!(
-            wrapper.count(),
-            0,
-            "running statistics must stay untouched when normalization cannot run"
+            observation.to_vec().expect("export normalized values"),
+            vec![0.0, 0.0]
         );
     }
 
@@ -321,6 +362,33 @@ mod tests {
         assert!(
             next_observation[0].is_finite(),
             "subsequent normalization must not be poisoned by the earlier NaN"
+        );
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn replacement_failure_keeps_observation_and_statistics_unchanged() {
+        let env =
+            TestEnv::<RejectingReplacementTensor>::new(TestEnvConfig).expect("env construction");
+        let mut wrapper = NormalizeObservation::<TestEnv<RejectingReplacementTensor>>::new();
+        let mut observation = RejectingReplacementTensor {
+            shape: vec![2],
+            values: vec![1.0, 2.0],
+        };
+
+        let error = wrapper
+            .wrap_observation(&env, &mut observation)
+            .expect_err("replacement must fail");
+
+        assert!(error.to_string().contains("deliberately rejected"));
+        assert_eq!(observation.values, vec![1.0, 2.0]);
+        assert_eq!(
+            wrapper.state(),
+            NormalizeObservationState {
+                mean: Vec::new(),
+                m2: Vec::new(),
+                count: 0,
+            }
         );
     }
 

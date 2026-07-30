@@ -20,9 +20,12 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
-use cubecl::wgpu::WgpuRuntime;
+use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+use gymnasium_core::GymnasiumResult;
 
-use super::resident::{hash_draw, launch_dims, DeviceStep, ResidentCore, ResidentPixelEnv};
+use super::resident::{
+    hash_draw, launch_dims, validate_launch_elements, DeviceStep, ResidentCore, ResidentPixelEnv,
+};
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count and stays
 /// valid on capped-block GPU backends. Lanes/pixels tile across a `CubeCount` grid.
@@ -196,16 +199,37 @@ impl WgpuResidentFlappy {
     /// Build a resident Flappy for `num_envs` lanes with RNG `seed`. All lanes start "done", so
     /// the first [`Self::reset_env`] draws a fresh on-device init state per lane.
     pub fn new(num_envs: usize, seed: u64) -> Self {
-        Self {
+        Self::try_new(num_envs, seed)
+            .unwrap_or_else(|error| panic!("invalid resident Flappy configuration: {error}"))
+    }
+
+    /// Fallible constructor using the default WGPU device selector.
+    pub fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self> {
+        Self::try_new_on(num_envs, seed, WgpuDevice::default())
+    }
+
+    /// Fallible constructor with an explicit WGPU device selector.
+    pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        validate_launch_elements(
+            num_envs,
+            Self::RENDER_C * Self::RENDER_H * Self::RENDER_W,
+            "Flappy render",
+        )?;
+        Ok(Self {
             // Packed `[N, OBS_DIM]` lane-major state buffer (4·N f32), plus the shared
             // done/episode/seed.
-            core: ResidentCore::new(num_envs, Self::OBS_DIM, seed),
-        }
+            core: ResidentCore::try_new_on(num_envs, Self::OBS_DIM, seed, device)?,
+        })
+    }
+
+    /// WGPU device selector used by this environment.
+    pub const fn device(&self) -> &WgpuDevice {
+        self.core.device()
     }
 
     /// Launch one on-device autoreset step driven by an already-on-device action handle (`[N]` u32
     /// bytes; the caller guarantees length N), advance the resident state + `done` in place, and
-    /// return this transition's reward/terminated/first device signals.
+    /// return this transition's reward/terminated/truncated/first device signals.
     fn launch_step_handle(&mut self, action_h: Handle) -> DeviceStep {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call stays here.
@@ -238,7 +262,7 @@ impl WgpuResidentFlappy {
             self.core.num_envs,
             "actions len must equal num_envs"
         );
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         let action_h = client.create_from_slice(u32::as_bytes(actions));
         self.launch_step_handle(action_h)
     }
@@ -252,12 +276,16 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
     const RENDER_H: usize = 16;
     const RENDER_W: usize = 16;
 
-    fn new(num_envs: usize, seed: u64) -> Self {
-        WgpuResidentFlappy::new(num_envs, seed)
+    fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        WgpuResidentFlappy::try_new_on(num_envs, seed, device)
     }
 
     fn num_envs(&self) -> usize {
         self.core.num_envs
+    }
+
+    fn device(&self) -> &WgpuDevice {
+        self.core.device()
     }
 
     fn reset_env(&mut self) {
@@ -268,7 +296,7 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
     }
 
     fn render_packed_handle(&self) -> Handle {
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         let n = self.core.num_envs;
         let elems = n * Self::RENDER_C * Self::RENDER_H * Self::RENDER_W;
         let out = client.empty(elems * core::mem::size_of::<f32>());
@@ -286,7 +314,17 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
     }
 
     fn step_device(&mut self, action: Handle) -> DeviceStep {
-        self.launch_step_handle(action)
+        let step = self.launch_step_handle(action);
+        step.with_observation(
+            self.render_packed_handle(),
+            vec![
+                self.core.num_envs,
+                Self::RENDER_C,
+                Self::RENDER_H,
+                Self::RENDER_W,
+            ],
+            gymnasium_core::DeviceDType::F32,
+        )
     }
 }
 

@@ -174,7 +174,7 @@ impl<E: Env> Env for CheckedEnv<E> {
         })
     }
 
-    fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
+    fn render(&mut self) -> Result<RenderOutput> {
         self.ensure_not_closed("render")?;
         self.env.render()
     }

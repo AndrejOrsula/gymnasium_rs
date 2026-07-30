@@ -3,8 +3,8 @@
 #![cfg(feature = "cubecl-cpu")]
 
 use gymnasium_core::{
-    batch_tensors, check_vector_env, split_batched_tensor, CheckOptions, Env, VectorAutoResetMode,
-    VectorEnv, VectorResetOptions, VectorWorkerStepKind,
+    batch_tensors, check_vector_env, split_batched_tensor, CheckOptions, Env, GymnasiumError,
+    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorWorkerStepKind,
 };
 use gymnasium_envs::{
     CartPoleConfig, CartPoleEnv, CartPoleState, CubeCartPoleVectorEnv, DiscreteAction, Observation,
@@ -326,4 +326,33 @@ fn cube_cart_pole_rejects_all_false_reset_mask() {
     let mut env = CubeCartPoleVectorEnv::new(cfg, 2, VectorAutoResetMode::NextStep).unwrap();
     let result = env.reset(VectorResetOptions::new().with_reset_mask(vec![false, false]));
     assert!(result.is_err(), "all-false reset mask must be rejected");
+}
+
+#[test]
+fn cube_cart_pole_explicitly_rejects_unsupported_worker_reset_options() {
+    let cfg = CartPoleConfig::default().with_seed(1);
+    let mut env = CubeCartPoleVectorEnv::new(cfg, 2, VectorAutoResetMode::NextStep).unwrap();
+    let error = match env.reset(VectorResetOptions::new().with_worker_seeds([Some(3), None])) {
+        Ok(_) => panic!("CubeCL vector reset options should be rejected"),
+        Err(error) => error,
+    };
+
+    match error {
+        GymnasiumError::VectorWorkerError {
+            operation,
+            worker_index,
+            source,
+        } => {
+            assert_eq!(operation, "reset");
+            assert_eq!(worker_index, 0);
+            assert!(matches!(
+                *source,
+                GymnasiumError::UnsupportedResetOptions {
+                    seed_requested: true,
+                    ..
+                }
+            ));
+        }
+        error => panic!("expected structured vector worker error, got {error}"),
+    }
 }

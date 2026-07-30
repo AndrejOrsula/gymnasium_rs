@@ -15,6 +15,16 @@ pub struct DictSpace<A: DType, T: TensorLike<A>> {
     shape: Vec<usize>,
 }
 
+impl<A: DType, T: TensorLike<A>> Clone for DictSpace<A, T> {
+    fn clone(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            offsets: self.offsets.clone(),
+            shape: self.shape.clone(),
+        }
+    }
+}
+
 impl<A: DType, T: TensorLike<A>> DictSpace<A, T> {
     /// Creates an ordered dictionary space.
     ///

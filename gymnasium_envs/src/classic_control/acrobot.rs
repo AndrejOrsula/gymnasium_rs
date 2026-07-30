@@ -1,4 +1,4 @@
-use std::f64::consts::PI;
+use std::{f64::consts::PI, time::Duration};
 
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
@@ -106,6 +106,7 @@ impl AcrobotEnv {
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(ACROBOT_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(ACROBOT_MAX_EPISODE_STEPS)?
+            .with_decision_interval(Duration::from_millis(200))?
             .with_reward_range(Some(-1.0), Some(0.0))
             .map(finish_spec)
     }
@@ -238,8 +239,21 @@ impl Env for AcrobotEnv {
         self.reset_core()
     }
 
-    fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
-        render_frame(&self.cfg.render_mode, "Acrobot", || self.render_text())
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        render_frame(
+            &self.cfg.render_mode,
+            "Acrobot",
+            || self.render_text(),
+            || {
+                self.state
+                    .ok_or_else(|| {
+                        GymnasiumError::EnvLifecycleError(
+                            "Acrobot scene render requires reset before render".to_string(),
+                        )
+                    })?
+                    .observation()
+            },
+        )
     }
 
     fn render_fps(&self) -> Option<u32> {

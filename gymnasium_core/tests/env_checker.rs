@@ -79,8 +79,8 @@ impl Env for LooseTerminalEnv {
         })
     }
 
-    fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
-        Ok(Box::new(String::from("frame")))
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        Ok(RenderOutput::text("frame"))
     }
 
     fn close(&mut self) -> GymnasiumResult<()> {

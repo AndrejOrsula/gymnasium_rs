@@ -1,7 +1,7 @@
 use crate::{
     backend::common::num_elements,
     space::{BoxSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace},
-    GymnasiumError, Result,
+    GymnasiumError, PythonSpaceKind, Result,
 };
 use pyo3::{
     exceptions::PyAttributeError,
@@ -9,36 +9,20 @@ use pyo3::{
     Bound, PyAny,
 };
 
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-pub(crate) enum PythonSpaceKind {
-    Box,
-    Discrete,
-    MultiBinary,
-    MultiDiscrete,
-}
-
-impl PythonSpaceKind {
-    pub(crate) fn name(self) -> &'static str {
-        match self {
-            Self::Box => "Box",
-            Self::Discrete => "Discrete",
-            Self::MultiBinary => "MultiBinary",
-            Self::MultiDiscrete => "MultiDiscrete",
-        }
-    }
-}
-
 pub(crate) struct PythonSpaceClass {
     pub(crate) name: String,
     pub(crate) kind: Option<PythonSpaceKind>,
 }
 
-pub(crate) fn typed_integer_space_error(space_kind: PythonSpaceKind) -> GymnasiumError {
-    GymnasiumError::SpaceError(format!(
-        "{} Python spaces need typed integer action support before they can be represented by \
-         PythonEnv<T>",
-        space_kind.name()
-    ))
+pub(crate) fn typed_integer_space_error(
+    space_label: &str,
+    space_kind: PythonSpaceKind,
+) -> GymnasiumError {
+    GymnasiumError::UnsupportedPythonSpace {
+        space_label: space_label.to_owned(),
+        space_kind,
+        adapter: "PythonEnv<T>",
+    }
 }
 
 pub(crate) fn classify_space(
@@ -206,15 +190,15 @@ where
                 .map_err(|err| with_python_space_context(err, space_label))
         }
         Some(PythonSpaceKind::Discrete) => Err(with_python_space_context(
-            typed_integer_space_error(PythonSpaceKind::Discrete),
+            typed_integer_space_error(space_label, PythonSpaceKind::Discrete),
             space_label,
         )),
         Some(PythonSpaceKind::MultiBinary) => Err(with_python_space_context(
-            typed_integer_space_error(PythonSpaceKind::MultiBinary),
+            typed_integer_space_error(space_label, PythonSpaceKind::MultiBinary),
             space_label,
         )),
         Some(PythonSpaceKind::MultiDiscrete) => Err(with_python_space_context(
-            typed_integer_space_error(PythonSpaceKind::MultiDiscrete),
+            typed_integer_space_error(space_label, PythonSpaceKind::MultiDiscrete),
             space_label,
         )),
         _ => Err(GymnasiumError::SpaceError(format!(
@@ -248,7 +232,7 @@ fn get_python_space_attr<'py>(
     space.getattr(attr_name).map_err(|err| {
         GymnasiumError::SpaceError(format!(
             "{space_label}.{}.{attr_name} is unavailable: {err}",
-            space_kind.name()
+            space_kind.as_str()
         ))
     })
 }
@@ -264,13 +248,14 @@ fn get_optional_python_space_attr<'py>(
         Err(err) if err.is_instance_of::<PyAttributeError>(space.py()) => Ok(None),
         Err(err) => Err(GymnasiumError::SpaceError(format!(
             "{space_label}.{}.{attr_name} is unavailable: {err}",
-            space_kind.name()
+            space_kind.as_str()
         ))),
     }
 }
 
 fn with_python_space_context(err: GymnasiumError, space_label: &str) -> GymnasiumError {
     match err {
+        err @ GymnasiumError::UnsupportedPythonSpace { .. } => err,
         GymnasiumError::SpaceError(message) => {
             GymnasiumError::SpaceError(format!("{space_label}: {message}"))
         }
@@ -363,7 +348,7 @@ fn extract_python_usize_attr(
     attr.extract::<usize>().map_err(|err| {
         GymnasiumError::SpaceError(format!(
             "{space_label}.{}.{attr_name} must be a non-negative usize: {err}",
-            space_kind.name()
+            space_kind.as_str()
         ))
     })
 }

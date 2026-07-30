@@ -37,12 +37,25 @@ where
         }
     }
 
-    /// Materialise the stored data as a ranked Burn tensor on ANY backend `B` (constructed on
-    /// `B`'s default device). Errors if the dynamic rank does not match `D`.
+    /// Materialise the stored data as a ranked Burn tensor on backend `B`'s default device.
+    ///
+    /// Prefer [`Self::into_ranked_on`] when device placement matters.
     pub fn into_ranked<B: Backend, const D: usize>(self) -> Result<::burn::tensor::Tensor<B, D>>
     where
         B::Device: Default,
     {
+        self.into_ranked_on(&B::Device::default())
+    }
+
+    /// Materialise the stored host data as a ranked Burn tensor on `device`.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the stored dynamic rank does not match `D`.
+    pub fn into_ranked_on<B: Backend, const D: usize>(
+        self,
+        device: &B::Device,
+    ) -> Result<::burn::tensor::Tensor<B, D>> {
         if self.data.shape.len() != D {
             return Err(GymnasiumError::ValueError(format!(
                 "Burn Tensor rank {D} cannot represent dynamic shape {:?}",
@@ -50,10 +63,7 @@ where
             )));
         }
 
-        Ok(::burn::tensor::Tensor::from_data(
-            self.data,
-            &B::Device::default(),
-        ))
+        Ok(::burn::tensor::Tensor::from_data(self.data, device))
     }
 }
 
@@ -62,7 +72,7 @@ where
     T: DType + ::burn::tensor::Element,
 {
     fn backend(&self) -> BackendKind {
-        BackendKind::Burn
+        BackendKind::BurnData
     }
 
     fn device(&self) -> DeviceKind {
@@ -92,14 +102,6 @@ where
         Ok(())
     }
 
-    unsafe fn as_slice(&self) -> Option<&[T]> {
-        None
-    }
-
-    unsafe fn as_slice_mut(&mut self) -> Option<&mut [T]> {
-        None
-    }
-
     fn to_vec(&self) -> Result<Vec<T>> {
         self.data.to_vec::<T>().map_err(|err| {
             GymnasiumError::TypeError(format!("failed to export Burn tensor values: {err:?}"))
@@ -117,11 +119,12 @@ where
         BackendKind::Burn
     }
 
-    // Reported as CPU: the only Burn backend gymnasium constructs tensors on today is the
-    // NdArray (CPU) default. A device-kind-accurate report for GPU backends (e.g. a
-    // `DeviceKind::Wgpu`) is a follow-up alongside a wgpu `TensorLike` producer.
     fn device(&self) -> DeviceKind {
-        DeviceKind::Cpu
+        let device = ::burn::tensor::Tensor::device(self);
+        DeviceKind::Provider {
+            backend: ::std::any::type_name::<B>(),
+            device: format!("{device:?}"),
+        }
     }
 
     fn shape(&self) -> Cow<'_, [usize]> {
@@ -132,15 +135,7 @@ where
     where
         Self: Sized,
     {
-        if shape.len() != D {
-            return Err(GymnasiumError::ValueError(format!(
-                "Burn Tensor rank {D} cannot represent dynamic shape {shape:?}"
-            )));
-        }
-
-        validate_shape_data_len(shape, data.len())?;
-        let data = ::burn::tensor::TensorData::new(data, shape.to_vec());
-        Ok(Self::from_data(data, &B::Device::default()))
+        burn_tensor_from_shape_vec_on(shape, data, &B::Device::default())
     }
 
     fn is_contiguous(&self) -> bool {
@@ -151,19 +146,49 @@ where
         Ok(())
     }
 
-    unsafe fn as_slice(&self) -> Option<&[T]> {
-        None
-    }
-
-    unsafe fn as_slice_mut(&mut self) -> Option<&mut [T]> {
-        None
-    }
-
     fn to_vec(&self) -> Result<Vec<T>> {
         self.to_data().to_vec::<T>().map_err(|err| {
             GymnasiumError::TypeError(format!("failed to export Burn tensor values: {err:?}"))
         })
     }
+
+    fn replace_from_vec(&mut self, data: Vec<T>) -> Result<()> {
+        let shape = ::burn::tensor::Tensor::shape(self).dims::<D>().to_vec();
+        validate_shape_data_len(&shape, data.len())?;
+        let device = ::burn::tensor::Tensor::device(self);
+        let data = ::burn::tensor::TensorData::new(data, shape);
+        *self = Self::from_data(data, &device);
+        Ok(())
+    }
+}
+
+/// Construct a ranked Burn tensor on an explicit device.
+///
+/// Unlike [`TensorLike::from_shape_vec`], this function never selects
+/// [`Default::default`] device placement implicitly.
+///
+/// # Errors
+///
+/// Returns an error when `shape` has the wrong rank, its element count
+/// overflows, or it does not match `data.len()`.
+pub fn burn_tensor_from_shape_vec_on<T, B, const D: usize>(
+    shape: &[usize],
+    data: Vec<T>,
+    device: &B::Device,
+) -> Result<::burn::tensor::Tensor<B, D>>
+where
+    T: DType + ::burn::tensor::Element,
+    B: Backend,
+{
+    if shape.len() != D {
+        return Err(GymnasiumError::ValueError(format!(
+            "Burn Tensor rank {D} cannot represent dynamic shape {shape:?}"
+        )));
+    }
+
+    validate_shape_data_len(shape, data.len())?;
+    let data = ::burn::tensor::TensorData::new(data, shape.to_vec());
+    Ok(::burn::tensor::Tensor::from_data(data, device))
 }
 
 fn validate_shape_data_len(shape: &[usize], data_len: usize) -> Result<()> {

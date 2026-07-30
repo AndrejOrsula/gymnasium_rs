@@ -257,10 +257,22 @@ impl Env for MountainCarContinuousEnv {
         self.reset_core()
     }
 
-    fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
-        render_frame(&self.cfg.render_mode, "MountainCarContinuous", || {
-            self.render_text()
-        })
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        render_frame(
+            &self.cfg.render_mode,
+            "MountainCarContinuous",
+            || self.render_text(),
+            || {
+                self.state
+                    .ok_or_else(|| {
+                        GymnasiumError::EnvLifecycleError(
+                            "MountainCarContinuous scene render requires reset before render"
+                                .to_string(),
+                        )
+                    })?
+                    .observation()
+            },
+        )
     }
 
     fn render_fps(&self) -> Option<u32> {

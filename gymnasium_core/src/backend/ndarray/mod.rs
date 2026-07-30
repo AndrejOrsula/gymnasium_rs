@@ -43,14 +43,6 @@ where
         Ok(())
     }
 
-    unsafe fn as_slice(&self) -> Option<&[T]> {
-        self.as_slice_memory_order()
-    }
-
-    unsafe fn as_slice_mut(&mut self) -> Option<&mut [T]> {
-        self.as_slice_memory_order_mut()
-    }
-
     fn to_vec(&self) -> Result<Vec<T>> {
         if ndarray::Array::is_standard_layout(self) {
             let values = self

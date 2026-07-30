@@ -4,7 +4,40 @@
 //! K-step sequence with a single host sync. Only under `--features cubecl-wgpu`.
 #![cfg(feature = "cubecl-wgpu")]
 
-use gymnasium_envs::WgpuResidentCartPole;
+use gymnasium_core::{BackendKind, CubeClWgpuBuffer, DeviceDType, DeviceKind, VectorAutoResetMode};
+use gymnasium_envs::{ResidentPixelEnv, WgpuResidentCartPole};
+
+#[test]
+fn wgpu_resident_constructor_is_fallible_and_device_explicit() {
+    use cubecl::wgpu::WgpuDevice;
+
+    let error = match WgpuResidentCartPole::try_new(0, 1) {
+        Err(error) => error,
+        Ok(_) => panic!("zero resident lanes must be rejected without initializing WGPU"),
+    };
+    assert!(error.to_string().contains("num_envs must be at least 1"));
+
+    let render_width = WgpuResidentCartPole::RENDER_C
+        * WgpuResidentCartPole::RENDER_H
+        * WgpuResidentCartPole::RENDER_W;
+    let too_many_for_render = (u32::MAX as usize / render_width) + 1;
+    let error = match WgpuResidentCartPole::try_new(too_many_for_render, 1) {
+        Err(error) => error,
+        Ok(_) => panic!("render launch counts beyond u32 must fail before allocating"),
+    };
+    assert!(
+        error.to_string().contains("CartPole render element count")
+            && error.to_string().contains("u32 kernel-index limit")
+    );
+
+    let env = WgpuResidentCartPole::try_new_on(1, 1, WgpuDevice::default())
+        .expect("explicit default-device construction");
+    assert_eq!(env.device(), &WgpuDevice::default());
+    assert_eq!(
+        <WgpuResidentCartPole as ResidentPixelEnv>::device(&env),
+        env.device()
+    );
+}
 
 #[test]
 fn wgpu_resident_step_k_collects_and_autoresets() {
@@ -32,6 +65,11 @@ fn wgpu_resident_step_k_collects_and_autoresets() {
     assert_eq!(roll.observations[0].len(), n, "N lanes per row");
     assert_eq!(roll.rewards.len(), k);
     assert_eq!(roll.terminated.len(), k);
+    assert_eq!(roll.truncated.len(), k);
+    assert!(
+        roll.truncated.iter().flatten().all(|&flag| !flag),
+        "bare resident CartPole has no TimeLimit truncation"
+    );
     assert_eq!(roll.first.len(), k);
 
     // Constant push must terminate some lane, and a terminated lane must autoreset.
@@ -135,6 +173,138 @@ fn wgpu_resident_step_device_advances_from_device_action_handle() {
         "state must advance after step_device"
     );
     println!("WgpuResidentCartPole step_device: advanced {n} lanes from a device action handle");
+}
+
+#[test]
+fn wgpu_resident_checked_pixel_step_rejects_wrong_bytes_without_mutation() {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+
+    assert_eq!(
+        <WgpuResidentCartPole as ResidentPixelEnv>::AUTO_RESET_MODE,
+        VectorAutoResetMode::NextStep
+    );
+
+    let n = 4usize;
+    let mut env = WgpuResidentCartPole::new(n, 29);
+    let _ = env.reset();
+    let client = WgpuRuntime::client(&Default::default());
+    let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
+    let before = read(env.obs_packed_handle());
+
+    let short_action = client.create_from_slice(u32::as_bytes(&vec![1u32; n - 1]));
+    let error = env
+        .step_device_checked(short_action)
+        .expect_err("wrong action byte length must fail before launch");
+    assert!(
+        error
+            .to_string()
+            .contains("shape [4] with dtype u32 requires 16 bytes")
+            && error.to_string().contains("got 12 bytes"),
+        "error must report expected action shape and byte length: {error}"
+    );
+    assert_eq!(
+        read(env.obs_packed_handle()),
+        before,
+        "rejected action must not advance resident state"
+    );
+
+    let mut invalid_offset_action = client.create_from_slice(u32::as_bytes(&vec![1u32; n]));
+    invalid_offset_action.offset_start = Some((n * core::mem::size_of::<u32>() + 1) as u64);
+    let error = env
+        .step_device_checked(invalid_offset_action)
+        .expect_err("invalid raw handle offsets must fail without arithmetic underflow");
+    assert!(
+        error.to_string().contains("offsets") && error.to_string().contains("exceed"),
+        "error must describe invalid handle offsets: {error}"
+    );
+    assert_eq!(read(env.obs_packed_handle()), before);
+
+    // SAFETY: the handle is allocated here by the default WGPU client.
+    let wrong_shape = unsafe {
+        CubeClWgpuBuffer::try_from_handle(
+            client.create_from_slice(u32::as_bytes(&vec![1u32; n])),
+            vec![2, 2],
+            DeviceDType::U32,
+            WgpuDevice::default(),
+        )
+    }
+    .expect("metadata matches the raw byte extent");
+    let error = env
+        .step_buffer(wrong_shape)
+        .expect_err("typed action shape must be checked before launch");
+    assert!(error.to_string().contains("shape must be [4], got [2, 2]"));
+    assert_eq!(read(env.obs_packed_handle()), before);
+}
+
+#[test]
+fn wgpu_resident_typed_pixel_buffers_preserve_transport_metadata() {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+
+    let n = 2usize;
+    let mut env = WgpuResidentCartPole::new(n, 37);
+    let _ = env.reset();
+    let client = WgpuRuntime::client(&Default::default());
+
+    let render = env
+        .render_packed_buffer()
+        .expect("resident render metadata must match allocation");
+    assert_eq!(
+        render.shape(),
+        &[
+            n,
+            WgpuResidentCartPole::RENDER_C,
+            WgpuResidentCartPole::RENDER_H,
+            WgpuResidentCartPole::RENDER_W,
+        ]
+    );
+    assert_eq!(render.dtype(), DeviceDType::F32);
+    assert_eq!(render.device(), &WgpuDevice::default());
+    let metadata = render.metadata();
+    assert_eq!(metadata.backend, BackendKind::Other("cubecl-wgpu"));
+    assert_eq!(
+        metadata.device,
+        DeviceKind::Other("DefaultDevice".to_string())
+    );
+    assert!(metadata.is_contiguous);
+
+    // SAFETY: the handle is allocated here by the default WGPU client.
+    let action = unsafe {
+        CubeClWgpuBuffer::try_from_handle(
+            client.create_from_slice(u32::as_bytes(&vec![1u32; n])),
+            vec![n],
+            DeviceDType::U32,
+            WgpuDevice::default(),
+        )
+    }
+    .expect("typed pixel action");
+    let step = env.step_buffer(action).expect("typed resident step");
+    assert_eq!(step.device(), env.device());
+    assert_eq!(step.num_envs(), n);
+    assert_eq!(step.auto_reset_mode(), VectorAutoResetMode::NextStep);
+    assert_eq!(step.reward_buffer().unwrap().shape(), &[n]);
+    assert_eq!(step.reward_buffer().unwrap().dtype(), DeviceDType::F32);
+    assert_eq!(step.terminated_buffer().unwrap().dtype(), DeviceDType::U32);
+    assert_eq!(step.truncated_buffer().unwrap().dtype(), DeviceDType::U32);
+    assert_eq!(step.first_buffer().unwrap().dtype(), DeviceDType::U32);
+    assert_eq!(
+        step.observation_buffer().unwrap().shape(),
+        &[
+            n,
+            WgpuResidentCartPole::RENDER_C,
+            WgpuResidentCartPole::RENDER_H,
+            WgpuResidentCartPole::RENDER_W,
+        ]
+    );
+    assert_eq!(
+        step.final_observation_buffer().unwrap().shape(),
+        step.observation_buffer().unwrap().shape()
+    );
+    assert_eq!(step.infos().num_envs(), n);
+    assert!(step.infos().is_empty());
+    assert_eq!(step.final_infos().num_envs(), n);
+    assert!(step.final_infos().is_empty());
 }
 
 /// The resident kernels tile across a `CubeCount` grid, so `num_envs` may exceed one

@@ -1,16 +1,10 @@
-//! Type-erased catalog over the DISCRETE-ACTION Rust-native environments.
+//! Typed catalog over all Rust-native classic-control environments.
 //!
-//! `AnyNativeEnv` / `AnyNativeVectorEnv` fix `ActionTensorLike = DiscreteAction`,
-//! so only discrete envs are members of [`NativeEnvKind`]. The catalog registers
-//! exactly those envs (`adapters::register_catalog_envs`), so every id it lists
-//! through `ids`/`spec`/`aliases` is constructible through `make`/`kind` — the
-//! discovery surface and the construction surface cannot drift apart.
-//!
-//! Continuous-action envs (e.g. Pendulum) are deliberately outside the catalog.
-//! They remain first-class registered envs: build a plain [`Registry`] with
-//! [`crate::register_all`] and construct them via their concrete types
-//! (`registry.make::<PendulumEnv>(..)`). Extending the erasure to continuous
-//! actions is deferred until a consumer needs it.
+//! Discovery spans discrete and continuous action families. Construction stays
+//! statically typed through [`NativeEnvCatalog::make_discrete`] and
+//! [`NativeEnvCatalog::make_continuous`] (plus their vector counterparts).
+//! The older [`NativeEnvCatalog::make`] and [`NativeEnvCatalog::make_vector`]
+//! names remain discrete compatibility shims.
 
 #[cfg(feature = "dataset")]
 pub use crate::rollout::{
@@ -21,16 +15,62 @@ pub use crate::rollout::{
 mod adapters;
 
 pub use adapters::NativeEnvKind;
-use adapters::{adapter_for_id, AnyNativeEnvInner, AnyNativeVectorEnvInner};
+use adapters::{
+    action_kind_for_id, adapter_for_id, continuous_adapter_for_id, AnyNativeContinuousEnvInner,
+    AnyNativeContinuousVectorEnvInner, AnyNativeEnvInner, AnyNativeVectorEnvInner,
+};
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
-    Env, EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderFrame,
-    RenderMode, RenderOutput, ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv,
-    VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    Env, EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode,
+    RenderOutput, ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv, VectorResetOptions,
+    VectorResetReturn, VectorStepReturn,
 };
 
-use crate::classic_control::{DiscreteAction, Observation};
+use crate::classic_control::{ContinuousAction, DiscreteAction, Observation};
 use crate::preview::{NativeTextPreview, NativeTextPreviewConfig};
+
+/// Action family required by a native environment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum NativeActionKind {
+    Discrete,
+    Continuous,
+}
+
+impl NativeActionKind {
+    #[must_use]
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            Self::Discrete => "discrete",
+            Self::Continuous => "continuous",
+        }
+    }
+}
+
+/// Borrowed discovery record for one native environment.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub struct NativeEnvDescriptor<'catalog> {
+    spec: &'catalog EnvSpec,
+    action_kind: NativeActionKind,
+}
+
+impl<'catalog> NativeEnvDescriptor<'catalog> {
+    #[must_use]
+    pub const fn spec(self) -> &'catalog EnvSpec {
+        self.spec
+    }
+
+    #[must_use]
+    pub fn id(self) -> &'catalog str {
+        self.spec.id()
+    }
+
+    #[must_use]
+    pub const fn action_kind(self) -> NativeActionKind {
+        self.action_kind
+    }
+}
 
 /// Construction config for a scalar Rust-native environment.
 #[derive(Clone, Debug)]
@@ -196,7 +236,7 @@ impl NativeVectorEnvConfig {
 }
 
 /// Catalog of Rust-native environments and their construction adapters.
-#[derive(Clone, Default)]
+#[derive(Clone)]
 pub struct NativeEnvCatalog {
     registry: Registry,
 }
@@ -217,6 +257,20 @@ impl NativeEnvCatalog {
         self.registry.ids()
     }
 
+    pub fn discrete_ids(&self) -> Vec<&str> {
+        self.ids()
+            .into_iter()
+            .filter(|id| action_kind_for_id(id) == Some(NativeActionKind::Discrete))
+            .collect()
+    }
+
+    pub fn continuous_ids(&self) -> Vec<&str> {
+        self.ids()
+            .into_iter()
+            .filter(|id| action_kind_for_id(id) == Some(NativeActionKind::Continuous))
+            .collect()
+    }
+
     pub fn aliases(&self) -> Vec<(&str, &str)> {
         self.registry.aliases()
     }
@@ -225,51 +279,107 @@ impl NativeEnvCatalog {
         self.registry.spec(id_or_alias)
     }
 
+    pub fn descriptor(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvDescriptor<'_>> {
+        let spec = self.spec(id_or_alias)?;
+        let Some(action_kind) = action_kind_for_id(spec.id()) else {
+            return Err(GymnasiumError::RegistrationError(format!(
+                "Native environment '{}' is registered but has no typed catalog adapter",
+                spec.id()
+            )));
+        };
+        Ok(NativeEnvDescriptor { spec, action_kind })
+    }
+
+    pub fn descriptors(&self) -> GymnasiumResult<Vec<NativeEnvDescriptor<'_>>> {
+        self.ids()
+            .into_iter()
+            .map(|id| self.descriptor(id))
+            .collect()
+    }
+
     pub fn canonical_id(&self, id_or_alias: &str) -> GymnasiumResult<String> {
         Ok(self.spec(id_or_alias)?.id().to_string())
     }
 
+    /// Return the legacy discrete catalog kind.
+    ///
+    /// Continuous descriptors intentionally have no `NativeEnvKind`; use
+    /// [`Self::descriptor`] to inspect their action family.
     pub fn kind(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvKind> {
         let spec = self.spec(id_or_alias)?;
         adapter_for_id(spec.id())
             .map(|adapter| adapter.kind())
-            .ok_or_else(|| {
-                GymnasiumError::RegistrationError(format!(
-                    "Native environment '{}' is registered but has no catalog adapter",
-                    spec.id()
-                ))
-            })
+            .ok_or_else(|| unsupported_capability(spec.id(), "discrete-action catalog kind"))
     }
 
+    /// Compatibility alias for [`Self::make_discrete`].
     pub fn make(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeEnv> {
+        self.make_discrete(cfg)
+    }
+
+    pub fn make_discrete(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeEnv> {
         let spec = self.spec(cfg.env_id())?.clone();
         let adapter = adapter_for_id(spec.id()).ok_or_else(|| {
-            GymnasiumError::RegistrationError(format!(
-                "Native environment '{}' is registered but has no catalog adapter",
-                spec.id()
-            ))
+            unsupported_capability(spec.id(), "discrete-action scalar construction")
         })?;
+        let kind = adapter.kind();
         let inner = adapter.make(&self.registry, &cfg)?;
-        Ok(AnyNativeEnv { spec, inner })
+        Ok(AnyNativeEnv { spec, kind, inner })
     }
 
-    pub fn make_vector(&self, cfg: NativeVectorEnvConfig) -> GymnasiumResult<AnyNativeVectorEnv> {
-        if cfg.num_envs() == 0 {
-            return Err(GymnasiumError::InvalidConfigError(
-                "Native vector env requires num_envs to be greater than zero".to_string(),
-            ));
-        }
+    pub fn make_continuous(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeContinuousEnv> {
+        let spec = self.spec(cfg.env_id())?.clone();
+        let adapter = continuous_adapter_for_id(spec.id()).ok_or_else(|| {
+            unsupported_capability(spec.id(), "continuous-action scalar construction")
+        })?;
+        let inner = adapter.make(&self.registry, &cfg)?;
+        Ok(AnyNativeContinuousEnv { spec, inner })
+    }
 
+    /// Compatibility alias for [`Self::make_discrete_vector`].
+    pub fn make_vector(&self, cfg: NativeVectorEnvConfig) -> GymnasiumResult<AnyNativeVectorEnv> {
+        self.make_discrete_vector(cfg)
+    }
+
+    pub fn make_discrete_vector(
+        &self,
+        cfg: NativeVectorEnvConfig,
+    ) -> GymnasiumResult<AnyNativeVectorEnv> {
+        validate_vector_config(&cfg)?;
         let spec = self.spec(cfg.env_id())?.clone();
         let seeds = cfg.seeds()?;
         let adapter = adapter_for_id(spec.id()).ok_or_else(|| {
-            GymnasiumError::RegistrationError(format!(
-                "Native environment '{}' is registered but has no catalog adapter",
-                spec.id()
-            ))
+            unsupported_capability(spec.id(), "discrete-action vector construction")
+        })?;
+        let kind = adapter.kind();
+        let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
+        Ok(AnyNativeVectorEnv { spec, kind, inner })
+    }
+
+    pub fn make_continuous_vector(
+        &self,
+        cfg: NativeVectorEnvConfig,
+    ) -> GymnasiumResult<AnyNativeContinuousVectorEnv> {
+        validate_vector_config(&cfg)?;
+        let spec = self.spec(cfg.env_id())?.clone();
+        let seeds = cfg.seeds()?;
+        let adapter = continuous_adapter_for_id(spec.id()).ok_or_else(|| {
+            unsupported_capability(spec.id(), "continuous-action vector construction")
         })?;
         let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
-        Ok(AnyNativeVectorEnv { spec, inner })
+        Ok(AnyNativeContinuousVectorEnv { spec, inner })
+    }
+
+    fn validate_discrete_preview(&self, id_or_alias: &str) -> GymnasiumResult<()> {
+        let descriptor = self.descriptor(id_or_alias)?;
+        if descriptor.action_kind() == NativeActionKind::Discrete {
+            Ok(())
+        } else {
+            Err(unsupported_capability(
+                descriptor.id(),
+                "discrete-action text preview",
+            ))
+        }
     }
 
     pub fn text_frames(
@@ -278,6 +388,7 @@ impl NativeEnvCatalog {
         count: usize,
         seed: u64,
     ) -> GymnasiumResult<Vec<String>> {
+        self.validate_discrete_preview(id_or_alias)?;
         NativeTextPreview::render(
             self,
             NativeTextPreviewConfig::new(id_or_alias)
@@ -292,6 +403,13 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedRollout> {
+        let descriptor = self.descriptor(cfg.env_id())?;
+        if descriptor.action_kind() != NativeActionKind::Discrete {
+            return Err(unsupported_capability(
+                descriptor.id(),
+                "discrete-action trajectory recording",
+            ));
+        }
         NativeRolloutRecorder::new(self).record_rollout(cfg)
     }
 
@@ -300,13 +418,37 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeVectorRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedVectorRollout> {
+        let descriptor = self.descriptor(cfg.env_id())?;
+        if descriptor.action_kind() != NativeActionKind::Discrete {
+            return Err(unsupported_capability(
+                descriptor.id(),
+                "discrete-action vector trajectory recording",
+            ));
+        }
         NativeRolloutRecorder::new(self).record_vector_rollout(cfg)
+    }
+}
+
+fn validate_vector_config(cfg: &NativeVectorEnvConfig) -> GymnasiumResult<()> {
+    if cfg.num_envs() == 0 {
+        return Err(GymnasiumError::InvalidConfigError(
+            "Native vector env requires num_envs to be greater than zero".to_string(),
+        ));
+    }
+    Ok(())
+}
+
+fn unsupported_capability(environment_id: &str, capability: &'static str) -> GymnasiumError {
+    GymnasiumError::UnsupportedEnvironmentCapability {
+        environment_id: environment_id.to_string(),
+        capability,
     }
 }
 
 /// Type-erased scalar Rust-native environment.
 pub struct AnyNativeEnv {
     spec: EnvSpec,
+    kind: NativeEnvKind,
     inner: AnyNativeEnvInner,
 }
 
@@ -322,10 +464,8 @@ impl AnyNativeEnv {
     }
 
     #[must_use]
-    pub fn kind(&self) -> NativeEnvKind {
-        adapter_for_id(self.spec.id())
-            .expect("AnyNativeEnv is only constructed for catalog-supported env IDs")
-            .kind()
+    pub const fn kind(&self) -> NativeEnvKind {
+        self.kind
     }
 
     pub fn discrete_action(&self, action: usize) -> GymnasiumResult<DiscreteAction> {
@@ -398,7 +538,7 @@ impl Env for AnyNativeEnv {
         }
     }
 
-    fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
         match &mut self.inner {
             AnyNativeEnvInner::CartPole(env) => env.render(),
             AnyNativeEnvInner::MountainCar(env) => env.render(),
@@ -423,9 +563,116 @@ impl Env for AnyNativeEnv {
     }
 }
 
+/// Type-erased scalar Rust-native continuous-control environment.
+pub struct AnyNativeContinuousEnv {
+    spec: EnvSpec,
+    inner: AnyNativeContinuousEnvInner,
+}
+
+impl AnyNativeContinuousEnv {
+    #[must_use]
+    pub fn spec(&self) -> &EnvSpec {
+        &self.spec
+    }
+
+    #[must_use]
+    pub fn env_id(&self) -> &str {
+        self.spec.id()
+    }
+
+    pub fn continuous_action(&self, action: f32) -> GymnasiumResult<ContinuousAction> {
+        crate::classic_control::continuous_action(action)
+    }
+
+    pub fn render_text(&mut self) -> GymnasiumResult<String> {
+        self.render().map(render_output_text)
+    }
+}
+
+impl Env for AnyNativeContinuousEnv {
+    type DType = f32;
+    type TensorLike = Observation;
+    type ActionDType = f32;
+    type ActionTensorLike = ContinuousAction;
+    type Config = NativeEnvConfig;
+    type ActionSpace = BoxSpace<f32>;
+    type ObservationSpace = BoxSpace<f32>;
+    type RewardType = f32;
+    type InfoType = Info;
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        match &self.inner {
+            AnyNativeContinuousEnvInner::Pendulum(env) => Env::action_space(env),
+            AnyNativeContinuousEnvInner::MountainCarContinuous(env) => Env::action_space(env),
+        }
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        match &self.inner {
+            AnyNativeContinuousEnvInner::Pendulum(env) => Env::observation_space(env),
+            AnyNativeContinuousEnvInner::MountainCarContinuous(env) => Env::observation_space(env),
+        }
+    }
+
+    fn new(cfg: Self::Config) -> GymnasiumResult<Self>
+    where
+        Self: Sized,
+    {
+        NativeEnvCatalog::new()?.make_continuous(cfg)
+    }
+
+    fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>>
+    where
+        Self: Sized,
+    {
+        match &mut self.inner {
+            AnyNativeContinuousEnvInner::Pendulum(env) => {
+                Ok(continuous_step_return(env.step(action)?))
+            }
+            AnyNativeContinuousEnvInner::MountainCarContinuous(env) => {
+                Ok(continuous_step_return(env.step(action)?))
+            }
+        }
+    }
+
+    fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        match &mut self.inner {
+            AnyNativeContinuousEnvInner::Pendulum(env) => Ok(continuous_reset_return(env.reset()?)),
+            AnyNativeContinuousEnvInner::MountainCarContinuous(env) => {
+                Ok(continuous_reset_return(env.reset()?))
+            }
+        }
+    }
+
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        match &mut self.inner {
+            AnyNativeContinuousEnvInner::Pendulum(env) => env.render(),
+            AnyNativeContinuousEnvInner::MountainCarContinuous(env) => env.render(),
+        }
+    }
+
+    fn close(&mut self) -> GymnasiumResult<()> {
+        match &mut self.inner {
+            AnyNativeContinuousEnvInner::Pendulum(env) => env.close(),
+            AnyNativeContinuousEnvInner::MountainCarContinuous(env) => env.close(),
+        }
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        match &self.inner {
+            AnyNativeContinuousEnvInner::Pendulum(env) => env.render_fps(),
+            AnyNativeContinuousEnvInner::MountainCarContinuous(env) => env.render_fps(),
+        }
+    }
+}
+
 /// Type-erased sync vector over Rust-native environments.
 pub struct AnyNativeVectorEnv {
     spec: EnvSpec,
+    kind: NativeEnvKind,
     inner: AnyNativeVectorEnvInner,
 }
 
@@ -441,10 +688,8 @@ impl AnyNativeVectorEnv {
     }
 
     #[must_use]
-    pub fn kind(&self) -> NativeEnvKind {
-        adapter_for_id(self.spec.id())
-            .expect("AnyNativeVectorEnv is only constructed for catalog-supported env IDs")
-            .kind()
+    pub const fn kind(&self) -> NativeEnvKind {
+        self.kind
     }
 
     pub fn render_texts(&mut self) -> GymnasiumResult<Vec<String>> {
@@ -468,12 +713,15 @@ impl AnyNativeVectorEnv {
     }
 }
 
-fn render_output_text(output: Box<dyn RenderOutput>) -> String {
-    let output = output.as_ref().as_any();
-    if let Some(frame) = output.downcast_ref::<RenderFrame>() {
-        return frame.as_text().unwrap_or_default().to_string();
+fn render_output_text(output: RenderOutput) -> String {
+    match output {
+        RenderOutput::Text(text) => text,
+        RenderOutput::None
+        | RenderOutput::RgbArray { .. }
+        | RenderOutput::Scene(_)
+        | RenderOutput::Opaque(_) => String::new(),
+        _ => String::new(),
     }
-    output.downcast_ref::<String>().cloned().unwrap_or_default()
 }
 
 impl VectorEnv for AnyNativeVectorEnv {
@@ -573,7 +821,7 @@ impl VectorEnv for AnyNativeVectorEnv {
         }
     }
 
-    fn render(&mut self) -> GymnasiumResult<Vec<Box<dyn RenderOutput>>> {
+    fn render(&mut self) -> GymnasiumResult<Vec<RenderOutput>> {
         match &mut self.inner {
             AnyNativeVectorEnvInner::CartPole(env) => env.render(),
             AnyNativeVectorEnvInner::MountainCar(env) => env.render(),
@@ -586,6 +834,148 @@ impl VectorEnv for AnyNativeVectorEnv {
             AnyNativeVectorEnvInner::CartPole(env) => env.close(),
             AnyNativeVectorEnvInner::MountainCar(env) => env.close(),
             AnyNativeVectorEnvInner::Acrobot(env) => env.close(),
+        }
+    }
+}
+
+/// Type-erased sync vector over Rust-native continuous-control environments.
+pub struct AnyNativeContinuousVectorEnv {
+    spec: EnvSpec,
+    inner: AnyNativeContinuousVectorEnvInner,
+}
+
+impl AnyNativeContinuousVectorEnv {
+    #[must_use]
+    pub fn spec(&self) -> &EnvSpec {
+        &self.spec
+    }
+
+    #[must_use]
+    pub fn env_id(&self) -> &str {
+        self.spec.id()
+    }
+
+    pub fn render_texts(&mut self) -> GymnasiumResult<Vec<String>> {
+        self.render()
+            .map(|outputs| outputs.into_iter().map(render_output_text).collect())
+    }
+
+    #[must_use]
+    pub fn render_fps(&self) -> Option<u32> {
+        match &self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => {
+                env.envs().first().and_then(Env::render_fps)
+            }
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
+                env.envs().first().and_then(Env::render_fps)
+            }
+        }
+    }
+}
+
+impl VectorEnv for AnyNativeContinuousVectorEnv {
+    type DType = f32;
+    type TensorLike = Observation;
+    type BatchedTensorLike = Observation;
+    type ActionDType = f32;
+    type ActionTensorLike = ContinuousAction;
+    type BatchedActionTensorLike = ContinuousAction;
+    type ActionSpace = BoxSpace<f32>;
+    type ObservationSpace = BoxSpace<f32>;
+    type BatchedActionSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>;
+    type BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>;
+    type RewardType = f32;
+
+    fn num_envs(&self) -> usize {
+        match &self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.num_envs(),
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => env.num_envs(),
+        }
+    }
+
+    fn auto_reset_mode(&self) -> VectorAutoResetMode {
+        match &self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.auto_reset_mode(),
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => env.auto_reset_mode(),
+        }
+    }
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        match &self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.action_space(),
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => env.action_space(),
+        }
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        match &self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.observation_space(),
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
+                env.observation_space()
+            }
+        }
+    }
+
+    fn batched_action_space(&self) -> &Self::BatchedActionSpace {
+        match &self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.batched_action_space(),
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
+                env.batched_action_space()
+            }
+        }
+    }
+
+    fn batched_observation_space(&self) -> &Self::BatchedObservationSpace {
+        match &self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.batched_observation_space(),
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
+                env.batched_observation_space()
+            }
+        }
+    }
+
+    fn reset(&mut self, options: VectorResetOptions) -> GymnasiumResult<VectorResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        match &mut self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => {
+                Ok(continuous_vector_reset_return(env.reset(options)?))
+            }
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
+                Ok(continuous_vector_reset_return(env.reset(options)?))
+            }
+        }
+    }
+
+    fn step(
+        &mut self,
+        actions: Self::BatchedActionTensorLike,
+    ) -> GymnasiumResult<VectorStepReturn<Self>>
+    where
+        Self: Sized,
+    {
+        match &mut self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => {
+                Ok(continuous_vector_step_return(env.step(actions)?))
+            }
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
+                Ok(continuous_vector_step_return(env.step(actions)?))
+            }
+        }
+    }
+
+    fn render(&mut self) -> GymnasiumResult<Vec<RenderOutput>> {
+        match &mut self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.render(),
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => env.render(),
+        }
+    }
+
+    fn close(&mut self) -> GymnasiumResult<()> {
+        match &mut self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.close(),
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => env.close(),
         }
     }
 }
@@ -648,6 +1038,85 @@ where
         ActionSpace = DiscreteSpace,
         ObservationSpace = BoxSpace<f32>,
         BatchedActionSpace = gymnasium_core::BatchSpace<DiscreteSpace>,
+        BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
+        RewardType = f32,
+    >,
+{
+    VectorStepReturn {
+        observations: step.observations,
+        rewards: step.rewards,
+        terminations: step.terminations,
+        truncations: step.truncations,
+        infos: step.infos,
+        auto_reset_mask: step.auto_reset_mask,
+        final_observation_mask: step.final_observation_mask,
+        final_observations: step.final_observations,
+        final_infos: step.final_infos,
+    }
+}
+
+fn continuous_step_return<E>(step: StepReturn<E>) -> StepReturn<AnyNativeContinuousEnv>
+where
+    E: Env<TensorLike = Observation, RewardType = f32, InfoType = Info>,
+{
+    StepReturn {
+        observation: step.observation,
+        reward: step.reward,
+        terminated: step.terminated,
+        truncated: step.truncated,
+        info: step.info,
+    }
+}
+
+fn continuous_reset_return<E>(reset: ResetReturn<E>) -> ResetReturn<AnyNativeContinuousEnv>
+where
+    E: Env<TensorLike = Observation, InfoType = Info>,
+{
+    ResetReturn {
+        observation: reset.observation,
+        info: reset.info,
+    }
+}
+
+fn continuous_vector_reset_return<V>(
+    reset: VectorResetReturn<V>,
+) -> VectorResetReturn<AnyNativeContinuousVectorEnv>
+where
+    V: VectorEnv<
+        DType = f32,
+        TensorLike = Observation,
+        BatchedTensorLike = Observation,
+        ActionDType = f32,
+        ActionTensorLike = ContinuousAction,
+        BatchedActionTensorLike = ContinuousAction,
+        ActionSpace = BoxSpace<f32>,
+        ObservationSpace = BoxSpace<f32>,
+        BatchedActionSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
+        BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
+        RewardType = f32,
+    >,
+{
+    VectorResetReturn {
+        observations: reset.observations,
+        infos: reset.infos,
+        reset_mask: reset.reset_mask,
+    }
+}
+
+fn continuous_vector_step_return<V>(
+    step: VectorStepReturn<V>,
+) -> VectorStepReturn<AnyNativeContinuousVectorEnv>
+where
+    V: VectorEnv<
+        DType = f32,
+        TensorLike = Observation,
+        BatchedTensorLike = Observation,
+        ActionDType = f32,
+        ActionTensorLike = ContinuousAction,
+        BatchedActionTensorLike = ContinuousAction,
+        ActionSpace = BoxSpace<f32>,
+        ObservationSpace = BoxSpace<f32>,
+        BatchedActionSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
         BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
         RewardType = f32,
     >,

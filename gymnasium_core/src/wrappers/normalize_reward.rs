@@ -150,13 +150,18 @@ impl<E: Env> Wrapper<E> for NormalizeReward<E> {
 
 #[cfg(test)]
 mod tests {
+    #[cfg(any(feature = "ndarray", feature = "serde"))]
     use super::*;
+    #[cfg(feature = "ndarray")]
     use crate::env::{EnvConfig, ResetReturn, StepReturn};
+    #[cfg(feature = "ndarray")]
     use crate::space::BoxSpace;
 
+    #[cfg(feature = "ndarray")]
     #[derive(Clone, Copy)]
     struct TestEnvConfig;
 
+    #[cfg(feature = "ndarray")]
     impl EnvConfig for TestEnvConfig {}
 
     #[cfg(feature = "ndarray")]

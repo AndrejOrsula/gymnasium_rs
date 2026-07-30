@@ -17,9 +17,7 @@ fn drive(mut env: WrappedEnv<CartPoleEnv>, actions: &[usize]) -> Vec<f32> {
     let mut last = Vec::new();
     for &action in actions {
         let step = env.step(CartPoleEnv::action(action).unwrap()).unwrap();
-        // SAFETY: `step.observation` is exclusively owned by this local `step` binding; no
-        // other handle to the same underlying buffer is alive here.
-        last = unsafe { step.observation.as_slice() }.unwrap().to_vec();
+        last = step.observation.to_vec().unwrap();
         if step.terminated || step.truncated {
             env.reset().unwrap();
         }
@@ -65,7 +63,7 @@ fn wrapped_env_reset_with_forwards_options_to_inner_env() {
         WrappedEnv::new(CartPoleEnv::new(CartPoleConfig::default().with_seed(999)).unwrap());
     wrapped.reset().unwrap();
     assert_ne!(
-        wrapped.env.state().unwrap(),
+        wrapped.inner().state().unwrap(),
         baseline_state,
         "sanity check: different construction-time seeds must diverge"
     );
@@ -77,7 +75,7 @@ fn wrapped_env_reset_with_forwards_options_to_inner_env() {
         .reset_with(ResetOptions::new().with_seed(42))
         .unwrap();
     assert_eq!(
-        wrapped.env.state().unwrap(),
+        wrapped.inner().state().unwrap(),
         baseline_state,
         "WrappedEnv::reset_with must forward options to the inner env instead of dropping them"
     );

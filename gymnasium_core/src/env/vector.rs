@@ -3,7 +3,7 @@ use std::collections::BTreeMap;
 
 use num_traits::Zero;
 
-use super::{CheckOptions, CheckReport, Env, EnvCheckMode, RenderOutput};
+use super::{CheckOptions, CheckReport, Env, EnvCheckMode, RenderOutput, ResetOptions};
 use crate::{
     backend::{DType, TensorLike},
     space::{SpaceCheck, SpaceCheckIssue, SpaceSampleUniform},
@@ -38,15 +38,19 @@ impl VectorAutoResetMode {
 }
 
 /// Reset options for [`VectorEnv::reset`].
-#[derive(Clone, Debug, Default, Eq, PartialEq)]
+#[derive(Clone, Debug, Default, PartialEq)]
 pub struct VectorResetOptions {
     reset_mask: Option<Vec<bool>>,
+    worker_options: Option<Vec<ResetOptions>>,
 }
 
 impl VectorResetOptions {
     #[must_use]
     pub const fn new() -> Self {
-        Self { reset_mask: None }
+        Self {
+            reset_mask: None,
+            worker_options: None,
+        }
     }
 
     #[must_use]
@@ -58,6 +62,120 @@ impl VectorResetOptions {
     #[must_use]
     pub fn reset_mask(&self) -> Option<&[bool]> {
         self.reset_mask.as_deref()
+    }
+
+    /// Set one [`ResetOptions`] value per vector worker.
+    ///
+    /// The vector length is validated by [`Self::resolve`]. Options for a
+    /// worker excluded by `reset_mask` must be empty.
+    #[must_use]
+    pub fn with_worker_options(mut self, options: impl Into<Vec<ResetOptions>>) -> Self {
+        self.worker_options = Some(options.into());
+        self
+    }
+
+    /// Set optional one-shot reset seeds for every vector worker.
+    #[must_use]
+    pub fn with_worker_seeds(mut self, seeds: impl Into<Vec<Option<u64>>>) -> Self {
+        self.worker_options = Some(
+            seeds
+                .into()
+                .into_iter()
+                .map(|seed| {
+                    seed.map_or_else(ResetOptions::new, |seed| {
+                        ResetOptions::new().with_seed(seed)
+                    })
+                })
+                .collect(),
+        );
+        self
+    }
+
+    #[must_use]
+    pub fn worker_options(&self) -> Option<&[ResetOptions]> {
+        self.worker_options.as_deref()
+    }
+
+    /// Validate worker counts, mask semantics, and inactive-worker options.
+    pub fn resolve(self, num_envs: usize) -> Result<VectorResetPlan> {
+        let reset_mask = normalize_reset_mask(num_envs, self.reset_mask.as_deref())?;
+        let worker_options = match self.worker_options {
+            Some(worker_options) => {
+                if worker_options.len() != num_envs {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "Vector worker reset options must have length {num_envs}, got {}",
+                        worker_options.len()
+                    )));
+                }
+                worker_options
+            }
+            None => vec![ResetOptions::new(); num_envs],
+        };
+
+        for (worker_index, (should_reset, options)) in reset_mask
+            .iter()
+            .copied()
+            .zip(worker_options.iter())
+            .enumerate()
+        {
+            if !should_reset && !options.is_empty() {
+                return Err(vector_worker_error(
+                    "reset option validation",
+                    worker_index,
+                    GymnasiumError::ValueError(
+                        "non-empty reset options were supplied for a worker excluded by reset_mask"
+                            .to_string(),
+                    ),
+                ));
+            }
+        }
+
+        Ok(VectorResetPlan {
+            reset_mask,
+            worker_options,
+        })
+    }
+}
+
+/// Validated reset mask and one reset option value per vector worker.
+#[derive(Clone, Debug, PartialEq)]
+pub struct VectorResetPlan {
+    reset_mask: Vec<bool>,
+    worker_options: Vec<ResetOptions>,
+}
+
+impl VectorResetPlan {
+    #[must_use]
+    pub fn reset_mask(&self) -> &[bool] {
+        &self.reset_mask
+    }
+
+    #[must_use]
+    pub fn worker_options(&self) -> &[ResetOptions] {
+        &self.worker_options
+    }
+
+    /// Reject non-empty worker options for a vector implementation that does
+    /// not support per-worker seed or info reset controls.
+    pub fn require_empty_worker_options(&self) -> Result<()> {
+        for (worker_index, options) in self.worker_options.iter().enumerate() {
+            if !options.is_empty() {
+                return Err(vector_worker_error(
+                    "reset",
+                    worker_index,
+                    GymnasiumError::UnsupportedResetOptions {
+                        seed_requested: options.seed().is_some(),
+                        info_keys: options.info().keys().cloned().collect(),
+                    },
+                ));
+            }
+        }
+        Ok(())
+    }
+
+    #[must_use]
+    pub fn into_parts(self) -> (Vec<bool>, Vec<ResetOptions>) {
+        (self.reset_mask, self.worker_options)
     }
 }
 
@@ -531,6 +649,12 @@ pub trait VectorEnv {
 
     fn batched_observation_space(&self) -> &Self::BatchedObservationSpace;
 
+    /// Reset selected workers.
+    ///
+    /// Implementations must call [`VectorResetOptions::resolve`] before
+    /// mutating worker state. They must either consume every non-empty worker
+    /// option or reject unsupported options through
+    /// [`VectorResetPlan::require_empty_worker_options`].
     fn reset(&mut self, options: VectorResetOptions) -> Result<VectorResetReturn<Self>>
     where
         Self: Sized;
@@ -539,7 +663,7 @@ pub trait VectorEnv {
     where
         Self: Sized;
 
-    fn render(&mut self) -> Result<Vec<Box<dyn RenderOutput>>> {
+    fn render(&mut self) -> Result<Vec<RenderOutput>> {
         Ok(Vec::new())
     }
 
@@ -655,10 +779,6 @@ where
             Ok(())
         }
     }
-
-    fn reset_mask(&self, options: &VectorResetOptions) -> Result<Vec<bool>> {
-        normalize_reset_mask(self.envs.len(), options.reset_mask())
-    }
 }
 
 impl<E> VectorEnv for SyncVectorEnv<E>
@@ -708,14 +828,21 @@ where
         Self: Sized,
     {
         self.ensure_not_closed("reset")?;
-        let reset_mask = self.reset_mask(&options)?;
         let num_envs = self.num_envs();
+        let (reset_mask, worker_options) = options.resolve(num_envs)?.into_parts();
         let mut reset_infos = (0..num_envs).map(|_| None).collect::<Vec<_>>();
         let mut reset_observations = (0..num_envs).map(|_| None).collect::<Vec<_>>();
 
-        for (worker_index, should_reset) in reset_mask.iter().copied().enumerate() {
+        for (worker_index, (should_reset, worker_options)) in reset_mask
+            .iter()
+            .copied()
+            .zip(worker_options.into_iter())
+            .enumerate()
+        {
             if should_reset {
-                let reset = self.envs[worker_index].reset()?;
+                let reset = self.envs[worker_index]
+                    .reset_with(worker_options)
+                    .map_err(|source| vector_worker_error("reset", worker_index, source))?;
                 reset_infos[worker_index] = Some(reset.info);
                 reset_observations[worker_index] = Some(reset.observation);
                 self.states[worker_index] = WorkerState::Ready;
@@ -823,7 +950,9 @@ where
                 }
                 WorkerState::Done => match self.auto_reset_mode {
                     VectorAutoResetMode::NextStep => {
-                        let reset = self.envs[worker_index].reset()?;
+                        let reset = self.envs[worker_index].reset().map_err(|source| {
+                            vector_worker_error("autoreset", worker_index, source)
+                        })?;
                         rewards.push(E::RewardType::zero());
                         terminations.push(false);
                         truncations.push(false);
@@ -845,7 +974,9 @@ where
                     }
                 },
                 WorkerState::Ready => {
-                    let step = self.envs[worker_index].step(action)?;
+                    let step = self.envs[worker_index]
+                        .step(action)
+                        .map_err(|source| vector_worker_error("step", worker_index, source))?;
                     let done = step.terminated || step.truncated;
                     rewards.push(step.reward);
                     terminations.push(step.terminated);
@@ -866,7 +997,9 @@ where
                                 self.states[worker_index] = WorkerState::Done;
                             }
                             VectorAutoResetMode::SameStep => {
-                                let reset = self.envs[worker_index].reset()?;
+                                let reset = self.envs[worker_index].reset().map_err(|source| {
+                                    vector_worker_error("autoreset", worker_index, source)
+                                })?;
                                 observations.push(reset.observation);
                                 infos[worker_index] = Some(reset.info);
                                 auto_reset_mask[worker_index] = true;
@@ -913,9 +1046,16 @@ where
         })
     }
 
-    fn render(&mut self) -> Result<Vec<Box<dyn RenderOutput>>> {
+    fn render(&mut self) -> Result<Vec<RenderOutput>> {
         self.ensure_not_closed("render")?;
-        self.envs.iter_mut().map(Env::render).collect()
+        self.envs
+            .iter_mut()
+            .enumerate()
+            .map(|(worker_index, env)| {
+                env.render()
+                    .map_err(|source| vector_worker_error("render", worker_index, source))
+            })
+            .collect()
     }
 
     fn close(&mut self) -> Result<()> {
@@ -927,8 +1067,9 @@ where
             return Ok(());
         }
 
-        for env in &mut self.envs {
-            env.close()?;
+        for (worker_index, env) in self.envs.iter_mut().enumerate() {
+            env.close()
+                .map_err(|source| vector_worker_error("close", worker_index, source))?;
         }
         self.states.fill(WorkerState::Closed);
         Ok(())
@@ -1198,6 +1339,18 @@ fn normalize_reset_mask(num_envs: usize, mask: Option<&[bool]>) -> Result<Vec<bo
         None => vec![true; num_envs],
     };
     Ok(mask)
+}
+
+fn vector_worker_error(
+    operation: &'static str,
+    worker_index: usize,
+    source: GymnasiumError,
+) -> GymnasiumError {
+    GymnasiumError::VectorWorkerError {
+        operation,
+        worker_index,
+        source: Box::new(source),
+    }
 }
 
 fn validate_vector_step_len(field: &str, actual: usize, expected: usize) -> Result<()> {

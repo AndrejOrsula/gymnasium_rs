@@ -263,7 +263,7 @@ where
         self.reset()
     }
 
-    fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
+    fn render(&mut self) -> Result<RenderOutput> {
         render_output(&self.env, &self.cfg.render_mode, "PythonEnv")
     }
 
@@ -358,7 +358,7 @@ where
         self.reset()
     }
 
-    fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
+    fn render(&mut self) -> Result<RenderOutput> {
         render_output(
             &self.env,
             &self.cfg.render_mode,
@@ -465,7 +465,7 @@ where
         self.reset()
     }
 
-    fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
+    fn render(&mut self) -> Result<RenderOutput> {
         render_output(&self.env, &self.cfg.render_mode, "PythonDiscreteActionEnv")
     }
 
@@ -560,7 +560,7 @@ where
         self.reset()
     }
 
-    fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
+    fn render(&mut self) -> Result<RenderOutput> {
         render_output(
             &self.env,
             &self.cfg.render_mode,
@@ -640,7 +640,7 @@ impl<T: crate::DType + ObsElement> PythonEnv<T> {
     {
         let space = extract_box_space(space, space_label, extract_box_bounds::<T>)?;
 
-        Ok(DynSpaceSampleUniform(Box::new(space)))
+        Ok(DynSpaceSampleUniform::new(space))
     }
 }
 

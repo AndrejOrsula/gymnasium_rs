@@ -1,11 +1,11 @@
 #![cfg(feature = "ndarray")]
 
-use std::{borrow::Cow, cell::RefCell, rc::Rc};
+use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use gymnasium_core::{
     space::{BoxBounds, BoxSpace},
-    Env, EnvConfig, GymnasiumError, GymnasiumResult, RenderFrame, RenderMode, RenderOutput,
-    ResetReturn, StepReturn, WrappedEnv, Wrapper,
+    ActionClipping, Env, EnvConfig, GymnasiumError, GymnasiumResult, RenderFrame, RenderMode,
+    RenderOutput, ResetOptions, ResetReturn, StepReturn, TensorLike, WrappedEnv, Wrapper,
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -21,6 +21,7 @@ struct TestEnv {
     fail_reset: bool,
     fail_render: bool,
     fail_close: bool,
+    reset_calls: usize,
 }
 
 #[derive(Clone, Copy)]
@@ -42,6 +43,7 @@ impl TestEnv {
             fail_reset,
             fail_render,
             fail_close,
+            reset_calls: 0,
         }
     }
 }
@@ -93,6 +95,7 @@ impl Env for TestEnv {
     where
         Self: Sized,
     {
+        self.reset_calls += 1;
         if self.fail_reset {
             return Err(GymnasiumError::ValueError("reset failed".to_string()));
         }
@@ -103,12 +106,12 @@ impl Env for TestEnv {
         })
     }
 
-    fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
         if self.fail_render {
             return Err(GymnasiumError::ValueError("render failed".to_string()));
         }
 
-        Ok(Box::new(String::from("frame")))
+        Ok(RenderOutput::text("frame"))
     }
 
     fn close(&mut self) -> GymnasiumResult<()> {
@@ -117,6 +120,45 @@ impl Env for TestEnv {
         }
 
         Ok(())
+    }
+}
+
+#[test]
+fn default_reset_with_forwards_empty_options_and_rejects_non_empty_options() {
+    let mut env = TestEnv::new_with_failures(false, false, false, false);
+
+    let empty = ResetOptions::new();
+    assert!(empty.is_empty());
+    env.reset_with(empty).unwrap();
+    assert_eq!(env.reset_calls, 1);
+
+    let cases = [
+        (ResetOptions::new().with_seed(42), true, Vec::new()),
+        (
+            ResetOptions::new()
+                .with_info(BTreeMap::from([("difficulty".to_string(), "hard".into())])),
+            false,
+            vec!["difficulty".to_string()],
+        ),
+    ];
+
+    for (options, expected_seed_requested, expected_info_keys) in cases {
+        assert!(!options.is_empty());
+        let error = match env.reset_with(options) {
+            Ok(_) => panic!("expected non-empty reset options to be rejected"),
+            Err(error) => error,
+        };
+        assert_eq!(env.reset_calls, 1, "rejected options must not reset");
+        match error {
+            GymnasiumError::UnsupportedResetOptions {
+                seed_requested,
+                info_keys,
+            } => {
+                assert_eq!(seed_requested, expected_seed_requested);
+                assert_eq!(info_keys, expected_info_keys);
+            }
+            other => panic!("unexpected error: {other}"),
+        }
     }
 }
 
@@ -195,6 +237,18 @@ impl Wrapper<TestEnv> for ShrinkingObservationSpaceWrapper {
         _space: Cow<'a, BoxSpace<f32>>,
     ) -> Cow<'a, BoxSpace<f32>> {
         Cow::Owned(BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0).unwrap())
+    }
+}
+
+struct ShrinkingActionSpaceWrapper;
+
+impl Wrapper<TestEnv> for ShrinkingActionSpaceWrapper {
+    fn action_space<'a>(
+        &self,
+        _env: &'a TestEnv,
+        _space: Cow<'a, BoxSpace<f32>>,
+    ) -> Cow<'a, BoxSpace<f32>> {
+        Cow::Owned(BoxSpace::new_identical_bounds(vec![1], -0.5, 0.5).unwrap())
     }
 }
 
@@ -316,27 +370,52 @@ fn wrapped_env_observation_space_folds_wrapper_override() {
 
     let space = wrapped.observation_space();
     assert_eq!(space.shape(), &[1]);
-    assert_eq!(identical_bounds(&space), (-1.0, 1.0));
+    assert_eq!(identical_bounds(space), (-1.0, 1.0));
 
     // The action space has no overriding wrapper, so the fold reports the inner env's own space,
     // matching `WrappedEnv`'s default no-op behavior.
     let action_space = wrapped.action_space();
     assert_eq!(
-        identical_bounds(&action_space),
-        identical_bounds(wrapped.env.action_space()),
+        identical_bounds(action_space),
+        identical_bounds(wrapped.inner().action_space()),
         "action space must be unaffected by a wrapper that only overrides observation_space()"
     );
 
-    // The inner env's own observation space (and the `Env` trait impl, which cannot fold `Cow`s
-    // into a plain reference) must stay untouched by the wrapper override.
+    // The inner env stays untouched, while generic `Env` consumers see the same authoritative
+    // wrapped space as inherent callers.
     assert_eq!(
-        identical_bounds(wrapped.env.observation_space()),
+        identical_bounds(wrapped.inner().observation_space()),
         (-10.0, 10.0)
     );
     assert_eq!(
         identical_bounds(Env::observation_space(&wrapped)),
-        (-10.0, 10.0)
+        (-1.0, 1.0)
     );
+}
+
+#[test]
+fn wrapped_env_action_space_is_authoritative_for_generic_consumers() {
+    let env = TestEnv::new_with_failures(false, false, false, false);
+    let wrapped = WrappedEnv::new(env).with_wrapper(ShrinkingActionSpaceWrapper);
+
+    assert_eq!(identical_bounds(wrapped.action_space()), (-0.5, 0.5));
+    assert_eq!(identical_bounds(Env::action_space(&wrapped)), (-0.5, 0.5));
+    assert_eq!(
+        identical_bounds(wrapped.inner().action_space()),
+        (-1.0, 1.0),
+        "wrapper must not mutate inner environment metadata"
+    );
+}
+
+#[test]
+fn action_clipping_uses_safe_tensor_replacement() {
+    let env = TestEnv::new_with_failures(false, false, false, false);
+    let wrapper = ActionClipping::new(-0.5_f32, 0.5);
+    let mut action = array(vec![-2.0, 0.25, 3.0]);
+
+    wrapper.wrap_action(&env, &mut action).unwrap();
+
+    assert_eq!(action.to_vec().unwrap(), vec![-0.5, 0.25, 0.5]);
 }
 
 #[test]
@@ -350,7 +429,7 @@ fn wrapped_env_observation_space_override_survives_later_noop_wrapper() {
 
     let space = wrapped.observation_space();
     assert_eq!(space.shape(), &[1]);
-    assert_eq!(identical_bounds(&space), (-1.0, 1.0));
+    assert_eq!(identical_bounds(space), (-1.0, 1.0));
 }
 
 #[test]
@@ -364,7 +443,7 @@ fn wrapped_env_observation_space_override_applies_after_earlier_noop_wrapper() {
 
     let space = wrapped.observation_space();
     assert_eq!(space.shape(), &[1]);
-    assert_eq!(identical_bounds(&space), (-1.0, 1.0));
+    assert_eq!(identical_bounds(space), (-1.0, 1.0));
 }
 
 #[test]
@@ -434,13 +513,12 @@ fn render_frame_covers_core_non_gui_outputs() {
     let text = RenderFrame::text("cart=stable");
     let rgb = RenderFrame::rgb_array(vec![255, 0, 0, 0, 255, 0], 2, 1).unwrap();
 
-    fn accepts_render_output(output: &dyn RenderOutput) -> bool {
-        output.as_any().is::<RenderFrame>()
-    }
-
     assert!(none.is_none());
     assert_eq!(text.as_text(), Some("cart=stable"));
     assert_eq!(rgb.rgb_shape(), Some((2, 1, 3)));
-    assert!(accepts_render_output(&text));
+    assert!(matches!(
+        RenderOutput::from(text),
+        RenderOutput::Text(ref value) if value == "cart=stable"
+    ));
     assert!(RenderFrame::rgb_array(vec![0, 1], 1, 1).is_err());
 }

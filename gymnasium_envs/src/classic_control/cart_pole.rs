@@ -4,6 +4,7 @@ use gymnasium_core::{
     ResetOptions, ResetReturn, StepReturn,
 };
 use rand::{rngs::StdRng, RngExt};
+use std::time::Duration;
 
 use super::{
     discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
@@ -111,6 +112,7 @@ impl CartPoleEnv {
         EnvSpec::new_rs(CART_POLE_ID, std::any::type_name::<Self>())?
             .with_alias("rs/classic_control/cartpole")?
             .with_max_episode_steps(CART_POLE_MAX_EPISODE_STEPS)?
+            .with_decision_interval(Duration::from_millis(20))?
             .with_reward_range(Some(0.0), Some(1.0))
             .map(finish_spec)
     }
@@ -289,8 +291,21 @@ impl Env for CartPoleEnv {
         self.reset_core()
     }
 
-    fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
-        render_frame(&self.cfg.render_mode, "CartPole", || self.render_text())
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        render_frame(
+            &self.cfg.render_mode,
+            "CartPole",
+            || self.render_text(),
+            || {
+                self.state
+                    .ok_or_else(|| {
+                        GymnasiumError::EnvLifecycleError(
+                            "CartPole scene render requires reset before render".to_string(),
+                        )
+                    })?
+                    .observation()
+            },
+        )
     }
 
     fn render_fps(&self) -> Option<u32> {

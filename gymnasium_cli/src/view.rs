@@ -1,8 +1,10 @@
 use std::{fmt::Display, num::NonZeroU32, time::Duration};
 
+#[cfg(test)]
+use gymnasium::TensorLike;
 use gymnasium::{
-    batch_tensors, space::SpaceSampleUniform, split_batched_tensor, Env, RenderMode, Scene,
-    TensorLike, VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorWorkerStep,
+    batch_tensors, space::SpaceSampleUniform, split_batched_tensor, Env, RenderMode, RenderOutput,
+    Scene, VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorWorkerStep,
     VectorWorkerStepKind,
 };
 use gymnasium_tui::{
@@ -67,7 +69,6 @@ impl ViewState {
 
 struct ScalarTile {
     index: usize,
-    env_id: String,
     title: String,
     env: gymnasium::envs::AnyNativeEnv,
     observation: gymnasium::envs::Observation,
@@ -94,7 +95,7 @@ impl ScalarTile {
         let mut env = catalog.make(
             gymnasium::envs::NativeEnvConfig::new(env_id)
                 .with_seed(seed)
-                .with_render_mode(RenderMode::Text),
+                .with_render_mode(RenderMode::Scene),
         )?;
         let observation = match env.reset() {
             Ok(reset) => reset.observation,
@@ -102,7 +103,7 @@ impl ScalarTile {
                 return Err(close_after_initialization_error(env, error.into(), index));
             }
         };
-        let (scene, text) = match visual_for(&mut env, env_id, &observation) {
+        let (scene, text) = match visual_for(&mut env) {
             Ok(visual) => visual,
             Err(error) => {
                 return Err(close_after_initialization_error(env, error, index));
@@ -111,7 +112,6 @@ impl ScalarTile {
 
         Ok(Self {
             index,
-            env_id: env_id.to_string(),
             title: format!("{env_id} #{index}"),
             env,
             observation,
@@ -154,7 +154,7 @@ impl ScalarTile {
     }
 
     fn refresh_visual(&mut self) -> CliResult<()> {
-        let (scene, text) = visual_for(&mut self.env, &self.env_id, &self.observation)?;
+        let (scene, text) = visual_for(&mut self.env)?;
         self.scene = scene;
         self.text = text;
         Ok(())
@@ -368,7 +368,6 @@ impl VectorWorker {
 }
 
 struct VectorLiveApp {
-    env_id: String,
     env: gymnasium::envs::AnyNativeVectorEnv,
     single_observation_shape: Vec<usize>,
     workers: Vec<VectorWorker>,
@@ -396,7 +395,7 @@ impl VectorLiveApp {
         let mut env = catalog.make_vector(
             gymnasium::envs::NativeVectorEnvConfig::new(&env_id, count)
                 .with_seed(base_seed)
-                .with_render_mode(RenderMode::Text)
+                .with_render_mode(RenderMode::Scene)
                 .with_auto_reset_mode(VectorAutoResetMode::NextStep),
         )?;
         let single_observation_shape = env.observation_space().shape().to_vec();
@@ -423,7 +422,7 @@ impl VectorLiveApp {
                 return Err(close_after_vector_initialization_error(env, error.into()));
             }
         };
-        let visuals = match vector_visuals(&mut env, &env_id, &observations) {
+        let visuals = match vector_visuals(&mut env, count) {
             Ok(visuals) => visuals,
             Err(error) => {
                 return Err(close_after_vector_initialization_error(env, error));
@@ -454,7 +453,6 @@ impl VectorLiveApp {
 
         let step_interval = render_interval(env.render_fps(), fallback_fps);
         Ok(Self {
-            env_id,
             env,
             single_observation_shape,
             workers,
@@ -483,7 +481,7 @@ impl VectorLiveApp {
         let semantics = (0..count)
             .map(|index| step.worker_step(index))
             .collect::<gymnasium::GymnasiumResult<Vec<_>>>()?;
-        let visuals = vector_visuals(&mut self.env, &self.env_id, &observations)?;
+        let visuals = vector_visuals(&mut self.env, count)?;
 
         for ((((worker, observation), visual), semantic), reward) in self
             .workers
@@ -618,60 +616,46 @@ fn tile_seed(base_seed: u64, index: usize) -> CliResult<u64> {
     })
 }
 
-fn visual_for(
-    env: &mut gymnasium::envs::AnyNativeEnv,
-    env_id: &str,
-    observation: &gymnasium::envs::Observation,
-) -> CliResult<(Option<Scene>, String)> {
-    let values = observation.to_vec()?;
-    let scene = gymnasium::envs::scene_from_obs(env_id, &values);
-    let text = if scene.is_some() {
-        String::new()
-    } else {
-        env.render_text()?
-    };
-    Ok((scene, text))
+fn visual_for(env: &mut gymnasium::envs::AnyNativeEnv) -> CliResult<(Option<Scene>, String)> {
+    visual_from_output(env.render()?, "scalar environment")
 }
 
 fn vector_visuals(
     env: &mut gymnasium::envs::AnyNativeVectorEnv,
-    env_id: &str,
-    observations: &[gymnasium::envs::Observation],
+    worker_count: usize,
 ) -> CliResult<Vec<(Option<Scene>, String)>> {
-    let scenes = observations
-        .iter()
-        .map(|observation| {
-            observation
-                .to_vec()
-                .map(|values| gymnasium::envs::scene_from_obs(env_id, &values))
-        })
-        .collect::<gymnasium::GymnasiumResult<Vec<_>>>()?;
-    if scenes.iter().all(Option::is_some) {
-        return Ok(scenes
-            .into_iter()
-            .map(|scene| (scene, String::new()))
-            .collect());
-    }
-
-    let texts = env.render_texts()?;
-    if texts.len() != observations.len() {
+    let outputs = env.render()?;
+    if outputs.len() != worker_count {
         return Err(CliError::unsupported(format!(
-            "vector render returned {} text frames for {} workers",
-            texts.len(),
-            observations.len()
+            "vector render returned {} frames for {worker_count} workers",
+            outputs.len()
         )));
     }
-    Ok(scenes
+    outputs
         .into_iter()
-        .zip(texts)
-        .map(|(scene, text)| {
-            if scene.is_some() {
-                (scene, String::new())
-            } else {
-                (None, text)
-            }
-        })
-        .collect())
+        .enumerate()
+        .map(|(index, output)| visual_from_output(output, &format!("vector worker {index}")))
+        .collect()
+}
+
+fn visual_from_output(output: RenderOutput, context: &str) -> CliResult<(Option<Scene>, String)> {
+    match output {
+        RenderOutput::Scene(scene) => Ok((Some(scene), String::new())),
+        RenderOutput::Text(text) => Ok((None, text)),
+        RenderOutput::None => Err(CliError::unsupported(format!(
+            "{context} returned no visual output"
+        ))),
+        RenderOutput::RgbArray { width, height, .. } => Err(CliError::unsupported(format!(
+            "{context} returned an unsupported {width}x{height} RGB frame"
+        ))),
+        RenderOutput::Opaque(output) => Err(CliError::unsupported(format!(
+            "{context} returned unsupported opaque output '{}'",
+            output.type_name()
+        ))),
+        _ => Err(CliError::unsupported(format!(
+            "{context} returned a future unsupported render output"
+        ))),
+    }
 }
 
 fn close_after_initialization_error(
@@ -943,7 +927,7 @@ mod tests {
     fn scalar_live_catalog_tiles_start_from_deterministic_visible_resets() {
         let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
         let env_ids = catalog
-            .ids()
+            .discrete_ids()
             .into_iter()
             .map(str::to_string)
             .collect::<Vec<_>>();
@@ -1087,7 +1071,7 @@ mod tests {
     }
 
     #[test]
-    fn scalar_live_prefers_scene_and_falls_back_to_text() {
+    fn scalar_live_consumes_typed_scene_and_text_outputs() {
         let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
         let mut app = ScalarLiveApp::new(
             catalog,
@@ -1097,21 +1081,15 @@ mod tests {
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
-        let observation = app.tiles[0].observation.clone();
 
-        let (scene, text) = visual_for(
-            &mut app.tiles[0].env,
-            "rs/classic_control/cart_pole",
-            &observation,
-        )
-        .unwrap();
+        let (scene, text) = visual_for(&mut app.tiles[0].env).unwrap();
         assert!(scene.is_some());
         assert!(text.is_empty());
 
         let (scene, text) =
-            visual_for(&mut app.tiles[0].env, "unknown-environment", &observation).unwrap();
+            visual_from_output(RenderOutput::text("fallback"), "test environment").unwrap();
         assert!(scene.is_none());
-        assert!(!text.is_empty());
+        assert_eq!(text, "fallback");
         app.close_all().unwrap();
     }
 
@@ -1220,7 +1198,7 @@ mod tests {
     fn vector_live_catalog_is_seeded_next_step_and_deterministic() {
         let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
         let env_ids = catalog
-            .ids()
+            .discrete_ids()
             .into_iter()
             .map(str::to_string)
             .collect::<Vec<_>>();

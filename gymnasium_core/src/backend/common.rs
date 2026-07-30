@@ -1,12 +1,16 @@
-use super::{DType, Device, TensorLike};
-#[cfg(any(feature = "burn", feature = "python"))]
+use super::{DType, TensorLike};
+#[cfg(any(feature = "burn", feature = "python", feature = "cubecl-wgpu"))]
 use crate::{GymnasiumError, Result};
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum BackendKind {
     Std,
     Ndarray,
     NumPy,
+    /// Host-resident Burn `TensorData` interchange.
+    BurnData,
+    /// Ranked Burn tensor whose device is reported separately.
     Burn,
     PythonObject,
     Unknown,
@@ -14,10 +18,20 @@ pub enum BackendKind {
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum DeviceKind {
     Cpu,
-    Cuda { ordinal: usize },
-    Metal { ordinal: usize },
+    Cuda {
+        ordinal: usize,
+    },
+    Metal {
+        ordinal: usize,
+    },
+    /// Backend-specific device identity when no provider-neutral classification is available.
+    Provider {
+        backend: &'static str,
+        device: String,
+    },
     Unknown,
     Other(String),
 }
@@ -47,13 +61,8 @@ impl TensorMetadata {
     }
 }
 
-/// Dummy CPU device.
-pub type DummyDevice = ();
-
-impl Device for DummyDevice {}
-
 /// Computes the element count implied by `shape`, erroring on `usize` overflow.
-#[cfg(any(feature = "burn", feature = "python"))]
+#[cfg(any(feature = "burn", feature = "python", feature = "cubecl-wgpu"))]
 pub(crate) fn num_elements(shape: &[usize]) -> Result<usize> {
     shape.iter().try_fold(1usize, |acc, dim| {
         acc.checked_mul(*dim).ok_or_else(|| {

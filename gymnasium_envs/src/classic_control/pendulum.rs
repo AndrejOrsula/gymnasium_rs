@@ -1,4 +1,4 @@
-use std::f64::consts::PI;
+use std::{f64::consts::PI, time::Duration};
 
 use gymnasium_core::{
     space::BoxSpace, Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode,
@@ -102,6 +102,7 @@ impl PendulumEnv {
             -(PI * PI + 0.1 * (MAX_SPEED * MAX_SPEED) + 0.001 * f64::from(MAX_TORQUE * MAX_TORQUE));
         EnvSpec::new_rs(PENDULUM_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(PENDULUM_MAX_EPISODE_STEPS)?
+            .with_decision_interval(Duration::from_millis(50))?
             .with_reward_range(Some(min_reward), Some(0.0))
             .map(finish_spec)
     }
@@ -245,8 +246,21 @@ impl Env for PendulumEnv {
         self.reset_core()
     }
 
-    fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
-        render_frame(&self.cfg.render_mode, "Pendulum", || self.render_text())
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        render_frame(
+            &self.cfg.render_mode,
+            "Pendulum",
+            || self.render_text(),
+            || {
+                self.state
+                    .ok_or_else(|| {
+                        GymnasiumError::EnvLifecycleError(
+                            "Pendulum scene render requires reset before render".to_string(),
+                        )
+                    })?
+                    .observation()
+            },
+        )
     }
 
     fn render_fps(&self) -> Option<u32> {

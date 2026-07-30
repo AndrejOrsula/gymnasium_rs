@@ -1,7 +1,7 @@
 //! `WgpuResidentMountainCarContinuous` end-to-end (feature `cubecl-wgpu`): the SECOND continuous
 //! resident env steps from an on-device `f32` force action handle, packs a `[position, velocity]`
-//! obs, terminates at the goal (or the 999-step cap) and autoresets — all on-device. Only under
-//! `--features cubecl-wgpu`.
+//! obs, terminates at the goal, truncates at the 999-step cap, and autoresets — all on-device.
+//! Only under `--features cubecl-wgpu`.
 #![cfg(feature = "cubecl-wgpu")]
 
 use cubecl::prelude::*;
@@ -90,6 +90,7 @@ fn wgpu_resident_mcc_matches_scalar_oracle_to_goal() {
         let kobs = read_f32(env.obs_packed_handle());
         let krew = read_f32(dstep.reward);
         let kterm = read_u32(dstep.terminated);
+        let ktrunc = read_u32(dstep.truncated);
 
         assert!(
             (kobs[0] - npos).abs() <= 1e-4,
@@ -111,6 +112,10 @@ fn wgpu_resident_mcc_matches_scalar_oracle_to_goal() {
             oterm,
             "step {step_i}: kernel terminated {} vs oracle {oterm}",
             kterm[0]
+        );
+        assert_eq!(
+            ktrunc[0], 0,
+            "goal trajectory must not report a time-limit truncation"
         );
 
         if npos <= -1.2 {
@@ -153,6 +158,46 @@ fn wgpu_resident_mcc_matches_scalar_oracle_to_goal() {
         "reset draws a fresh init position, got {}",
         robs[0]
     );
+}
+
+/// A lane that does not reach the goal reports the 999-step TimeLimit as `truncated`, not
+/// `terminated`, while still driving the next-step autoreset entirely on-device.
+#[test]
+fn wgpu_resident_mcc_distinguishes_step_cap_from_goal() {
+    let mut env = WgpuResidentMountainCarContinuous::new(1, 17);
+    env.reset();
+    let client = WgpuRuntime::client(&Default::default());
+
+    for step_i in 0..999usize {
+        let action = client.create_from_slice(f32::as_bytes(&[0.0f32]));
+        let step = env.step_device(action);
+        if step_i == 0 {
+            assert_eq!(
+                step.observation_buffer().unwrap().shape(),
+                &[1, WgpuResidentMountainCarContinuous::OBS_DIM]
+            );
+            assert_eq!(
+                step.final_observation_buffer().unwrap().shape(),
+                &[1, WgpuResidentMountainCarContinuous::OBS_DIM]
+            );
+            assert!(step.infos().is_empty());
+            assert!(step.final_infos().is_empty());
+        }
+        let terminated = read_u32(step.terminated)[0];
+        let truncated = read_u32(step.truncated)[0];
+        assert_eq!(terminated, 0, "zero force must not reach the goal");
+        assert_eq!(
+            truncated,
+            u32::from(step_i == 998),
+            "only step 999 is the TimeLimit boundary"
+        );
+    }
+
+    let action = client.create_from_slice(f32::as_bytes(&[0.0f32]));
+    let reset_step = env.step_device(action);
+    assert_eq!(read_u32(reset_step.first)[0], 1);
+    assert_eq!(read_u32(reset_step.terminated)[0], 0);
+    assert_eq!(read_u32(reset_step.truncated)[0], 0);
 }
 
 /// Same seed + same action stream reproduce bit-for-bit (on-device init draw + kernel both

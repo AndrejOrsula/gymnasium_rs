@@ -80,7 +80,7 @@ pub trait Wrapper<E: Env> {
     /// each wrapper in turn.
     ///
     /// The default no-op returns `space` unchanged, so wrapper stacks made entirely of default
-    /// implementors are unaffected, and non-overriding wrappers elsewhere in the stack do not
+    /// implementers are unaffected, and non-overriding wrappers elsewhere in the stack do not
     /// discard an earlier wrapper's override. Override this when a wrapper changes the
     /// shape/bounds of observations it produces (e.g. a clipping or normalizing wrapper).
     fn observation_space<'a>(
@@ -100,7 +100,7 @@ pub trait Wrapper<E: Env> {
     /// wrapper in turn.
     ///
     /// The default no-op returns `space` unchanged, so wrapper stacks made entirely of default
-    /// implementors are unaffected, and non-overriding wrappers elsewhere in the stack do not
+    /// implementers are unaffected, and non-overriding wrappers elsewhere in the stack do not
     /// discard an earlier wrapper's override. Override this when a wrapper changes the
     /// shape/bounds of actions it accepts (e.g. a clipping wrapper).
     fn action_space<'a>(
@@ -125,11 +125,7 @@ pub trait Wrapper<E: Env> {
     }
 
     /// In-place modification of the output render data.
-    fn wrap_render_output(
-        &self,
-        _env: &E,
-        _render_output: &mut Box<dyn RenderOutput>,
-    ) -> Result<()> {
+    fn wrap_render_output(&self, _env: &E, _render_output: &mut RenderOutput) -> Result<()> {
         Ok(())
     }
 
@@ -147,9 +143,11 @@ pub trait Wrapper<E: Env> {
 /// Implementation of a wrapped [`Env`] with ordered sequence of [`Wrapper`] instances.
 pub struct WrappedEnv<E: Env> {
     /// Inner [`Env`] instance.
-    pub env: E,
+    env: E,
     /// Ordered collection of [`Wrapper`] instances that are applied in sequence.
-    pub wrappers: Vec<Box<dyn Wrapper<E>>>,
+    wrappers: Vec<Box<dyn Wrapper<E>>>,
+    action_space: E::ActionSpace,
+    observation_space: E::ObservationSpace,
 }
 
 impl<E: Env> WrappedEnv<E> {
@@ -164,24 +162,48 @@ impl<E: Env> WrappedEnv<E> {
     ///
     /// * The newly created [`WrappedEnv`] instance.
     pub fn new(env: E) -> Self {
+        let action_space = env.action_space().clone();
+        let observation_space = env.observation_space().clone();
         Self {
             env,
             wrappers: Vec::new(),
+            action_space,
+            observation_space,
         }
     }
 
+    /// Borrows the inner environment without bypassing wrapper lifecycle calls.
+    #[must_use]
+    pub const fn inner(&self) -> &E {
+        &self.env
+    }
+
+    /// Consumes this wrapper stack and returns the inner environment.
+    #[must_use]
+    pub fn into_inner(self) -> E {
+        self.env
+    }
+
     /// Add a single [`Wrapper`] instance to the end of the sequence of wrappers.
+    ///
+    /// Space overrides are evaluated once when the wrapper is added. Implementations
+    /// must therefore derive them from immutable wrapper configuration, not runtime
+    /// state changed by lifecycle hooks.
     pub fn add_wrapper(&mut self, wrapper: impl Wrapper<E> + 'static) {
+        self.action_space = wrapper
+            .action_space(&self.env, Cow::Borrowed(&self.action_space))
+            .into_owned();
+        self.observation_space = wrapper
+            .observation_space(&self.env, Cow::Borrowed(&self.observation_space))
+            .into_owned();
         self.wrappers.push(Box::new(wrapper));
     }
 
     /// Add multiple [`Wrapper`] instances to the end of the sequence of wrappers.
     pub fn add_wrappers(&mut self, wrappers: Vec<impl Wrapper<E> + 'static>) {
-        self.wrappers.extend(
-            wrappers
-                .into_iter()
-                .map(|wrapper| Box::new(wrapper) as Box<dyn Wrapper<E>>),
-        );
+        for wrapper in wrappers {
+            self.add_wrapper(wrapper);
+        }
     }
 
     /// Add a single [`Wrapper`] instance to the end of the sequence of wrappers. Chainable.
@@ -196,37 +218,14 @@ impl<E: Env> WrappedEnv<E> {
         self
     }
 
-    /// Wrapper for [`Env::observation_space()`] that folds [`Wrapper::observation_space()`] over
-    /// all [`Wrapper`] instances in sequence, threading the accumulated space through each
-    /// wrapper in turn, starting from the inner env's actual space. A wrapper stack made entirely
-    /// of default (no-op) implementors reports the inner env's own space, unchanged; an earlier
-    /// wrapper's override survives later non-overriding wrappers since the default no-op passes
-    /// the accumulated space through rather than re-deriving it from the raw inner env.
-    pub fn observation_space(&self) -> Cow<'_, E::ObservationSpace>
-    where
-        E::ObservationSpace: Clone,
-    {
-        self.wrappers.iter().fold(
-            Cow::Borrowed(self.env.observation_space()),
-            |space, wrapper| wrapper.observation_space(&self.env, space),
-        )
+    /// Returns the authoritative observation space after applying every wrapper override.
+    pub fn observation_space(&self) -> &E::ObservationSpace {
+        &self.observation_space
     }
 
-    /// Wrapper for [`Env::action_space()`] that folds [`Wrapper::action_space()`] over all
-    /// [`Wrapper`] instances in sequence, threading the accumulated space through each wrapper in
-    /// turn, starting from the inner env's actual space. A wrapper stack made entirely of default
-    /// (no-op) implementors reports the inner env's own space, unchanged; an earlier wrapper's
-    /// override survives later non-overriding wrappers since the default no-op passes the
-    /// accumulated space through rather than re-deriving it from the raw inner env.
-    pub fn action_space(&self) -> Cow<'_, E::ActionSpace>
-    where
-        E::ActionSpace: Clone,
-    {
-        self.wrappers
-            .iter()
-            .fold(Cow::Borrowed(self.env.action_space()), |space, wrapper| {
-                wrapper.action_space(&self.env, space)
-            })
+    /// Returns the authoritative action space after applying every wrapper override.
+    pub fn action_space(&self) -> &E::ActionSpace {
+        &self.action_space
     }
 
     /// Wrapper for [`Env::step()`] that applies all [`Wrapper`] instances in sequence.
@@ -287,7 +286,7 @@ impl<E: Env> WrappedEnv<E> {
     }
 
     /// Wrapper for [`Env::render()`] that applies all [`Wrapper`] instances in sequence.
-    pub fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
+    pub fn render(&mut self) -> Result<RenderOutput> {
         for wrapper in &mut self.wrappers {
             wrapper.pre_render(&self.env)?;
         }
@@ -329,17 +328,12 @@ impl<E: Env> Env for WrappedEnv<E> {
     type RewardType = E::RewardType;
     type InfoType = E::InfoType;
 
-    // `Env::{action,observation}_space()` must return a plain reference, so unlike `step()`/
-    // `reset()`/`render()`/`close()` below they cannot delegate to the `Cow`-folding inherent
-    // methods of the same name (a `Cow::Owned` produced by an overriding wrapper has nothing in
-    // `&self` to borrow from). These keep delegating straight to the inner env; call the inherent
-    // `WrappedEnv::action_space()`/`observation_space()` methods to see wrapper overrides.
     fn action_space(&self) -> &Self::ActionSpace {
-        self.env.action_space()
+        &self.action_space
     }
 
     fn observation_space(&self) -> &Self::ObservationSpace {
-        self.env.observation_space()
+        &self.observation_space
     }
 
     fn new(cfg: Self::Config) -> Result<Self>
@@ -385,7 +379,7 @@ impl<E: Env> Env for WrappedEnv<E> {
         })
     }
 
-    fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
+    fn render(&mut self) -> Result<RenderOutput> {
         WrappedEnv::render(self)
     }
 

@@ -125,7 +125,7 @@ pub(crate) fn render_output(
     env: &pyo3::Py<pyo3::types::PyAny>,
     render_mode: &RenderMode,
     adapter_name: &str,
-) -> Result<Box<dyn RenderOutput>> {
+) -> Result<RenderOutput> {
     render_env_output(env, render_mode, |render_output| {
         let render_output: pyo3::Bound<numpy::PyArray<u8, numpy::IxDyn>> =
             render_output.cast_into().map_err(|err| {
@@ -133,7 +133,7 @@ pub(crate) fn render_output(
                     "Python Gymnasium {adapter_name} render output is not a NumPy array: {err}"
                 ))
             })?;
-        Ok(Box::new(render_output.unbind()) as Box<dyn RenderOutput>)
+        Ok(RenderOutput::opaque(render_output.unbind()))
     })
 }
 
@@ -264,14 +264,14 @@ pub(crate) fn render_output(
     env: &pyo3::Py<pyo3::types::PyAny>,
     render_mode: &RenderMode,
     adapter_name: &str,
-) -> Result<Box<dyn RenderOutput>> {
+) -> Result<RenderOutput> {
     render_env_output(env, render_mode, |render_output| {
         ensure_uint8_render_dtype(&render_output, adapter_name)?;
         let render_output = super::tensor::PyTensor::<u8>::from_py_any_with_context(
             &render_output,
             &format!("{adapter_name} render output"),
         )?;
-        Ok(Box::new(render_output) as Box<dyn RenderOutput>)
+        Ok(RenderOutput::opaque(render_output))
     })
 }
 

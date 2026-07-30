@@ -107,9 +107,9 @@ pub(crate) fn render_env_output<F>(
     env: &Py<PyAny>,
     render_mode: &RenderMode,
     image_output: F,
-) -> Result<Box<dyn RenderOutput>>
+) -> Result<RenderOutput>
 where
-    F: for<'py> FnOnce(Bound<'py, PyAny>) -> Result<Box<dyn RenderOutput>>,
+    F: for<'py> FnOnce(Bound<'py, PyAny>) -> Result<RenderOutput>,
 {
     match render_mode {
         RenderMode::Image => Python::attach(|py| {
@@ -122,15 +122,20 @@ where
             let render_output = env.call_method0("render")?;
             let render_output: String = render_output.extract()?;
 
-            Ok(Box::new(render_output) as Box<dyn RenderOutput>)
+            Ok(RenderOutput::text(render_output))
+        }),
+        RenderMode::Scene => Python::attach(|py| {
+            let env = env.bind(py);
+            let render_output = env.call_method0("render")?;
+            Ok(RenderOutput::opaque(render_output.unbind()))
         }),
         RenderMode::Human | RenderMode::Other(_) => Python::attach(|py| {
             let env = env.bind(py);
             let _render_output = env.call_method0("render")?;
 
-            Ok(Box::new(()) as Box<dyn RenderOutput>)
+            Ok(RenderOutput::None)
         }),
-        RenderMode::None => Ok(Box::new(())),
+        RenderMode::None => Ok(RenderOutput::None),
     }
 }
 

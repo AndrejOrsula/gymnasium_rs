@@ -4,11 +4,13 @@ use gymnasium_core::{
     batch_tensors, check_vector_env,
     space::{BoxSpace, DiscreteSpace, Space, SpaceSampleUniform},
     split_batched_tensor, BatchSpace, CheckOptions, Env, EnvCheckMode, EnvConfig, GymnasiumError,
-    GymnasiumResult, Info, InfoValue, RenderOutput, ResetReturn, StepReturn, SyncVectorEnv,
-    VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn,
-    VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn, VectorWorkerStepKind,
+    GymnasiumResult, Info, InfoValue, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
+    VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
+    VectorWorkerStepKind,
 };
 use ndarray::{Array, IxDyn};
+use std::collections::BTreeMap;
 
 type Obs = Array<f32, IxDyn>;
 type Act = Array<usize, IxDyn>;
@@ -121,13 +123,33 @@ impl Env for CounterEnv {
         })
     }
 
-    fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        if options.info().contains_key("reject") {
+            return Err(GymnasiumError::ValueError(
+                "counter rejected requested reset options".to_string(),
+            ));
+        }
+
+        let mut reset = self.reset()?;
+        if let Some(seed) = options.seed() {
+            reset.info.insert("reset_seed", seed);
+        }
+        for (key, value) in options.info() {
+            reset.info.insert(key.clone(), value.clone());
+        }
+        Ok(reset)
+    }
+
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
         if self.closed {
             return Err(GymnasiumError::EnvLifecycleError(
                 "counter render called after close".to_string(),
             ));
         }
-        Ok(Box::new(format!(
+        Ok(RenderOutput::text(format!(
             "counter:{}={}",
             self.worker_id,
             self.state.unwrap_or_default()
@@ -185,22 +207,6 @@ impl NativeCounterVectorEnv {
             Ok(())
         }
     }
-
-    fn reset_mask(&self, options: &VectorResetOptions) -> GymnasiumResult<Vec<bool>> {
-        match options.reset_mask() {
-            Some(mask) => {
-                if mask.len() != self.num_envs() {
-                    return Err(GymnasiumError::ValueError(format!(
-                        "Reset mask must have length {}, got {}",
-                        self.num_envs(),
-                        mask.len()
-                    )));
-                }
-                Ok(mask.to_vec())
-            }
-            None => Ok(vec![true; self.num_envs()]),
-        }
-    }
 }
 
 impl VectorEnv for NativeCounterVectorEnv {
@@ -245,7 +251,9 @@ impl VectorEnv for NativeCounterVectorEnv {
         Self: Sized,
     {
         self.ensure_open("reset")?;
-        let reset_mask = self.reset_mask(&options)?;
+        let reset_plan = options.resolve(self.num_envs())?;
+        reset_plan.require_empty_worker_options()?;
+        let (reset_mask, _) = reset_plan.into_parts();
         let mut infos = Vec::with_capacity(self.num_envs());
         let mut observations = Vec::with_capacity(self.num_envs());
 
@@ -379,9 +387,12 @@ impl VectorEnv for NativeCounterVectorEnv {
         })
     }
 
-    fn render(&mut self) -> GymnasiumResult<Vec<Box<dyn RenderOutput>>> {
+    fn render(&mut self) -> GymnasiumResult<Vec<RenderOutput>> {
         self.ensure_open("render")?;
-        Ok(vec![Box::new(format!("native:{}", self.num_envs()))])
+        Ok(vec![RenderOutput::text(format!(
+            "native:{}",
+            self.num_envs()
+        ))])
     }
 
     fn close(&mut self) -> GymnasiumResult<()> {
@@ -417,8 +428,7 @@ fn sync_env(terminal_at: usize, auto_reset_mode: VectorAutoResetMode) -> SyncVec
 }
 
 fn values(tensor: &Obs) -> Vec<f32> {
-    // Note: `Obs` is a concrete `ndarray::Array`, so this resolves to `ndarray`'s own
-    // inherent (safe) `as_slice`, not `TensorLike::as_slice` — no `unsafe` needed here.
+    // `Obs` is a concrete `ndarray::Array`; use its inherent safe slice view.
     tensor.as_slice().unwrap().to_vec()
 }
 
@@ -439,6 +449,163 @@ fn check_vector_env_accepts_sync_and_native_implementations() {
     let native_report =
         check_vector_env(&mut native, CheckOptions::strict().with_seed(21)).unwrap();
     assert!(native_report.is_ok());
+}
+
+#[test]
+fn vector_reset_options_resolve_masks_seeds_and_invalid_combinations() {
+    let plan = VectorResetOptions::new()
+        .with_worker_seeds([Some(3), None])
+        .resolve(2)
+        .unwrap();
+    assert_eq!(plan.reset_mask(), &[true, true]);
+    assert_eq!(plan.worker_options()[0].seed(), Some(3));
+    assert!(plan.worker_options()[1].is_empty());
+
+    let error = VectorResetOptions::new()
+        .with_reset_mask([true])
+        .resolve(2)
+        .unwrap_err();
+    assert!(error.to_string().contains("Reset mask must have length 2"));
+
+    let error = VectorResetOptions::new()
+        .with_worker_options([ResetOptions::new()])
+        .resolve(2)
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("Vector worker reset options must have length 2"));
+
+    let error = VectorResetOptions::new()
+        .with_reset_mask([false, false])
+        .resolve(2)
+        .unwrap_err();
+    assert!(error
+        .to_string()
+        .contains("Reset mask must reset at least one worker"));
+
+    let error = VectorResetOptions::new()
+        .with_reset_mask([false, true])
+        .with_worker_seeds([Some(5), None])
+        .resolve(2)
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        GymnasiumError::VectorWorkerError {
+            operation: "reset option validation",
+            worker_index: 0,
+            ..
+        }
+    ));
+}
+
+#[test]
+fn sync_vector_reset_forwards_per_worker_seed_and_info_options() {
+    let mut env = sync_env(10, VectorAutoResetMode::Disabled);
+    let mut worker_zero_info = BTreeMap::new();
+    worker_zero_info.insert(
+        "difficulty".to_string(),
+        InfoValue::String("hard".to_string()),
+    );
+
+    let reset = env
+        .reset(VectorResetOptions::new().with_worker_options([
+            ResetOptions::new().with_seed(7).with_info(worker_zero_info),
+            ResetOptions::new().with_seed(9),
+        ]))
+        .unwrap();
+    assert_eq!(
+        reset.infos.get("reset_seed").unwrap(),
+        &[Some(InfoValue::U64(7)), Some(InfoValue::U64(9))]
+    );
+    assert_eq!(
+        reset.infos.get("difficulty").unwrap(),
+        &[Some(InfoValue::String("hard".to_string())), None]
+    );
+
+    let partial = env
+        .reset(
+            VectorResetOptions::new()
+                .with_reset_mask([true, false])
+                .with_worker_seeds([Some(11), None]),
+        )
+        .unwrap();
+    assert_eq!(partial.reset_mask, vec![true, false]);
+    assert_eq!(
+        partial.infos.get("reset_seed").unwrap(),
+        &[Some(InfoValue::U64(11)), None]
+    );
+}
+
+#[test]
+fn sync_vector_reset_preserves_worker_context_for_inner_errors() {
+    let mut env = sync_env(10, VectorAutoResetMode::Disabled);
+    env.reset(VectorResetOptions::new()).unwrap();
+    let states_before = env
+        .envs()
+        .iter()
+        .map(|worker| worker.state)
+        .collect::<Vec<_>>();
+    let mut rejected_info = BTreeMap::new();
+    rejected_info.insert("reject".to_string(), InfoValue::Bool(true));
+
+    let error = match env.reset(
+        VectorResetOptions::new()
+            .with_reset_mask([false, true])
+            .with_worker_options([
+                ResetOptions::new(),
+                ResetOptions::new().with_info(rejected_info),
+            ]),
+    ) {
+        Ok(_) => panic!("worker reset rejection should fail"),
+        Err(error) => error,
+    };
+    match error {
+        GymnasiumError::VectorWorkerError {
+            operation,
+            worker_index,
+            source,
+        } => {
+            assert_eq!(operation, "reset");
+            assert_eq!(worker_index, 1);
+            assert!(source
+                .to_string()
+                .contains("counter rejected requested reset options"));
+        }
+        error => panic!("expected structured vector worker error, got {error}"),
+    }
+    assert_eq!(
+        env.envs()
+            .iter()
+            .map(|worker| worker.state)
+            .collect::<Vec<_>>(),
+        states_before
+    );
+}
+
+#[test]
+fn sync_vector_reset_rejects_invalid_plan_before_mutating_workers() {
+    let mut env = sync_env(10, VectorAutoResetMode::Disabled);
+    env.reset(VectorResetOptions::new()).unwrap();
+    env.step(actions(&[0, 1])).unwrap();
+    let states_before = env
+        .envs()
+        .iter()
+        .map(|worker| worker.state)
+        .collect::<Vec<_>>();
+
+    let result = env.reset(
+        VectorResetOptions::new()
+            .with_reset_mask([false, true])
+            .with_worker_seeds([Some(5), None]),
+    );
+    assert!(result.is_err());
+    assert_eq!(
+        env.envs()
+            .iter()
+            .map(|worker| worker.state)
+            .collect::<Vec<_>>(),
+        states_before
+    );
 }
 
 #[test]

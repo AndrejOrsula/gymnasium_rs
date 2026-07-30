@@ -11,7 +11,8 @@ pub mod rollout;
 
 #[cfg(feature = "ndarray")]
 pub use catalog::{
-    AnyNativeEnv, AnyNativeVectorEnv, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind,
+    AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
+    NativeActionKind, NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind,
     NativeVectorEnvConfig,
 };
 #[cfg(feature = "cubecl-cpu")]

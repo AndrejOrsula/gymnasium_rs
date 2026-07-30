@@ -32,19 +32,33 @@ pub(super) fn list_envs(aliases: bool) -> CliResult<()> {
 pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> {
     let catalog = catalog()?;
     let canonical_id = canonical_env_id(&catalog, env_id)?;
-    let spec = catalog.spec(&canonical_id)?;
-    let mut env = catalog
-        .make(gymnasium::envs::NativeEnvConfig::new(env_id).with_seed(seed))?
-        .checked();
+    let descriptor = catalog.descriptor(&canonical_id)?;
     let options = if strict {
         CheckOptions::strict()
     } else {
         CheckOptions::warning()
     }
     .with_seed(seed);
-    let report = gymnasium::check_env(&mut env, options)?;
+    let report = match descriptor.action_kind() {
+        gymnasium::envs::NativeActionKind::Discrete => {
+            let env = catalog
+                .make_discrete(gymnasium::envs::NativeEnvConfig::new(env_id).with_seed(seed))?;
+            check_typed_env(env, options)?
+        }
+        gymnasium::envs::NativeActionKind::Continuous => {
+            let env = catalog
+                .make_continuous(gymnasium::envs::NativeEnvConfig::new(env_id).with_seed(seed))?;
+            check_typed_env(env, options)?
+        }
+        _ => {
+            return Err(crate::CliError::unsupported(format!(
+                "native action family '{}' is not supported by this CLI",
+                descriptor.action_kind().as_str()
+            )));
+        }
+    };
 
-    println!("env_id: {}", spec.id());
+    println!("env_id: {}", descriptor.id());
     println!(
         "check: {}",
         if report.is_ok() { "ok" } else { "issues-found" }
@@ -62,22 +76,62 @@ pub(super) fn rollout(
     seed: u64,
     render_mode: RenderMode,
 ) -> CliResult<()> {
-    use rand::SeedableRng;
-
     let catalog = catalog()?;
     let canonical_id = canonical_env_id(&catalog, env_id)?;
-    let spec = catalog.spec(&canonical_id)?;
-    let mut env = catalog.make(
-        gymnasium::envs::NativeEnvConfig::new(env_id)
-            .with_seed(seed)
-            .with_render_mode(render_mode.clone()),
-    )?;
+    let descriptor = catalog.descriptor(&canonical_id)?;
+    let cfg = gymnasium::envs::NativeEnvConfig::new(env_id)
+        .with_seed(seed)
+        .with_render_mode(render_mode.clone());
+    match descriptor.action_kind() {
+        gymnasium::envs::NativeActionKind::Discrete => rollout_typed_env(
+            catalog.make_discrete(cfg)?,
+            descriptor.id(),
+            steps,
+            seed,
+            render_mode,
+        ),
+        gymnasium::envs::NativeActionKind::Continuous => rollout_typed_env(
+            catalog.make_continuous(cfg)?,
+            descriptor.id(),
+            steps,
+            seed,
+            render_mode,
+        ),
+        _ => Err(crate::CliError::unsupported(format!(
+            "native action family '{}' is not supported by this CLI",
+            descriptor.action_kind().as_str()
+        ))),
+    }
+}
+
+fn check_typed_env<E>(env: E, options: CheckOptions) -> GymnasiumResult<gymnasium::CheckReport>
+where
+    E: Env,
+    E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
+{
+    let mut env = env.checked();
+    gymnasium::check_env(&mut env, options)
+}
+
+fn rollout_typed_env<E>(
+    mut env: E,
+    env_id: &str,
+    steps: u64,
+    seed: u64,
+    render_mode: RenderMode,
+) -> CliResult<()>
+where
+    E: Env<DType = f32, TensorLike = gymnasium::envs::Observation, RewardType = f32>,
+    E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
+{
+    use rand::SeedableRng;
+
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
     let frame_interval = frame_interval(env.render_fps(), &render_mode);
     let mut pacer = Pacer::new(frame_interval);
 
     let reset = env.reset()?;
-    println!("env_id: {}", spec.id());
+    println!("env_id: {env_id}");
     println!(
         "reset: {}",
         summarize_tensor::<f32, gymnasium::envs::Observation>(&reset.observation)
@@ -122,8 +176,9 @@ pub(super) fn is_native_env_id(env_id: &str) -> bool {
     env_id.starts_with("rs/")
 }
 
-fn render_text_if_available(env: &mut gymnasium::envs::AnyNativeEnv) -> GymnasiumResult<()> {
-    let text = env.render_text()?;
+fn render_text_if_available<E: Env>(env: &mut E) -> GymnasiumResult<()> {
+    let output = env.render()?;
+    let text = output.as_text().unwrap_or_default();
     if !text.is_empty() {
         println!("{text}");
     }

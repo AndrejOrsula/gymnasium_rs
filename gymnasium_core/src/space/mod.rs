@@ -20,13 +20,6 @@ where
     A: DType,
     T: TensorLike<A>,
 {
-    // SAFETY: this helper only reads through the caller-supplied `&T` borrow for
-    // synchronous validation (space membership/sampling checks); call sites hold no
-    // other mutable alias to the same tensor while the returned Cow is in use.
-    if let Some(values) = unsafe { value.as_slice() } {
-        return Ok(Cow::Borrowed(values));
-    }
-
     value
         .to_vec()
         .map(Cow::Owned)

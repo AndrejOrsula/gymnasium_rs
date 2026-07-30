@@ -152,30 +152,46 @@ pub(crate) fn seeded_rng(seed: Option<u64>) -> StdRng {
 /// Apply the provider tag and the standard headless render-mode set that every
 /// classic-control spec advertises.
 pub(crate) fn finish_spec(spec: gymnasium_core::EnvSpec) -> gymnasium_core::EnvSpec {
-    spec.with_provider("gymnasium_rs").with_render_modes(vec![
-        gymnasium_core::RenderMode::None,
-        gymnasium_core::RenderMode::Text,
-        gymnasium_core::RenderMode::Human,
-    ])
+    spec.with_provider("gymnasium_rs")
+        .with_action_repeat(std::num::NonZeroU32::MIN)
+        .with_reward_semantics(gymnasium_core::RewardSemantics::Event)
+        .with_render_modes(vec![
+            gymnasium_core::RenderMode::None,
+            gymnasium_core::RenderMode::Text,
+            gymnasium_core::RenderMode::Human,
+            gymnasium_core::RenderMode::Scene,
+        ])
 }
 
-/// Shared render dispatch for the text-only classic-control envs: a textual
-/// frame for `Text`/`Human`/`"ansi"`, `RenderFrame::None` for `None`, and typed
-/// errors for `Image` and unknown modes. `env_name` names the env in the error
-/// strings; `text` is evaluated only when a textual frame is produced.
+/// Shared render dispatch for the classic-control envs: a textual frame for
+/// `Text`/`Human`/`"ansi"`, a typed [`gymnasium_core::Scene`] for `Scene`,
+/// `RenderOutput::None` for `None`, and typed errors for `Image` and unknown
+/// modes. Closures are evaluated only for the selected output.
 pub(crate) fn render_frame(
     render_mode: &gymnasium_core::RenderMode,
     env_name: &str,
     text: impl FnOnce() -> String,
-) -> gymnasium_core::GymnasiumResult<Box<dyn gymnasium_core::RenderOutput>> {
-    use gymnasium_core::{RenderFrame, RenderMode};
+    observation: impl FnOnce() -> gymnasium_core::GymnasiumResult<Observation>,
+) -> gymnasium_core::GymnasiumResult<gymnasium_core::RenderOutput> {
+    use gymnasium_core::{RenderMode, RenderOutput};
     match render_mode {
-        RenderMode::None => Ok(Box::new(RenderFrame::None)),
-        RenderMode::Human | RenderMode::Text => Ok(Box::new(RenderFrame::text(text()))),
+        RenderMode::None => Ok(RenderOutput::None),
+        RenderMode::Human | RenderMode::Text => Ok(RenderOutput::text(text())),
+        RenderMode::Scene => {
+            let observation = observation()?;
+            let values = gymnasium_core::backend::TensorLike::to_vec(&observation)?;
+            scene_from_obs(env_name, &values)
+                .map(RenderOutput::scene)
+                .ok_or_else(|| {
+                    gymnasium_core::GymnasiumError::ValueError(format!(
+                        "{env_name} could not build a scene from its current observation"
+                    ))
+                })
+        }
         RenderMode::Image => Err(gymnasium_core::GymnasiumError::DependencyError(format!(
             "{env_name} RGB rendering is not implemented in the headless env crate",
         ))),
-        RenderMode::Other(mode) if mode == "ansi" => Ok(Box::new(RenderFrame::text(text()))),
+        RenderMode::Other(mode) if mode == "ansi" => Ok(RenderOutput::text(text())),
         RenderMode::Other(mode) => Err(gymnasium_core::GymnasiumError::ValueError(format!(
             "{env_name} render mode '{mode}' is not supported",
         ))),
@@ -255,5 +271,11 @@ pub(crate) fn extract_continuous_action(
         )));
     }
 
-    scalar_from_action(action, env_name)
+    let value = scalar_from_action(action, env_name)?;
+    if !value.is_finite() {
+        return Err(gymnasium_core::GymnasiumError::ValueError(format!(
+            "{env_name} action must be finite, got {value}",
+        )));
+    }
+    Ok(value)
 }

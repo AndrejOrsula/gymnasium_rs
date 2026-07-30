@@ -11,12 +11,12 @@ use std::{
     time::{Duration, Instant},
 };
 
+#[cfg(test)]
+use gymnasium::envs::scene_from_obs;
 use gymnasium::{
-    envs::{
-        scene_from_obs, AnyNativeEnv, NativeEnvCatalog, NativeEnvConfig, Observation, CART_POLE_ID,
-    },
+    envs::{AnyNativeEnv, NativeEnvCatalog, NativeEnvConfig, CART_POLE_ID},
     space::SpaceSampleUniform,
-    Env, RenderMode, Scene, TensorLike,
+    Env, RenderMode, RenderOutput, Scene,
 };
 use gymnasium_tui::{
     rendering::{Buffer, Rect, Widget},
@@ -106,29 +106,34 @@ impl CartPoleProducerEnvironment {
                 catalog.make(
                     NativeEnvConfig::new(CART_POLE_ID)
                         .with_seed(ENV_SEED)
-                        .with_render_mode(RenderMode::None),
+                        .with_render_mode(RenderMode::Scene),
                 )
             })
             .map(|env| Self { env })
             .map_err(|error| format!("construct CartPole: {error}"))
     }
 
-    fn scene(observation: &Observation) -> Result<Scene, String> {
-        let values = observation
-            .to_vec()
-            .map_err(|error| format!("read CartPole observation: {error}"))?;
-        scene_from_obs(CART_POLE_ID, &values)
-            .ok_or_else(|| "CartPole observation could not be converted to a Scene".to_string())
+    fn scene(&mut self) -> Result<Scene, String> {
+        match self
+            .env
+            .render()
+            .map_err(|error| format!("render CartPole: {error}"))?
+        {
+            RenderOutput::Scene(scene) => Ok(scene),
+            output => Err(format!(
+                "CartPole returned '{}' instead of scene output",
+                output.kind_name()
+            )),
+        }
     }
 }
 
 impl ProducerEnvironment for CartPoleProducerEnvironment {
     fn reset(&mut self) -> Result<Scene, String> {
-        let reset = self
-            .env
+        self.env
             .reset()
             .map_err(|error| format!("reset CartPole: {error}"))?;
-        Self::scene(&reset.observation)
+        self.scene()
     }
 
     fn random_step(&mut self, rng: &mut StdRng) -> Result<ProducedStep, String> {
@@ -141,8 +146,9 @@ impl ProducerEnvironment for CartPoleProducerEnvironment {
             .env
             .step(action)
             .map_err(|error| format!("step CartPole: {error}"))?;
+        let scene = self.scene()?;
         Ok(ProducedStep {
-            scene: Self::scene(&transition.observation)?,
+            scene,
             reward: f64::from(transition.reward),
             terminated: transition.terminated,
             truncated: transition.truncated,

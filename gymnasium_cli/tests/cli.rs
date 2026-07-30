@@ -113,6 +113,39 @@ fn check_runs_against_native_cart_pole() {
 
 #[test]
 #[cfg(feature = "envs")]
+fn native_discovery_check_and_rollout_include_continuous_action_envs() {
+    let listed = gymnasium(&["list"]);
+    assert!(listed.status.success(), "stderr: {}", stderr(&listed));
+    let listed = stdout(&listed);
+    assert!(
+        listed.contains("rs/classic_control/pendulum"),
+        "stdout: {listed}"
+    );
+    assert!(
+        listed.contains("rs/classic_control/mountain_car_continuous"),
+        "stdout: {listed}"
+    );
+
+    let checked = gymnasium(&["check", "rs/classic_control/pendulum", "--seed", "1"]);
+    assert!(checked.status.success(), "stderr: {}", stderr(&checked));
+    assert!(stdout(&checked).contains("check: ok"));
+
+    let rollout = gymnasium(&[
+        "rollout",
+        "rs/classic_control/mountain_car_continuous",
+        "--steps",
+        "2",
+        "--seed",
+        "2",
+    ]);
+    assert!(rollout.status.success(), "stderr: {}", stderr(&rollout));
+    let rollout = stdout(&rollout);
+    assert!(rollout.contains("reset: shape=[2]"), "stdout: {rollout}");
+    assert!(rollout.contains("step=1"), "stdout: {rollout}");
+}
+
+#[test]
+#[cfg(feature = "envs")]
 fn rollout_runs_against_native_alias() {
     let output = gymnasium(&[
         "rollout",

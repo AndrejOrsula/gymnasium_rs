@@ -4,7 +4,7 @@
 use gymnasium_core::summarize_arrow_ipc;
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
-    AutoResetMode, DatasetMetadata, Env, EnvConfig, GymnasiumError, GymnasiumResult, Info,
+    AutoResetMode, DatasetMetadata, Env, EnvConfig, Episode, GymnasiumError, GymnasiumResult, Info,
     InfoFilter, InfoValue, InfoValueKind, JsonlTrajectoryWriter, RecorderOptions, RenderOutput,
     ScalarTrajectoryRecorder, StepRecordRef, StepReturn, SyncVectorEnv, TensorRecord,
     VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorTrajectoryRecorder,
@@ -112,8 +112,8 @@ impl Env for CounterEnv {
         })
     }
 
-    fn render(&mut self) -> GymnasiumResult<Box<dyn RenderOutput>> {
-        Ok(Box::new(()))
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        Ok(RenderOutput::None)
     }
 }
 
@@ -219,6 +219,103 @@ fn scalar_recorder_captures_reset_transition_final_observation_and_filtered_info
     assert_eq!(
         transition.final_observation().unwrap().values(),
         &[0.1, 1.1]
+    );
+}
+
+#[test]
+fn episode_view_reconstructs_state_action_next_state_without_copying() {
+    let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(RecorderOptions::new());
+    recorder
+        .record_reset(&observation(&[0.0]), &Info::new())
+        .unwrap();
+    recorder
+        .record_step(
+            &action(0),
+            &observation(&[1.0]),
+            1.0,
+            false,
+            false,
+            &Info::new(),
+        )
+        .unwrap();
+    recorder
+        .record_step(
+            &action(1),
+            &observation(&[2.0]),
+            2.0,
+            true,
+            false,
+            &Info::new(),
+        )
+        .unwrap();
+
+    let episode = &recorder.completed_episodes()[0];
+    let view = episode.view();
+    assert_eq!(view.worker_index(), None);
+    assert_eq!(view.auto_reset_mode(), AutoResetMode::None);
+    assert_eq!(view.len(), 2);
+    assert!(!view.is_empty());
+
+    let transitions = view.transitions().collect::<Vec<_>>();
+    assert_eq!(transitions[0].step_index(), 0);
+    assert_eq!(transitions[0].observation().values(), &[0.0]);
+    assert_eq!(transitions[0].action().values(), &[0]);
+    assert_eq!(transitions[0].next_observation().values(), &[1.0]);
+    assert_eq!(*transitions[0].reward(), 1.0);
+    assert!(!transitions[0].terminated());
+    assert!(!transitions[0].truncated());
+
+    assert_eq!(transitions[1].step_index(), 1);
+    assert_eq!(transitions[1].observation().values(), &[1.0]);
+    assert_eq!(transitions[1].action().values(), &[1]);
+    assert_eq!(transitions[1].next_observation().values(), &[2.0]);
+    assert_eq!(*transitions[1].reward(), 2.0);
+    assert!(transitions[1].terminated());
+    assert!(!transitions[1].truncated());
+
+    assert!(std::ptr::eq(
+        transitions[0].observation(),
+        episode.reset().observation()
+    ));
+    assert!(std::ptr::eq(
+        transitions[0].next_observation(),
+        episode.transitions()[0].observation()
+    ));
+    assert!(std::ptr::eq(
+        transitions[1].observation(),
+        episode.transitions()[0].observation()
+    ));
+}
+
+#[test]
+fn episode_view_prefers_terminal_final_observation_over_autoreset_observation() {
+    let episode: Episode<f32, usize, f32> = serde_json::from_str(
+        r#"{
+            "worker_index": 3,
+            "auto_reset_mode": "same_step",
+            "reset": {
+                "observation": {"shape": [1], "values": [0.0]},
+                "info": {"values": {}}
+            },
+            "transitions": [{
+                "action": {"shape": [1], "values": [1]},
+                "observation": {"shape": [1], "values": [100.0]},
+                "reward": 1.0,
+                "terminated": true,
+                "truncated": false,
+                "final_observation": {"shape": [1], "values": [2.0]},
+                "info": {"values": {}}
+            }]
+        }"#,
+    )
+    .unwrap();
+
+    let transition = episode.view().transitions().next().unwrap();
+    assert_eq!(transition.observation().values(), &[0.0]);
+    assert_eq!(transition.next_observation().values(), &[2.0]);
+    assert_ne!(
+        transition.next_observation().values(),
+        episode.transitions()[0].observation().values()
     );
 }
 

@@ -25,12 +25,27 @@ fn wgpu_resident_flappy_steps_terminates_autoresets() {
     let k = 120usize;
     let mut any_term = false;
     let mut any_reset = false;
-    for _ in 0..k {
+    for step_index in 0..k {
         let action = client.create_from_slice(u32::as_bytes(&vec![0u32; n]));
         let step = env.step_device(action);
+        if step_index == 0 {
+            assert_eq!(step.num_envs(), n);
+            assert_eq!(step.observation_buffer().unwrap().shape(), &[n, C, H, W]);
+            assert_eq!(
+                step.final_observation_buffer().unwrap().shape(),
+                &[n, C, H, W]
+            );
+            assert!(step.infos().is_empty());
+            assert!(step.final_infos().is_empty());
+        }
         let reward = f32::from_bytes(&client.read_one_unchecked(step.reward)).to_vec();
         let term = u32::from_bytes(&client.read_one_unchecked(step.terminated)).to_vec();
+        let trunc = u32::from_bytes(&client.read_one_unchecked(step.truncated)).to_vec();
         let first = u32::from_bytes(&client.read_one_unchecked(step.first)).to_vec();
+        assert!(
+            trunc.iter().all(|&flag| flag == 0),
+            "Flappy has no TimeLimit truncation"
+        );
         assert_eq!(reward.len(), n);
         for i in 0..n {
             // Dense survival reward: reset steps score 0, every other (live) step scores 1.

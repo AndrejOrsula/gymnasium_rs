@@ -63,6 +63,75 @@ def test_rust_cart_pole_env_matches_gymnasium_scalar_contract():
     env.close()
 
 
+def test_rust_scene_render_mode_uses_typed_python_schema():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    env = gymnasium_rs.make(
+        "rs/classic_control/cart_pole", seed=7, render_mode="scene"
+    )
+    try:
+        assert env.render_mode == "scene"
+        assert "scene" in env.metadata["render_modes"]
+        env.reset()
+        scene = env.render()
+        assert set(scene) == {"aspect_ratio", "primitives"}
+        assert scene["aspect_ratio"] > 0.0
+        assert scene["primitives"]
+        assert all(
+            primitive["type"] in {"line", "circle", "rect", "polygon"}
+            for primitive in scene["primitives"]
+        )
+        assert all(len(primitive["color"]) == 4 for primitive in scene["primitives"])
+    finally:
+        env.close()
+
+    envs = gymnasium_rs.make_vec(
+        "rs/classic_control/cart_pole",
+        num_envs=2,
+        seed=7,
+        render_mode="scene",
+    )
+    try:
+        envs.reset()
+        scenes = envs.render()
+        assert isinstance(scenes, tuple)
+        assert len(scenes) == 2
+        assert all(scene["primitives"] for scene in scenes)
+    finally:
+        envs.close()
+
+
+def test_rust_pendulum_env_exposes_continuous_gymnasium_contract():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    env = gymnasium_rs.make("rs/classic_control/pendulum", seed=7)
+    try:
+        assert isinstance(env.action_space, gym.spaces.Box)
+        assert env.action_space.shape == (1,)
+        assert env.action_space.dtype == np.float32
+        assert env.observation_space.shape == (3,)
+
+        observation, info = env.reset(seed=11)
+        assert observation.shape == (3,)
+        assert info == {}
+        observation, reward, terminated, truncated, info = env.step(
+            np.array([0.25], dtype=np.float32)
+        )
+        assert observation.shape == (3,)
+        assert isinstance(float(reward), float)
+        assert not terminated
+        assert not truncated
+        assert info == {}
+        with pytest.raises(TypeError, match="not booleans"):
+            env.step(True)
+        with pytest.raises(ValueError, match="must be finite"):
+            env.step(np.array([np.nan], dtype=np.float32))
+    finally:
+        env.close()
+
+
 def test_native_env_ids_are_registered_under_gym_id_re_compliant_public_ids():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
@@ -145,6 +214,72 @@ def test_rust_cart_pole_vector_env_matches_gymnasium_vector_contract():
     assert all(re.search(r"CartPole", frame) for frame in rendered)
     envs.close()
     envs.close()
+
+
+def test_rust_continuous_vector_env_exposes_batched_box_contract():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    envs = gymnasium_rs.make_vec(
+        "rs/classic_control/mountain_car_continuous",
+        num_envs=2,
+        seed=7,
+    )
+    try:
+        assert isinstance(envs.single_action_space, gym.spaces.Box)
+        assert envs.single_action_space.shape == (1,)
+        assert envs.action_space.shape == (2, 1)
+        assert envs.single_observation_space.shape == (2,)
+        assert envs.observation_space.shape == (2, 2)
+
+        observations, infos = envs.reset(seed=[11, 13])
+        assert observations.shape == (2, 2)
+        assert infos == {}
+        observations, rewards, terminations, truncations, infos = envs.step(
+            np.array([[0.25], [-0.5]], dtype=np.float32)
+        )
+        assert observations.shape == (2, 2)
+        assert rewards.shape == (2,)
+        assert terminations.shape == (2,)
+        assert truncations.shape == (2,)
+        assert isinstance(infos, dict)
+        with pytest.raises(ValueError, match="exactly 2"):
+            envs.step(np.array([[0.0], [0.5], [1.0]], dtype=np.float32))
+    finally:
+        envs.close()
+
+
+def test_vector_partial_reset_forwards_per_worker_seeds_without_reconstruction():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    envs = gymnasium_rs.make_vec(
+        "rs/classic_control/cart_pole",
+        num_envs=2,
+        seed=[3, 5],
+    )
+    envs.reset()
+    before = envs.step(np.array([0, 1], dtype=np.int64))[0]
+
+    reference = gymnasium_rs.make("rs/classic_control/cart_pole", seed=101)
+    expected, _ = reference.reset(seed=101)
+    try:
+        observations, infos = envs.reset(
+            seed=[101, None],
+            options={"reset_mask": np.array([True, False], dtype=np.bool_)},
+        )
+        assert np.array_equal(observations[0], expected)
+        assert np.array_equal(observations[1], before[1])
+        assert infos == {}
+
+        with pytest.raises(ValueError, match=r"Vector worker 1.*reset option validation"):
+            envs.reset(
+                seed=[None, 103],
+                options={"reset_mask": np.array([True, False], dtype=np.bool_)},
+            )
+    finally:
+        reference.close()
+        envs.close()
 
 
 def test_rust_vector_next_step_terminal_info_matches_latest_gymnasium_contract():

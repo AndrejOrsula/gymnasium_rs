@@ -3,21 +3,22 @@
 #[cfg(feature = "dataset")]
 use gymnasium_core::VectorWorkerStepKind;
 use gymnasium_core::{
-    check_env, CheckOptions, Env, EnvExt, Registry, RenderMode, ResetOptions, TensorLike,
-    VectorEnv, VectorResetOptions,
+    check_env, CheckOptions, Env, EnvExt, GymnasiumError, Registry, RenderMode, RenderOutput,
+    ResetOptions, RewardSemantics, TensorLike, VectorEnv, VectorResetOptions,
 };
 use gymnasium_envs::{
     classic_control::register_all, AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig,
     CartPoleEnv, CartPoleState, MountainCarConfig, MountainCarContinuousConfig,
     MountainCarContinuousEnv, MountainCarContinuousState, MountainCarEnv, MountainCarState,
-    NativeEnvCatalog, NativeEnvConfig, NativeEnvKind, NativeTextPreview, NativeTextPreviewConfig,
-    NativeVectorEnvConfig, PendulumConfig, PendulumEnv, PendulumState, ACROBOT_ID,
-    ACROBOT_MAX_EPISODE_STEPS, CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS,
+    NativeActionKind, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind, NativeTextPreview,
+    NativeTextPreviewConfig, NativeVectorEnvConfig, PendulumConfig, PendulumEnv, PendulumState,
+    ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS,
     MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID,
     MOUNTAIN_CAR_MAX_EPISODE_STEPS, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS,
 };
 #[cfg(feature = "dataset")]
 use gymnasium_envs::{NativeRolloutConfig, NativeRolloutRecorder, NativeVectorRolloutConfig};
+use std::{num::NonZeroU32, time::Duration};
 
 fn assert_close(actual: f64, expected: f64) {
     assert!(
@@ -665,29 +666,42 @@ fn pendulum_trace_matches_python_gymnasium_when_available() {
 }
 
 #[test]
-fn pendulum_is_registered_but_outside_discrete_catalog() {
-    // Pendulum is a continuous-action env, deliberately NOT a member of the
-    // discrete type-erased catalog. The catalog registers only its constructible
-    // (discrete) envs, so its discovery surface and its construction surface
-    // agree: Pendulum is absent from BOTH — never listed, never constructible
-    // there.
+fn pendulum_catalog_descriptor_and_typed_factories_are_truthful() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    assert!(!catalog.ids().contains(&PENDULUM_ID));
+    assert!(catalog.ids().contains(&PENDULUM_ID));
     assert!(NativeEnvKind::all().all(|kind| kind.id() != PENDULUM_ID));
+    assert_eq!(
+        catalog.descriptor(PENDULUM_ID).unwrap().action_kind(),
+        NativeActionKind::Continuous
+    );
     assert!(catalog.kind(PENDULUM_ID).is_err());
-    assert!(catalog.make(NativeEnvConfig::new(PENDULUM_ID)).is_err());
+    assert!(matches!(
+        catalog.make(NativeEnvConfig::new(PENDULUM_ID)),
+        Err(GymnasiumError::UnsupportedEnvironmentCapability {
+            ref environment_id,
+            capability: "discrete-action scalar construction",
+        }) if environment_id == PENDULUM_ID
+    ));
 
-    // It remains a first-class registered env, constructible directly through a
-    // registry built by `register_all` (the path the rest of the system uses).
-    let mut registry = Registry::new();
-    register_all(&mut registry).unwrap();
-    assert!(registry.contains(PENDULUM_ID));
-    let mut env = registry
-        .make::<PendulumEnv>(PENDULUM_ID, PendulumConfig::default())
+    let mut env = catalog
+        .make_continuous(NativeEnvConfig::new(PENDULUM_ID).with_seed(7))
         .unwrap();
-    env.reset().unwrap();
-    let step = env.step(PendulumEnv::action(0.0).unwrap()).unwrap();
+    let reset = env.reset().unwrap();
+    assert_eq!(reset.observation.shape(), &[3]);
+    let step = env.step(env.continuous_action(0.0).unwrap()).unwrap();
     assert!(!step.terminated);
+
+    let mut vector = catalog
+        .make_continuous_vector(NativeVectorEnvConfig::new(PENDULUM_ID, 2).with_seed(11))
+        .unwrap();
+    let reset = vector.reset(VectorResetOptions::new()).unwrap();
+    assert_eq!(reset.observations.shape(), &[2, 3]);
+    let actions = <gymnasium_envs::ContinuousAction as TensorLike<f32>>::from_shape_vec(
+        &[2, 1],
+        vec![0.0, 0.5],
+    )
+    .unwrap();
+    assert_eq!(vector.step(actions).unwrap().rewards.len(), 2);
 }
 
 #[test]
@@ -817,32 +831,53 @@ fn mountaincarcontinuous_trace_matches_python_gymnasium_when_available() {
 }
 
 #[test]
-fn mountaincarcontinuous_is_registered_but_outside_discrete_catalog() {
-    // Like Pendulum, a continuous-action env: registered and constructible via its
-    // concrete type, but deliberately NOT a member of the discrete type-erased
-    // catalog (absent from its discovery AND construction surfaces).
+fn mountaincarcontinuous_catalog_descriptor_and_typed_factories_are_truthful() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    assert!(!catalog.ids().contains(&MOUNTAIN_CAR_CONTINUOUS_ID));
+    assert!(catalog.ids().contains(&MOUNTAIN_CAR_CONTINUOUS_ID));
     assert!(NativeEnvKind::all().all(|kind| kind.id() != MOUNTAIN_CAR_CONTINUOUS_ID));
+    assert_eq!(
+        catalog
+            .descriptor(MOUNTAIN_CAR_CONTINUOUS_ID)
+            .unwrap()
+            .action_kind(),
+        NativeActionKind::Continuous
+    );
     assert!(catalog.kind(MOUNTAIN_CAR_CONTINUOUS_ID).is_err());
     assert!(catalog
         .make(NativeEnvConfig::new(MOUNTAIN_CAR_CONTINUOUS_ID))
         .is_err());
 
-    let mut registry = Registry::new();
-    register_all(&mut registry).unwrap();
-    assert!(registry.contains(MOUNTAIN_CAR_CONTINUOUS_ID));
-    let mut env = registry
-        .make::<MountainCarContinuousEnv>(
-            MOUNTAIN_CAR_CONTINUOUS_ID,
-            MountainCarContinuousConfig::default(),
-        )
+    let mut env = catalog
+        .make_continuous(NativeEnvConfig::new(MOUNTAIN_CAR_CONTINUOUS_ID).with_seed(7))
         .unwrap();
     env.reset().unwrap();
-    let step = env
-        .step(MountainCarContinuousEnv::action(0.0).unwrap())
-        .unwrap();
+    let step = env.step(env.continuous_action(0.0).unwrap()).unwrap();
     assert!(!step.terminated);
+}
+
+#[test]
+fn continuous_envs_reject_nonfinite_actions_without_mutating_state() {
+    let mut pendulum = PendulumEnv::new(PendulumConfig::default().with_seed(7)).unwrap();
+    pendulum.reset().unwrap();
+    let pendulum_state = pendulum.state().unwrap();
+    let error = match pendulum.step(PendulumEnv::action(f32::NAN).unwrap()) {
+        Ok(_) => panic!("Pendulum accepted a NaN action"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("must be finite"));
+    assert_eq!(pendulum.state().unwrap(), pendulum_state);
+
+    let mut mountain_car =
+        MountainCarContinuousEnv::new(MountainCarContinuousConfig::default().with_seed(11))
+            .unwrap();
+    mountain_car.reset().unwrap();
+    let mountain_car_state = mountain_car.state().unwrap();
+    let error = match mountain_car.step(MountainCarContinuousEnv::action(f32::INFINITY).unwrap()) {
+        Ok(_) => panic!("MountainCarContinuous accepted an infinite action"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("must be finite"));
+    assert_eq!(mountain_car.state().unwrap(), mountain_car_state);
 }
 
 #[test]
@@ -880,6 +915,40 @@ fn registry_specs_register_aliases_and_time_limits() {
             .unwrap()
             .max_episode_steps(),
         Some(MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS),
+    );
+    for env_id in [
+        ACROBOT_ID,
+        CART_POLE_ID,
+        MOUNTAIN_CAR_ID,
+        MOUNTAIN_CAR_CONTINUOUS_ID,
+        PENDULUM_ID,
+    ] {
+        let spec = registry.spec(env_id).unwrap();
+        assert_eq!(spec.action_repeat(), Some(NonZeroU32::MIN));
+        assert_eq!(spec.reward_semantics(), Some(RewardSemantics::Event));
+    }
+    assert_eq!(
+        registry.spec(CART_POLE_ID).unwrap().decision_interval(),
+        Some(Duration::from_millis(20)),
+    );
+    assert_eq!(
+        registry.spec(ACROBOT_ID).unwrap().decision_interval(),
+        Some(Duration::from_millis(200)),
+    );
+    assert_eq!(
+        registry.spec(PENDULUM_ID).unwrap().decision_interval(),
+        Some(Duration::from_millis(50)),
+    );
+    assert_eq!(
+        registry.spec(MOUNTAIN_CAR_ID).unwrap().decision_interval(),
+        None,
+    );
+    assert_eq!(
+        registry
+            .spec(MOUNTAIN_CAR_CONTINUOUS_ID)
+            .unwrap()
+            .decision_interval(),
+        None,
     );
 
     let mut env = registry
@@ -1118,6 +1187,139 @@ fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
     let text = env.render_text().unwrap();
     assert!(text.contains("CartPole x="), "{text}");
     env.close().unwrap();
+}
+
+#[test]
+fn native_catalog_scene_mode_is_typed_for_all_classic_control_envs() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    for env_id in catalog.discrete_ids() {
+        assert!(catalog
+            .spec(env_id)
+            .unwrap()
+            .render_modes()
+            .contains(&RenderMode::Scene));
+        let mut env = catalog
+            .make(
+                NativeEnvConfig::new(env_id)
+                    .with_seed(7)
+                    .with_render_mode(RenderMode::Scene),
+            )
+            .unwrap();
+        assert!(matches!(
+            env.render().unwrap_err(),
+            GymnasiumError::EnvLifecycleError(_)
+        ));
+        env.reset().unwrap();
+        let RenderOutput::Scene(scene) = env.render().unwrap() else {
+            panic!("{env_id} must return typed scene output");
+        };
+        assert!(!scene.primitives.is_empty(), "{env_id}");
+        assert!(scene.aspect_ratio.is_finite(), "{env_id}");
+        env.close().unwrap();
+    }
+
+    for env_id in catalog.continuous_ids() {
+        assert!(catalog
+            .spec(env_id)
+            .unwrap()
+            .render_modes()
+            .contains(&RenderMode::Scene));
+        let mut env = catalog
+            .make_continuous(
+                NativeEnvConfig::new(env_id)
+                    .with_seed(7)
+                    .with_render_mode(RenderMode::Scene),
+            )
+            .unwrap();
+        assert!(matches!(
+            env.render().unwrap_err(),
+            GymnasiumError::EnvLifecycleError(_)
+        ));
+        env.reset().unwrap();
+        let RenderOutput::Scene(scene) = env.render().unwrap() else {
+            panic!("{env_id} must return typed scene output");
+        };
+        assert!(!scene.primitives.is_empty(), "{env_id}");
+        assert!(scene.aspect_ratio.is_finite(), "{env_id}");
+        env.close().unwrap();
+    }
+}
+
+#[test]
+fn native_catalog_vector_scene_mode_returns_one_typed_scene_per_worker() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let worker_count = 2;
+
+    for env_id in catalog.discrete_ids() {
+        let mut env = catalog
+            .make_vector(
+                NativeVectorEnvConfig::new(env_id, worker_count)
+                    .with_seed(7)
+                    .with_render_mode(RenderMode::Scene),
+            )
+            .unwrap();
+        env.reset(VectorResetOptions::new()).unwrap();
+        let outputs = env.render().unwrap();
+        assert_eq!(outputs.len(), worker_count, "{env_id}");
+        assert!(
+            outputs
+                .iter()
+                .all(|output| matches!(output, RenderOutput::Scene(scene) if !scene.primitives.is_empty())),
+            "{env_id}"
+        );
+        env.close().unwrap();
+    }
+
+    for env_id in catalog.continuous_ids() {
+        let mut env = catalog
+            .make_continuous_vector(
+                NativeVectorEnvConfig::new(env_id, worker_count)
+                    .with_seed(7)
+                    .with_render_mode(RenderMode::Scene),
+            )
+            .unwrap();
+        env.reset(VectorResetOptions::new()).unwrap();
+        let outputs = env.render().unwrap();
+        assert_eq!(outputs.len(), worker_count, "{env_id}");
+        assert!(
+            outputs
+                .iter()
+                .all(|output| matches!(output, RenderOutput::Scene(scene) if !scene.primitives.is_empty())),
+            "{env_id}"
+        );
+        env.close().unwrap();
+    }
+}
+
+#[test]
+fn native_catalog_descriptors_cover_every_registered_action_family() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let descriptors = catalog.descriptors().unwrap();
+    assert_eq!(descriptors.len(), 5);
+    assert_eq!(catalog.ids().len(), descriptors.len());
+    assert_eq!(catalog.discrete_ids().len(), 3);
+    assert_eq!(catalog.continuous_ids().len(), 2);
+    assert_eq!(
+        descriptors
+            .iter()
+            .filter(|descriptor| descriptor.action_kind() == NativeActionKind::Discrete)
+            .count(),
+        3
+    );
+    assert_eq!(
+        descriptors
+            .iter()
+            .filter(|descriptor| descriptor.action_kind() == NativeActionKind::Continuous)
+            .count(),
+        2
+    );
+    for descriptor in descriptors {
+        assert_eq!(
+            catalog.spec(descriptor.id()).unwrap().id(),
+            descriptor.spec().id()
+        );
+    }
 }
 
 #[test]

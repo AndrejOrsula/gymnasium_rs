@@ -456,6 +456,71 @@ impl<O, A, R> Transition<O, A, R> {
     }
 }
 
+/// Borrowed, algorithm-facing view of one recorded transition.
+///
+/// Unlike [`Transition`], this view exposes both the observation before the
+/// action and the resulting observation. Both are borrowed from the episode;
+/// constructing a view does not clone tensor storage.
+#[derive(Clone, Copy, Debug)]
+pub struct TransitionView<'a, O, A, R> {
+    step_index: usize,
+    observation: &'a TensorRecord<O>,
+    action: &'a TensorRecord<A>,
+    next_observation: &'a TensorRecord<O>,
+    reward: &'a R,
+    terminated: bool,
+    truncated: bool,
+    info: &'a Info,
+}
+
+impl<'a, O, A, R> TransitionView<'a, O, A, R> {
+    /// Zero-based transition index within the episode.
+    #[must_use]
+    pub const fn step_index(&self) -> usize {
+        self.step_index
+    }
+
+    /// Observation before the action was applied.
+    #[must_use]
+    pub const fn observation(&self) -> &'a TensorRecord<O> {
+        self.observation
+    }
+
+    #[must_use]
+    pub const fn action(&self) -> &'a TensorRecord<A> {
+        self.action
+    }
+
+    /// Observation produced by the transition.
+    ///
+    /// For an autoreset transition this selects `final_observation`, when
+    /// recorded, rather than a following episode's reset observation.
+    #[must_use]
+    pub const fn next_observation(&self) -> &'a TensorRecord<O> {
+        self.next_observation
+    }
+
+    #[must_use]
+    pub const fn reward(&self) -> &'a R {
+        self.reward
+    }
+
+    #[must_use]
+    pub const fn terminated(&self) -> bool {
+        self.terminated
+    }
+
+    #[must_use]
+    pub const fn truncated(&self) -> bool {
+        self.truncated
+    }
+
+    #[must_use]
+    pub const fn info(&self) -> &'a Info {
+        self.info
+    }
+}
+
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
 pub struct Episode<O, A, R> {
     worker_index: Option<usize>,
@@ -493,6 +558,116 @@ impl<O, A, R> Episode<O, A, R> {
     #[must_use]
     pub fn is_empty(&self) -> bool {
         self.transitions.is_empty()
+    }
+
+    /// Borrow this episode in state/action/next-state form.
+    #[must_use]
+    pub const fn view(&self) -> EpisodeView<'_, O, A, R> {
+        EpisodeView { episode: self }
+    }
+}
+
+/// Borrowed view of a recorded episode.
+#[derive(Clone, Copy, Debug)]
+pub struct EpisodeView<'a, O, A, R> {
+    episode: &'a Episode<O, A, R>,
+}
+
+impl<'a, O, A, R> EpisodeView<'a, O, A, R> {
+    #[must_use]
+    pub const fn worker_index(self) -> Option<usize> {
+        self.episode.worker_index()
+    }
+
+    #[must_use]
+    pub const fn auto_reset_mode(self) -> AutoResetMode {
+        self.episode.auto_reset_mode()
+    }
+
+    #[must_use]
+    pub const fn reset(self) -> &'a ResetRecord<O> {
+        self.episode.reset()
+    }
+
+    /// Iterate over zero-copy state/action/next-state transition views.
+    #[must_use]
+    pub const fn transitions(self) -> TransitionViewIter<'a, O, A, R> {
+        TransitionViewIter {
+            episode: self.episode,
+            next_index: 0,
+        }
+    }
+
+    #[must_use]
+    pub fn len(self) -> usize {
+        self.episode.len()
+    }
+
+    #[must_use]
+    pub fn is_empty(self) -> bool {
+        self.episode.is_empty()
+    }
+}
+
+impl<'a, O, A, R> IntoIterator for EpisodeView<'a, O, A, R> {
+    type IntoIter = TransitionViewIter<'a, O, A, R>;
+    type Item = TransitionView<'a, O, A, R>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.transitions()
+    }
+}
+
+/// Iterator returned by [`EpisodeView::transitions`].
+#[derive(Clone, Debug)]
+pub struct TransitionViewIter<'a, O, A, R> {
+    episode: &'a Episode<O, A, R>,
+    next_index: usize,
+}
+
+impl<'a, O, A, R> Iterator for TransitionViewIter<'a, O, A, R> {
+    type Item = TransitionView<'a, O, A, R>;
+
+    fn next(&mut self) -> Option<Self::Item> {
+        let step_index = self.next_index;
+        let transition = self.episode.transitions.get(step_index)?;
+        let observation = if step_index == 0 {
+            self.episode.reset.observation()
+        } else {
+            self.episode.transitions[step_index - 1].observation()
+        };
+        let next_observation = transition
+            .final_observation()
+            .unwrap_or_else(|| transition.observation());
+        self.next_index += 1;
+
+        Some(TransitionView {
+            step_index,
+            observation,
+            action: transition.action(),
+            next_observation,
+            reward: transition.reward(),
+            terminated: transition.terminated(),
+            truncated: transition.truncated(),
+            info: transition.info(),
+        })
+    }
+
+    fn size_hint(&self) -> (usize, Option<usize>) {
+        let remaining = self.episode.len().saturating_sub(self.next_index);
+        (remaining, Some(remaining))
+    }
+}
+
+impl<O, A, R> ExactSizeIterator for TransitionViewIter<'_, O, A, R> {}
+impl<O, A, R> std::iter::FusedIterator for TransitionViewIter<'_, O, A, R> {}
+
+impl<'a, O, A, R> IntoIterator for &'a Episode<O, A, R> {
+    type IntoIter = TransitionViewIter<'a, O, A, R>;
+    type Item = TransitionView<'a, O, A, R>;
+
+    fn into_iter(self) -> Self::IntoIter {
+        self.view().transitions()
     }
 }
 

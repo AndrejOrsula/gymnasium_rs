@@ -4,7 +4,7 @@ use std::collections::BTreeMap;
 
 use gymnasium_core::{
     space::BoxSpace, BoxDynEnv, DynEnvExt, Env, EnvConfig, EnvExt, GymnasiumResult, Info,
-    InfoValue, ResetReturn, StepReturn,
+    InfoValue, ResetOptions, ResetReturn, StepReturn,
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -107,6 +107,28 @@ impl Env for ScalarInfoEnv {
             info: self.reset_info(),
         })
     }
+
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        self.steps = 0;
+        let mut info = self.reset_info();
+        if let Some(seed) = options.seed() {
+            info.insert("seed", seed);
+        }
+        for (key, value) in options.info() {
+            info.insert(key, value.clone());
+        }
+        Ok(ResetReturn {
+            observation: array(vec![0.0]),
+            info,
+        })
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        Some(60)
+    }
 }
 
 struct UnitInfoEnv(ScalarInfoEnv);
@@ -180,11 +202,22 @@ fn dyn_env_preserves_spaces_lifecycle_and_dynamic_info() {
     let error = error_string(env.step(array(vec![0.25])));
     assert!(error.contains("step called before reset"));
 
-    let reset = env.reset().unwrap();
+    assert_eq!(env.render_fps(), Some(60));
+    let reset = env
+        .reset_with(ResetOptions::new().with_seed(7).with_info(BTreeMap::from([(
+            "difficulty".to_string(),
+            InfoValue::String("hard".to_string()),
+        )])))
+        .unwrap();
     assert!(env.observation_space().contains(&reset.observation));
     assert_eq!(
         reset.info.get("source"),
         Some(&InfoValue::String("reset".to_string()))
+    );
+    assert_eq!(reset.info.get("seed"), Some(&InfoValue::U64(7)));
+    assert_eq!(
+        reset.info.get("difficulty"),
+        Some(&InfoValue::String("hard".to_string()))
     );
 
     let step = env.step(array(vec![0.25])).unwrap();
@@ -211,8 +244,12 @@ fn unit_info_erases_to_empty_dynamic_info() {
     let mut env: BoxDynEnv<f32, ArrayF32, f32, ArrayF32, f32> =
         UnitInfoEnv::new(ScalarInfoConfig).unwrap().boxed_dyn();
 
+    assert_eq!(env.render_fps(), None);
     let reset = env.reset().unwrap();
     assert!(reset.info.is_empty());
+
+    let error = error_string(env.reset_with(ResetOptions::new().with_seed(5)));
+    assert!(error.contains("does not support reset options"));
 
     let step = env.step(array(vec![0.5])).unwrap();
     assert!(step.info.is_empty());

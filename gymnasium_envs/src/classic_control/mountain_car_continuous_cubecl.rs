@@ -11,9 +11,8 @@
 //! OR the 999-step cap (Gymnasium's `MountainCarContinuous` `max_episode_steps`) — the same
 //! `done`-driven NextStep autoreset the resident Pendulum/CartPole use; fresh init states
 //! (`position ∈ [-0.6, -0.4)`, `velocity = 0`) are drawn on-device via the shared in-kernel murmur3.
-//! Like the resident Pendulum, the terminated flag lumps the goal terminal and the step-cap
-//! truncation (an on-device autoreset carries no truncation channel) — the same minor bootstrap
-//! bias the resident Pendulum already lives with.
+//! Transition signals preserve Gymnasium's boundary distinction: reaching the goal sets
+//! `terminated`, while the 999-step TimeLimit sets `truncated`. Classification stays on-device.
 //!
 //! Physics mirrors the CPU [`super::mountain_car_continuous::MountainCarContinuousEnv`] exactly,
 //! but in f32 (WGSL has no f64): the force is clipped to `[-1, 1]` before the dynamics while the
@@ -24,7 +23,8 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
-use cubecl::wgpu::WgpuRuntime;
+use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+use gymnasium_core::GymnasiumResult;
 
 use super::resident::{
     fresh_u32_flag_buffer, hash_draw, launch_dims, DeviceStep, ResidentContinuousEnv, ResidentCore,
@@ -156,6 +156,33 @@ fn pack_obs_mcc(state: &Array<f32>, out: &mut Array<f32>) {
     }
 }
 
+/// Split the autoreset kernel's internal `done = goal || cap` signal into Gymnasium's public
+/// terminated/truncated channels without adding an 11th storage buffer to that kernel. The
+/// post-step state identifies a goal; a done lane that is not at the goal is a time-limit
+/// truncation. A coincident goal and cap is a true termination, matching TimeLimit semantics.
+#[cube(launch)]
+fn classify_mcc_boundary(
+    state: &Array<f32>,
+    done: &Array<u32>,
+    out_terminated: &mut Array<u32>,
+    out_truncated: &mut Array<u32>,
+) {
+    if ABSOLUTE_POS < done.len() {
+        let idx = ABSOLUTE_POS;
+        let position = state[idx * 2];
+        let velocity = state[idx * 2 + 1];
+        let velocity_ok = select(velocity >= 0.0f32, 1u32, 0u32);
+        let goal = select(position >= 0.45f32, velocity_ok, 0u32);
+        let ended_at_goal = select(done[idx] == 1u32, goal, 0u32);
+        out_terminated[idx] = ended_at_goal;
+        out_truncated[idx] = select(
+            done[idx] == 1u32,
+            select(ended_at_goal == 1u32, 0u32, 1u32),
+            0u32,
+        );
+    }
+}
+
 /// A fully GPU-RESIDENT batched continuous MountainCar on the wgpu runtime — the second continuous
 /// resident collector env. State (`position`, `velocity`, `step_count`) lives as device handles held
 /// across steps; [`Self::step_device`] runs one on-device step (physics + reward + goal/step-cap
@@ -179,9 +206,38 @@ pub struct WgpuResidentMountainCarContinuous {
 }
 
 impl WgpuResidentMountainCarContinuous {
+    /// Build on the default WGPU device selector, retaining the original panic-on-invalid-config
+    /// constructor for compatibility.
+    pub fn new(num_envs: usize, seed: u64) -> Self {
+        Self::try_new(num_envs, seed).unwrap_or_else(|error| {
+            panic!("invalid resident MountainCarContinuous configuration: {error}")
+        })
+    }
+
+    /// Fallible constructor using the default WGPU device selector.
+    pub fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self> {
+        Self::try_new_on(num_envs, seed, WgpuDevice::default())
+    }
+
+    /// Fallible constructor with an explicit WGPU device selector.
+    pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        <Self as ResidentContinuousEnv>::action_bounds()?;
+        let core = ResidentCore::try_new_on(num_envs, 2, seed, device)?;
+        let client = core.client();
+        Ok(Self {
+            core,
+            step_count: fresh_u32_flag_buffer(&client, num_envs, 0),
+        })
+    }
+
+    /// WGPU device selector used by this environment.
+    pub const fn device(&self) -> &WgpuDevice {
+        self.core.device()
+    }
+
     /// Launch one on-device autoreset step from an already-on-device `f32` action handle (`[N]`
     /// f32 bytes), advance the resident state + `done` in place, and return this transition's
-    /// reward/terminated/first device signals.
+    /// reward/terminated/truncated/first device signals.
     fn launch_step_handle(&mut self, action_h: Handle) -> DeviceStep {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
@@ -189,7 +245,8 @@ impl WgpuResidentMountainCarContinuous {
         // lane-major output buffer keeps the kernel at 10 storage buffers (WebGPU's limit).
         let n = self.core.num_envs;
         let step_count = self.step_count.clone();
-        self.core
+        let step = self
+            .core
             .step(MCC_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
                 mcc_autoreset_step::launch::<WgpuRuntime>(
                     client,
@@ -206,7 +263,24 @@ impl WgpuResidentMountainCarContinuous {
                     ArrayArg::from_raw_parts(b.out_reward.clone(), n),
                     ArrayArg::from_raw_parts(b.out_first.clone(), n),
                 );
-            })
+            });
+
+        let client = self.core.client();
+        let out_terminated = client.empty(n * core::mem::size_of::<u32>());
+        let out_truncated = client.empty(n * core::mem::size_of::<u32>());
+        let (cubes, dim) = launch_dims(n as u32, MCC_CUBE_BLOCK);
+        unsafe {
+            classify_mcc_boundary::launch::<WgpuRuntime>(
+                &client,
+                cubes,
+                dim,
+                ArrayArg::from_raw_parts(self.core.state.clone(), n * 2),
+                ArrayArg::from_raw_parts(step.terminated.clone(), n),
+                ArrayArg::from_raw_parts(out_terminated.clone(), n),
+                ArrayArg::from_raw_parts(out_truncated.clone(), n),
+            );
+        }
+        step.with_end_flags(out_terminated, out_truncated)
     }
 
     /// [`Self::launch_step_handle`] with a host-provided action slice (uploads it first).
@@ -216,7 +290,7 @@ impl WgpuResidentMountainCarContinuous {
             self.core.num_envs,
             "actions len must equal num_envs"
         );
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         let action_h = client.create_from_slice(f32::as_bytes(actions));
         self.launch_step_handle(action_h)
     }
@@ -229,7 +303,7 @@ impl WgpuResidentMountainCarContinuous {
     /// reads the fresh state later via [`ResidentContinuousEnv::obs_packed_handle`].
     pub fn reset_device(&mut self) {
         self.core.reset_flags();
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
         let _ = self.launch_step(&vec![0.0f32; self.core.num_envs]);
     }
@@ -243,19 +317,16 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
     /// Per-dimension action bounds (force in `[-1, 1]`).
     const ACTION_LOW: f32 = -1.0;
     const ACTION_HIGH: f32 = 1.0;
+    const ACTION_LOW_PER_DIM: &'static [f32] = &[-1.0];
+    const ACTION_HIGH_PER_DIM: &'static [f32] = &[1.0];
     /// The goal-or-cap autoreset horizon (Gymnasium's `max_episode_steps`); matches the in-kernel
     /// `MCC_STEP_CAP`.
     const MAX_EPISODE_STEPS: usize = MCC_STEP_CAP as usize;
 
     /// Build a resident MountainCarContinuous for `num_envs` lanes with RNG `seed`. All lanes start
     /// "done", so the first [`Self::reset`] draws a fresh on-device init state per lane.
-    fn new(num_envs: usize, seed: u64) -> Self {
-        let client = WgpuRuntime::client(&Default::default());
-        Self {
-            // Packed `[N, 2]` lane-major state buffer (2·N f32), plus the shared done/episode/seed.
-            core: ResidentCore::new(num_envs, 2, seed),
-            step_count: fresh_u32_flag_buffer(&client, num_envs, 0),
-        }
+    fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        WgpuResidentMountainCarContinuous::try_new_on(num_envs, seed, device)
     }
 
     /// Number of parallel lanes.
@@ -263,11 +334,15 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
         self.core.num_envs
     }
 
+    fn device(&self) -> &WgpuDevice {
+        self.core.device()
+    }
+
     /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step). No
     /// host read — the next `obs_packed_handle`/`step_device` sees the fresh states.
     fn reset(&mut self) {
         self.core.reset_flags();
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
         let _ = self.launch_step(&vec![0.0f32; self.core.num_envs]);
     }
@@ -276,7 +351,7 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
     /// packed on-device via `pack_obs_mcc` — no host read. A fresh buffer independent of the
     /// resident state, so reading it never blocks a later step.
     fn obs_packed_handle(&self) -> Handle {
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         let n = self.core.num_envs;
         let out = client.empty(n * Self::OBS_DIM * core::mem::size_of::<f32>());
         let (cubes, dim) = launch_dims(n as u32, MCC_CUBE_BLOCK);
@@ -295,8 +370,13 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
     /// One resident step driven by a DEVICE `f32` action handle (`[N]` force bytes), for the
     /// fully-on-device wedge: the action comes straight from an on-device policy and never touches
     /// the host. Advances the resident state + `done` in place; returns this transition's
-    /// reward/terminated/first handles (device — batch-read at rollout end).
+    /// reward/terminated/truncated/first handles (device — batch-read at rollout end).
     fn step_device(&mut self, action: Handle) -> DeviceStep {
-        self.launch_step_handle(action)
+        let step = self.launch_step_handle(action);
+        step.with_observation(
+            self.obs_packed_handle(),
+            vec![self.core.num_envs, Self::OBS_DIM],
+            gymnasium_core::DeviceDType::F32,
+        )
     }
 }

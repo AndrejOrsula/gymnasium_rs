@@ -1,7 +1,9 @@
-use crate::{GymnasiumError, Result};
+use crate::Result;
 use ::std::borrow::Cow;
 
 pub mod common;
+#[cfg(feature = "cubecl-wgpu")]
+mod cubecl_wgpu;
 pub mod std;
 
 #[cfg(feature = "burn")]
@@ -13,7 +15,9 @@ pub mod numpy;
 #[cfg(feature = "python")]
 pub mod python;
 
-pub use common::{BackendKind, DeviceKind, DummyDevice, TensorMetadata};
+pub use common::{BackendKind, DeviceKind, TensorMetadata};
+#[cfg(feature = "cubecl-wgpu")]
+pub use cubecl_wgpu::{CubeClWgpuBuffer, DeviceDType};
 
 pub trait TensorLike<T>
 where
@@ -66,51 +70,27 @@ where
 
     fn ensure_contiguous(&mut self) -> Result<()>;
 
-    /// Returns a borrowed contiguous view when this backend can expose one.
-    ///
-    /// This is an optional fast path. Callers that need owned values should use
-    /// `to_vec`, because backends may need to copy or repack non-contiguous
-    /// layouts before exporting values.
-    ///
-    /// # Safety
-    ///
-    /// Callers must ensure no other handle to the same underlying buffer
-    /// (e.g. another clone of a reference-counted backend handle) is alive for
-    /// the lifetime of the returned slice, and that the underlying storage is
-    /// not concurrently modified by other native or foreign-language code.
-    unsafe fn as_slice(&self) -> Option<&[T]>;
-
-    /// Returns a borrowed mutable contiguous view when this backend can expose one.
-    ///
-    /// # Safety
-    ///
-    /// Callers must ensure no other handle to the same underlying buffer
-    /// (e.g. another clone of a reference-counted backend handle) is alive for
-    /// the lifetime of the returned slice, and that the underlying storage is
-    /// not concurrently accessed by other native or foreign-language code.
-    unsafe fn as_slice_mut(&mut self) -> Option<&mut [T]>;
-
     /// Exports tensor values as an owned vector in logical shape order.
     ///
-    /// Implementations may copy or repack backend storage. The default
-    /// implementation only works for backends that expose `as_slice`.
-    fn to_vec(&self) -> Result<Vec<T>> {
-        // SAFETY: this default impl only reads through the caller-supplied `&self`
-        // borrow and drops the slice before returning, adding no aliasing beyond what
-        // holding `&self` already implies for `to_vec`'s own contract.
-        unsafe { self.as_slice() }
-            .map(ToOwned::to_owned)
-            .ok_or_else(|| {
-                GymnasiumError::TypeError(format!(
-                    "{} tensor cannot expose values as a contiguous owned Vec",
-                    ::std::any::type_name::<Self>()
-                ))
-            })
+    /// Implementations must perform any backend-specific synchronization,
+    /// copying, or repacking required to export storage safely.
+    fn to_vec(&self) -> Result<Vec<T>>;
+
+    /// Replaces tensor values in logical shape order.
+    ///
+    /// The default implementation builds a fresh tensor with the current shape,
+    /// avoiding any aliasing assumptions about backend-owned storage. Backends
+    /// may override this to preserve device placement or storage identity.
+    fn replace_from_vec(&mut self, data: Vec<T>) -> Result<()>
+    where
+        Self: Sized,
+    {
+        let shape = self.shape().into_owned();
+        *self = Self::from_shape_vec(&shape, data)?;
+        Ok(())
     }
 }
 
 pub trait DType: Clone + 'static {}
 
 impl<T> DType for T where T: Clone + 'static {}
-
-pub trait Device {}

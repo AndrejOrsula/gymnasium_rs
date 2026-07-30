@@ -35,7 +35,7 @@ use cubecl::prelude::*;
 #[cfg(feature = "cubecl-wgpu")]
 use cubecl::server::Handle;
 #[cfg(feature = "cubecl-wgpu")]
-use cubecl::wgpu::WgpuRuntime;
+use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{
     batch_tensors,
     space::{BoxSpace, DiscreteSpace, Space},
@@ -48,7 +48,7 @@ use rand::{rngs::StdRng, RngExt};
 use super::cart_pole::{CartPoleConfig, CartPoleState};
 use super::resident::cube_grid;
 #[cfg(feature = "cubecl-wgpu")]
-use super::resident::{hash_draw, launch_dims, ResidentCore};
+use super::resident::{hash_draw, launch_dims, validate_launch_elements, ResidentCore};
 use super::{observation, seeded_rng, DiscreteAction, Observation};
 
 // MUST mirror super::cart_pole exactly (the parity test is the drift guard).
@@ -311,8 +311,8 @@ fn render_pixels(in_state: &Array<f32>, out: &mut Array<f32>) {
 /// one Euler step on a CubeCL runtime. The env's host-side orchestration (termination,
 /// reward, autoreset, spaces) is runtime-agnostic; only this step differs.
 ///
-/// - [`CpuPhysics`] (feature `cubecl-cpu`): the f64 kernel on the cubecl-cpu MLIR runtime.
-/// - [`WgpuPhysics`] (feature `cubecl-wgpu`): the f32 kernel on the wgpu GPU runtime
+/// - `CpuPhysics` (feature `cubecl-cpu`): the f64 kernel on the cubecl-cpu MLIR runtime.
+/// - `WgpuPhysics` (feature `cubecl-wgpu`): the f32 kernel on the wgpu GPU runtime
 ///   (host f64 <-> device f32 at the boundary); GPU-resident, within-tolerance parity.
 pub trait CartPolePhysics {
     fn new() -> Self;
@@ -556,27 +556,6 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
         }
     }
 
-    fn reset_mask(&self, options: &VectorResetOptions) -> GymnasiumResult<Vec<bool>> {
-        match options.reset_mask() {
-            Some(mask) => {
-                if mask.len() != self.num_envs() {
-                    return Err(GymnasiumError::ValueError(format!(
-                        "Reset mask must have length {}, got {}",
-                        self.num_envs(),
-                        mask.len()
-                    )));
-                }
-                if !mask.iter().any(|&should_reset| should_reset) {
-                    return Err(GymnasiumError::ValueError(
-                        "Reset mask must reset at least one worker".to_string(),
-                    ));
-                }
-                Ok(mask.to_vec())
-            }
-            None => Ok(vec![true; self.num_envs()]),
-        }
-    }
-
     fn sample_initial_state(&mut self) -> CartPoleState {
         let low = self.cfg.reset_low;
         let high = self.cfg.reset_high;
@@ -677,7 +656,9 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
         Self: Sized,
     {
         self.ensure_open("reset")?;
-        let reset_mask = self.reset_mask(&options)?;
+        let reset_plan = options.resolve(self.num_envs())?;
+        reset_plan.require_empty_worker_options()?;
+        let (reset_mask, _) = reset_plan.into_parts();
         let mut infos = Vec::with_capacity(self.num_envs());
         let mut observations = Vec::with_capacity(self.num_envs());
 
@@ -863,7 +844,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
         })
     }
 
-    fn render(&mut self) -> GymnasiumResult<Vec<Box<dyn RenderOutput>>> {
+    fn render(&mut self) -> GymnasiumResult<Vec<RenderOutput>> {
         self.ensure_open("render")?;
         Ok(Vec::new())
     }
@@ -911,6 +892,8 @@ pub struct ResidentRollout {
     pub rewards: Vec<Vec<f32>>,
     /// `[K][N]` termination flags.
     pub terminated: Vec<Vec<bool>>,
+    /// `[K][N]` time-limit truncation flags (always false for bare CartPole).
+    pub truncated: Vec<Vec<bool>>,
     /// `[K][N]` episode-start flags (lanes reset this step).
     pub first: Vec<Vec<bool>>,
 }
@@ -937,11 +920,32 @@ impl WgpuResidentCartPole {
     /// Build a resident CartPole for `num_envs` lanes with RNG `seed`. All lanes start
     /// "done", so the first [`Self::reset`] draws a fresh on-device init state per lane.
     pub fn new(num_envs: usize, seed: u64) -> Self {
-        Self {
+        Self::try_new(num_envs, seed)
+            .unwrap_or_else(|error| panic!("invalid resident CartPole configuration: {error}"))
+    }
+
+    /// Fallible constructor using the default WGPU device selector.
+    pub fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self> {
+        Self::try_new_on(num_envs, seed, WgpuDevice::default())
+    }
+
+    /// Fallible constructor with an explicit WGPU device selector.
+    pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        validate_launch_elements(
+            num_envs,
+            Self::RENDER_C * Self::RENDER_H * Self::RENDER_W,
+            "CartPole render",
+        )?;
+        Ok(Self {
             // Packed `[N, OBS_DIM]` lane-major state buffer (4·N f32), plus the shared
             // done/episode/seed.
-            core: ResidentCore::new(num_envs, Self::OBS_DIM, seed),
-        }
+            core: ResidentCore::try_new_on(num_envs, Self::OBS_DIM, seed, device)?,
+        })
+    }
+
+    /// WGPU device selector used by this environment.
+    pub const fn device(&self) -> &WgpuDevice {
+        self.core.device()
     }
 
     /// Number of parallel lanes.
@@ -955,7 +959,7 @@ impl WgpuResidentCartPole {
     /// (bridge it to a Burn `Tensor<Wgpu>`); it is a fresh buffer independent of the resident
     /// state, so holding/reading it never blocks a later step.
     pub fn obs_packed_handle(&self) -> Handle {
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         let n = self.core.num_envs;
         let elems = n * Self::OBS_DIM;
         let out = client.empty(elems * core::mem::size_of::<f32>());
@@ -983,7 +987,7 @@ impl WgpuResidentCartPole {
     /// pixel regime where the wedge compounds — GPU-parallel rendering AND a GPU-favorable
     /// Conv2d update. Independent fresh buffer, so reading it never blocks a later step.
     pub fn render_packed_handle(&self) -> Handle {
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         let n = self.core.num_envs;
         let elems = n * Self::RENDER_C * Self::RENDER_H * Self::RENDER_W;
         let out = client.empty(elems * core::mem::size_of::<f32>());
@@ -1010,7 +1014,7 @@ impl WgpuResidentCartPole {
             self.core.num_envs,
             "actions len must equal num_envs"
         );
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         let action_h = client.create_from_slice(u32::as_bytes(actions));
         self.launch_step_handle(action_h)
     }
@@ -1049,7 +1053,7 @@ impl WgpuResidentCartPole {
     pub fn reset(&mut self) -> Vec<[f32; 4]> {
         self.core.reset_flags();
         let _ = self.launch_step(&vec![0u32; self.core.num_envs]);
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         // The launch committed the fresh init into `self.core.state`, packed `[N, OBS_DIM]`
         // lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
         let s = f32::from_bytes(&client.read_one_unchecked(self.core.state.clone())).to_vec();
@@ -1074,10 +1078,20 @@ impl WgpuResidentCartPole {
     /// One resident step driven by a DEVICE action handle (`[N]` u32 bytes), for the fully
     /// on-device wedge: the action comes straight from an on-device policy (e.g. a Burn net
     /// via the cubecl↔Burn bridge) and never touches the host. Advances the resident state +
-    /// `done` in place; returns this transition's reward / terminated / first handles (device
-    /// — batch-read at the end). Pair with [`Self::obs_packed_handle`] for the next obs.
+    /// `done` in place; returns this transition's reward / terminated / truncated / first handles
+    /// (device — batch-read at the end). Pair with [`Self::obs_packed_handle`] for the next obs.
     pub fn step_device(&mut self, action: Handle) -> DeviceStep {
-        self.launch_step_handle(action)
+        let step = self.launch_step_handle(action);
+        step.with_observation(
+            self.render_packed_handle(),
+            vec![
+                self.core.num_envs,
+                Self::RENDER_C,
+                Self::RENDER_H,
+                Self::RENDER_W,
+            ],
+            gymnasium_core::DeviceDType::F32,
+        )
     }
 
     /// Run `actions.len()` GPU-resident steps (one `[N]` action row each), collecting the
@@ -1095,17 +1109,19 @@ impl WgpuResidentCartPole {
             // clone so it survives (each launch allocates a NEW output, never mutating this one).
             handles.push((self.core.state.clone(), step));
         }
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         let n = self.core.num_envs;
         let mut observations = Vec::with_capacity(k);
         let mut rewards = Vec::with_capacity(k);
         let mut terminated = Vec::with_capacity(k);
+        let mut truncated = Vec::with_capacity(k);
         let mut first = Vec::with_capacity(k);
         let d = Self::OBS_DIM;
         for (out_state, step) in handles {
             // `out_state` is packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
             let s = f32::from_bytes(&client.read_one_unchecked(out_state)).to_vec();
             let term = u32::from_bytes(&client.read_one_unchecked(step.terminated)).to_vec();
+            let trunc = u32::from_bytes(&client.read_one_unchecked(step.truncated)).to_vec();
             let rew = f32::from_bytes(&client.read_one_unchecked(step.reward)).to_vec();
             let fst = u32::from_bytes(&client.read_one_unchecked(step.first)).to_vec();
             observations.push(
@@ -1115,12 +1131,14 @@ impl WgpuResidentCartPole {
             );
             rewards.push(rew);
             terminated.push(term.iter().map(|&t| t == 1).collect());
+            truncated.push(trunc.iter().map(|&t| t == 1).collect());
             first.push(fst.iter().map(|&f| f == 1).collect());
         }
         ResidentRollout {
             observations,
             rewards,
             terminated,
+            truncated,
             first,
         }
     }
@@ -1138,12 +1156,16 @@ impl super::resident::ResidentPixelEnv for WgpuResidentCartPole {
     const RENDER_H: usize = 16;
     const RENDER_W: usize = 16;
 
-    fn new(num_envs: usize, seed: u64) -> Self {
-        WgpuResidentCartPole::new(num_envs, seed)
+    fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        WgpuResidentCartPole::try_new_on(num_envs, seed, device)
     }
 
     fn num_envs(&self) -> usize {
         self.core.num_envs
+    }
+
+    fn device(&self) -> &WgpuDevice {
+        self.core.device()
     }
 
     fn reset_env(&mut self) {

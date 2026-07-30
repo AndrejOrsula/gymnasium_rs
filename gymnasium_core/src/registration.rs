@@ -6,7 +6,9 @@ use crate::{
 use std::{
     any::{type_name, Any},
     collections::HashMap,
-    sync::{Arc, OnceLock, RwLock},
+    num::NonZeroU32,
+    sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
+    time::Duration,
 };
 
 /// Source family for a registered environment.
@@ -41,6 +43,16 @@ impl RewardRange {
     }
 }
 
+/// Meaning of rewards emitted by one environment transition.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[non_exhaustive]
+pub enum RewardSemantics {
+    /// Reward is a per-transition event quantity and may be summed directly.
+    Event,
+    /// Reward is a rate whose accumulated quantity depends on transition duration.
+    Rate,
+}
+
 /// Metadata for a registered environment constructor.
 #[derive(Debug, Clone, PartialEq)]
 pub struct EnvSpec {
@@ -53,6 +65,9 @@ pub struct EnvSpec {
     aliases: Vec<String>,
     max_episode_steps: Option<u64>,
     reward_range: Option<RewardRange>,
+    decision_interval: Option<Duration>,
+    action_repeat: Option<NonZeroU32>,
+    reward_semantics: Option<RewardSemantics>,
 }
 
 impl EnvSpec {
@@ -111,6 +126,9 @@ impl EnvSpec {
             aliases: Vec::new(),
             max_episode_steps: None,
             reward_range: None,
+            decision_interval: None,
+            action_repeat: None,
+            reward_semantics: None,
         }
     }
 
@@ -148,6 +166,24 @@ impl EnvSpec {
 
     pub fn reward_range(&self) -> Option<RewardRange> {
         self.reward_range
+    }
+
+    /// Time between externally visible environment decisions.
+    ///
+    /// This interval already includes [`Self::action_repeat`] when both are
+    /// present. `None` means the provider has not declared physical timing.
+    pub fn decision_interval(&self) -> Option<Duration> {
+        self.decision_interval
+    }
+
+    /// Number of internal simulator transitions per externally supplied action.
+    pub fn action_repeat(&self) -> Option<NonZeroU32> {
+        self.action_repeat
+    }
+
+    /// Declared interpretation of per-transition rewards.
+    pub fn reward_semantics(&self) -> Option<RewardSemantics> {
+        self.reward_semantics
     }
 
     pub fn with_package_version(mut self, version: impl Into<String>) -> Self {
@@ -197,6 +233,31 @@ impl EnvSpec {
     pub fn with_reward_range(mut self, min: Option<f64>, max: Option<f64>) -> Result<Self> {
         self.reward_range = Some(RewardRange::new(min, max)?);
         Ok(self)
+    }
+
+    /// Set time between externally visible decisions.
+    ///
+    /// Zero is rejected because it cannot describe elapsed simulation time.
+    pub fn with_decision_interval(mut self, decision_interval: Duration) -> Result<Self> {
+        if decision_interval.is_zero() {
+            return Err(GymnasiumError::ValueError(
+                "decision_interval must be greater than zero".to_string(),
+            ));
+        }
+        self.decision_interval = Some(decision_interval);
+        Ok(self)
+    }
+
+    #[must_use]
+    pub fn with_action_repeat(mut self, action_repeat: NonZeroU32) -> Self {
+        self.action_repeat = Some(action_repeat);
+        self
+    }
+
+    #[must_use]
+    pub fn with_reward_semantics(mut self, reward_semantics: RewardSemantics) -> Self {
+        self.reward_semantics = Some(reward_semantics);
+        self
     }
 
     fn push_alias(&mut self, alias: String) -> Result<()> {
@@ -546,6 +607,18 @@ pub fn global_registry() -> &'static RwLock<Registry> {
     REGISTRY.get_or_init(Default::default)
 }
 
+fn registry_read(registry: &RwLock<Registry>) -> Result<RwLockReadGuard<'_, Registry>> {
+    registry
+        .read()
+        .map_err(|_| GymnasiumError::RegistryLockPoisoned { operation: "read" })
+}
+
+fn registry_write(registry: &RwLock<Registry>) -> Result<RwLockWriteGuard<'_, Registry>> {
+    registry
+        .write()
+        .map_err(|_| GymnasiumError::RegistryLockPoisoned { operation: "write" })
+}
+
 /// Register a Rust-native environment in the global registry using a minimal type-derived spec.
 pub fn register<E>(id: &str) -> Result<()>
 where
@@ -559,10 +632,7 @@ pub fn register_with_spec<E>(spec: EnvSpec) -> Result<()>
 where
     E: Env + 'static,
 {
-    global_registry()
-        .write()
-        .expect("Failed to acquire write lock holding the environment registry")
-        .register::<E>(spec)
+    registry_write(global_registry())?.register::<E>(spec)
 }
 
 /// Build a global-registry environment and apply registry-level wrappers.
@@ -578,9 +648,7 @@ where
     E: Env + 'static,
 {
     let (spec, constructor) = {
-        let registry = global_registry()
-            .read()
-            .expect("Failed to acquire read lock holding the environment registry");
+        let registry = registry_read(global_registry())?;
         registry.lookup(id)?
         // `registry` (the RwLockReadGuard) is dropped here, at the end of this block, before
         // `invoke_constructor` runs the constructor closure below.
@@ -597,9 +665,7 @@ where
     E: Env + 'static,
 {
     let (spec, constructor) = {
-        let registry = global_registry()
-            .read()
-            .expect("Failed to acquire read lock holding the environment registry");
+        let registry = registry_read(global_registry())?;
         registry.lookup(id)?
         // Guard dropped here; construction below runs lock-free.
     };
@@ -620,9 +686,43 @@ where
 
 /// Fetch a cloned spec from the global registry.
 pub fn spec(id_or_alias: &str) -> Result<EnvSpec> {
-    global_registry()
-        .read()
-        .expect("Failed to acquire read lock holding the environment registry")
-        .spec(id_or_alias)
-        .cloned()
+    registry_read(global_registry())?.spec(id_or_alias).cloned()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{registry_read, registry_write, Registry};
+    use crate::GymnasiumError;
+    use std::{
+        panic::{catch_unwind, AssertUnwindSafe},
+        sync::RwLock,
+    };
+
+    #[test]
+    fn poisoned_registry_locks_are_structured_errors() {
+        let registry = RwLock::new(Registry::new());
+        let panic = catch_unwind(AssertUnwindSafe(|| {
+            let _guard = registry.write().expect("fresh lock");
+            panic!("poison local test registry");
+        }));
+        assert!(panic.is_err());
+
+        let read_error = match registry_read(&registry) {
+            Ok(_) => panic!("poisoned registry read should fail"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            read_error,
+            GymnasiumError::RegistryLockPoisoned { operation: "read" }
+        ));
+
+        let write_error = match registry_write(&registry) {
+            Ok(_) => panic!("poisoned registry write should fail"),
+            Err(error) => error,
+        };
+        assert!(matches!(
+            write_error,
+            GymnasiumError::RegistryLockPoisoned { operation: "write" }
+        ));
+    }
 }

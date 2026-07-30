@@ -18,10 +18,10 @@ Rust implementation of [Gymnasium](https://gymnasium.farama.org) API for reinfor
 The workspace contains these packages:
 
 - **[gymnasium](gymnasium):** Public API
-- **[gymnasium_cli](gymnasium_cli):** \[WIP\] CLI tool
+- **[gymnasium_cli](gymnasium_cli):** [WIP] CLI tool
 - **[gymnasium_core](gymnasium_core):** Core library
 - **[gymnasium_envs](gymnasium_envs):** Native Rust environment implementations
-- **[gymnasium_py](gymnasium_py):** \[WIP\] Python module named `gymnasium_rs` for interoperability with Rust environments (Rust -> Python)
+- **[gymnasium_py](gymnasium_py):** [WIP] Python module named `gymnasium_rs` for interoperability with Rust environments (Rust -> Python)
 - **[gymnasium_sys](gymnasium_sys):** Rust FFI bindings for the official Python implementation of `gymnasium`
 - **[gymnasium_tui](gymnasium_tui):** Backend-independent terminal widgets and optional interactive runners
 
@@ -60,8 +60,11 @@ Optional features keep heavier interop paths explicit:
   tensors.
 - `envs` enables Rust-native classic-control environments and lets the
   `gymnasium_rs` Python package expose them as thin `gymnasium.Env` and
-  `gymnasium.vector.VectorEnv` wrappers. The Python layer delegates `reset`,
-  `step`, `render`, `close`, autoreset handling, and space conversion to Rust.
+  `gymnasium.vector.VectorEnv` wrappers. Native descriptors cover CartPole,
+  MountainCar, Acrobot, Pendulum, and MountainCarContinuous with separate typed
+  discrete/continuous factories. The Python layer delegates `reset`, `step`,
+  `render`, `close`, autoreset handling, and Discrete/Box space conversion to
+  Rust.
 - `numpy` switches Python tensor exchange to NumPy array tensors and keeps the
   same `PythonEnv`, `PythonDiscreteActionEnv`, `PythonMultiBinaryActionEnv`,
   and `PythonMultiDiscreteActionEnv` APIs; it also enables `python`.
@@ -99,8 +102,22 @@ features still opt in independently.
 
 Within the tensor interface, `to_vec()` is the owned-value export path. It may
 copy or repack non-contiguous backend storage while preserving logical shape
-order. `as_slice()` and `as_slice_mut()` are only borrowed fast paths for
-backends that can safely expose contiguous storage directly.
+order. `replace_from_vec()` is the safe mutation path; its default replaces
+backend storage without assuming unique access to foreign or reference-counted
+buffers.
+
+With `cubecl-wgpu`, `CubeClWgpuBuffer` is the typed resident-device transport
+lease. It attaches logical shape, dtype, and WGPU device-selector metadata to a CubeCL
+allocation, validates byte extent at import, and keeps raw-handle conversion an
+explicit provider adapter. Importing a raw handle is `unsafe` because CubeCL
+does not expose its originating runtime/device for validation. Resident traits
+expose fallible explicit-device constructors, validated per-dimension
+continuous-action bounds, and safe typed observation/action paths alongside
+their compatibility raw-handle methods.
+Resident transitions attach their fresh observation and explicit empty
+ordinary/final info maps. With NextStep autoreset, the same observation lease
+is the final observation for lanes selected by the device termination or
+truncation masks.
 
 ### Terminal visualization
 
@@ -110,6 +127,12 @@ environment scene adapters. `--no-default-features` keeps the widget layer
 terminal-backend-free, `runner` adds the Crossterm runner, and `graphics` adds
 optional stdout protocol infrastructure through `ratatui-image`. No production
 application opts into protocol rendering yet.
+
+The Rust render contract is a non-exhaustive typed `RenderOutput`: none, ANSI
+text, packed RGB, and normalized vector scenes are ordinary variants;
+provider-specific values require the explicit opaque adapter. All five native
+classic-control environments support `RenderMode::Scene`, and scalar/vector
+live view consumes those scenes directly.
 
 The portable scene renderer uses Braille as its conservative high-resolution
 default; Octant markers are opt-in. Truecolor is the default color mode, with
@@ -143,6 +166,10 @@ observation, reward, terminated, truncated, info = env.step(0)
 text = env.render()
 env.close()
 ```
+
+Use `render_mode="scene"` to receive a dictionary with `aspect_ratio` and a
+`primitives` list; each primitive has a `type`, geometry fields, and RGBA
+`color`.
 
 Rust-backed vector environments use the same native env implementations through
 the Rust `VectorEnv` API:

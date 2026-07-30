@@ -1,5 +1,5 @@
 use crate::{GymnasiumError, Result};
-use std::{any::Any, fmt::Display, str::FromStr};
+use std::{any::Any, fmt, fmt::Display, str::FromStr};
 
 /// Enum that represents the possible rendering modes.
 #[derive(Debug, Clone, PartialEq, Default)]
@@ -16,6 +16,8 @@ pub enum RenderMode {
     /// Render to text. The environment should produce a string and return it as the
     /// output.
     Text,
+    /// Render to a UI-agnostic normalized vector scene.
+    Scene,
     /// Render to any other custom environment-specific format.
     Other(String),
 }
@@ -26,6 +28,7 @@ impl RenderMode {
             Self::None => "".to_owned(),
             Self::Text => "ansi".to_owned(),
             Self::Image => "rgb_array".to_owned(),
+            Self::Scene => "scene".to_owned(),
             _ => format!("{self}"),
         }
     }
@@ -39,6 +42,7 @@ impl FromStr for RenderMode {
             "human" => Self::Human,
             "image" | "rgb_array" => Self::Image,
             "text" | "ansi" => Self::Text,
+            "scene" => Self::Scene,
             _ => Self::Other(s.to_string()),
         })
     }
@@ -49,6 +53,7 @@ impl Display for RenderMode {
         match self {
             Self::Image => write!(f, "rgb_array"),
             Self::Text => write!(f, "ansi"),
+            Self::Scene => write!(f, "scene"),
             Self::Other(s) => write!(f, "{}", s.to_lowercase()),
             _ => write!(f, "{}", format!("{:?}", self).to_lowercase()),
         }
@@ -123,6 +128,178 @@ impl RenderFrame {
     }
 }
 
+/// Explicit adapter around a provider-specific render value.
+///
+/// The normal environment contract uses the typed [`RenderOutput`] variants. Providers that
+/// cannot normalize a value yet must opt into this wrapper, which preserves the concrete Rust
+/// type for a provider adapter without making every consumer probe arbitrary `Any` values.
+pub struct OpaqueRenderOutput {
+    value: Box<dyn Any>,
+    type_name: &'static str,
+}
+
+impl OpaqueRenderOutput {
+    /// Wrap one provider-specific render value.
+    #[must_use]
+    pub fn new<T: Any>(value: T) -> Self {
+        Self {
+            value: Box::new(value),
+            type_name: std::any::type_name::<T>(),
+        }
+    }
+
+    /// Concrete Rust type name recorded when the value was wrapped.
+    #[must_use]
+    pub const fn type_name(&self) -> &'static str {
+        self.type_name
+    }
+
+    /// Borrow the provider value when its concrete type is known.
+    #[must_use]
+    pub fn downcast_ref<T: Any>(&self) -> Option<&T> {
+        self.value.downcast_ref()
+    }
+
+    /// Consume and downcast the provider value.
+    ///
+    /// Returns the original wrapper when the requested type does not match.
+    pub fn downcast<T: Any>(self) -> std::result::Result<T, Self> {
+        match self.value.downcast::<T>() {
+            Ok(value) => Ok(*value),
+            Err(value) => Err(Self {
+                value,
+                type_name: self.type_name,
+            }),
+        }
+    }
+}
+
+impl fmt::Debug for OpaqueRenderOutput {
+    fn fmt(&self, formatter: &mut fmt::Formatter<'_>) -> fmt::Result {
+        formatter
+            .debug_struct("OpaqueRenderOutput")
+            .field("type_name", &self.type_name)
+            .finish_non_exhaustive()
+    }
+}
+
+/// Typed rendering result returned by [`crate::Env::render`].
+///
+/// Normalized none, text, RGB, and scene values are explicit. [`Self::Opaque`] is a deliberate
+/// provider-adapter escape hatch rather than a universal downcast contract.
+#[derive(Debug)]
+#[non_exhaustive]
+pub enum RenderOutput {
+    /// No render output, including human-mode calls whose output is displayed externally.
+    None,
+    /// Human-readable ANSI/text output.
+    Text(String),
+    /// Packed RGB bytes in row-major `height x width x 3` order.
+    RgbArray {
+        data: Vec<u8>,
+        width: usize,
+        height: usize,
+    },
+    /// UI-agnostic vector scene.
+    Scene(Scene),
+    /// Explicit provider-specific adapter value.
+    Opaque(OpaqueRenderOutput),
+}
+
+impl RenderOutput {
+    #[must_use]
+    pub const fn is_none(&self) -> bool {
+        matches!(self, Self::None)
+    }
+
+    #[must_use]
+    pub fn text(text: impl Into<String>) -> Self {
+        Self::Text(text.into())
+    }
+
+    /// Creates a typed packed RGB result after validating its byte length.
+    pub fn rgb_array(data: Vec<u8>, width: usize, height: usize) -> Result<Self> {
+        RenderFrame::rgb_array(data, width, height).map(Into::into)
+    }
+
+    #[must_use]
+    pub const fn scene(scene: Scene) -> Self {
+        Self::Scene(scene)
+    }
+
+    #[must_use]
+    pub fn opaque<T: Any>(value: T) -> Self {
+        Self::Opaque(OpaqueRenderOutput::new(value))
+    }
+
+    #[must_use]
+    pub fn as_text(&self) -> Option<&str> {
+        match self {
+            Self::Text(text) => Some(text),
+            Self::None | Self::RgbArray { .. } | Self::Scene(_) | Self::Opaque(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn as_scene(&self) -> Option<&Scene> {
+        match self {
+            Self::Scene(scene) => Some(scene),
+            Self::None | Self::Text(_) | Self::RgbArray { .. } | Self::Opaque(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn rgb_shape(&self) -> Option<(usize, usize, usize)> {
+        match self {
+            Self::RgbArray { width, height, .. } => Some((*width, *height, 3)),
+            Self::None | Self::Text(_) | Self::Scene(_) | Self::Opaque(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub fn opaque_ref<T: Any>(&self) -> Option<&T> {
+        match self {
+            Self::Opaque(value) => value.downcast_ref(),
+            Self::None | Self::Text(_) | Self::RgbArray { .. } | Self::Scene(_) => None,
+        }
+    }
+
+    #[must_use]
+    pub const fn kind_name(&self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::Text(_) => "text",
+            Self::RgbArray { .. } => "rgb_array",
+            Self::Scene(_) => "scene",
+            Self::Opaque(value) => value.type_name(),
+        }
+    }
+}
+
+impl From<RenderFrame> for RenderOutput {
+    fn from(frame: RenderFrame) -> Self {
+        match frame {
+            RenderFrame::None => Self::None,
+            RenderFrame::Text(text) => Self::Text(text),
+            RenderFrame::RgbArray {
+                data,
+                width,
+                height,
+            } => Self::RgbArray {
+                data,
+                width,
+                height,
+            },
+        }
+    }
+}
+
+impl From<Scene> for RenderOutput {
+    fn from(scene: Scene) -> Self {
+        Self::Scene(scene)
+    }
+}
+
 /// A normalized 2D drawing primitive for UI-agnostic environment rendering. All coordinates are in
 /// a normalized space where x,y ∈ [-1, 1] (origin at center, +y up), so any frontend can map the
 /// scene into its own pixel rect. Colors are straight RGBA bytes.
@@ -170,17 +347,48 @@ pub struct Scene {
     pub aspect_ratio: f32,
 }
 
-/// Trait that abstracts the rendering of the environment output.
-pub trait RenderOutput: Any {
-    /// Access the concrete render output for consumers that need a typed representation.
-    fn as_any(&self) -> &dyn Any;
-}
+#[cfg(test)]
+mod tests {
+    use super::*;
 
-impl<T> RenderOutput for T
-where
-    T: Any,
-{
-    fn as_any(&self) -> &dyn Any {
-        self
+    #[test]
+    fn render_mode_scene_round_trips() {
+        assert_eq!("scene".parse::<RenderMode>(), Ok(RenderMode::Scene));
+        assert_eq!(RenderMode::Scene.to_string(), "scene");
+        assert_eq!(RenderMode::Scene.to_string_py(), "scene");
+    }
+
+    #[test]
+    fn typed_render_output_accessors_cover_normalized_variants() {
+        let text = RenderOutput::text("frame");
+        assert_eq!(text.as_text(), Some("frame"));
+        assert_eq!(text.kind_name(), "text");
+
+        let rgb = RenderOutput::rgb_array(vec![0; 2 * 3 * 3], 3, 2).unwrap();
+        assert_eq!(rgb.rgb_shape(), Some((3, 2, 3)));
+        assert_eq!(rgb.kind_name(), "rgb_array");
+
+        let scene = RenderOutput::scene(Scene {
+            primitives: Vec::new(),
+            aspect_ratio: 1.5,
+        });
+        assert_eq!(scene.as_scene().map(|scene| scene.aspect_ratio), Some(1.5));
+        assert_eq!(scene.kind_name(), "scene");
+
+        assert!(RenderOutput::rgb_array(vec![0; 5], 1, 2).is_err());
+        assert!(RenderOutput::None.is_none());
+    }
+
+    #[test]
+    fn opaque_render_output_requires_explicit_adapter_downcast() {
+        let output = RenderOutput::opaque(vec![1_u8, 2, 3]);
+        assert_eq!(output.opaque_ref::<Vec<u8>>(), Some(&vec![1, 2, 3]));
+        assert!(output.opaque_ref::<String>().is_none());
+
+        let RenderOutput::Opaque(output) = output else {
+            panic!("opaque constructor must produce the opaque variant");
+        };
+        let output = output.downcast::<String>().unwrap_err();
+        assert_eq!(output.downcast::<Vec<u8>>().unwrap(), vec![1, 2, 3]);
     }
 }

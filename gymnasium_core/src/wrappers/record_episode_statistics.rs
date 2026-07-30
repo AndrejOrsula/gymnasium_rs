@@ -87,7 +87,7 @@ impl<E: Env<InfoType = Info>> Wrapper<E> for RecordEpisodeStatistics<E> {
     }
 }
 
-#[cfg(test)]
+#[cfg(all(test, feature = "ndarray"))]
 mod tests {
     use super::*;
     use crate::env::{EnvConfig, InfoValue, ResetReturn};

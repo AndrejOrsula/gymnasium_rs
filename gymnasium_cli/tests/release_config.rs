@@ -94,9 +94,9 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
         "GitHub Actions MSRV should satisfy Burn/CubeCL's Rust floor"
     );
     assert!(
-        rust_workflow.contains("command: check bans licenses sources")
+        rust_workflow.contains("command: check advisories bans licenses sources")
             && rust_workflow.contains("arguments: --all-features"),
-        "cargo-deny CI should audit all optional backend dependency licenses"
+        "cargo-deny CI should audit advisories and all optional backend dependency licenses"
     );
     assert!(
         dockerfile.contains("ARG RUST_VERSION=\"1.92\""),
@@ -122,7 +122,7 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
     }
     assert!(
         deny_toml.contains("unmaintained = \"all\""),
-        "cargo-deny 0.18 expects an unmaintained advisory scope, not the old lint level"
+        "cargo-deny expects an unmaintained advisory scope, not the old lint level"
     );
     for license in ["\"CC0-1.0\"", "\"Zlib\""] {
         assert!(
@@ -370,6 +370,9 @@ fn python_project_metadata_matches_release_target() {
 fn publish_job_publishes_crates_in_dependency_order() {
     let root = workspace_root();
     let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let propagation_script =
+        std::fs::read_to_string(root.join(".github/scripts/wait-for-crate.sh"))
+            .expect("registry propagation script should exist");
 
     assert!(
         workflow.contains("Publish crate (envs library)"),
@@ -405,6 +408,41 @@ fn publish_job_publishes_crates_in_dependency_order() {
         indices.windows(2).all(|pair| pair[0] < pair[1]),
         "publish steps should run in dependency order sys, core, envs, gymnasium, tui, cli: {indices:?}"
     );
+
+    assert!(
+        !workflow.contains("cargo publish --no-verify"),
+        "release publication must retain Cargo's package verification"
+    );
+    for pair in publish_order.windows(2) {
+        let current_package = pair[0]
+            .strip_prefix("--package ")
+            .expect("publish assertion should start with --package");
+        let wait = format!("wait-for-crate.sh \"{current_package}\"");
+        let wait_index = workflow
+            .find(&wait)
+            .unwrap_or_else(|| panic!("publish job should wait for {current_package}"));
+        let current_index = workflow.find(pair[0]).unwrap();
+        let next_index = workflow.find(pair[1]).unwrap();
+        assert!(
+            current_index < wait_index && wait_index < next_index,
+            "publish job must wait for {current_package} before publishing {}",
+            pair[1]
+        );
+    }
+
+    for required in [
+        "cargo metadata --no-deps --format-version 1",
+        "cargo info \"${crate_name}@${crate_version}\" --registry crates-io",
+        "attempts=\"${2:-30}\"",
+        "delay_seconds=\"${3:-10}\"",
+        "did not propagate",
+        "exit 1",
+    ] {
+        assert!(
+            propagation_script.contains(required),
+            "registry propagation script should contain {required}"
+        );
+    }
 }
 
 #[test]

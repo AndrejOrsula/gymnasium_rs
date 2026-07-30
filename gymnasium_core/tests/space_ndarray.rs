@@ -284,17 +284,16 @@ fn text_space_alias_uses_alphanumeric_text_contract() {
 #[test]
 fn tuple_space_checks_flattened_members_in_order() {
     let space = TupleSpace::<f32, ArrayF32>::new(vec![
-        DynSpaceSampleUniform(Box::new(
-            BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap(),
-        )),
-        DynSpaceSampleUniform(Box::new(
-            BoxSpace::new_identical_bounds(vec![1], 10.0, 20.0).unwrap(),
-        )),
+        DynSpaceSampleUniform::new(BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap()),
+        DynSpaceSampleUniform::new(BoxSpace::new_identical_bounds(vec![1], 10.0, 20.0).unwrap()),
     ])
     .unwrap();
+    let cloned = space.clone();
 
     assert_eq!(space.shape(), &[3]);
+    assert_eq!(cloned.shape(), space.shape());
     assert_eq!(space.len(), 2);
+    assert!(cloned.contains(&array_f32(&[3], vec![0.0, 0.5, 15.0])));
     assert!(space.contains(&array_f32(&[3], vec![0.0, 0.5, 15.0])));
     assert_eq!(
         space.check(&array_f32(&[3], vec![0.0, 0.5, 25.0])).issue(),
@@ -317,24 +316,23 @@ fn dict_space_keeps_insertion_order_for_keys_and_validation() {
     let space = DictSpace::<f32, ArrayF32>::new(vec![
         (
             "velocity".to_string(),
-            DynSpaceSampleUniform(Box::new(
-                BoxSpace::new_identical_bounds(vec![1], -5.0, 5.0).unwrap(),
-            )),
+            DynSpaceSampleUniform::new(BoxSpace::new_identical_bounds(vec![1], -5.0, 5.0).unwrap()),
         ),
         (
             "position".to_string(),
-            DynSpaceSampleUniform(Box::new(
-                BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap(),
-            )),
+            DynSpaceSampleUniform::new(BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap()),
         ),
     ])
     .unwrap();
+    let cloned = space.clone();
 
     assert_eq!(space.shape(), &[3]);
+    assert_eq!(cloned.shape(), space.shape());
     assert_eq!(
         space.keys().collect::<Vec<_>>(),
         vec!["velocity", "position"]
     );
+    assert!(cloned.contains(&array_f32(&[3], vec![2.0, -0.5, 0.5])));
     assert!(space.contains(&array_f32(&[3], vec![2.0, -0.5, 0.5])));
     assert_eq!(
         space.check(&array_f32(&[3], vec![2.0, -0.5, 1.5])).issue(),
@@ -348,8 +346,8 @@ fn dict_space_keeps_insertion_order_for_keys_and_validation() {
 #[test]
 fn composite_spaces_sample_flattened_values() {
     let space = TupleSpace::<usize, ArrayUsize>::new(vec![
-        DynSpaceSampleUniform(Box::new(DiscreteSpace::new(3).unwrap())),
-        DynSpaceSampleUniform(Box::new(DiscreteSpace::new_at(2, 5).unwrap())),
+        DynSpaceSampleUniform::new(DiscreteSpace::new(3).unwrap()),
+        DynSpaceSampleUniform::new(DiscreteSpace::new_at(2, 5).unwrap()),
     ])
     .unwrap();
 

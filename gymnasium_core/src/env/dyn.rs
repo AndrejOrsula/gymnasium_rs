@@ -1,4 +1,4 @@
-use super::{Env, Info, IntoInfo, RenderOutput};
+use super::{Env, Info, IntoInfo, RenderOutput, ResetOptions};
 use crate::{
     backend::{DType, TensorLike},
     Result, Space,
@@ -19,12 +19,12 @@ pub struct DynResetReturn<T> {
     pub info: Info,
 }
 
-/// Object-safe scalar environment boundary.
+/// Object-safe typed-family scalar environment boundary.
 ///
 /// `Env` remains the typed implementation trait. `DynEnv` erases the concrete action space,
 /// observation space, and info type while keeping the scalar dtype, tensor backend, and reward
-/// type explicit. This is the boundary registry/vector layers can store without losing backend
-/// identity.
+/// type explicit. It preserves the full runtime protocol, including reset options and render
+/// metadata, without losing backend identity.
 pub trait DynEnv<OA, OT, AA, AT, R>
 where
     OA: DType,
@@ -41,7 +41,11 @@ where
 
     fn reset(&mut self) -> Result<DynResetReturn<OT>>;
 
-    fn render(&mut self) -> Result<Box<dyn RenderOutput>>;
+    fn reset_with(&mut self, options: ResetOptions) -> Result<DynResetReturn<OT>>;
+
+    fn render(&mut self) -> Result<RenderOutput>;
+
+    fn render_fps(&self) -> Option<u32>;
 
     fn close(&mut self) -> Result<()>;
 }
@@ -81,8 +85,20 @@ where
         })
     }
 
-    fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
+    fn reset_with(&mut self, options: ResetOptions) -> Result<DynResetReturn<E::TensorLike>> {
+        let reset = Env::reset_with(self, options)?;
+        Ok(DynResetReturn {
+            observation: reset.observation,
+            info: reset.info.into_info()?,
+        })
+    }
+
+    fn render(&mut self) -> Result<RenderOutput> {
         Env::render(self)
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        Env::render_fps(self)
     }
 
     fn close(&mut self) -> Result<()> {

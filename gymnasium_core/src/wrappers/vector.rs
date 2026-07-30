@@ -121,11 +121,7 @@ pub trait VectorWrapper<V: VectorEnv> {
     }
 
     /// In-place modification of the per-worker render output.
-    fn wrap_render_output(
-        &self,
-        _env: &V,
-        _render_output: &mut [Box<dyn RenderOutput>],
-    ) -> Result<()> {
+    fn wrap_render_output(&self, _env: &V, _render_output: &mut [RenderOutput]) -> Result<()> {
         Ok(())
     }
 
@@ -202,7 +198,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     }
 
     /// Wrapper for [`VectorEnv::render()`] that applies the [`VectorWrapper`] hooks in sequence.
-    pub fn render(&mut self) -> Result<Vec<Box<dyn RenderOutput>>> {
+    pub fn render(&mut self) -> Result<Vec<RenderOutput>> {
         self.wrapper.pre_render(&self.env)?;
 
         let mut render_output = self.env.render()?;
@@ -290,7 +286,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> VectorEnv for WrappedVectorEnv<V, W> {
         })
     }
 
-    fn render(&mut self) -> Result<Vec<Box<dyn RenderOutput>>> {
+    fn render(&mut self) -> Result<Vec<RenderOutput>> {
         WrappedVectorEnv::render(self)
     }
 

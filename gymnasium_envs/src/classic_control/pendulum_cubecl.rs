@@ -15,10 +15,12 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
-use cubecl::wgpu::WgpuRuntime;
+use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+use gymnasium_core::GymnasiumResult;
 
 use super::resident::{
-    fresh_u32_flag_buffer, hash_draw, launch_dims, DeviceStep, ResidentContinuousEnv, ResidentCore,
+    fresh_u32_flag_buffer, hash_draw, launch_dims, validate_launch_elements, DeviceStep,
+    ResidentContinuousEnv, ResidentCore,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count.
@@ -27,11 +29,8 @@ const PENDULUM_CUBE_BLOCK: u32 = 64;
 /// The step cap at which the never-terminating Pendulum autoresets — Gymnasium's `Pendulum-v1`
 /// `max_episode_steps`. Baked into the kernel AND re-exported as
 /// [`ResidentContinuousEnv::MAX_EPISODE_STEPS`] from the SAME const (the resident MCC's pattern),
-/// so the two can never drift. Consumers rely on that identity: oniro's resident continuous
-/// collectors mirror this counter host-side to tell a real termination from a time-limit truncation
-/// (`wedge::tdmpc2_continuous::strip_truncation`), and they read the cap from the trait const while
-/// the kernel enforces the literal. Two independent `200`s would let a cap change silently
-/// re-introduce truncation-as-termination in every continuous resident trainer.
+/// so the two can never drift. The kernel's done signal drives autoreset internally; the public
+/// [`DeviceStep`] maps it to `truncated` because Pendulum has no terminal state.
 const PENDULUM_STEP_CAP: u32 = 200;
 
 /// Fully on-device Pendulum step WITH step-cap autoreset. A live lane steps the physics (torque
@@ -39,7 +38,8 @@ const PENDULUM_STEP_CAP: u32 = 200;
 /// 0.001·u²)` on the current (normalised) state; a lane whose `in_done` is set (it hit the 200-step
 /// cap last step) is RESET instead — fresh `θ ∈ [-π, π]`, `θ̇ ∈ [-1, 1]` drawn on-device, `reward =
 /// 0`, `first = 1`, per-lane `episode` advanced + `step_count` zeroed. `in_done` is the prior step's
-/// `out_terminated`, so a K-step rollout resets capped lanes with ZERO host sync.
+/// internal `out_terminated`, so a K-step rollout resets capped lanes with ZERO host sync. The
+/// public transition exposes that internal done signal as `truncated`.
 #[cube(launch)]
 // The π / 2π constants are baked as f32 literals: a `#[cube]` kernel compiles to WGSL and does not
 // take `f32::consts::{PI, TAU}` (they don't expand through the macro), so the literal form is
@@ -160,9 +160,38 @@ pub struct WgpuResidentPendulum {
 }
 
 impl WgpuResidentPendulum {
+    /// Build on the default WGPU device selector, retaining the original panic-on-invalid-config
+    /// constructor for compatibility.
+    pub fn new(num_envs: usize, seed: u64) -> Self {
+        Self::try_new(num_envs, seed)
+            .unwrap_or_else(|error| panic!("invalid resident Pendulum configuration: {error}"))
+    }
+
+    /// Fallible constructor using the default WGPU device selector.
+    pub fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self> {
+        Self::try_new_on(num_envs, seed, WgpuDevice::default())
+    }
+
+    /// Fallible constructor with an explicit WGPU device selector.
+    pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        <Self as ResidentContinuousEnv>::action_bounds()?;
+        validate_launch_elements(num_envs, Self::OBS_DIM, "Pendulum observation")?;
+        let core = ResidentCore::try_new_on(num_envs, 2, seed, device)?;
+        let client = core.client();
+        Ok(Self {
+            core,
+            step_count: fresh_u32_flag_buffer(&client, num_envs, 0),
+        })
+    }
+
+    /// WGPU device selector used by this environment.
+    pub const fn device(&self) -> &WgpuDevice {
+        self.core.device()
+    }
+
     /// Launch one on-device autoreset step from an already-on-device `f32` action handle (`[N]`
     /// f32 bytes), advance the resident state + `done` in place, and return this transition's
-    /// reward/terminated/first device signals.
+    /// reward/terminated/truncated/first device signals.
     fn launch_step_handle(&mut self, action_h: Handle) -> DeviceStep {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
@@ -170,7 +199,8 @@ impl WgpuResidentPendulum {
         // `[N, 2]` lane-major output buffer keeps the kernel at 10 storage buffers (WebGPU's limit).
         let n = self.core.num_envs;
         let step_count = self.step_count.clone();
-        self.core
+        let step = self
+            .core
             .step(PENDULUM_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
                 pendulum_autoreset_step::launch::<WgpuRuntime>(
                     client,
@@ -187,7 +217,11 @@ impl WgpuResidentPendulum {
                     ArrayArg::from_raw_parts(b.out_reward.clone(), n),
                     ArrayArg::from_raw_parts(b.out_first.clone(), n),
                 );
-            })
+            });
+        // Pendulum has no terminal state. The kernel's done signal is solely the 200-step
+        // TimeLimit boundary retained by `ResidentCore` for NextStep autoreset.
+        let truncated = step.terminated.clone();
+        step.with_end_flags(self.core.zero_flags(), truncated)
     }
 
     /// [`Self::launch_step_handle`] with a host-provided action slice (uploads it first).
@@ -197,7 +231,7 @@ impl WgpuResidentPendulum {
             self.core.num_envs,
             "actions len must equal num_envs"
         );
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         let action_h = client.create_from_slice(f32::as_bytes(actions));
         self.launch_step_handle(action_h)
     }
@@ -210,7 +244,7 @@ impl WgpuResidentPendulum {
     /// reads the fresh state later via [`ResidentContinuousEnv::obs_packed_handle`].
     pub fn reset_device(&mut self) {
         self.core.reset_flags();
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
         let _ = self.launch_step(&vec![0.0f32; self.core.num_envs]);
     }
@@ -224,6 +258,8 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     /// Per-dimension action bounds (torque in `[-2, 2]`).
     const ACTION_LOW: f32 = -2.0;
     const ACTION_HIGH: f32 = 2.0;
+    const ACTION_LOW_PER_DIM: &'static [f32] = &[-2.0];
+    const ACTION_HIGH_PER_DIM: &'static [f32] = &[2.0];
     /// Pendulum never self-terminates; the resident kernel resets at this fixed step cap. Defined
     /// from the in-kernel `PENDULUM_STEP_CAP` so the two cannot drift (see that const for the
     /// host-side mirroring that depends on the identity).
@@ -231,13 +267,8 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
 
     /// Build a resident Pendulum for `num_envs` lanes with RNG `seed`. All lanes start "done", so
     /// the first [`Self::reset`] draws a fresh on-device init state per lane.
-    fn new(num_envs: usize, seed: u64) -> Self {
-        let client = WgpuRuntime::client(&Default::default());
-        Self {
-            // Packed `[N, 2]` lane-major state buffer (2·N f32), plus the shared done/episode/seed.
-            core: ResidentCore::new(num_envs, 2, seed),
-            step_count: fresh_u32_flag_buffer(&client, num_envs, 0),
-        }
+    fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        WgpuResidentPendulum::try_new_on(num_envs, seed, device)
     }
 
     /// Number of parallel lanes.
@@ -245,11 +276,15 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
         self.core.num_envs
     }
 
+    fn device(&self) -> &WgpuDevice {
+        self.core.device()
+    }
+
     /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step). No
     /// host read — the next `obs_packed_handle`/`step_device` sees the fresh states.
     fn reset(&mut self) {
         self.core.reset_flags();
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
         let _ = self.launch_step(&vec![0.0f32; self.core.num_envs]);
     }
@@ -258,7 +293,7 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     /// packed on-device via `pack_obs_pendulum` — no host read. A fresh buffer independent of the
     /// resident state, so reading it never blocks a later step.
     fn obs_packed_handle(&self) -> Handle {
-        let client = WgpuRuntime::client(&Default::default());
+        let client = self.core.client();
         let n = self.core.num_envs;
         let out = client.empty(n * Self::OBS_DIM * core::mem::size_of::<f32>());
         let (cubes, dim) = launch_dims(n as u32, PENDULUM_CUBE_BLOCK);
@@ -277,8 +312,13 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     /// One resident step driven by a DEVICE `f32` action handle (`[N]` torque bytes), for the
     /// fully-on-device wedge: the action comes straight from an on-device policy and never touches
     /// the host. Advances the resident state + `done` in place; returns this transition's
-    /// reward/terminated/first handles (device — batch-read at rollout end).
+    /// reward/terminated/truncated/first handles (device — batch-read at rollout end).
     fn step_device(&mut self, action: Handle) -> DeviceStep {
-        self.launch_step_handle(action)
+        let step = self.launch_step_handle(action);
+        step.with_observation(
+            self.obs_packed_handle(),
+            vec![self.core.num_envs, Self::OBS_DIM],
+            gymnasium_core::DeviceDType::F32,
+        )
     }
 }

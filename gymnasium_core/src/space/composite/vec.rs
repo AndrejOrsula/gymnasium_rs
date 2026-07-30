@@ -14,6 +14,16 @@ pub struct TupleSpace<A: DType, T: TensorLike<A>> {
     shape: Vec<usize>,
 }
 
+impl<A: DType, T: TensorLike<A>> Clone for TupleSpace<A, T> {
+    fn clone(&self) -> Self {
+        Self {
+            members: self.members.clone(),
+            offsets: self.offsets.clone(),
+            shape: self.shape.clone(),
+        }
+    }
+}
+
 impl<A: DType, T: TensorLike<A>> TupleSpace<A, T> {
     /// Creates an ordered tuple space.
     ///

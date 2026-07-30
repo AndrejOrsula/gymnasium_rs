@@ -1,15 +1,18 @@
 use gymnasium_core::{Env, GymnasiumResult, Registry, SyncVectorEnv, WrappedEnv};
 
 use crate::classic_control::{
-    register_acrobot, register_cart_pole, register_mountain_car, AcrobotEnv, CartPoleEnv,
-    ClassicConfig, MountainCarEnv, ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_ID,
+    register_acrobot, register_cart_pole, register_mountain_car, register_mountain_car_continuous,
+    register_pendulum, AcrobotEnv, CartPoleEnv, ClassicConfig, MountainCarContinuousEnv,
+    MountainCarEnv, PendulumEnv, ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID,
+    MOUNTAIN_CAR_ID, PENDULUM_ID,
 };
 
-use super::{NativeEnvConfig, NativeVectorEnvConfig};
+use super::{NativeActionKind, NativeEnvConfig, NativeVectorEnvConfig};
 
-/// Closed set of DISCRETE-ACTION Rust-native environments shipped by
-/// `gymnasium_envs` (the type-erased catalog surface; continuous envs like
-/// Pendulum live outside it — see the module doc of `catalog`).
+/// Closed set retained for the legacy discrete-action catalog surface.
+///
+/// Full discovery, including continuous environments, uses
+/// `NativeEnvDescriptor` and `NativeActionKind`.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 pub enum NativeEnvKind {
     CartPole,
@@ -32,13 +35,6 @@ impl NativeEnvKind {
             Self::Acrobot => ACROBOT_ID,
         }
     }
-
-    pub(super) fn from_canonical_id(id: &str) -> Option<Self> {
-        ADAPTERS
-            .iter()
-            .find(|adapter| adapter.id == id)
-            .map(|adapter| adapter.kind)
-    }
 }
 
 pub(super) enum AnyNativeEnvInner {
@@ -53,16 +49,60 @@ pub(super) enum AnyNativeVectorEnvInner {
     Acrobot(SyncVectorEnv<WrappedEnv<AcrobotEnv>>),
 }
 
+pub(super) enum AnyNativeContinuousEnvInner {
+    Pendulum(WrappedEnv<PendulumEnv>),
+    MountainCarContinuous(WrappedEnv<MountainCarContinuousEnv>),
+}
+
+pub(super) enum AnyNativeContinuousVectorEnvInner {
+    Pendulum(SyncVectorEnv<WrappedEnv<PendulumEnv>>),
+    MountainCarContinuous(SyncVectorEnv<WrappedEnv<MountainCarContinuousEnv>>),
+}
+
 pub(super) struct NativeEnvAdapter {
     kind: NativeEnvKind,
     id: &'static str,
-    register: fn(&mut Registry) -> GymnasiumResult<()>,
     make: fn(&Registry, &NativeEnvConfig) -> GymnasiumResult<AnyNativeEnvInner>,
     make_vector: fn(
         &Registry,
         &NativeVectorEnvConfig,
         Vec<Option<u64>>,
     ) -> GymnasiumResult<AnyNativeVectorEnvInner>,
+}
+
+pub(super) struct NativeContinuousEnvAdapter {
+    id: &'static str,
+    make: fn(&Registry, &NativeEnvConfig) -> GymnasiumResult<AnyNativeContinuousEnvInner>,
+    make_vector: fn(
+        &Registry,
+        &NativeVectorEnvConfig,
+        Vec<Option<u64>>,
+    ) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner>,
+}
+
+struct NativeEnvRegistration {
+    id: &'static str,
+    action_kind: NativeActionKind,
+    register: fn(&mut Registry) -> GymnasiumResult<()>,
+}
+
+impl NativeContinuousEnvAdapter {
+    pub(super) fn make(
+        &self,
+        registry: &Registry,
+        cfg: &NativeEnvConfig,
+    ) -> GymnasiumResult<AnyNativeContinuousEnvInner> {
+        (self.make)(registry, cfg)
+    }
+
+    pub(super) fn make_vector(
+        &self,
+        registry: &Registry,
+        cfg: &NativeVectorEnvConfig,
+        seeds: Vec<Option<u64>>,
+    ) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner> {
+        (self.make_vector)(registry, cfg, seeds)
+    }
 }
 
 impl NativeEnvAdapter {
@@ -88,48 +128,88 @@ impl NativeEnvAdapter {
     }
 }
 
-/// Register exactly the envs the catalog can construct (the discrete adapters).
-/// Continuous-action envs are intentionally absent so the catalog's discovery
-/// surface (`ids`/`spec`/`aliases`) never advertises an id `make` would reject.
+/// Register every environment that has a typed catalog adapter.
 pub(super) fn register_catalog_envs(registry: &mut Registry) -> GymnasiumResult<()> {
-    for adapter in &ADAPTERS {
-        (adapter.register)(registry)?;
+    for environment in &ENVIRONMENTS {
+        (environment.register)(registry)?;
     }
     Ok(())
 }
 
-pub(super) fn adapter_for_kind(kind: NativeEnvKind) -> &'static NativeEnvAdapter {
-    ADAPTERS
+pub(super) fn action_kind_for_id(id: &str) -> Option<NativeActionKind> {
+    ENVIRONMENTS
         .iter()
-        .find(|adapter| adapter.kind == kind)
-        .expect("every NativeEnvKind has a catalog adapter")
+        .find(|environment| environment.id == id)
+        .map(|environment| environment.action_kind)
 }
 
 pub(super) fn adapter_for_id(id: &str) -> Option<&'static NativeEnvAdapter> {
-    NativeEnvKind::from_canonical_id(id).map(adapter_for_kind)
+    ADAPTERS.iter().find(|adapter| adapter.id == id)
 }
+
+pub(super) fn continuous_adapter_for_id(id: &str) -> Option<&'static NativeContinuousEnvAdapter> {
+    CONTINUOUS_ADAPTERS.iter().find(|adapter| adapter.id == id)
+}
+
+const ENVIRONMENTS: [NativeEnvRegistration; 5] = [
+    NativeEnvRegistration {
+        id: CART_POLE_ID,
+        action_kind: NativeActionKind::Discrete,
+        register: register_cart_pole,
+    },
+    NativeEnvRegistration {
+        id: MOUNTAIN_CAR_ID,
+        action_kind: NativeActionKind::Discrete,
+        register: register_mountain_car,
+    },
+    NativeEnvRegistration {
+        id: ACROBOT_ID,
+        action_kind: NativeActionKind::Discrete,
+        register: register_acrobot,
+    },
+    NativeEnvRegistration {
+        id: PENDULUM_ID,
+        action_kind: NativeActionKind::Continuous,
+        register: register_pendulum,
+    },
+    NativeEnvRegistration {
+        id: MOUNTAIN_CAR_CONTINUOUS_ID,
+        action_kind: NativeActionKind::Continuous,
+        register: register_mountain_car_continuous,
+    },
+];
 
 const ADAPTERS: [NativeEnvAdapter; 3] = [
     NativeEnvAdapter {
         kind: NativeEnvKind::CartPole,
         id: CART_POLE_ID,
-        register: register_cart_pole,
         make: make_cart_pole,
         make_vector: make_cart_pole_vector,
     },
     NativeEnvAdapter {
         kind: NativeEnvKind::MountainCar,
         id: MOUNTAIN_CAR_ID,
-        register: register_mountain_car,
         make: make_mountain_car,
         make_vector: make_mountain_car_vector,
     },
     NativeEnvAdapter {
         kind: NativeEnvKind::Acrobot,
         id: ACROBOT_ID,
-        register: register_acrobot,
         make: make_acrobot,
         make_vector: make_acrobot_vector,
+    },
+];
+
+const CONTINUOUS_ADAPTERS: [NativeContinuousEnvAdapter; 2] = [
+    NativeContinuousEnvAdapter {
+        id: PENDULUM_ID,
+        make: make_pendulum,
+        make_vector: make_pendulum_vector,
+    },
+    NativeContinuousEnvAdapter {
+        id: MOUNTAIN_CAR_CONTINUOUS_ID,
+        make: make_mountain_car_continuous,
+        make_vector: make_mountain_car_continuous_vector,
     },
 ];
 
@@ -215,4 +295,85 @@ fn make_acrobot_vector(
     seeds: Vec<Option<u64>>,
 ) -> GymnasiumResult<AnyNativeVectorEnvInner> {
     make_scalar_vector::<AcrobotEnv>(registry, cfg, seeds, AnyNativeVectorEnvInner::Acrobot)
+}
+
+fn make_continuous_scalar<E>(
+    registry: &Registry,
+    cfg: &NativeEnvConfig,
+    wrap: fn(WrappedEnv<E>) -> AnyNativeContinuousEnvInner,
+) -> GymnasiumResult<AnyNativeContinuousEnvInner>
+where
+    E: Env + 'static,
+    E::Config: ClassicConfig,
+{
+    let env_cfg = E::Config::from_seed_render(cfg.seed(), cfg.render_mode().clone());
+    registry.make::<E>(cfg.env_id(), env_cfg).map(wrap)
+}
+
+fn make_continuous_vector<E>(
+    registry: &Registry,
+    cfg: &NativeVectorEnvConfig,
+    seeds: Vec<Option<u64>>,
+    wrap: fn(SyncVectorEnv<WrappedEnv<E>>) -> AnyNativeContinuousVectorEnvInner,
+) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner>
+where
+    E: Env + 'static,
+    E::Config: ClassicConfig,
+    E::ActionSpace: Clone,
+    E::ObservationSpace: Clone,
+{
+    let envs = seeds
+        .into_iter()
+        .map(|seed| {
+            registry.make::<E>(
+                cfg.env_id(),
+                E::Config::from_seed_render(seed, cfg.render_mode().clone()),
+            )
+        })
+        .collect::<GymnasiumResult<Vec<_>>>()?;
+    SyncVectorEnv::from_envs(envs, cfg.auto_reset_mode()).map(wrap)
+}
+
+fn make_pendulum(
+    registry: &Registry,
+    cfg: &NativeEnvConfig,
+) -> GymnasiumResult<AnyNativeContinuousEnvInner> {
+    make_continuous_scalar::<PendulumEnv>(registry, cfg, AnyNativeContinuousEnvInner::Pendulum)
+}
+
+fn make_pendulum_vector(
+    registry: &Registry,
+    cfg: &NativeVectorEnvConfig,
+    seeds: Vec<Option<u64>>,
+) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner> {
+    make_continuous_vector::<PendulumEnv>(
+        registry,
+        cfg,
+        seeds,
+        AnyNativeContinuousVectorEnvInner::Pendulum,
+    )
+}
+
+fn make_mountain_car_continuous(
+    registry: &Registry,
+    cfg: &NativeEnvConfig,
+) -> GymnasiumResult<AnyNativeContinuousEnvInner> {
+    make_continuous_scalar::<MountainCarContinuousEnv>(
+        registry,
+        cfg,
+        AnyNativeContinuousEnvInner::MountainCarContinuous,
+    )
+}
+
+fn make_mountain_car_continuous_vector(
+    registry: &Registry,
+    cfg: &NativeVectorEnvConfig,
+    seeds: Vec<Option<u64>>,
+) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner> {
+    make_continuous_vector::<MountainCarContinuousEnv>(
+        registry,
+        cfg,
+        seeds,
+        AnyNativeContinuousVectorEnvInner::MountainCarContinuous,
+    )
 }

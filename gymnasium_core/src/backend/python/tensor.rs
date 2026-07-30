@@ -140,14 +140,6 @@ where
         Ok(())
     }
 
-    unsafe fn as_slice(&self) -> Option<&[T]> {
-        None
-    }
-
-    unsafe fn as_slice_mut(&mut self) -> Option<&mut [T]> {
-        None
-    }
-
     fn to_vec(&self) -> Result<Vec<T>> {
         Python::attach(|py| {
             let object = self.object.bind(py);

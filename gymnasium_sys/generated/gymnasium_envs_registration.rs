@@ -14,7 +14,7 @@ pub mod gymnasium {
     #[doc(hidden)]
     pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium";
     #[doc(hidden)]
-    pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:f7df3565d3bf45c5";
+    pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:cabcd9fafce21d01";
     /// Registers the internal gym envs then loads the env plugins for module using the entry point.
     pub mod envs {
         #[doc(hidden)]
@@ -22,7 +22,7 @@ pub mod gymnasium {
         #[doc(hidden)]
         pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium.envs";
         #[doc(hidden)]
-        pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:f2493b26d9601de0";
+        pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:ae96f207e21205a6";
         /// Functions for registering environments within gymnasium using public functions `make`, `register` and `spec`.
         pub mod registration {
             #[doc(hidden)]
@@ -30,7 +30,7 @@ pub mod gymnasium {
             #[doc(hidden)]
             pub const PYO3_BINDGEN_MODULE_NAME: &str = "gymnasium.envs.registration";
             #[doc(hidden)]
-            pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:233fda170464bdb0";
+            pub const PYO3_BINDGEN_INPUT_HASH: &str = "fnv1a64:b0641058d51e09ba";
             pub use super::super::super::gymnasium as gym;
             pub type EnvCreator = ::pyo3::types::PyAny;
             pub type VectorEnvCreator = ::pyo3::types::PyAny;
@@ -398,30 +398,119 @@ An environment spec
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> ::pyo3::PyResult<bool>;
+                fn set_disable_env_checker<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: bool,
+                ) -> ::pyo3::PyResult<()>;
                 fn entry_point<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>>;
+                fn set_entry_point<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: impl ::pyo3::IntoPyObject<'py>,
+                ) -> ::pyo3::PyResult<()>;
                 fn max_episode_steps<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>>;
+                ) -> ::pyo3::PyResult<::std::option::Option<i64>>;
+                fn set_max_episode_steps<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: ::std::option::Option<i64>,
+                ) -> ::pyo3::PyResult<()>;
                 fn nondeterministic<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> ::pyo3::PyResult<bool>;
+                fn set_nondeterministic<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: bool,
+                ) -> ::pyo3::PyResult<()>;
                 fn order_enforce<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> ::pyo3::PyResult<bool>;
+                fn set_order_enforce<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: bool,
+                ) -> ::pyo3::PyResult<()>;
                 fn reward_threshold<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>>;
+                ) -> ::pyo3::PyResult<::std::option::Option<f64>>;
+                fn set_reward_threshold<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: ::std::option::Option<f64>,
+                ) -> ::pyo3::PyResult<()>;
                 fn vector_entry_point<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
                 ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>>;
+                fn set_vector_entry_point<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: impl ::pyo3::IntoPyObject<'py>,
+                ) -> ::pyo3::PyResult<()>;
+                fn id<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::std::string::String>;
+                fn set_id<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: &str,
+                ) -> ::pyo3::PyResult<()>;
+                fn kwargs<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyDict>>;
+                fn set_kwargs<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: impl ::pyo3::types::IntoPyDict<'py>,
+                ) -> ::pyo3::PyResult<()>;
+                fn namespace<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::std::option::Option<::std::string::String>>;
+                fn set_namespace<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: ::std::option::Option<::std::string::String>,
+                ) -> ::pyo3::PyResult<()>;
+                fn name<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::std::string::String>;
+                fn set_name<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: &str,
+                ) -> ::pyo3::PyResult<()>;
+                fn version<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::std::option::Option<i64>>;
+                fn set_version<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: ::std::option::Option<i64>,
+                ) -> ::pyo3::PyResult<()>;
+                fn additional_wrappers<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyTuple>>;
+                fn set_additional_wrappers<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: &::pyo3::Bound<'py, ::pyo3::types::PyTuple>,
+                ) -> ::pyo3::PyResult<()>;
             }
             #[automatically_derived]
             impl EnvSpecMethods for EnvSpec {
@@ -520,6 +609,17 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
+                fn set_disable_env_checker<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: bool,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "disable_env_checker"),
+                        p_value,
+                    )
+                }
                 fn entry_point<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
@@ -533,10 +633,21 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
+                fn set_entry_point<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: impl ::pyo3::IntoPyObject<'py>,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "entry_point"),
+                        p_value,
+                    )
+                }
                 fn max_episode_steps<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
+                ) -> ::pyo3::PyResult<::std::option::Option<i64>> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::getattr(
@@ -544,6 +655,17 @@ A jsonifyied string for the environment spec
                                 ::pyo3::intern!(py, "max_episode_steps"),
                             )?,
                         )?,
+                    )
+                }
+                fn set_max_episode_steps<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: ::std::option::Option<i64>,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "max_episode_steps"),
+                        p_value,
                     )
                 }
                 fn nondeterministic<'py>(
@@ -559,6 +681,17 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
+                fn set_nondeterministic<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: bool,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "nondeterministic"),
+                        p_value,
+                    )
+                }
                 fn order_enforce<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
@@ -572,10 +705,21 @@ A jsonifyied string for the environment spec
                         )?,
                     )
                 }
+                fn set_order_enforce<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: bool,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "order_enforce"),
+                        p_value,
+                    )
+                }
                 fn reward_threshold<'py>(
                     &self,
                     py: ::pyo3::marker::Python<'py>,
-                ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyAny>> {
+                ) -> ::pyo3::PyResult<::std::option::Option<f64>> {
                     ::std::result::Result::Ok(
                         ::pyo3::types::PyAnyMethods::extract(
                             &::pyo3::types::PyAnyMethods::getattr(
@@ -583,6 +727,17 @@ A jsonifyied string for the environment spec
                                 ::pyo3::intern!(py, "reward_threshold"),
                             )?,
                         )?,
+                    )
+                }
+                fn set_reward_threshold<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: ::std::option::Option<f64>,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "reward_threshold"),
+                        p_value,
                     )
                 }
                 fn vector_entry_point<'py>(
@@ -596,6 +751,162 @@ A jsonifyied string for the environment spec
                                 ::pyo3::intern!(py, "vector_entry_point"),
                             )?,
                         )?,
+                    )
+                }
+                fn set_vector_entry_point<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: impl ::pyo3::IntoPyObject<'py>,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "vector_entry_point"),
+                        p_value,
+                    )
+                }
+                fn id<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::std::string::String> {
+                    ::std::result::Result::Ok(
+                        ::pyo3::types::PyAnyMethods::extract(
+                            &::pyo3::types::PyAnyMethods::getattr(
+                                self.bind(py),
+                                ::pyo3::intern!(py, "id"),
+                            )?,
+                        )?,
+                    )
+                }
+                fn set_id<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: &str,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "id"),
+                        p_value,
+                    )
+                }
+                fn kwargs<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyDict>> {
+                    ::std::result::Result::Ok(
+                        ::pyo3::types::PyAnyMethods::extract(
+                            &::pyo3::types::PyAnyMethods::getattr(
+                                self.bind(py),
+                                ::pyo3::intern!(py, "kwargs"),
+                            )?,
+                        )?,
+                    )
+                }
+                fn set_kwargs<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: impl ::pyo3::types::IntoPyDict<'py>,
+                ) -> ::pyo3::PyResult<()> {
+                    let p_value = ::pyo3::types::IntoPyDict::into_py_dict(p_value, py)?;
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "kwargs"),
+                        p_value,
+                    )
+                }
+                fn namespace<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::std::option::Option<::std::string::String>> {
+                    ::std::result::Result::Ok(
+                        ::pyo3::types::PyAnyMethods::extract(
+                            &::pyo3::types::PyAnyMethods::getattr(
+                                self.bind(py),
+                                ::pyo3::intern!(py, "namespace"),
+                            )?,
+                        )?,
+                    )
+                }
+                fn set_namespace<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: ::std::option::Option<::std::string::String>,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "namespace"),
+                        p_value,
+                    )
+                }
+                fn name<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::std::string::String> {
+                    ::std::result::Result::Ok(
+                        ::pyo3::types::PyAnyMethods::extract(
+                            &::pyo3::types::PyAnyMethods::getattr(
+                                self.bind(py),
+                                ::pyo3::intern!(py, "name"),
+                            )?,
+                        )?,
+                    )
+                }
+                fn set_name<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: &str,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "name"),
+                        p_value,
+                    )
+                }
+                fn version<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::std::option::Option<i64>> {
+                    ::std::result::Result::Ok(
+                        ::pyo3::types::PyAnyMethods::extract(
+                            &::pyo3::types::PyAnyMethods::getattr(
+                                self.bind(py),
+                                ::pyo3::intern!(py, "version"),
+                            )?,
+                        )?,
+                    )
+                }
+                fn set_version<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: ::std::option::Option<i64>,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "version"),
+                        p_value,
+                    )
+                }
+                fn additional_wrappers<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::pyo3::Bound<'py, ::pyo3::types::PyTuple>> {
+                    ::std::result::Result::Ok(
+                        ::pyo3::types::PyAnyMethods::extract(
+                            &::pyo3::types::PyAnyMethods::getattr(
+                                self.bind(py),
+                                ::pyo3::intern!(py, "additional_wrappers"),
+                            )?,
+                        )?,
+                    )
+                }
+                fn set_additional_wrappers<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: &::pyo3::Bound<'py, ::pyo3::types::PyTuple>,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "additional_wrappers"),
+                        p_value,
                     )
                 }
             }
@@ -739,9 +1050,124 @@ A jsonifyied string for the environment spec
             /// These methods are defined on the owning Python object wrapper.
             #[doc(alias = "WrapperSpec")]
             #[automatically_derived]
-            pub trait WrapperSpecMethods {}
+            pub trait WrapperSpecMethods {
+                fn name<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::std::string::String>;
+                fn set_name<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: &str,
+                ) -> ::pyo3::PyResult<()>;
+                fn entry_point<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::std::string::String>;
+                fn set_entry_point<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: &str,
+                ) -> ::pyo3::PyResult<()>;
+                fn kwargs<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<
+                    ::std::option::Option<::pyo3::Bound<'py, ::pyo3::types::PyDict>>,
+                >;
+                fn set_kwargs<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: ::std::option::Option<
+                        ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
+                    >,
+                ) -> ::pyo3::PyResult<()>;
+            }
             #[automatically_derived]
-            impl WrapperSpecMethods for WrapperSpec {}
+            impl WrapperSpecMethods for WrapperSpec {
+                fn name<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::std::string::String> {
+                    ::std::result::Result::Ok(
+                        ::pyo3::types::PyAnyMethods::extract(
+                            &::pyo3::types::PyAnyMethods::getattr(
+                                self.bind(py),
+                                ::pyo3::intern!(py, "name"),
+                            )?,
+                        )?,
+                    )
+                }
+                fn set_name<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: &str,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "name"),
+                        p_value,
+                    )
+                }
+                fn entry_point<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<::std::string::String> {
+                    ::std::result::Result::Ok(
+                        ::pyo3::types::PyAnyMethods::extract(
+                            &::pyo3::types::PyAnyMethods::getattr(
+                                self.bind(py),
+                                ::pyo3::intern!(py, "entry_point"),
+                            )?,
+                        )?,
+                    )
+                }
+                fn set_entry_point<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: &str,
+                ) -> ::pyo3::PyResult<()> {
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "entry_point"),
+                        p_value,
+                    )
+                }
+                fn kwargs<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                ) -> ::pyo3::PyResult<
+                    ::std::option::Option<::pyo3::Bound<'py, ::pyo3::types::PyDict>>,
+                > {
+                    ::std::result::Result::Ok(
+                        ::pyo3::types::PyAnyMethods::extract(
+                            &::pyo3::types::PyAnyMethods::getattr(
+                                self.bind(py),
+                                ::pyo3::intern!(py, "kwargs"),
+                            )?,
+                        )?,
+                    )
+                }
+                fn set_kwargs<'py>(
+                    &self,
+                    py: ::pyo3::marker::Python<'py>,
+                    p_value: ::std::option::Option<
+                        ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
+                    >,
+                ) -> ::pyo3::PyResult<()> {
+                    let p_value = p_value
+                        .map(|p_value| ::pyo3::types::IntoPyDict::into_py_dict(
+                            p_value,
+                            py,
+                        ))
+                        .transpose()?;
+                    ::pyo3::types::PyAnyMethods::setattr(
+                        self.bind(py),
+                        ::pyo3::intern!(py, "kwargs"),
+                        p_value,
+                    )
+                }
+            }
             /** Finds the highest registered version of the environment given the namespace and name in the registry.
 
 Args:
@@ -937,7 +1363,7 @@ Error: If the `id` doesn't exist then an error is raised
                     ::pyo3::Bound<'py, ::pyo3::types::PyDict>,
                 >,
                 p_wrappers: ::std::option::Option<
-                    Vec<::pyo3::Bound<'py, ::pyo3::types::PyAny>>,
+                    ::pyo3::Bound<'py, ::pyo3::types::PyAny>,
                 >,
                 p_kwargs: ::std::option::Option<
                     ::pyo3::Bound<'py, ::pyo3::types::PyDict>,

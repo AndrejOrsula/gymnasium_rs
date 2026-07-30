@@ -16,35 +16,41 @@ pub mod wrappers;
 // }
 
 #[cfg(feature = "burn")]
-pub use backend::burn::BurnTensor;
+pub use backend::burn::{burn_tensor_from_shape_vec_on, BurnTensor};
 pub use backend::{BackendKind, DType, DeviceKind, TensorLike, TensorMetadata};
+#[cfg(feature = "cubecl-wgpu")]
+pub use backend::{CubeClWgpuBuffer, DeviceDType};
 #[cfg(all(feature = "dataset", feature = "arrow"))]
 pub use dataset::{summarize_arrow_ipc, ArrowColumnSummary, ArrowIpcSummary};
 #[cfg(feature = "dataset")]
 pub use dataset::{
-    AutoResetMode, DatasetMetadata, Episode, InfoFilter, InfoValueKind, JsonlTrajectoryReader,
-    JsonlTrajectoryWriter, RecorderOptions, ResetRecord, ScalarTrajectoryRecorder, StepRecordRef,
-    TensorRecord, TrajectoryBatch, Transition, VectorTrajectoryRecorder, DATASET_SCHEMA_VERSION,
+    AutoResetMode, DatasetMetadata, Episode, EpisodeView, InfoFilter, InfoValueKind,
+    JsonlTrajectoryReader, JsonlTrajectoryWriter, RecorderOptions, ResetRecord,
+    ScalarTrajectoryRecorder, StepRecordRef, TensorRecord, TrajectoryBatch, Transition,
+    TransitionView, TransitionViewIter, VectorTrajectoryRecorder, DATASET_SCHEMA_VERSION,
 };
 pub use env::{
     batch_tensors, check_env, check_vector_env, split_batched_tensor, BatchSpace, BoxDynEnv,
     BoxDynEnvFor, CheckIssue, CheckOptions, CheckReport, CheckedEnv, DynEnv, DynEnvExt,
     DynResetReturn, DynStepReturn, Env, EnvCheckMode, EnvConfig, EnvExt, EnvLifecycleState, Info,
-    InfoValue, IntoInfo, Primitive, RenderFrame, RenderMode, RenderOutput, ResetOptions,
-    ResetReturn, Scene, StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo,
-    VectorResetOptions, VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource,
-    VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
+    InfoValue, IntoInfo, OpaqueRenderOutput, Primitive, RenderFrame, RenderMode, RenderOutput,
+    ResetOptions, ResetReturn, Scene, StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
+    VectorInfo, VectorResetOptions, VectorResetPlan, VectorResetReturn, VectorStepInfoSource,
+    VectorStepObservationSource, VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
 };
 pub use pacing::Pacer;
 pub use registration::{
     global_registry, make, make_dyn, make_raw, register, register_with_spec, spec,
-    validate_rust_env_id, EnvSource, EnvSpec, Registry, RewardRange,
+    validate_rust_env_id, EnvSource, EnvSpec, Registry, RewardRange, RewardSemantics,
 };
 pub use space::{
     DictSpace, DynSpaceSampleUniform, MultiBinarySpace, MultiDiscreteSpace, Space, SpaceCheck,
     SpaceCheckIssue, TextSpace, TupleSpace,
 };
-pub use utils::{error::GymnasiumError, result::GymnasiumResult};
+pub use utils::{
+    error::{GymnasiumError, PythonSpaceKind},
+    result::GymnasiumResult,
+};
 pub use wrappers::{clipping::ActionClipping, time_limit::TimeLimit, WrappedEnv, Wrapper};
 
 #[cfg(feature = "python")]

@@ -2,7 +2,7 @@ use std::collections::BTreeMap;
 
 use crate::{
     backend::{DType, TensorLike},
-    Result, Space,
+    GymnasiumError, Result, Space,
 };
 
 mod checker;
@@ -17,13 +17,13 @@ pub use checker::{check_env, CheckIssue, CheckOptions, CheckReport, EnvCheckMode
 pub use info::{Info, InfoValue, IntoInfo};
 pub use lifecycle::{CheckedEnv, EnvExt, EnvLifecycleState};
 pub use r#dyn::{BoxDynEnv, BoxDynEnvFor, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn};
-pub use render::{Primitive, RenderFrame, RenderMode, RenderOutput, Scene};
+pub use render::{OpaqueRenderOutput, Primitive, RenderFrame, RenderMode, RenderOutput, Scene};
 pub use return_types::{ResetReturn, StepReturn};
 pub use vector::{
     batch_tensors, check_vector_env, split_batched_tensor, BatchSpace, SyncVectorEnv,
-    VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn,
-    VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn, VectorWorkerStep,
-    VectorWorkerStepKind,
+    VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetPlan,
+    VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
+    VectorWorkerStep, VectorWorkerStepKind,
 };
 
 /// The main trait for implementing Reinforcement Learning environments.
@@ -42,10 +42,10 @@ pub trait Env {
     type Config: EnvConfig;
 
     /// Action space of the environment.
-    type ActionSpace: Space<Self::ActionDType, Self::ActionTensorLike>;
+    type ActionSpace: Space<Self::ActionDType, Self::ActionTensorLike> + Clone;
 
     /// Observation space of the environment.
-    type ObservationSpace: Space<Self::DType, Self::TensorLike>;
+    type ObservationSpace: Space<Self::DType, Self::TensorLike> + Clone;
 
     /// Type for the reward (floating point).
     type RewardType: num_traits::Float;
@@ -54,9 +54,17 @@ pub trait Env {
     type InfoType;
 
     /// Get the action space of the environment.
+    ///
+    /// The returned space must remain semantically stable for the lifetime of
+    /// this environment. Wrappers may cache it to provide authoritative generic
+    /// metadata.
     fn action_space(&self) -> &Self::ActionSpace;
 
     /// Get the observation space of the environment.
+    ///
+    /// The returned space must remain semantically stable for the lifetime of
+    /// this environment. Wrappers may cache it to provide authoritative generic
+    /// metadata.
     fn observation_space(&self) -> &Self::ObservationSpace;
 
     /// Create a new [`Env`] instance with the given configuration.
@@ -117,27 +125,35 @@ pub trait Env {
     ///
     /// # Errors
     ///
-    /// Returns an error if the underlying environment fails to reset.
+    /// Returns [`GymnasiumError::UnsupportedResetOptions`] when the caller supplies non-empty
+    /// options and the environment does not override this method. Otherwise, returns an error if
+    /// the underlying environment fails to reset.
     ///
     /// # Notes
     ///
-    /// The default implementation ignores `options` and forwards to [`Env::reset()`]. Types that
-    /// wrap another [`Env`] (e.g. [`CheckedEnv`], [`crate::wrappers::WrappedEnv`]) MUST override
-    /// this method to forward `options` to the wrapped environment instead of relying on this
-    /// default, which would otherwise silently drop them.
+    /// The default implementation forwards empty options to [`Env::reset()`] and rejects
+    /// non-empty options. Types that support reset options, or wrap an environment that may
+    /// support them (e.g. [`CheckedEnv`], [`crate::wrappers::WrappedEnv`]), MUST override this
+    /// method.
     fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        let _ = options;
-        self.reset()
+        if options.is_empty() {
+            self.reset()
+        } else {
+            Err(GymnasiumError::UnsupportedResetOptions {
+                seed_requested: options.seed.is_some(),
+                info_keys: options.info.keys().cloned().collect(),
+            })
+        }
     }
 
     /// Render the environment into various output formats.
     ///
     /// # Returns
     ///
-    /// * [`Box`]-ed [`RenderOutput`] specific to the environment and render mode.
+    /// * A typed [`RenderOutput`] for the configured render mode.
     ///
     /// # Errors
     ///
@@ -146,9 +162,9 @@ pub trait Env {
     /// # Notes
     ///
     /// The default implementation assumes [`RenderMode::None`] and therefore returns
-    /// [`RenderFrame::None`].
-    fn render(&mut self) -> Result<Box<dyn RenderOutput>> {
-        Ok(Box::new(RenderFrame::None))
+    /// [`RenderOutput::None`].
+    fn render(&mut self) -> Result<RenderOutput> {
+        Ok(RenderOutput::None)
     }
 
     /// The environment's natural rendering rate in frames per second, mirroring Python
@@ -220,6 +236,12 @@ impl ResetOptions {
     #[must_use]
     pub const fn info(&self) -> &BTreeMap<String, InfoValue> {
         &self.info
+    }
+
+    /// Return whether this value requests the ordinary no-options reset behavior.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.seed.is_none() && self.info.is_empty()
     }
 }
 

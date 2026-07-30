@@ -64,11 +64,7 @@ fn ndarray_ensure_contiguous_repacks_view_layout() {
     <ArrayI32 as TensorLike<i32>>::ensure_contiguous(&mut tensor).unwrap();
 
     assert!(<ArrayI32 as TensorLike<i32>>::is_contiguous(&tensor));
-    assert_eq!(
-        // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
-        unsafe { <ArrayI32 as TensorLike<i32>>::as_slice(&tensor) }.unwrap(),
-        &[0, 3, 1, 4, 2, 5]
-    );
+    assert_eq!(tensor.to_vec().unwrap(), vec![0, 3, 1, 4, 2, 5]);
 }
 
 #[cfg(feature = "ndarray")]
@@ -87,7 +83,11 @@ fn ndarray_to_vec_exports_noncontiguous_views_without_mutating() {
 #[cfg(feature = "burn")]
 #[test]
 fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
+    use burn_ndarray::NdArrayDevice;
+    use gymnasium_core::burn_tensor_from_shape_vec_on;
+
     type BurnTensor = gymnasium_core::BurnTensor<f32>;
+    type BurnBackend = burn_ndarray::NdArray<f32>;
     type RankedBurnTensor2 = burn::tensor::Tensor<burn_ndarray::NdArray<f32>, 2>;
 
     let mut tensor =
@@ -100,22 +100,38 @@ fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
     assert_eq!(tensor.to_vec().unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
 
     let metadata = tensor.metadata();
-    assert_eq!(metadata.backend, BackendKind::Burn);
+    assert_eq!(metadata.backend, BackendKind::BurnData);
     assert_eq!(metadata.device, DeviceKind::Cpu);
     assert_eq!(metadata.shape, vec![2, 2]);
     assert!(metadata.is_contiguous);
 
     <BurnTensor as TensorLike<f32>>::ensure_contiguous(&mut tensor).unwrap();
-    // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
-    assert!(unsafe { <BurnTensor as TensorLike<f32>>::as_slice(&tensor) }.is_none());
-    // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
-    assert!(unsafe { <BurnTensor as TensorLike<f32>>::as_slice_mut(&mut tensor) }.is_none());
+    tensor.replace_from_vec(vec![4.0, 3.0, 2.0, 1.0]).unwrap();
+    assert_eq!(tensor.to_vec().unwrap(), vec![4.0, 3.0, 2.0, 1.0]);
 
-    let ranked: RankedBurnTensor2 = tensor.clone().into_ranked().unwrap();
+    let target_device = NdArrayDevice::Cpu;
+    let ranked: RankedBurnTensor2 = tensor.clone().into_ranked_on(&target_device).unwrap();
+    let ranked_metadata = <RankedBurnTensor2 as TensorLike<f32>>::metadata(&ranked);
+    assert_eq!(ranked_metadata.backend, BackendKind::Burn);
+    match ranked_metadata.device {
+        DeviceKind::Provider { backend, device } => {
+            assert!(backend.contains("burn_ndarray"));
+            assert_eq!(device, "Cpu");
+        }
+        other => panic!("unexpected ranked Burn device metadata: {other:?}"),
+    }
     assert_eq!(
         <RankedBurnTensor2 as TensorLike<f32>>::shape(&ranked).as_ref(),
         &[2, 2]
     );
+    assert_eq!(
+        <RankedBurnTensor2 as TensorLike<f32>>::to_vec(&ranked).unwrap(),
+        vec![4.0, 3.0, 2.0, 1.0]
+    );
+    let device = burn::tensor::Tensor::device(&ranked);
+    let mut ranked = ranked;
+    ranked.replace_from_vec(vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+    assert_eq!(burn::tensor::Tensor::device(&ranked), device);
     assert_eq!(
         <RankedBurnTensor2 as TensorLike<f32>>::to_vec(&ranked).unwrap(),
         vec![1.0, 2.0, 3.0, 4.0]
@@ -123,8 +139,38 @@ fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
     let dynamic_roundtrip = BurnTensor::from_ranked(ranked);
     assert_eq!(
         dynamic_roundtrip.to_vec().unwrap(),
-        tensor.to_vec().unwrap()
+        vec![1.0, 2.0, 3.0, 4.0]
     );
+
+    let explicit: RankedBurnTensor2 = burn_tensor_from_shape_vec_on::<f32, BurnBackend, 2>(
+        &[2, 1],
+        vec![5.0, 6.0],
+        &target_device,
+    )
+    .unwrap();
+    assert_eq!(
+        <RankedBurnTensor2 as TensorLike<f32>>::to_vec(&explicit).unwrap(),
+        vec![5.0, 6.0]
+    );
+
+    let wrong_rank =
+        burn_tensor_from_shape_vec_on::<f32, BurnBackend, 2>(&[2], vec![1.0, 2.0], &target_device);
+    let error = match wrong_rank {
+        Ok(_) => panic!("wrong-rank explicit Burn construction should fail"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("rank 2"));
+
+    let wrong_len = burn_tensor_from_shape_vec_on::<f32, BurnBackend, 2>(
+        &[2, 2],
+        vec![1.0, 2.0, 3.0],
+        &target_device,
+    );
+    let error = match wrong_len {
+        Ok(_) => panic!("wrong-length explicit Burn construction should fail"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("expects 4 value(s), got 3"));
 
     let space: BoxSpace<f32> = BoxSpace::new_identical_bounds(vec![2], -2.0, 2.0).unwrap();
     let first = <BurnTensor as TensorLike<f32>>::from_shape_vec(&[2], vec![-0.5, 0.25]).unwrap();
@@ -158,7 +204,7 @@ fn tensorlike_from_tensor_converts_ndarray_burn_and_repacks_layout() {
 
     let burn = BurnTensor::from_tensor(source).unwrap();
 
-    assert_eq!(burn.metadata().backend, BackendKind::Burn);
+    assert_eq!(burn.metadata().backend, BackendKind::BurnData);
     assert_eq!(burn.metadata().device, DeviceKind::Cpu);
     assert_eq!(burn.shape().as_ref(), &[3, 2]);
     assert_eq!(burn.to_vec().unwrap(), vec![0.0, 3.0, 1.0, 4.0, 2.0, 5.0]);
@@ -238,11 +284,7 @@ fn numpy_shape_errors_and_contiguity_repair_are_fallible() {
         <PyArrayF64 as TensorLike<f64>>::ensure_contiguous(&mut tensor).unwrap();
 
         assert!(<PyArrayF64 as TensorLike<f64>>::is_contiguous(&tensor));
-        assert_eq!(
-            // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
-            unsafe { <PyArrayF64 as TensorLike<f64>>::as_slice(&tensor) }.unwrap(),
-            &[0.0, 2.0, 3.0, 5.0]
-        );
+        assert_eq!(tensor.to_vec().unwrap(), vec![0.0, 2.0, 3.0, 5.0]);
     });
 }
 
@@ -250,7 +292,7 @@ fn numpy_shape_errors_and_contiguity_repair_are_fallible() {
 /// EITHER C-contiguous (row-major) OR Fortran-contiguous (column-major) arrays. A
 /// Fortran-contiguous array's raw memory order does not match its logical (row-major)
 /// shape, so treating it as already-contiguous would silently transpose the data instead
-/// of repacking it. `TensorLike::is_contiguous`/`ensure_contiguous`/`as_slice`/`to_vec`
+/// of repacking it. `TensorLike::is_contiguous`/`ensure_contiguous`/`to_vec`
 /// must all be based on C-contiguity specifically.
 #[cfg(feature = "numpy")]
 #[test]
@@ -282,12 +324,6 @@ fn numpy_fortran_contiguous_array_is_not_treated_as_row_major_contiguous() {
         // but it is not C-contiguous, so `TensorLike::is_contiguous` must report false.
         assert!(!<PyArrayF64 as TensorLike<f64>>::is_contiguous(&tensor));
 
-        // `as_slice`/`as_slice_mut` must refuse to hand out the raw (transposed) memory.
-        // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
-        assert!(unsafe { <PyArrayF64 as TensorLike<f64>>::as_slice(&tensor) }.is_none());
-        // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
-        assert!(unsafe { <PyArrayF64 as TensorLike<f64>>::as_slice_mut(&mut tensor) }.is_none());
-
         // `to_vec` must repack into logical row-major order rather than exporting the raw
         // column-major memory ([0, 3, 1, 4, 2, 5]).
         assert_eq!(tensor.to_vec().unwrap(), vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
@@ -295,11 +331,7 @@ fn numpy_fortran_contiguous_array_is_not_treated_as_row_major_contiguous() {
         // `ensure_contiguous` must repack in place to C order for the same reason.
         <PyArrayF64 as TensorLike<f64>>::ensure_contiguous(&mut tensor).unwrap();
         assert!(<PyArrayF64 as TensorLike<f64>>::is_contiguous(&tensor));
-        assert_eq!(
-            // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
-            unsafe { <PyArrayF64 as TensorLike<f64>>::as_slice(&tensor) }.unwrap(),
-            &[0.0, 1.0, 2.0, 3.0, 4.0, 5.0]
-        );
+        assert_eq!(tensor.to_vec().unwrap(), vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
     });
 }
 
@@ -331,13 +363,11 @@ fn numpy_to_vec_exports_noncontiguous_views_without_mutating() {
     });
 }
 
-/// A zero-length NumPy array may carry a null or dangling data pointer, which
-/// `slice::from_raw_parts` forbids even for length zero. `as_slice`/`as_slice_mut`
-/// must return an empty slice for such arrays rather than construct a slice from an
-/// invalid pointer.
+/// A zero-length NumPy array may carry a null or dangling data pointer. Owned
+/// export and replacement must handle it without constructing a borrowed slice.
 #[cfg(feature = "numpy")]
 #[test]
-fn numpy_empty_array_as_slice_is_empty_not_undefined_behaviour() {
+fn numpy_empty_array_owned_roundtrip_is_safe() {
     type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
 
     pyo3::Python::initialize();
@@ -345,23 +375,17 @@ fn numpy_empty_array_as_slice_is_empty_not_undefined_behaviour() {
     let mut empty = <PyArrayF32 as TensorLike<f32>>::from_vec(Vec::<f32>::new()).unwrap();
     assert_eq!(empty.shape().as_ref(), &[0]);
     assert!(<PyArrayF32 as TensorLike<f32>>::is_contiguous(&empty));
-
-    // SAFETY: `empty` is a local, exclusively owned binding with no other alias.
-    let slice = unsafe { <PyArrayF32 as TensorLike<f32>>::as_slice(&empty) };
-    assert_eq!(slice, Some(&[] as &[f32]));
-
-    // SAFETY: `empty` is a local, exclusively owned binding with no other alias.
-    let mutable = unsafe { <PyArrayF32 as TensorLike<f32>>::as_slice_mut(&mut empty) };
-    assert!(mutable.is_some_and(|slice| slice.is_empty()));
+    assert!(empty.to_vec().unwrap().is_empty());
+    empty.replace_from_vec(Vec::new()).unwrap();
+    assert!(empty.to_vec().unwrap().is_empty());
 }
 
 /// NumPy can expose contiguous arrays whose data pointer is not aligned for the element
-/// type (e.g. a `frombuffer` view starting at a non-aligned byte offset).
-/// `slice::from_raw_parts` requires an aligned pointer, so `as_slice`/`as_slice_mut` must
-/// refuse such arrays rather than construct an unaligned slice.
+/// type (e.g. a `frombuffer` view starting at a non-aligned byte offset). Safe owned
+/// export must reject such arrays rather than constructing an unaligned slice.
 #[cfg(feature = "numpy")]
 #[test]
-fn numpy_unaligned_contiguous_array_is_refused_by_as_slice() {
+fn numpy_unaligned_contiguous_array_is_rejected_by_owned_export() {
     type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
 
     pyo3::Python::initialize();
@@ -381,16 +405,11 @@ fn numpy_unaligned_contiguous_array_is_refused_by_as_slice() {
             .unwrap()
             .cast_into::<numpy::PyArray<f32, numpy::IxDyn>>()
             .unwrap();
-        let mut tensor = view.to_owned().unbind();
+        let tensor = view.to_owned().unbind();
 
-        // The array is contiguous in the C sense, so the contiguity gate alone would let
-        // it through; the alignment gate is what must reject it.
+        // The array is contiguous in the C sense, so alignment is the decisive gate.
         assert!(<PyArrayF32 as TensorLike<f32>>::is_contiguous(&tensor));
-
-        // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
-        assert!(unsafe { <PyArrayF32 as TensorLike<f32>>::as_slice(&tensor) }.is_none());
-        // SAFETY: `tensor` is a local, exclusively owned binding with no other alias.
-        assert!(unsafe { <PyArrayF32 as TensorLike<f32>>::as_slice_mut(&mut tensor) }.is_none());
+        assert!(tensor.to_vec().is_err());
     });
 }
 
@@ -731,8 +750,7 @@ env = Env()
 
         let render = env.render().unwrap();
         let image = render
-            .as_any()
-            .downcast_ref::<PyArrayU8>()
+            .opaque_ref::<PyArrayU8>()
             .expect("render output should be a uint8 NumPy array");
         assert_eq!(image.to_vec().unwrap(), vec![1, 2, 3, 4, 5, 6]);
     });
@@ -2362,7 +2380,7 @@ env = Env()
 #[cfg(feature = "numpy")]
 #[test]
 fn python_numpy_env_reports_typed_integer_action_adapter_for_multibinary_and_multidiscrete() {
-    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use gymnasium_core::{GymnasiumError, PythonEnv, PythonEnvConfig, PythonSpaceKind, RenderMode};
     use pyo3::{
         ffi::c_str,
         types::{PyDict, PyDictMethods},
@@ -2430,6 +2448,14 @@ multidiscrete_env = MultiDiscreteEnv()
                 .contains("MultiBinary Python spaces need typed integer action support"),
             "unexpected error: {err}"
         );
+        assert!(matches!(
+            &err,
+            GymnasiumError::UnsupportedPythonSpace {
+                space_label,
+                space_kind: PythonSpaceKind::MultiBinary,
+                adapter: "PythonEnv<T>",
+            } if space_label == "action_space"
+        ));
 
         let multidiscrete_env = locals
             .get_item("multidiscrete_env")
@@ -2452,6 +2478,14 @@ multidiscrete_env = MultiDiscreteEnv()
                 .contains("MultiDiscrete Python spaces need typed integer action support"),
             "unexpected error: {err}"
         );
+        assert!(matches!(
+            &err,
+            GymnasiumError::UnsupportedPythonSpace {
+                space_label,
+                space_kind: PythonSpaceKind::MultiDiscrete,
+                adapter: "PythonEnv<T>",
+            } if space_label == "action_space"
+        ));
     });
 }
 
@@ -3808,7 +3842,7 @@ env = Env()
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 #[test]
 fn python_object_env_reports_typed_integer_action_adapter_for_multibinary_and_multidiscrete() {
-    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use gymnasium_core::{GymnasiumError, PythonEnv, PythonEnvConfig, PythonSpaceKind, RenderMode};
     use pyo3::{
         ffi::c_str,
         types::{PyDict, PyDictMethods},
@@ -3874,6 +3908,14 @@ multidiscrete_env = MultiDiscreteEnv()
                 .contains("MultiBinary Python spaces need typed integer action support"),
             "unexpected error: {err}"
         );
+        assert!(matches!(
+            &err,
+            GymnasiumError::UnsupportedPythonSpace {
+                space_label,
+                space_kind: PythonSpaceKind::MultiBinary,
+                adapter: "PythonEnv<T>",
+            } if space_label == "action_space"
+        ));
 
         let multidiscrete_env = locals
             .get_item("multidiscrete_env")
@@ -3896,6 +3938,14 @@ multidiscrete_env = MultiDiscreteEnv()
                 .contains("MultiDiscrete Python spaces need typed integer action support"),
             "unexpected error: {err}"
         );
+        assert!(matches!(
+            &err,
+            GymnasiumError::UnsupportedPythonSpace {
+                space_label,
+                space_kind: PythonSpaceKind::MultiDiscrete,
+                adapter: "PythonEnv<T>",
+            } if space_label == "action_space"
+        ));
     });
 }
 
@@ -3979,7 +4029,7 @@ bad_env = DiscreteActionEnv()
         assert_eq!(reset.observation.to_vec().unwrap(), vec![0.0, 0.5]);
 
         let render = env.render().unwrap();
-        assert_eq!(render.as_any().downcast_ref::<String>().unwrap(), "frame");
+        assert_eq!(render.as_text(), Some("frame"));
 
         env.close().unwrap();
         let closed: bool = env
