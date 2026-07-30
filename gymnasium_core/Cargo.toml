@@ -49,7 +49,6 @@ cubecl-cpu = ["dep:cubecl", "cubecl/cpu"]
 # Opt-in CubeCL wgpu (GPU) runtime — the f32 on-device env path.
 cubecl-wgpu = ["dep:cubecl", "cubecl/wgpu"]
 envs = []
-ratatui = []
 serde = ["dep:serde"]
 
 [package.metadata.docs.rs]

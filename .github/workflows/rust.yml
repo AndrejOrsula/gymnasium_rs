@@ -23,6 +23,7 @@ env:
   SYS_LIB_PACKAGE_NAME: gymnasium_sys
   CORE_LIB_PACKAGE_NAME: gymnasium_core
   ENVS_LIB_PACKAGE_NAME: gymnasium_envs
+  TUI_LIB_PACKAGE_NAME: gymnasium_tui
   CLI_PACKAGE_NAME: gymnasium_cli
   PYTHON_PACKAGE_NAME: gymnasium_py
 
@@ -82,6 +83,28 @@ jobs:
         run: cargo check --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --all-targets --no-default-features --verbose
       - name: cargo check --all-features
         run: cargo check --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --all-targets --all-features --verbose
+
+      ## gymnasium_tui supported feature profiles
+      - name: cargo check gymnasium_tui (default)
+        run: cargo check -p ${{ env.TUI_LIB_PACKAGE_NAME }} --all-targets --verbose
+      - name: cargo check gymnasium_tui (minimal)
+        run: cargo check -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --all-targets --verbose
+      - name: cargo check gymnasium_tui (runner)
+        run: cargo check -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features runner --all-targets --verbose
+      - name: cargo check gymnasium_tui (graphics)
+        run: cargo check -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features graphics --all-targets --verbose
+
+      ## persisted-artifact reader and watch profiles
+      - name: cargo test gymnasium_core (JSONL reader)
+        run: cargo test -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features dataset --lib jsonl_reader --verbose
+      - name: cargo test gymnasium_cli (watch without Arrow)
+        run: cargo test -p gymnasium_cli --no-default-features --features ratatui,dataset watch --verbose
+      - name: cargo test gymnasium_cli (watch with Arrow)
+        run: cargo test -p gymnasium_cli --no-default-features --features ratatui,dataset,arrow watch --verbose
+      - name: cargo test gymnasium_cli (watch missing ratatui)
+        run: cargo test -p gymnasium_cli --no-default-features --features dataset watch_requires_precise --verbose
+      - name: cargo test gymnasium_cli (watch missing dataset)
+        run: cargo test -p gymnasium_cli --no-default-features --features ratatui watch_requires_precise --verbose
 
       ## cargo test
       - name: cargo test
@@ -196,6 +219,9 @@ jobs:
       - name: Publish crate (Public API library)
         if: ${{ env.CARGO_REGISTRY_TOKEN != '' }}
         run: cargo publish --no-verify --package ${{ env.LIB_PACKAGE_NAME }} --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      - name: Publish crate (TUI library)
+        if: ${{ env.CARGO_REGISTRY_TOKEN != '' }}
+        run: cargo publish --no-verify --package ${{ env.TUI_LIB_PACKAGE_NAME }} --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
       - name: Publish crate (CLI tool)
         if: ${{ env.CARGO_REGISTRY_TOKEN != '' }}
         run: cargo publish --no-verify --package ${{ env.CLI_PACKAGE_NAME }} --token ${{ secrets.CARGO_REGISTRY_TOKEN }}

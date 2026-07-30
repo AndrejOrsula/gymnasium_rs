@@ -1,0 +1,49 @@
+[package]
+name = "gymnasium_tui"
+authors.workspace = true
+categories.workspace = true
+description = "Ratatui widgets and terminal runners for gymnasium_rs"
+edition.workspace = true
+keywords.workspace = true
+license.workspace = true
+readme.workspace = true
+repository.workspace = true
+rust-version.workspace = true
+version.workspace = true
+
+[dependencies]
+gymnasium = { workspace = true, default-features = false }
+
+image.workspace = true
+num-traits.workspace = true
+ratatui = { workspace = true, optional = true, features = ["crossterm"] }
+ratatui-core = { workspace = true }
+ratatui-image = { workspace = true, optional = true, features = ["crossterm"] }
+ratatui-widgets = { workspace = true }
+thiserror = { workspace = true }
+
+[dev-dependencies]
+insta = { workspace = true }
+portable-pty = { workspace = true }
+rand = { workspace = true }
+
+[features]
+default = ["envs"]
+envs = ["gymnasium/envs"]
+graphics = ["runner", "dep:ratatui-image"]
+runner = ["dep:ratatui"]
+
+[package.metadata.docs.rs]
+all-features = true
+
+[[example]]
+name = "dashboard"
+path = "examples/dashboard.rs"
+required-features = ["envs", "runner"]
+test = true
+
+[[test]]
+name = "dashboard_pty"
+path = "tests/dashboard_pty.rs"
+harness = false
+required-features = ["envs", "runner"]

@@ -169,6 +169,10 @@ fn crate_descriptions_are_publish_specific() {
             "Generated PyO3 bindings for selected Gymnasium registration APIs",
         ),
         (
+            "gymnasium_tui/Cargo.toml",
+            "Ratatui widgets and terminal runners for gymnasium_rs",
+        ),
+        (
             "gymnasium_cli/Cargo.toml",
             "Command-line tools for gymnasium_rs environments and datasets",
         ),
@@ -182,6 +186,136 @@ fn crate_descriptions_are_publish_specific() {
         assert!(
             contents.contains(&expected),
             "{manifest} should use a publish-specific description"
+        );
+    }
+}
+
+#[test]
+fn gymnasium_tui_manifest_matches_supported_feature_policy() {
+    let root = workspace_root();
+    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let tui_manifest = std::fs::read_to_string(root.join("gymnasium_tui/Cargo.toml"))
+        .expect("gymnasium_tui manifest should exist");
+
+    assert!(
+        cargo_toml
+            .lines()
+            .any(|line| line.trim() == "\"gymnasium_tui\","),
+        "gymnasium_tui should be an explicit workspace member"
+    );
+    for required in [
+        "gymnasium_tui = { path = \"gymnasium_tui\", version = \"0.1.0\", default-features = false }",
+        "image = { version = \"0.25\", default-features = false }",
+        "ratatui-core = { version = \"0.1\" }",
+        "ratatui-image = { version = \"11\", default-features = false }",
+        "ratatui-widgets = { version = \"0.3\" }",
+        "insta = { version = \"1.48.0\" }",
+    ] {
+        assert!(
+            cargo_toml.contains(required),
+            "workspace manifest should configure gymnasium_tui dependency policy: {required}"
+        );
+    }
+
+    for required in [
+        "name = \"gymnasium_tui\"",
+        "description = \"Ratatui widgets and terminal runners for gymnasium_rs\"",
+        "license.workspace = true",
+        "rust-version.workspace = true",
+        "gymnasium = { workspace = true, default-features = false }",
+        "image.workspace = true",
+        "ratatui = { workspace = true, optional = true, features = [\"crossterm\"] }",
+        "ratatui-core = { workspace = true }",
+        "ratatui-image = { workspace = true, optional = true, features = [\"crossterm\"] }",
+        "ratatui-widgets = { workspace = true }",
+        "thiserror = { workspace = true }",
+        "insta = { workspace = true }",
+        "default = [\"envs\"]",
+        "envs = [\"gymnasium/envs\"]",
+        "graphics = [\"runner\", \"dep:ratatui-image\"]",
+        "runner = [\"dep:ratatui\"]",
+        "[package.metadata.docs.rs]",
+        "all-features = true",
+    ] {
+        assert!(
+            tui_manifest.contains(required),
+            "gymnasium_tui manifest should encode package/dependency/feature policy: {required}"
+        );
+    }
+}
+
+#[test]
+fn cli_owns_optional_tui_routing_and_legacy_ratatui_surfaces_are_removed() {
+    let root = workspace_root();
+    let workspace_manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let cli_manifest = std::fs::read_to_string(root.join("gymnasium_cli/Cargo.toml")).unwrap();
+
+    for required in [
+        "gymnasium_tui = { workspace = true, optional = true, default-features = false }",
+        "ratatui = [\"envs\", \"dep:gymnasium_tui\", \"gymnasium_tui/envs\", \"gymnasium_tui/runner\"]",
+        "serde_json = { workspace = true, optional = true }",
+        "dataset = [\"envs\", \"dep:serde\", \"dep:serde_json\", \"gymnasium/dataset\"]",
+        "sha2 = { workspace = true }",
+    ] {
+        assert!(
+            cli_manifest.contains(required),
+            "CLI manifest should encode atomic TUI routing: {required}"
+        );
+    }
+    assert!(
+        !cli_manifest.contains(
+            "ratatui = { workspace = true, optional = true, features = [\"crossterm\"] }"
+        ),
+        "CLI should not depend directly on Ratatui"
+    );
+    assert!(
+        workspace_manifest.contains("sha2 = { version = \"0.10.9\" }"),
+        "workspace should own the CLI fixture hash dependency version"
+    );
+
+    for manifest in [
+        "gymnasium_core/Cargo.toml",
+        "gymnasium_envs/Cargo.toml",
+        "gymnasium/Cargo.toml",
+    ] {
+        let contents = std::fs::read_to_string(root.join(manifest)).unwrap();
+        assert!(
+            !contents.contains("ratatui"),
+            "{manifest} must not retain legacy Ratatui dependencies or features"
+        );
+    }
+
+    let envs_lib = std::fs::read_to_string(root.join("gymnasium_envs/src/lib.rs")).unwrap();
+    assert!(
+        !envs_lib.contains("pub mod ratatui"),
+        "gymnasium_envs must not export the removed Ratatui module"
+    );
+    assert!(
+        !root.join("gymnasium_envs/src/ratatui.rs").exists(),
+        "legacy gymnasium_envs Ratatui module must be deleted"
+    );
+}
+
+#[test]
+fn rust_ci_checks_gymnasium_tui_supported_profiles() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+
+    for required in [
+        "TUI_LIB_PACKAGE_NAME: gymnasium_tui",
+        "cargo check -p ${{ env.TUI_LIB_PACKAGE_NAME }} --all-targets --verbose",
+        "cargo check -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --all-targets --verbose",
+        "cargo check -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features runner --all-targets --verbose",
+        "cargo check -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features graphics --all-targets --verbose",
+        "cargo test -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features dataset --lib jsonl_reader --verbose",
+        "cargo test -p gymnasium_cli --no-default-features --features ratatui,dataset watch --verbose",
+        "cargo test -p gymnasium_cli --no-default-features --features ratatui,dataset,arrow watch --verbose",
+        "cargo test -p gymnasium_cli --no-default-features --features dataset watch_requires_precise --verbose",
+        "cargo test -p gymnasium_cli --no-default-features --features ratatui watch_requires_precise --verbose",
+    ] {
+        assert!(
+            workflow.contains(required),
+            "Rust CI should check each supported gymnasium_tui profile: {required}"
         );
     }
 }
@@ -248,12 +382,13 @@ fn publish_job_publishes_crates_in_dependency_order() {
 
     // crates.io requires every path/version dependency to already be published,
     // so the publish steps must run in dependency order: sys, core, envs, gymnasium
-    // (facade), cli.
+    // (facade), tui, cli.
     let publish_order = [
         "--package ${{ env.SYS_LIB_PACKAGE_NAME }}",
         "--package ${{ env.CORE_LIB_PACKAGE_NAME }}",
         "--package ${{ env.ENVS_LIB_PACKAGE_NAME }}",
         "--package ${{ env.LIB_PACKAGE_NAME }}",
+        "--package ${{ env.TUI_LIB_PACKAGE_NAME }}",
         "--package ${{ env.CLI_PACKAGE_NAME }}",
     ];
 
@@ -268,7 +403,7 @@ fn publish_job_publishes_crates_in_dependency_order() {
 
     assert!(
         indices.windows(2).all(|pair| pair[0] < pair[1]),
-        "publish steps should run in dependency order sys, core, envs, gymnasium, cli: {indices:?}"
+        "publish steps should run in dependency order sys, core, envs, gymnasium, tui, cli: {indices:?}"
     );
 }
 

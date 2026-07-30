@@ -1,8 +1,8 @@
 //! CLI tool for the Rust implementation of Gymnasium.
 
-use std::{fmt::Display, path::PathBuf, process::ExitCode};
+use std::{fmt::Display, num::NonZeroU32, path::PathBuf, process::ExitCode};
 
-use clap::{Parser, Subcommand};
+use clap::{Parser, Subcommand, ValueEnum};
 mod availability;
 mod dataset;
 mod formatting;
@@ -18,6 +18,8 @@ mod python_env;
 mod recording;
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 mod view;
+#[cfg(all(feature = "dataset", feature = "ratatui"))]
+mod watch;
 
 fn main() -> ExitCode {
     match run(Args::parse()) {
@@ -105,13 +107,24 @@ enum Command {
         #[command(subcommand)]
         command: DatasetCommand,
     },
-    /// Placeholder for the future interactive terminal viewer.
+    /// Browse a persisted trajectory, metrics file, or Arrow summary.
+    Watch {
+        /// Persisted artifact path.
+        path: PathBuf,
+        /// Override deterministic file-format detection.
+        #[arg(long, value_enum)]
+        format: Option<WatchFormat>,
+    },
+    /// Render a deterministic headless grid or run a live terminal viewer.
     View {
         /// Environment ID or alias.
         env_id: String,
         /// Run an interactive terminal viewer instead of printing one headless frame.
         #[arg(long)]
         interactive: bool,
+        /// Use one fixed-width native vector environment for interactive viewing.
+        #[arg(long = "vec")]
+        vector: bool,
         /// Number of environment tiles to show in the grid.
         #[arg(long, default_value_t = 4)]
         count: usize,
@@ -127,6 +140,9 @@ enum Command {
         /// Deterministic seed used by the rendered environments.
         #[arg(long, default_value_t = 0)]
         seed: u64,
+        /// Frames per second used when an environment reports no native cadence.
+        #[arg(long, default_value = "20")]
+        fallback_fps: NonZeroU32,
     },
 }
 
@@ -137,6 +153,13 @@ enum DatasetCommand {
         /// Dataset path to inspect.
         path: PathBuf,
     },
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq, ValueEnum)]
+enum WatchFormat {
+    Trajectory,
+    Metrics,
+    Arrow,
 }
 
 #[derive(Debug)]
@@ -177,6 +200,25 @@ impl Display for CliError {
 impl std::error::Error for CliError {}
 
 type CliResult<T> = Result<T, CliError>;
+
+#[derive(Clone, Copy, Debug)]
+struct ViewRequest<'a> {
+    env_id: &'a str,
+    interactive: bool,
+    vector: bool,
+    count: usize,
+    focus: Option<usize>,
+    width: u16,
+    height: u16,
+    seed: u64,
+    fallback_fps: NonZeroU32,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WatchRequest<'a> {
+    path: &'a std::path::Path,
+    format: Option<WatchFormat>,
+}
 
 fn run(args: Args) -> CliResult<()> {
     match args.command {
@@ -230,16 +272,52 @@ fn run(args: Args) -> CliResult<()> {
         Command::Dataset { command } => match command {
             DatasetCommand::Inspect { path } => dataset::inspect_dataset(&path),
         },
+        Command::Watch { path, format } => watch(WatchRequest {
+            path: &path,
+            format,
+        }),
         Command::View {
             env_id,
             interactive,
+            vector,
             count,
             focus,
             width,
             height,
             seed,
-        } => view(&env_id, interactive, count, focus, width, height, seed),
+            fallback_fps,
+        } => view(ViewRequest {
+            env_id: &env_id,
+            interactive,
+            vector,
+            count,
+            focus,
+            width,
+            height,
+            seed,
+            fallback_fps,
+        }),
     }
+}
+
+#[cfg(all(feature = "dataset", feature = "ratatui"))]
+fn watch(request: WatchRequest<'_>) -> CliResult<()> {
+    watch::watch(request)
+}
+
+#[cfg(not(all(feature = "dataset", feature = "ratatui")))]
+fn watch(request: WatchRequest<'_>) -> CliResult<()> {
+    let mut missing = Vec::new();
+    let _format = request.format;
+    #[cfg(not(feature = "dataset"))]
+    missing.push("dataset");
+    #[cfg(not(feature = "ratatui"))]
+    missing.push("ratatui");
+    Err(CliError::unsupported(format!(
+        "offline watch for '{}' requires rebuilding the CLI with the missing {} feature(s)",
+        request.path.display(),
+        missing.join(" and ")
+    )))
 }
 
 #[cfg(feature = "envs")]
@@ -319,30 +397,37 @@ fn rollout_python(
 }
 
 #[cfg(all(feature = "envs", feature = "ratatui"))]
-fn view(
-    env_id: &str,
-    interactive: bool,
-    count: usize,
-    focus: Option<usize>,
-    width: u16,
-    height: u16,
-    seed: u64,
-) -> CliResult<()> {
-    view::view(env_id, interactive, count, focus, width, height, seed)
+fn view(request: ViewRequest<'_>) -> CliResult<()> {
+    view::view(request)
 }
 
 #[cfg(not(all(feature = "envs", feature = "ratatui")))]
-fn view(
-    env_id: &str,
-    _interactive: bool,
-    _count: usize,
-    _focus: Option<usize>,
-    _width: u16,
-    _height: u16,
-    _seed: u64,
-) -> CliResult<()> {
+fn view(request: ViewRequest<'_>) -> CliResult<()> {
+    let ViewRequest {
+        env_id,
+        interactive,
+        vector,
+        count,
+        focus,
+        width,
+        height,
+        seed,
+        fallback_fps,
+    } = request;
+    let _ = (vector, count, focus, width, height, seed, fallback_fps);
+    let mode = if interactive {
+        "interactive terminal viewing"
+    } else {
+        "headless terminal rendering"
+    };
+    let mut missing = Vec::new();
+    #[cfg(not(feature = "envs"))]
+    missing.push("envs");
+    #[cfg(not(feature = "ratatui"))]
+    missing.push("ratatui");
     Err(CliError::unsupported(format!(
-        "interactive terminal viewing for '{env_id}' requires the envs and ratatui features"
+        "{mode} for '{env_id}' requires rebuilding the CLI with the missing {} feature(s)",
+        missing.join(" and ")
     )))
 }
 
@@ -404,5 +489,65 @@ mod tests {
             Command::View { interactive, .. } => assert!(interactive),
             other => panic!("expected view command, got {other:?}"),
         }
+    }
+
+    #[test]
+    fn parses_vector_view_flag() {
+        let args = Args::try_parse_from([
+            "gymnasium",
+            "view",
+            "rs/classic_control/cart_pole",
+            "--interactive",
+            "--vec",
+            "--count",
+            "3",
+        ])
+        .unwrap();
+
+        match args.command {
+            Command::View {
+                interactive,
+                vector,
+                count,
+                ..
+            } => {
+                assert!(interactive);
+                assert!(vector);
+                assert_eq!(count, 3);
+            }
+            other => panic!("expected view command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_nonzero_view_fallback_fps_and_rejects_zero() {
+        let defaults =
+            Args::try_parse_from(["gymnasium", "view", "rs/classic_control/mountain_car"]).unwrap();
+        match defaults.command {
+            Command::View { fallback_fps, .. } => assert_eq!(fallback_fps.get(), 20),
+            other => panic!("expected view command, got {other:?}"),
+        }
+
+        let configured = Args::try_parse_from([
+            "gymnasium",
+            "view",
+            "rs/classic_control/mountain_car",
+            "--fallback-fps",
+            "37",
+        ])
+        .unwrap();
+        match configured.command {
+            Command::View { fallback_fps, .. } => assert_eq!(fallback_fps.get(), 37),
+            other => panic!("expected view command, got {other:?}"),
+        }
+
+        assert!(Args::try_parse_from([
+            "gymnasium",
+            "view",
+            "rs/classic_control/mountain_car",
+            "--fallback-fps",
+            "0",
+        ])
+        .is_err());
     }
 }

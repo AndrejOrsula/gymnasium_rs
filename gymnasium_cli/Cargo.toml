@@ -13,24 +13,26 @@ version.workspace = true
 
 [dependencies]
 gymnasium = { workspace = true }
+gymnasium_tui = { workspace = true, optional = true, default-features = false }
 
 clap = { workspace = true }
 rand = { workspace = true, optional = true }
-ratatui = { workspace = true, optional = true, features = ["crossterm"] }
 serde = { workspace = true, optional = true }
+serde_json = { workspace = true, optional = true }
 
 [dev-dependencies]
 portable-pty = { workspace = true }
+sha2 = { workspace = true }
 # assert_cmd = { workspace = true }
 # predicates = { workspace = true }
 
 [features]
 default = ["envs"]
 envs = ["dep:rand", "gymnasium/envs"]
-dataset = ["envs", "dep:serde", "gymnasium/dataset"]
+dataset = ["envs", "dep:serde", "dep:serde_json", "gymnasium/dataset"]
 python = ["dep:rand", "gymnasium/python"]
 arrow = ["dataset", "gymnasium/arrow"]
-ratatui = ["envs", "dep:ratatui", "gymnasium/ratatui"]
+ratatui = ["envs", "dep:gymnasium_tui", "gymnasium_tui/envs", "gymnasium_tui/runner"]
 
 [[bin]]
 name = "gymnasium"

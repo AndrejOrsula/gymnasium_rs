@@ -1,0 +1,3 @@
+{"step":1,"phase":"train","name":"loss","values":{"actor":1.5,"critic":2.5}}
+{"step":2,"phase":"train","name":"loss","values":{"actor":1.25,"critic":2.0}}
+{"step":1,"phase":"eval","name":"return","values":{"mean":42.0}}

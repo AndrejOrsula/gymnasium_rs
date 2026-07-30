@@ -1,0 +1,2 @@
+{"type":"metadata","payload":{"name":"unknown-env-fixture","env_id":"rs/classic_control/not_real","gymnasium_rs_version":"0.1.0","package_version":null,"created_unix_seconds":0,"schema_version":1,"tags":{"fixture":"watch"}}}
+{"type":"episode","payload":{"worker_index":null,"auto_reset_mode":"none","reset":{"observation":{"shape":[4],"values":[0.0,0.0,0.0,0.0]},"info":{"values":{}}},"transitions":[]}}

@@ -237,10 +237,9 @@ impl Env for MountainCarEnv {
         render_frame(&self.cfg.render_mode, "MountainCar", || self.render_text())
     }
 
-    // No `render_fps` override: unlike the other classic-control envs, MountainCar's step has
-    // no explicit dt/tau constant to derive a rate from (Python Gymnasium hardcodes
-    // `render_fps=30` here independent of physics), so the trait default (`None`) stands rather
-    // than inventing a value.
+    fn render_fps(&self) -> Option<u32> {
+        Some(30)
+    }
 }
 
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {

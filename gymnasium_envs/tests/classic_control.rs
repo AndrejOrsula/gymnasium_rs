@@ -1040,29 +1040,33 @@ fn acrobot_render_fps_matches_dt() {
 }
 
 #[test]
-fn mountain_car_render_fps_is_none_without_a_dt_constant() {
-    // Unlike the other classic-control envs, MountainCar has no physics dt/tau to derive a
-    // self-consistent rate from, so it falls back to the `Env::render_fps` default.
+fn mountain_car_render_fps_matches_gymnasium_metadata() {
     let env = MountainCarEnv::new(MountainCarConfig::default()).unwrap();
-    assert_eq!(env.render_fps(), None);
+    assert_eq!(env.render_fps(), Some(30));
 
     let env = MountainCarContinuousEnv::new(MountainCarContinuousConfig::default()).unwrap();
-    assert_eq!(env.render_fps(), None);
+    assert_eq!(env.render_fps(), Some(30));
 }
 
 #[test]
 fn native_catalog_render_fps_dispatches_through_the_wrapped_env() {
     let catalog = NativeEnvCatalog::new().unwrap();
 
-    let cart_pole = catalog
-        .make(NativeEnvConfig::new("rs/classic_control/cartpole"))
-        .unwrap();
-    assert_eq!(cart_pole.render_fps(), Some(50));
+    for (env_id, expected) in [
+        (CART_POLE_ID, Some(50)),
+        (MOUNTAIN_CAR_ID, Some(30)),
+        (ACROBOT_ID, Some(5)),
+    ] {
+        let mut scalar = catalog.make(NativeEnvConfig::new(env_id)).unwrap();
+        assert_eq!(scalar.render_fps(), expected, "scalar {env_id}");
+        scalar.close().unwrap();
 
-    let mountain_car = catalog
-        .make(NativeEnvConfig::new("rs/classic_control/mountaincar"))
-        .unwrap();
-    assert_eq!(mountain_car.render_fps(), None);
+        let mut vector = catalog
+            .make_vector(NativeVectorEnvConfig::new(env_id, 2))
+            .unwrap();
+        assert_eq!(vector.render_fps(), expected, "vector {env_id}");
+        vector.close().unwrap();
+    }
 }
 
 #[test]

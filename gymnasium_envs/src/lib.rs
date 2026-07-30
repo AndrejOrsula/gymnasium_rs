@@ -9,9 +9,6 @@ pub mod preview;
 #[cfg(all(feature = "ndarray", feature = "dataset"))]
 pub mod rollout;
 
-#[cfg(feature = "ratatui")]
-pub mod ratatui;
-
 #[cfg(feature = "ndarray")]
 pub use catalog::{
     AnyNativeEnv, AnyNativeVectorEnv, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind,

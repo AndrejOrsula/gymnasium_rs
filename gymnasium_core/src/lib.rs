@@ -4,6 +4,7 @@ pub mod backend;
 #[cfg(feature = "dataset")]
 pub mod dataset;
 pub mod env;
+pub mod pacing;
 pub mod registration;
 pub mod space;
 pub mod utils;
@@ -21,9 +22,9 @@ pub use backend::{BackendKind, DType, DeviceKind, TensorLike, TensorMetadata};
 pub use dataset::{summarize_arrow_ipc, ArrowColumnSummary, ArrowIpcSummary};
 #[cfg(feature = "dataset")]
 pub use dataset::{
-    AutoResetMode, DatasetMetadata, Episode, InfoFilter, InfoValueKind, JsonlTrajectoryWriter,
-    RecorderOptions, ResetRecord, ScalarTrajectoryRecorder, StepRecordRef, TensorRecord,
-    TrajectoryBatch, Transition, VectorTrajectoryRecorder, DATASET_SCHEMA_VERSION,
+    AutoResetMode, DatasetMetadata, Episode, InfoFilter, InfoValueKind, JsonlTrajectoryReader,
+    JsonlTrajectoryWriter, RecorderOptions, ResetRecord, ScalarTrajectoryRecorder, StepRecordRef,
+    TensorRecord, TrajectoryBatch, Transition, VectorTrajectoryRecorder, DATASET_SCHEMA_VERSION,
 };
 pub use env::{
     batch_tensors, check_env, check_vector_env, split_batched_tensor, BatchSpace, BoxDynEnv,
@@ -34,6 +35,7 @@ pub use env::{
     VectorResetOptions, VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource,
     VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
 };
+pub use pacing::Pacer;
 pub use registration::{
     global_registry, make, make_dyn, make_raw, register, register_with_spec, spec,
     validate_rust_env_id, EnvSource, EnvSpec, Registry, RewardRange,

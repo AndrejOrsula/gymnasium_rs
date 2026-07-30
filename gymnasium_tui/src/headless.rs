@@ -1,0 +1,245 @@
+//! Deterministic headless text-grid rendering for CLI output and fixtures.
+
+use ratatui_core::{
+    buffer::Buffer,
+    layout::Rect,
+    style::{Color, Modifier, Style},
+    widgets::Widget,
+};
+use ratatui_widgets::{block::Block, borders::Borders, paragraph::Paragraph};
+
+use crate::EnvGrid;
+
+/// Borrowed text tile rendered by [`render_text_grid`].
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct HeadlessTextTile<'a> {
+    pub title: &'a str,
+    pub text: &'a str,
+    pub focused: bool,
+}
+
+impl<'a> HeadlessTextTile<'a> {
+    #[must_use]
+    pub const fn new(title: &'a str, text: &'a str) -> Self {
+        Self {
+            title,
+            text,
+            focused: false,
+        }
+    }
+
+    #[must_use]
+    pub const fn focused(mut self, focused: bool) -> Self {
+        self.focused = focused;
+        self
+    }
+}
+
+/// Renders the legacy text-grid geometry and returns its trimmed UTF-8 frame.
+///
+/// This intentionally preserves the pre-migration CLI byte contract while the
+/// interactive viewer moves to the richer aspect-aware grid.
+#[must_use]
+pub fn render_text_grid(tiles: &[HeadlessTextTile<'_>], width: u16, height: u16) -> String {
+    let area = Rect::new(0, 0, width, height);
+    let mut buffer = Buffer::empty(area);
+    render_legacy_grid(tiles, area, &mut buffer);
+    buffer_to_string(&buffer)
+}
+
+/// Renders a borrowed environment grid into deterministic trimmed UTF-8 text.
+#[must_use]
+pub fn render_env_grid(grid: &EnvGrid<'_>, width: u16, height: u16) -> String {
+    let area = Rect::new(0, 0, width, height);
+    let mut buffer = Buffer::empty(area);
+    grid.render(area, &mut buffer);
+    buffer_to_string(&buffer)
+}
+
+/// Converts a Ratatui buffer to newline-terminated, right-trimmed text.
+#[must_use]
+pub fn buffer_to_string(buffer: &Buffer) -> String {
+    let area = *buffer.area();
+    let mut lines = Vec::with_capacity(usize::from(area.height));
+
+    for y in area.top()..area.bottom() {
+        let mut line = String::new();
+        for x in area.left()..area.right() {
+            let symbol = buffer.cell((x, y)).map_or(" ", |cell| cell.symbol());
+            line.push_str(symbol);
+        }
+        lines.push(line.trim_end().to_string());
+    }
+
+    while lines.last().is_some_and(String::is_empty) {
+        lines.pop();
+    }
+    lines.join("\n") + "\n"
+}
+
+fn render_legacy_grid(tiles: &[HeadlessTextTile<'_>], area: Rect, buf: &mut Buffer) {
+    if tiles.is_empty() || area.is_empty() {
+        return;
+    }
+
+    let columns = ceil_sqrt(tiles.len()).min(usize::from(u16::MAX)).max(1);
+    let rows = tiles.len().div_ceil(columns);
+    let columns_u16 = u16::try_from(columns).unwrap_or(u16::MAX);
+    let rows_u16 = u16::try_from(rows).unwrap_or(u16::MAX);
+    let cell_width = (area.width / columns_u16).max(1);
+    let cell_height = (area.height / rows_u16).max(1);
+
+    for (index, tile) in tiles.iter().enumerate() {
+        let column = index % columns;
+        let row = index / columns;
+        let Ok(column) = u16::try_from(column) else {
+            break;
+        };
+        let Ok(row) = u16::try_from(row) else {
+            break;
+        };
+        let x_offset = column.saturating_mul(cell_width);
+        let y_offset = row.saturating_mul(cell_height);
+        let x = area.x.saturating_add(x_offset);
+        let y = area.y.saturating_add(y_offset);
+        let tile_width = if column.saturating_add(1) == columns_u16 {
+            area.width.saturating_sub(x_offset)
+        } else {
+            cell_width.min(area.width.saturating_sub(x_offset))
+        };
+        let tile_height = if row.saturating_add(1) == rows_u16 {
+            area.height.saturating_sub(y_offset)
+        } else {
+            cell_height.min(area.height.saturating_sub(y_offset))
+        };
+        let tile_area = Rect::new(x, y, tile_width, tile_height).intersection(*buf.area());
+        if tile_area.is_empty() {
+            continue;
+        }
+
+        let style = if tile.focused {
+            Style::default()
+                .fg(Color::Yellow)
+                .add_modifier(Modifier::BOLD)
+        } else {
+            Style::default()
+        };
+        Paragraph::new(tile.text)
+            .block(
+                Block::default()
+                    .title(tile.title)
+                    .borders(Borders::ALL)
+                    .border_style(style),
+            )
+            .render(tile_area, buf);
+    }
+}
+
+fn ceil_sqrt(value: usize) -> usize {
+    if value <= 1 {
+        return value;
+    }
+    let mut low = 1;
+    let mut high = value;
+    while low < high {
+        let middle = low + (high - low) / 2;
+        if middle >= value.div_ceil(middle) {
+            high = middle;
+        } else {
+            low = middle.saturating_add(1);
+        }
+    }
+    low
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::EnvTile;
+
+    #[test]
+    fn headless_text_grid_preserves_legacy_sqrt_geometry() {
+        let tiles = [
+            HeadlessTextTile::new("zero", "0"),
+            HeadlessTextTile::new("one", "1").focused(true),
+            HeadlessTextTile::new("two", "2"),
+            HeadlessTextTile::new("three", "3"),
+        ];
+        let frame = render_text_grid(&tiles, 20, 8);
+
+        assert_eq!(frame.lines().count(), 8);
+        assert!(frame.lines().next().unwrap().contains("zero"));
+        assert!(frame.lines().next().unwrap().contains("one"));
+        assert!(frame.lines().nth(4).unwrap().contains("two"));
+    }
+
+    #[test]
+    fn five_tile_headless_grid_keeps_legacy_three_by_two_geometry() {
+        let tiles = [
+            HeadlessTextTile::new("zero", "0"),
+            HeadlessTextTile::new("one", "1"),
+            HeadlessTextTile::new("two", "2"),
+            HeadlessTextTile::new("three", "3"),
+            HeadlessTextTile::new("four", "4"),
+        ];
+        let frame = render_text_grid(&tiles, 30, 8);
+        let lines = frame.lines().collect::<Vec<_>>();
+
+        assert!(lines[0].contains("zero"));
+        assert!(lines[0].contains("one"));
+        assert!(lines[0].contains("two"));
+        assert!(lines[4].contains("three"));
+        assert!(lines[4].contains("four"));
+    }
+
+    #[test]
+    fn headless_buffer_conversion_handles_zero_and_trailing_space() {
+        assert_eq!(render_text_grid(&[], 0, 0), "\n");
+
+        let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 2));
+        buffer[(0, 0)].set_symbol("x");
+        assert_eq!(buffer_to_string(&buffer), "x\n");
+    }
+
+    #[test]
+    fn borrowed_grid_handles_zero_and_tiny_areas() {
+        let tiles = [EnvTile::text("tile", "value")];
+        let grid = EnvGrid::new(&tiles);
+
+        assert_eq!(render_env_grid(&grid, 0, 0), "\n");
+        assert_eq!(render_env_grid(&grid, 1, 1).lines().count(), 1);
+    }
+
+    #[test]
+    fn borrowed_grid_can_be_reused_deterministically() {
+        let tiles = [
+            EnvTile::text("zero", "first"),
+            EnvTile::text("one", "second").focused(true),
+        ];
+        let grid = EnvGrid::new(&tiles);
+
+        let first = render_env_grid(&grid, 24, 6);
+        let second = render_env_grid(&grid, 24, 6);
+
+        assert_eq!(first, second);
+        assert_eq!(grid.tiles(), &tiles);
+    }
+
+    #[test]
+    fn legacy_grid_assigns_non_divisible_width_remainder_to_last_column() {
+        let tiles = [
+            HeadlessTextTile::new("zero", "0"),
+            HeadlessTextTile::new("one", "1"),
+            HeadlessTextTile::new("two", "2"),
+            HeadlessTextTile::new("three", "3"),
+            HeadlessTextTile::new("four", "4"),
+        ];
+        let frame = render_text_grid(&tiles, 80, 8);
+        let top = frame.lines().next().unwrap().chars().collect::<Vec<_>>();
+
+        assert_eq!(top.len(), 80);
+        assert_eq!((top[25], top[26]), ('┐', '┌'));
+        assert_eq!((top[51], top[52]), ('┐', '┌'));
+        assert_eq!(top[79], '┐');
+    }
+}

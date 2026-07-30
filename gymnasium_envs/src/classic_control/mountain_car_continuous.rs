@@ -263,8 +263,9 @@ impl Env for MountainCarContinuousEnv {
         })
     }
 
-    // No `render_fps` override: see the discrete `MountainCarEnv`'s identical note — no
-    // explicit dt/tau constant here either, so the trait default (`None`) stands.
+    fn render_fps(&self) -> Option<u32> {
+        Some(30)
+    }
 }
 
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {

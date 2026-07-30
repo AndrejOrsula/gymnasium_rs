@@ -451,6 +451,21 @@ impl AnyNativeVectorEnv {
         self.render()
             .map(|outputs| outputs.into_iter().map(render_output_text).collect())
     }
+
+    /// Returns the natural render cadence reported by the wrapped workers.
+    ///
+    /// Catalog vectors contain homogeneous environments, so the first worker
+    /// is authoritative. An empty vector has no native cadence.
+    #[must_use]
+    pub fn render_fps(&self) -> Option<u32> {
+        match &self.inner {
+            AnyNativeVectorEnvInner::CartPole(env) => env.envs().first().and_then(Env::render_fps),
+            AnyNativeVectorEnvInner::MountainCar(env) => {
+                env.envs().first().and_then(Env::render_fps)
+            }
+            AnyNativeVectorEnvInner::Acrobot(env) => env.envs().first().and_then(Env::render_fps),
+        }
+    }
 }
 
 fn render_output_text(output: Box<dyn RenderOutput>) -> String {
