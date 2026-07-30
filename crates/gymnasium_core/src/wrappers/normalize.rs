@@ -4,7 +4,10 @@ use core::marker::PhantomData;
 
 use num_traits::{Float, ToPrimitive};
 
-use crate::{backend::TensorLike, env::Env, wrappers::Wrapper, GymnasiumError, Result};
+use crate::{
+    backend::TensorLike, env::Env, wrappers::stats::RunningMeanStd, wrappers::Wrapper,
+    GymnasiumError, Result,
+};
 
 /// A [`Wrapper`] that rescales each observation to (approximately) zero mean and unit variance
 /// with a per-dimension running mean/variance maintained by Welford's online algorithm:
@@ -16,9 +19,11 @@ use crate::{backend::TensorLike, env::Env, wrappers::Wrapper, GymnasiumError, Re
 /// [`Env::reset`] and [`Env::step`].
 ///
 /// Statistics accumulate across episodes (never reset), matching Gymnasium. Running vectors are
-/// sized lazily on the first observation. Values move through [`TensorLike::to_vec`] and
-/// [`TensorLike::replace_from_vec`], so backends retain responsibility for safe synchronization,
-/// copying, repacking, and device-preserving replacement.
+/// sized lazily on the first observation. Values are normalized in place through
+/// [`TensorLike::with_host_write`] when the backend offers a borrowed host view, and otherwise
+/// move through the owned [`TensorLike::to_vec`] / [`TensorLike::replace_from_vec`] round-trip, so
+/// backends retain responsibility for safe synchronization, copying, repacking, and
+/// device-preserving replacement.
 pub struct NormalizeObservation<E: Env> {
     mean: Vec<f64>,
     m2: Vec<f64>,
@@ -122,64 +127,82 @@ impl<E: Env> Default for NormalizeObservation<E> {
     }
 }
 
+impl<E: Env> NormalizeObservation<E>
+where
+    E::DType: Float,
+{
+    /// Stages the Welford update for `values` and rewrites them in place with the normalized
+    /// result, returning the staged statistics.
+    ///
+    /// The staged statistics are deliberately NOT installed here: the caller commits them only
+    /// once the normalized values have actually reached the backend, so an export/import error
+    /// cannot advance wrapper state without changing the observation.
+    fn stage_and_normalize(&self, values: &mut [E::DType]) -> Result<RunningMeanStd> {
+        let mut sample: Vec<f64> = values.iter().map(|v| v.to_f64().unwrap_or(0.0)).collect();
+
+        let mut staged =
+            RunningMeanStd::from_parts(self.mean.clone(), self.m2.clone(), self.count)?;
+        staged.update(&sample)?;
+        staged.normalize_in_place(&mut sample, self.epsilon);
+
+        for (value, normalized) in values.iter_mut().zip(sample.iter()) {
+            if normalized.is_nan() {
+                // NaN elements pass through `RunningMeanStd::normalize_in_place` untouched;
+                // leave the already-NaN value as-is rather than trying to "fix" upstream NaN.
+                continue;
+            }
+            if let Some(converted) = num_traits::cast(*normalized) {
+                *value = converted;
+            }
+        }
+
+        Ok(staged)
+    }
+
+    /// Installs previously staged statistics.
+    fn commit(&mut self, staged: &RunningMeanStd) {
+        self.mean = staged.mean().to_vec();
+        self.m2 = staged.m2().to_vec();
+        self.count = staged.count();
+    }
+}
+
 impl<E: Env> Wrapper<E> for NormalizeObservation<E>
 where
     E::DType: Float,
 {
     fn wrap_observation(&mut self, _env: &E, observation: &mut E::TensorLike) -> Result<()> {
+        // Borrowed-host fast path: normalize in place without an owned round-trip. The write has
+        // already landed by the time the closure returns, so the staged statistics are committed
+        // straight after (an error inside the closure leaves both the values and the statistics
+        // untouched). `Ok(None)` means the backend has no sound borrowed path and the owned
+        // fallback below runs instead; an `Err` is a detected aliasing conflict and propagates
+        // rather than degrading into a silent copy.
+        if let Some(staged) = observation.with_host_write(|values| {
+            if values.is_empty() {
+                return Ok(None);
+            }
+            self.stage_and_normalize(values).map(Some)
+        })? {
+            if let Some(staged) = staged? {
+                self.commit(&staged);
+            }
+            return Ok(());
+        }
+
         let mut values = observation.to_vec()?;
         let n = values.len();
         if n == 0 {
             return Ok(());
         }
 
-        // Stage statistics until backend replacement succeeds, so an export/import
-        // error cannot advance wrapper state without changing the observation.
-        let mut mean = if self.mean.len() == n {
-            self.mean.clone()
-        } else {
-            vec![0.0; n]
-        };
-        let mut m2 = if self.m2.len() == n {
-            self.m2.clone()
-        } else {
-            vec![0.0; n]
-        };
-        let next_count = if self.mean.len() == n {
-            self.count + 1
-        } else {
-            1
-        };
-        let count = next_count as f64;
-        for (index, value) in values.iter_mut().enumerate() {
-            let x = value.to_f64().unwrap_or(0.0);
-            if x.is_nan() {
-                // Skip folding a NaN element into the running estimator: `self.mean`/`self.m2`
-                // are never reset, so one NaN observation would otherwise permanently poison
-                // this dimension's statistics. Leave the already-NaN value as-is rather than
-                // trying to "fix" upstream NaN.
-                continue;
-            }
-            // Welford online mean/variance.
-            let delta = x - mean[index];
-            mean[index] += delta / count;
-            let delta2 = x - mean[index];
-            m2[index] += delta * delta2;
-            let variance = if next_count > 1 {
-                m2[index] / count
-            } else {
-                0.0
-            };
-            let normalized = (x - mean[index]) / (variance + self.epsilon).sqrt();
-            if let Some(converted) = num_traits::cast(normalized) {
-                *value = converted;
-            }
-        }
+        // Stage the Welford update on a copy of the running statistics until backend
+        // replacement succeeds, so an export/import error cannot advance wrapper state
+        // without changing the observation.
+        let staged = self.stage_and_normalize(&mut values)?;
 
         observation.replace_from_vec(values)?;
-        self.mean = mean;
-        self.m2 = m2;
-        self.count = next_count;
+        self.commit(&staged);
         Ok(())
     }
 }
@@ -300,9 +323,13 @@ mod tests {
         }
     }
 
+    /// Dynamic-rank burn tensors DO expose a borrowed host view, so this
+    /// exercises the `with_host_write` fast path end to end against a real backend.
+    /// The genuinely borrow-less backends are covered by
+    /// [`normalization_over_a_backend_without_borrowed_slices`] below.
     #[cfg(feature = "burn")]
     #[test]
-    fn owned_export_normalizes_backend_without_borrowed_slices() {
+    fn normalization_over_a_burn_backend_with_borrowed_host_views() {
         use crate::backend::burn::BurnTensor;
 
         let env = TestEnv::<BurnTensor<f32>>::new(TestEnvConfig).expect("env construction");
@@ -310,13 +337,56 @@ mod tests {
         let mut observation =
             BurnTensor::<f32>::from_shape_vec(&[2], vec![1.0, 2.0]).expect("valid burn tensor");
 
+        // Precondition: this backend really is on the borrowed path.
+        assert!(
+            observation
+                .with_host_read(<[f32]>::to_vec)
+                .expect("no conflict")
+                .is_some(),
+            "fixture must exercise the borrowed-view path"
+        );
+
+        wrapper
+            .wrap_observation(&env, &mut observation)
+            .expect("borrowed-view normalization must succeed");
+
+        assert_eq!(wrapper.count(), 1);
+        assert_eq!(
+            observation.to_vec().expect("export normalized values"),
+            vec![0.0, 0.0]
+        );
+    }
+
+    /// The owned fallback against a backend that genuinely reports capability
+    /// absence: ranked burn tensors inherit the `Ok(None)` defaults because their
+    /// storage is not necessarily a host slice.
+    #[cfg(feature = "burn")]
+    #[test]
+    fn normalization_over_a_backend_without_borrowed_slices() {
+        type RankedBurnTensor1 = burn::tensor::Tensor<burn_ndarray::NdArray<f32>, 1>;
+
+        let env = TestEnv::<RankedBurnTensor1>::new(TestEnvConfig).expect("env construction");
+        let mut wrapper = NormalizeObservation::<TestEnv<RankedBurnTensor1>>::new();
+        let mut observation =
+            <RankedBurnTensor1 as TensorLike<f32>>::from_shape_vec(&[2], vec![1.0, 2.0])
+                .expect("valid ranked burn tensor");
+
+        // Precondition: this backend really has no borrowed path.
+        assert!(
+            <RankedBurnTensor1 as TensorLike<f32>>::with_host_read(&observation, <[f32]>::to_vec)
+                .expect("no conflict")
+                .is_none(),
+            "fixture must exercise the owned fallback"
+        );
+
         wrapper
             .wrap_observation(&env, &mut observation)
             .expect("owned tensor export/import must support normalization");
 
         assert_eq!(wrapper.count(), 1);
         assert_eq!(
-            observation.to_vec().expect("export normalized values"),
+            <RankedBurnTensor1 as TensorLike<f32>>::to_vec(&observation)
+                .expect("export normalized values"),
             vec![0.0, 0.0]
         );
     }

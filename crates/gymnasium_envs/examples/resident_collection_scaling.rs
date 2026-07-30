@@ -16,8 +16,8 @@
 
 use cubecl::prelude::*;
 use cubecl::wgpu::WgpuRuntime;
-use gymnasium_core::Env;
-use gymnasium_envs::{CartPoleConfig, CartPoleEnv, WgpuResidentCartPole};
+use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, Env};
+use gymnasium_envs::{CartPoleConfig, CartPoleEnv, ResidentPixelEnv, WgpuResidentCartPole};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -49,21 +49,36 @@ fn cpu_collect(n: usize, k: usize) -> f64 {
     t.elapsed().as_secs_f64()
 }
 
-/// N GPU-resident lanes, K on-device steps (reusing one action handle, no per-step host
+/// N GPU-resident lanes, K on-device steps (reusing one action lease, no per-step host
 /// upload), then ONE small sync — the wedge's real collection cost (state stays resident).
 fn gpu_collect(n: usize, k: usize) -> f64 {
     let mut env = WgpuResidentCartPole::new(n, 0);
     env.reset();
     let client = WgpuRuntime::client(&Default::default());
-    let action = client.create_from_slice(u32::as_bytes(&vec![1u32; n]));
+    // SAFETY: the handle is allocated here by the default WGPU client, whose selector is the
+    // default device the env was built on.
+    let action = unsafe {
+        CubeClWgpuBuffer::try_from_handle(
+            client.create_from_slice(u32::as_bytes(&vec![1u32; n])),
+            vec![n],
+            DeviceDType::U32,
+            Default::default(),
+        )
+    }
+    .expect("typed pixel action");
     let t = Instant::now();
     for _ in 0..k {
-        // Drop this step's reward/term/first handles immediately — the state stays resident,
-        // so memory is O(N), not O(N·K). The action buffer is reused (Handle is a cheap ref).
-        let _ = env.step_device(action.clone());
+        // Drop this step's reward/term/first leases immediately — the state stays resident, so
+        // memory is O(N), not O(N·K). The action buffer is reused (its handle is a cheap ref).
+        let _ = env
+            .step_device(action.clone())
+            .expect("typed resident step");
     }
     // One host sync forces the whole K-launch pipeline to finish (reads only [N·OBS_DIM]).
-    let obs = env.obs_packed_handle();
+    let obs = env
+        .obs_packed_buffer()
+        .expect("resident obs lease")
+        .into_handle();
     let done = f32::from_bytes(&client.read_one_unchecked(obs)).to_vec();
     black_box(&done);
     t.elapsed().as_secs_f64()

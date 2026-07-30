@@ -1,12 +1,44 @@
 //! `WgpuResidentPendulum` end-to-end (feature `cubecl-wgpu`): the CONTINUOUS resident env steps
-//! from an on-device `f32` torque action handle, packs a `[cos θ, sin θ, θ̇]` obs, and autoresets
+//! from an on-device `f32` torque action lease, packs a `[cos θ, sin θ, θ̇]` obs, and autoresets
 //! at the 200-step cap — all on-device. Only under `--features cubecl-wgpu`.
 #![cfg(feature = "cubecl-wgpu")]
 
 use cubecl::prelude::*;
+use cubecl::server::Handle;
 use cubecl::wgpu::WgpuRuntime;
-use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, VectorAutoResetMode};
+use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumResult, VectorAutoResetMode};
 use gymnasium_envs::{ResidentContinuousEnv, WgpuResidentPendulum};
+
+/// The packed `[N, OBS_DIM]` observation as a raw handle to read back, taken through the typed
+/// lease that is now the only door onto it.
+fn obs_handle(env: &WgpuResidentPendulum) -> Handle {
+    env.obs_packed_buffer()
+        .expect("resident obs lease metadata must match its allocation")
+        .into_handle()
+}
+
+/// A typed `f32` action lease over a handle allocated by the default WGPU client.
+fn action_lease(handle: Handle, shape: Vec<usize>) -> GymnasiumResult<CubeClWgpuBuffer> {
+    use cubecl::wgpu::WgpuDevice;
+
+    // SAFETY: every caller below allocates `handle` from the default WGPU client, which is the
+    // client whose selector is `WgpuDevice::default()`.
+    unsafe {
+        CubeClWgpuBuffer::try_from_handle(handle, shape, DeviceDType::F32, WgpuDevice::default())
+    }
+}
+
+/// A well-formed `[N, ACT_DIM]` torque lease holding `value` in every slot.
+fn torque(client: &ComputeClient<WgpuRuntime>, n: usize, value: f32) -> CubeClWgpuBuffer {
+    action_lease(
+        client.create_from_slice(f32::as_bytes(&vec![
+            value;
+            n * WgpuResidentPendulum::ACT_DIM
+        ])),
+        vec![n, WgpuResidentPendulum::ACT_DIM],
+    )
+    .expect("typed continuous action")
+}
 
 #[test]
 fn wgpu_resident_pendulum_steps_and_autoresets() {
@@ -21,12 +53,16 @@ fn wgpu_resident_pendulum_steps_and_autoresets() {
     let mut any_reset = false;
     let mut any_truncation = false;
     for _ in 0..k {
-        let action = client.create_from_slice(f32::as_bytes(&vec![0.0f32; n]));
-        let step = env.step_device(action);
-        let reward = f32::from_bytes(&client.read_one_unchecked(step.reward)).to_vec();
-        let terminated = u32::from_bytes(&client.read_one_unchecked(step.terminated)).to_vec();
-        let truncated = u32::from_bytes(&client.read_one_unchecked(step.truncated)).to_vec();
-        let first = u32::from_bytes(&client.read_one_unchecked(step.first)).to_vec();
+        let step = env
+            .step_device(torque(&client, n, 0.0))
+            .expect("typed resident step");
+        let signal = |buffer: CubeClWgpuBuffer| client.read_one_unchecked(buffer.into_handle());
+        let reward = f32::from_bytes(&signal(step.reward_buffer().expect("reward lease"))).to_vec();
+        let terminated =
+            u32::from_bytes(&signal(step.terminated_buffer().expect("terminated lease"))).to_vec();
+        let truncated =
+            u32::from_bytes(&signal(step.truncated_buffer().expect("truncated lease"))).to_vec();
+        let first = u32::from_bytes(&signal(step.first_buffer().expect("first lease"))).to_vec();
         assert_eq!(reward.len(), n);
         for i in 0..n {
             assert_eq!(
@@ -60,7 +96,7 @@ fn wgpu_resident_pendulum_obs_is_cos_sin_thetadot() {
     let mut env = WgpuResidentPendulum::new(n, 7);
     env.reset();
     let client = WgpuRuntime::client(&Default::default());
-    let obs = f32::from_bytes(&client.read_one_unchecked(env.obs_packed_handle())).to_vec();
+    let obs = f32::from_bytes(&client.read_one_unchecked(obs_handle(&env))).to_vec();
     assert_eq!(
         obs.len(),
         n * WgpuResidentPendulum::OBS_DIM,
@@ -85,7 +121,7 @@ fn wgpu_resident_pendulum_tiles_beyond_one_workgroup() {
     env.reset();
     let client = WgpuRuntime::client(&Default::default());
 
-    let obs = f32::from_bytes(&client.read_one_unchecked(env.obs_packed_handle())).to_vec();
+    let obs = f32::from_bytes(&client.read_one_unchecked(obs_handle(&env))).to_vec();
     assert_eq!(obs.len(), n * 3);
     let last = &obs[(n - 1) * 3..];
     assert!(
@@ -93,9 +129,13 @@ fn wgpu_resident_pendulum_tiles_beyond_one_workgroup() {
         "the last tiled lane must pack a valid obs"
     );
 
-    let action = client.create_from_slice(f32::as_bytes(&vec![1.0f32; n]));
-    let step = env.step_device(action);
-    let reward = f32::from_bytes(&client.read_one_unchecked(step.reward)).to_vec();
+    let step = env
+        .step_device(torque(&client, n, 1.0))
+        .expect("typed resident step");
+    let reward = f32::from_bytes(
+        &client.read_one_unchecked(step.reward_buffer().expect("reward lease").into_handle()),
+    )
+    .to_vec();
     assert!(
         reward.iter().all(|&r| r <= 0.0),
         "all {n} tiled lanes step (reward is a cost)"
@@ -103,8 +143,10 @@ fn wgpu_resident_pendulum_tiles_beyond_one_workgroup() {
     println!("WgpuResidentPendulum tiled: {n} lanes rendered + stepped across a CubeCount grid");
 }
 
+/// The typed action door is the ONLY door: a mis-sized action is rejected when the lease is minted
+/// (byte extent) and a mis-shaped one by `step_device`, leaving the resident state untouched.
 #[test]
-fn wgpu_resident_checked_continuous_step_rejects_wrong_bytes_without_mutation() {
+fn wgpu_resident_typed_continuous_step_rejects_wrong_actions_without_mutation() {
     assert_eq!(
         <WgpuResidentPendulum as ResidentContinuousEnv>::AUTO_RESET_MODE,
         VectorAutoResetMode::NextStep
@@ -115,12 +157,12 @@ fn wgpu_resident_checked_continuous_step_rejects_wrong_bytes_without_mutation() 
     env.reset();
     let client = WgpuRuntime::client(&Default::default());
     let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
-    let before = read(env.obs_packed_handle());
+    let before = read(obs_handle(&env));
 
+    // One torque too many: rejected at the mint, so no lease ever reaches the env.
     let oversized_action = client.create_from_slice(f32::as_bytes(&vec![0.0f32; n + 1]));
-    let error = env
-        .step_device_checked(oversized_action)
-        .expect_err("wrong action byte length must fail before launch");
+    let error = action_lease(oversized_action, vec![n, WgpuResidentPendulum::ACT_DIM])
+        .expect_err("wrong action byte length must fail before any lease exists");
     assert!(
         error
             .to_string()
@@ -129,16 +171,27 @@ fn wgpu_resident_checked_continuous_step_rejects_wrong_bytes_without_mutation() 
         "error must report expected action shape and byte length: {error}"
     );
     assert_eq!(
-        read(env.obs_packed_handle()),
+        read(obs_handle(&env)),
         before,
         "rejected action must not advance resident state"
     );
+
+    // Right bytes, wrong SHAPE (the flat `[N]` a caller might reach for): `step_device` rejects it
+    // before any launch.
+    let flat_action = action_lease(
+        client.create_from_slice(f32::as_bytes(&vec![0.0f32; n])),
+        vec![n],
+    )
+    .expect("metadata matches the raw byte extent");
+    let error = env
+        .step_device(flat_action)
+        .expect_err("typed action shape must be checked before launch");
+    assert!(error.to_string().contains("shape must be [3, 1], got [3]"));
+    assert_eq!(read(obs_handle(&env)), before);
 }
 
 #[test]
 fn wgpu_resident_typed_continuous_buffers_use_matrix_action_shape() {
-    use cubecl::wgpu::WgpuDevice;
-
     let n = 3usize;
     let mut env = WgpuResidentPendulum::new(n, 43);
     assert_eq!(
@@ -165,17 +218,9 @@ fn wgpu_resident_typed_continuous_buffers_use_matrix_action_shape() {
     assert_eq!(observation.shape(), &[n, WgpuResidentPendulum::OBS_DIM]);
     assert_eq!(observation.dtype(), DeviceDType::F32);
 
-    // SAFETY: the handle is allocated here by the default WGPU client.
-    let action = unsafe {
-        CubeClWgpuBuffer::try_from_handle(
-            client.create_from_slice(f32::as_bytes(&vec![0.0f32; n])),
-            vec![n, WgpuResidentPendulum::ACT_DIM],
-            DeviceDType::F32,
-            WgpuDevice::default(),
-        )
-    }
-    .expect("typed continuous action");
-    let step = env.step_buffer(action).expect("typed resident step");
+    let step = env
+        .step_device(torque(&client, n, 0.0))
+        .expect("typed resident step");
     assert_eq!(step.device(), env.device());
     assert_eq!(step.num_envs(), n);
     assert_eq!(step.auto_reset_mode(), VectorAutoResetMode::NextStep);

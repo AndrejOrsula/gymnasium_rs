@@ -16,7 +16,7 @@
 
 use cubecl::prelude::*;
 use cubecl::wgpu::WgpuRuntime;
-use gymnasium_envs::WgpuResidentCartPole;
+use gymnasium_envs::{ResidentPixelEnv, WgpuResidentCartPole};
 use std::hint::black_box;
 use std::time::Instant;
 
@@ -54,6 +54,13 @@ fn cpu_render_n(states: &[[f32; 4]]) -> Vec<f32> {
     out
 }
 
+/// The `[N, C, H, W]` render as a raw handle to read back, via the typed lease.
+fn render_handle(env: &WgpuResidentCartPole) -> cubecl::server::Handle {
+    env.render_packed_buffer()
+        .expect("resident render lease")
+        .into_handle()
+}
+
 fn main() {
     let reps = 10usize;
     let client = WgpuRuntime::client(&Default::default());
@@ -61,7 +68,7 @@ fn main() {
     // Warm up JIT + autotune.
     let mut warm = WgpuResidentCartPole::new(1024, 0);
     warm.reset();
-    let _ = client.read_one_unchecked(warm.render_packed_handle());
+    let _ = client.read_one_unchecked(render_handle(&warm));
 
     println!("Pixel render ({C}x{H}x{W}), GPU on-device (one launch) vs CPU serial rasterize");
     println!(
@@ -74,9 +81,9 @@ fn main() {
 
         // GPU: `reps` render launches + one small sync (render stays device-resident).
         let t = Instant::now();
-        let mut last = env.render_packed_handle();
+        let mut last = render_handle(&env);
         for _ in 1..reps {
-            last = env.render_packed_handle();
+            last = render_handle(&env);
         }
         let done = client.read_one_unchecked(last);
         black_box(&done);

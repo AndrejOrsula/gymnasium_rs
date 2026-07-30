@@ -27,9 +27,9 @@ impl<T: PartialOrd + Copy> ActionClipping<T> {
     }
 }
 
-impl<E: Env<ActionDType = T>, T: PartialOrd + Copy + DType> Wrapper<E> for ActionClipping<T> {
-    fn wrap_action(&self, _env: &E, action: &mut <E as Env>::ActionTensorLike) -> Result<()> {
-        let mut values = action.to_vec()?;
+impl<T: PartialOrd + Copy> ActionClipping<T> {
+    /// Clamps every element of `values` into `[min, max]`.
+    fn clamp_slice(&self, values: &mut [T]) {
         values.iter_mut().for_each(|a| {
             if *a < self.min {
                 *a = self.min;
@@ -37,6 +37,29 @@ impl<E: Env<ActionDType = T>, T: PartialOrd + Copy + DType> Wrapper<E> for Actio
                 *a = self.max;
             }
         });
+    }
+}
+
+impl<E: Env<ActionDType = T>, T: PartialOrd + Copy + DType> Wrapper<E> for ActionClipping<T> {
+    fn wrap_action(&self, _env: &E, action: &mut <E as Env>::ActionTensorLike) -> Result<()> {
+        // Borrowed-host fast path: clamp in place without an owned round-trip.
+        // `Ok(None)` means the backend has no sound borrowed path, so fall back
+        // to the owned export/import; an `Err` is a detected aliasing conflict
+        // and must propagate rather than degrade into a silent copy.
+        //
+        // Zero-length caveat (documented in `with_host_write`): providers may
+        // hand out an empty view without probing writeability, so an empty
+        // read-only tensor returns here instead of rebinding through
+        // `replace_from_vec`. Clamping no elements is a no-op either way.
+        if action
+            .with_host_write(|values| self.clamp_slice(values))?
+            .is_some()
+        {
+            return Ok(());
+        }
+
+        let mut values = action.to_vec()?;
+        self.clamp_slice(&mut values);
         action.replace_from_vec(values)
     }
 }

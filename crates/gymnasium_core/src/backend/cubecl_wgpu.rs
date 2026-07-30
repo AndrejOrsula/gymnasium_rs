@@ -145,8 +145,11 @@ impl CubeClWgpuBuffer {
     #[must_use]
     pub fn metadata(&self) -> TensorMetadata {
         TensorMetadata {
-            backend: BackendKind::Other("cubecl-wgpu"),
-            device: DeviceKind::Other(format!("{:?}", self.device)),
+            backend: BackendKind::CubeClWgpu,
+            device: DeviceKind::Provider {
+                backend: "cubecl-wgpu",
+                device: format!("{:?}", self.device),
+            },
             dtype: self.dtype.as_str(),
             shape: self.shape.clone(),
             is_contiguous: true,
@@ -169,5 +172,132 @@ impl CubeClWgpuBuffer {
     #[must_use]
     pub fn into_handle(self) -> Handle {
         self.handle
+    }
+
+    /// Errors unless `shape`, `dtype`, and `device` all match this lease. The consumer-side twin
+    /// of the producer-side `validate_action_buffer` used by resident environments.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] naming whichever of shape, dtype, or device
+    /// mismatches first (shape, then dtype, then device).
+    pub fn expect(&self, shape: &[usize], dtype: DeviceDType, device: &WgpuDevice) -> Result<()> {
+        if self.shape != shape {
+            return Err(GymnasiumError::ValueError(format!(
+                "CubeCL/WGPU buffer shape must be {shape:?}, got {:?}",
+                self.shape
+            )));
+        }
+        if self.dtype != dtype {
+            return Err(GymnasiumError::ValueError(format!(
+                "CubeCL/WGPU buffer dtype must be {}, got {}",
+                dtype.as_str(),
+                self.dtype.as_str()
+            )));
+        }
+        if &self.device != device {
+            return Err(GymnasiumError::ValueError(format!(
+                "CubeCL/WGPU buffer device must be {device:?}, got {:?}",
+                self.device
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::WgpuRuntime;
+
+    use super::*;
+
+    /// Allocates a real CubeCL/WGPU handle of the requested shape/dtype and wraps it.
+    fn buffer(shape: Vec<usize>, dtype: DeviceDType, device: WgpuDevice) -> CubeClWgpuBuffer {
+        let client = WgpuRuntime::client(&device);
+        let elements = shape.iter().product::<usize>();
+        let bytes = vec![0u8; elements * dtype.size_bytes()];
+        let handle = client.create_from_slice(&bytes);
+        // SAFETY: `handle` was allocated above by the client for `device`.
+        unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, device) }
+            .expect("byte extent matches shape/dtype by construction")
+    }
+
+    #[test]
+    fn metadata_reports_backend_kind_cubecl_wgpu_and_provider_device() {
+        let device = WgpuDevice::default();
+        let buf = buffer(vec![2, 3], DeviceDType::F32, device.clone());
+
+        let metadata = buf.metadata();
+
+        assert_eq!(metadata.backend, BackendKind::CubeClWgpu);
+        assert_eq!(
+            metadata.device,
+            DeviceKind::Provider {
+                backend: "cubecl-wgpu",
+                device: format!("{device:?}"),
+            }
+        );
+        assert_eq!(metadata.dtype, "f32");
+        assert_eq!(metadata.shape, vec![2, 3]);
+        assert!(metadata.is_contiguous);
+    }
+
+    #[test]
+    fn expect_passes_on_matching_lease() {
+        let device = WgpuDevice::default();
+        let buf = buffer(vec![4], DeviceDType::U32, device.clone());
+
+        buf.expect(&[4], DeviceDType::U32, &device)
+            .expect("matching shape, dtype, and device must pass");
+    }
+
+    #[test]
+    fn expect_reports_shape_mismatch() {
+        let device = WgpuDevice::default();
+        let buf = buffer(vec![4], DeviceDType::U32, device.clone());
+
+        let error = buf
+            .expect(&[2, 2], DeviceDType::U32, &device)
+            .expect_err("mismatched shape must be rejected");
+
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert!(
+            error.to_string().contains("shape"),
+            "error must name the shape mismatch: {error}"
+        );
+    }
+
+    #[test]
+    fn expect_reports_dtype_mismatch() {
+        let device = WgpuDevice::default();
+        let buf = buffer(vec![4], DeviceDType::U32, device.clone());
+
+        let error = buf
+            .expect(&[4], DeviceDType::F32, &device)
+            .expect_err("mismatched dtype must be rejected");
+
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert!(
+            error.to_string().contains("dtype"),
+            "error must name the dtype mismatch: {error}"
+        );
+    }
+
+    #[test]
+    fn expect_reports_device_mismatch() {
+        let device = WgpuDevice::default();
+        let buf = buffer(vec![4], DeviceDType::U32, device);
+
+        let other_device = WgpuDevice::Cpu;
+        let error = buf
+            .expect(&[4], DeviceDType::U32, &other_device)
+            .expect_err("mismatched device must be rejected");
+
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert!(
+            error.to_string().contains("device"),
+            "error must name the device mismatch: {error}"
+        );
     }
 }

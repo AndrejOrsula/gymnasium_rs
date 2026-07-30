@@ -13,6 +13,9 @@ pub enum BackendKind {
     /// Ranked Burn tensor whose device is reported separately.
     Burn,
     PythonObject,
+    /// Device-resident CubeCL/WGPU transport lease (see `CubeClWgpuBuffer`, feature
+    /// `cubecl-wgpu`).
+    CubeClWgpu,
     Unknown,
     Other(&'static str),
 }

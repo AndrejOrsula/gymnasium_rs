@@ -67,6 +67,77 @@ where
         })
     }
 
+    /// Borrows the array through a NumPy read guard held for the whole closure
+    /// call.
+    ///
+    /// Non-C-contiguous arrays return `Ok(None)` (the caller falls back to the
+    /// repacking `to_vec`). A borrow conflict detected by NumPy's borrow
+    /// checker is reported as an error, never silently copied around.
+    ///
+    /// Zero-length arrays short-circuit to `f(&[])` without acquiring a guard
+    /// or reading the data pointer, so the tri-state is NOT a reliable
+    /// capability probe on an empty tensor: borrow conflicts and writeability
+    /// are never probed there.
+    fn with_host_read<R>(&self, f: impl FnOnce(&[T]) -> R) -> Result<Option<R>> {
+        pyo3::Python::attach(|py| {
+            let slf = self.bind(py);
+            if !PyUntypedArrayMethods::is_c_contiguous(slf) {
+                return Ok(None);
+            }
+            if PyUntypedArrayMethods::len(slf) == 0 {
+                // An empty array has no elements to borrow; never touch its
+                // (possibly dangling) data pointer.
+                return Ok(Some(f(&[])));
+            }
+            let guard = PyArrayMethods::try_readonly(slf).map_err(|err| {
+                GymnasiumError::ValueError(format!(
+                    "NumPy array cannot be borrowed for reading: {err}"
+                ))
+            })?;
+            Ok(guard.as_slice().ok().map(f))
+        })
+    }
+
+    /// Mutably borrows the array through a NumPy write guard held for the whole
+    /// closure call, mutating the existing array in place.
+    ///
+    /// Non-C-contiguous arrays return `Ok(None)`. NumPy's two borrow-checker
+    /// outcomes are split three ways:
+    ///
+    /// - [`numpy::BorrowError::AlreadyBorrowed`] is a DETECTED aliasing
+    ///   conflict — an outstanding borrow on this array — and is reported as
+    ///   [`GymnasiumError::ValueError`]; it must never degrade into a copy.
+    /// - [`numpy::BorrowError::NotWriteable`] is a permanent capability
+    ///   absence — a read-only array has no sound borrowed write path at all —
+    ///   and returns `Ok(None)`, so the caller falls back to the owned,
+    ///   rebinding [`TensorLike::replace_from_vec`] path.
+    ///
+    /// As in [`TensorLike::with_host_read`], zero-length arrays short-circuit
+    /// to `f(&mut [])` without acquiring a guard, so neither writeability nor
+    /// an outstanding borrow is probed on an empty tensor.
+    fn with_host_write<R>(&mut self, f: impl FnOnce(&mut [T]) -> R) -> Result<Option<R>> {
+        pyo3::Python::attach(|py| {
+            let slf = self.bind(py);
+            if !PyUntypedArrayMethods::is_c_contiguous(slf) {
+                return Ok(None);
+            }
+            if PyUntypedArrayMethods::len(slf) == 0 {
+                return Ok(Some(f(&mut [])));
+            }
+            let mut guard = match PyArrayMethods::try_readwrite(slf) {
+                Ok(guard) => guard,
+                // A read-only array has no borrowed write path at all.
+                Err(numpy::BorrowError::NotWriteable) => return Ok(None),
+                Err(err) => {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "NumPy array cannot be borrowed for writing: {err}"
+                    )))
+                }
+            };
+            Ok(guard.as_slice_mut().ok().map(f))
+        })
+    }
+
     fn to_vec(&self) -> Result<Vec<T>> {
         pyo3::Python::attach(|py| {
             let slf = self.bind(py);

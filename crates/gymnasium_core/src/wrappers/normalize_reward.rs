@@ -4,7 +4,7 @@ use core::marker::PhantomData;
 
 use num_traits::ToPrimitive;
 
-use crate::{env::Env, wrappers::Wrapper, Result};
+use crate::{env::Env, wrappers::stats::RunningMeanStd, wrappers::Wrapper, Result};
 
 /// A [`Wrapper`] that rescales each reward by the running standard deviation of the
 /// **discounted return**, not the raw reward. The analogue of Gymnasium's `NormalizeReward`.
@@ -127,18 +127,27 @@ impl<E: Env> Wrapper<E> for NormalizeReward<E> {
             // Leave the already-NaN reward as-is rather than trying to "fix" upstream NaN.
             return Ok(());
         }
-        self.discounted_return = self.discounted_return * self.gamma + r;
-        self.count += 1;
-        let count = self.count as f64;
-        let delta = self.discounted_return - self.mean;
-        self.mean += delta / count;
-        let delta2 = self.discounted_return - self.mean;
-        self.m2 += delta * delta2;
-        let variance = if self.count > 1 { self.m2 / count } else { 0.0 };
+        let discounted_return = self.discounted_return * self.gamma + r;
+
+        // Fold the discounted return (a single scalar, i.e. a dim-1 sample) into the shared
+        // Welford estimator; `mean[0]`/`m2[0]` map directly onto this wrapper's scalar
+        // `mean`/`m2` fields.
+        let mut staged = RunningMeanStd::from_parts(vec![self.mean], vec![self.m2], self.count)?;
+        staged.update(&[discounted_return])?;
+
+        // Unlike `NormalizeObservation`, the reward itself (not the discounted return) is
+        // rescaled, and only by the running standard deviation — no mean-centering — so this
+        // does not go through `RunningMeanStd::normalize_in_place`.
+        let variance = staged.m2()[0] / staged.count() as f64;
         let normalized = r / (variance + self.epsilon).sqrt();
         if let Some(converted) = num_traits::cast(normalized) {
             *reward = converted;
         }
+
+        self.discounted_return = discounted_return;
+        self.mean = staged.mean()[0];
+        self.m2 = staged.m2()[0];
+        self.count = staged.count();
         Ok(())
     }
 

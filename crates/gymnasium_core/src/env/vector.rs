@@ -1260,6 +1260,33 @@ where
                 "Cannot batch non-contiguous tensor for worker {worker_index}"
             )));
         }
+        // Borrowed-host fast path: append straight from the backend's own storage. The closure
+        // reports the observed element count so the (unchanged) mismatch diagnostic can be raised
+        // after the provider guard has been released. `Ok(None)` = no sound borrowed path, so the
+        // owned export below runs instead; `Err` propagates as a read failure rather than
+        // degrading into a silent copy.
+        let borrowed_len = tensor
+            .with_host_read(|view| {
+                if view.len() == single_len {
+                    values.extend_from_slice(view);
+                }
+                view.len()
+            })
+            .map_err(|err| {
+                GymnasiumError::ValueError(format!(
+                    "Cannot read tensor values for worker {worker_index}: {err}"
+                ))
+            })?;
+        if let Some(borrowed_len) = borrowed_len {
+            if borrowed_len != single_len {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Cannot batch tensor for worker {worker_index}: expected {single_len} values, \
+                     got {borrowed_len}"
+                )));
+            }
+            continue;
+        }
+
         let tensor_values = tensor.to_vec().map_err(|err| {
             GymnasiumError::ValueError(format!(
                 "Cannot read tensor values for worker {worker_index}: {err}"
@@ -1303,6 +1330,35 @@ where
     }
 
     let single_len = num_elements(single_shape)?;
+
+    // Borrowed-host fast path: carve the per-worker chunks directly out of the backend's storage,
+    // paying one copy per chunk instead of a whole-tensor export plus a per-chunk copy. Tensor
+    // construction deliberately happens after the provider guard is released. `Ok(None)` = no
+    // sound borrowed path (owned export below); `Err` propagates.
+    let borrowed_chunks = tensor
+        .with_host_read(|view| {
+            if view.len() != single_len * num_envs {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Batched tensor has wrong element count: expected {}, got {}",
+                    single_len * num_envs,
+                    view.len()
+                )));
+            }
+            Ok(view
+                .chunks(single_len)
+                .map(<[A]>::to_vec)
+                .collect::<Vec<Vec<A>>>())
+        })
+        .map_err(|err| {
+            GymnasiumError::ValueError(format!("Batched tensor values are not available: {err}"))
+        })?;
+    if let Some(chunks) = borrowed_chunks {
+        return chunks?
+            .into_iter()
+            .map(|chunk| T::from_shape_vec(single_shape, chunk))
+            .collect();
+    }
+
     let values = tensor.to_vec().map_err(|err| {
         GymnasiumError::ValueError(format!("Batched tensor values are not available: {err}"))
     })?;

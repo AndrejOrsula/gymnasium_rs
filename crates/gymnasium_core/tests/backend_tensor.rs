@@ -4628,3 +4628,863 @@ multidiscrete_start_env = MultiDiscreteStartEnv()
         );
     });
 }
+
+#[cfg(feature = "cubecl-wgpu")]
+#[test]
+fn cubecl_wgpu_buffer_metadata_and_expect_are_truthful() {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+    use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumError};
+
+    let device = WgpuDevice::default();
+    let client = WgpuRuntime::client(&device);
+    let n = 3usize;
+    let handle = client.create_from_slice(u32::as_bytes(&vec![7u32; n]));
+    // SAFETY: `handle` was allocated directly above by the client for `device`.
+    let buffer = unsafe {
+        CubeClWgpuBuffer::try_from_handle(handle, vec![n], DeviceDType::U32, device.clone())
+    }
+    .expect("byte extent matches shape/dtype");
+
+    let metadata = buffer.metadata();
+    assert_eq!(metadata.backend, BackendKind::CubeClWgpu);
+    assert_eq!(
+        metadata.device,
+        DeviceKind::Provider {
+            backend: "cubecl-wgpu",
+            device: format!("{device:?}"),
+        }
+    );
+    assert_eq!(metadata.dtype, "u32");
+    assert_eq!(metadata.shape, vec![n]);
+    assert!(metadata.is_contiguous);
+
+    buffer
+        .expect(&[n], DeviceDType::U32, &device)
+        .expect("matching lease must pass expect()");
+
+    let shape_error = buffer
+        .expect(&[n + 1], DeviceDType::U32, &device)
+        .expect_err("wrong shape must fail expect()");
+    assert!(matches!(shape_error, GymnasiumError::ValueError(_)));
+    assert!(shape_error.to_string().contains("shape"));
+
+    let dtype_error = buffer
+        .expect(&[n], DeviceDType::F32, &device)
+        .expect_err("wrong dtype must fail expect()");
+    assert!(matches!(dtype_error, GymnasiumError::ValueError(_)));
+    assert!(dtype_error.to_string().contains("dtype"));
+
+    let device_error = buffer
+        .expect(&[n], DeviceDType::U32, &WgpuDevice::Cpu)
+        .expect_err("wrong device must fail expect()");
+    assert!(matches!(device_error, GymnasiumError::ValueError(_)));
+    assert!(device_error.to_string().contains("device"));
+}
+
+// ---------------------------------------------------------------------------
+// Borrowed host views (`with_host_read` / `with_host_write`).
+//
+// Contract: `Ok(Some(_))` = a provider guard was held for the closure's whole
+// duration; `Ok(None)` = no sound borrowed path (caller falls back to the owned
+// `to_vec`/`replace_from_vec` round-trip); `Err` = the provider DETECTED an
+// aliasing/borrow conflict, which must never degrade into a silent copy.
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "ndarray")]
+#[test]
+fn ndarray_host_views_borrow_standard_layout_and_refuse_foreign_layout() {
+    let mut tensor =
+        <ArrayF32 as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+
+    // (1) the read view sees exactly what `to_vec` exports.
+    let expected = tensor.to_vec().unwrap();
+    let seen = tensor.with_host_read(<[f32]>::to_vec).unwrap();
+    assert_eq!(seen, Some(expected));
+
+    // (2) write-view mutations are visible to a subsequent `to_vec`.
+    let touched = tensor
+        .with_host_write(|values| {
+            for value in values.iter_mut() {
+                *value *= 10.0;
+            }
+            values.len()
+        })
+        .unwrap();
+    assert_eq!(touched, Some(4));
+    assert_eq!(tensor.to_vec().unwrap(), vec![10.0, 20.0, 30.0, 40.0]);
+
+    // (3) a non-standard (transposed / column-major) layout has no sound
+    // borrowed path: logical order != memory order.
+    let mut transposed = tensor.reversed_axes();
+    assert!(!ndarray::Array::is_standard_layout(&transposed));
+    assert_eq!(transposed.with_host_read(<[f32]>::to_vec).unwrap(), None);
+    assert_eq!(
+        transposed.with_host_write(|values| values.len()).unwrap(),
+        None
+    );
+    // The refusal must not have disturbed the values.
+    assert_eq!(transposed.to_vec().unwrap(), vec![10.0, 30.0, 20.0, 40.0]);
+}
+
+#[cfg(feature = "ndarray")]
+#[test]
+fn ndarray_host_views_handle_zero_length_tensors() {
+    let mut tensor = <ArrayI32 as TensorLike<i32>>::from_shape_vec(&[0], Vec::new()).unwrap();
+    assert_eq!(
+        tensor.with_host_read(<[i32]>::to_vec).unwrap(),
+        Some(vec![])
+    );
+    assert_eq!(
+        tensor.with_host_write(|values| values.len()).unwrap(),
+        Some(0)
+    );
+}
+
+#[cfg(feature = "burn")]
+#[test]
+fn burn_host_data_views_read_and_write_in_place() {
+    use gymnasium_core::backend::burn::BurnTensor;
+
+    let mut tensor =
+        <BurnTensor<f32> as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0])
+            .unwrap();
+
+    let expected = tensor.to_vec().unwrap();
+    assert_eq!(
+        tensor.with_host_read(<[f32]>::to_vec).unwrap(),
+        Some(expected)
+    );
+
+    let touched = tensor
+        .with_host_write(|values| {
+            for value in values.iter_mut() {
+                *value += 0.5;
+            }
+            values.len()
+        })
+        .unwrap();
+    assert_eq!(touched, Some(4));
+    assert_eq!(tensor.to_vec().unwrap(), vec![1.5, 2.5, 3.5, 4.5]);
+}
+
+/// Ranked, potentially device-resident Burn tensors inherit the `Ok(None)`
+/// defaults: their storage is not a host slice.
+#[cfg(feature = "burn")]
+#[test]
+fn ranked_burn_tensor_has_no_borrowed_host_view() {
+    type RankedBurnTensor1 = burn::tensor::Tensor<burn_ndarray::NdArray<f32>, 1>;
+
+    let mut tensor =
+        <RankedBurnTensor1 as TensorLike<f32>>::from_shape_vec(&[3], vec![1.0, 2.0, 3.0]).unwrap();
+    assert_eq!(
+        <RankedBurnTensor1 as TensorLike<f32>>::with_host_read(&tensor, <[f32]>::to_vec).unwrap(),
+        None
+    );
+    assert_eq!(
+        <RankedBurnTensor1 as TensorLike<f32>>::with_host_write(&mut tensor, |values| values.len())
+            .unwrap(),
+        None
+    );
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn numpy_host_views_read_write_and_refuse_noncontiguous() {
+    type PyArrayF64 = pyo3::Py<numpy::PyArray<f64, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    let mut tensor =
+        <PyArrayF64 as TensorLike<f64>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+
+    // (1) read view == `to_vec`.
+    let expected = tensor.to_vec().unwrap();
+    assert_eq!(
+        tensor.with_host_read(<[f64]>::to_vec).unwrap(),
+        Some(expected)
+    );
+
+    // (2) write view mutation is visible to `to_vec`.
+    let touched = tensor
+        .with_host_write(|values| {
+            for value in values.iter_mut() {
+                *value *= 2.0;
+            }
+            values.len()
+        })
+        .unwrap();
+    assert_eq!(touched, Some(4));
+    assert_eq!(tensor.to_vec().unwrap(), vec![2.0, 4.0, 6.0, 8.0]);
+
+    // Zero-length arrays are borrowable without touching data pointers.
+    let mut empty = <PyArrayF64 as TensorLike<f64>>::from_shape_vec(&[0], Vec::new()).unwrap();
+    assert_eq!(empty.with_host_read(<[f64]>::to_vec).unwrap(), Some(vec![]));
+    assert_eq!(
+        empty.with_host_write(|values| values.len()).unwrap(),
+        Some(0)
+    );
+
+    // (3) non-C-contiguous arrays have no sound borrowed path.
+    pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+
+        let view = py
+            .eval(
+                c_str!("__import__('numpy').arange(6, dtype='float64').reshape(2, 3)[:, ::2]"),
+                None,
+                None,
+            )
+            .unwrap()
+            .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
+            .unwrap();
+        let mut strided = view.to_owned().unbind();
+        assert!(!<PyArrayF64 as TensorLike<f64>>::is_contiguous(&strided));
+        assert_eq!(strided.with_host_read(<[f64]>::to_vec).unwrap(), None);
+        assert_eq!(
+            strided.with_host_write(|values| values.len()).unwrap(),
+            None
+        );
+        assert_eq!(strided.to_vec().unwrap(), vec![0.0, 2.0, 3.0, 5.0]);
+    });
+}
+
+/// (4) Aliasing-refusal proof: while a mutable NumPy borrow is outstanding,
+/// `with_host_read` must report the conflict as an error rather than silently
+/// copying around it.
+#[cfg(feature = "numpy")]
+#[test]
+fn numpy_host_read_refuses_while_array_is_mutably_borrowed() {
+    use gymnasium_core::GymnasiumError;
+    use numpy::PyArrayMethods;
+
+    type PyArrayF64 = pyo3::Py<numpy::PyArray<f64, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    let mut tensor =
+        <PyArrayF64 as TensorLike<f64>>::from_shape_vec(&[3], vec![1.0, 2.0, 3.0]).unwrap();
+
+    pyo3::Python::attach(|py| {
+        let bound = tensor.bind(py);
+        let mut guard = bound
+            .try_readwrite()
+            .expect("a fresh array must be mutably borrowable");
+        guard.as_slice_mut().unwrap()[0] = 9.0;
+
+        let read_error = tensor
+            .with_host_read(<[f64]>::to_vec)
+            .expect_err("an outstanding mutable borrow must be reported, not copied around");
+        assert!(matches!(read_error, GymnasiumError::ValueError(_)));
+        assert!(read_error.to_string().contains("borrow"));
+
+        let write_error = tensor
+            .with_host_write(|values| values.len())
+            .expect_err("an outstanding mutable borrow must be reported, not copied around");
+        assert!(matches!(write_error, GymnasiumError::ValueError(_)));
+        assert!(write_error.to_string().contains("borrow"));
+    });
+
+    // Once the guard is dropped the borrowed path works again.
+    assert_eq!(
+        tensor.with_host_read(<[f64]>::to_vec).unwrap(),
+        Some(vec![9.0, 2.0, 3.0])
+    );
+}
+
+/// (5) `with_host_write` mutates IN PLACE: the `Py` pointer identity is
+/// unchanged and a pre-existing second handle on the same array observes the
+/// new values. `replace_from_vec` is the contrast — it rebinds to fresh
+/// storage, leaving the old handle behind.
+#[cfg(feature = "numpy")]
+#[test]
+fn numpy_host_write_mutates_in_place_while_replace_from_vec_rebinds() {
+    type PyArrayF64 = pyo3::Py<numpy::PyArray<f64, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    let mut tensor =
+        <PyArrayF64 as TensorLike<f64>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+    let alias = pyo3::Python::attach(|py| tensor.clone_ref(py));
+    let pointer_before = tensor.as_ptr();
+
+    let touched = tensor
+        .with_host_write(|values| {
+            for value in values.iter_mut() {
+                *value *= 10.0;
+            }
+            values.len()
+        })
+        .unwrap();
+    assert_eq!(touched, Some(4));
+
+    assert_eq!(
+        tensor.as_ptr(),
+        pointer_before,
+        "with_host_write must not rebind the Python object"
+    );
+    assert_eq!(
+        alias.to_vec().unwrap(),
+        vec![10.0, 20.0, 30.0, 40.0],
+        "a pre-existing handle must observe the in-place mutation"
+    );
+
+    tensor.replace_from_vec(vec![0.0, 0.0, 0.0, 0.0]).unwrap();
+    assert_ne!(
+        tensor.as_ptr(),
+        pointer_before,
+        "replace_from_vec rebinds to fresh storage"
+    );
+    assert_eq!(
+        alias.to_vec().unwrap(),
+        vec![10.0, 20.0, 30.0, 40.0],
+        "the old handle keeps the pre-replacement values"
+    );
+}
+
+/// Opaque Python object storage inherits the `Ok(None)` defaults.
+#[cfg(feature = "python")]
+#[test]
+fn py_tensor_has_no_borrowed_host_view() {
+    use gymnasium_core::PyTensor;
+
+    pyo3::Python::initialize();
+
+    let mut tensor =
+        <PyTensor<f32> as TensorLike<f32>>::from_shape_vec(&[2], vec![1.0, 2.5]).unwrap();
+    assert_eq!(tensor.with_host_read(<[f32]>::to_vec).unwrap(), None);
+    assert_eq!(tensor.with_host_write(|values| values.len()).unwrap(), None);
+}
+
+/// Split: a read-only NumPy array is a permanent capability ABSENCE, not a
+/// detected aliasing conflict. `with_host_write` therefore returns `Ok(None)`
+/// (the caller falls back to the rebinding `replace_from_vec`), while reading
+/// stays fully borrowable.
+#[cfg(feature = "numpy")]
+#[test]
+fn numpy_read_only_array_has_no_borrowed_write_path_but_stays_readable() {
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
+
+    type PyArrayF64 = pyo3::Py<numpy::PyArray<f64, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    let mut tensor = pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+
+        let array = py
+            .eval(
+                c_str!("__import__('numpy').arange(4, dtype='float64')"),
+                None,
+                None,
+            )
+            .unwrap();
+        let kwargs = PyDict::new(py);
+        kwargs.set_item("write", false).unwrap();
+        array.call_method("setflags", (), Some(&kwargs)).unwrap();
+
+        array
+            .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
+            .unwrap()
+            .unbind()
+    });
+
+    // Reading a read-only array is perfectly sound.
+    assert_eq!(
+        tensor.with_host_read(<[f64]>::to_vec).unwrap(),
+        Some(vec![0.0, 1.0, 2.0, 3.0])
+    );
+
+    // Writing has no borrowed path — absence, not an error.
+    let pointer_before = tensor.as_ptr();
+    assert_eq!(
+        tensor.with_host_write(|values| values.len()).unwrap(),
+        None,
+        "a read-only array must report absence, not an aliasing conflict"
+    );
+
+    // ... and the documented fallback works: `replace_from_vec` rebinds to a
+    // fresh, writeable array.
+    <PyArrayF64 as TensorLike<f64>>::replace_from_vec(&mut tensor, vec![9.0, 8.0, 7.0, 6.0])
+        .unwrap();
+    assert_ne!(tensor.as_ptr(), pointer_before);
+    assert_eq!(tensor.to_vec().unwrap(), vec![9.0, 8.0, 7.0, 6.0]);
+    assert_eq!(
+        tensor.with_host_write(|values| values.len()).unwrap(),
+        Some(4),
+        "the rebound array is writeable again"
+    );
+}
+
+/// Companion to `numpy_fortran_contiguous_array_is_not_treated_as_row_major_contiguous`
+/// for the borrowed-view methods.
+///
+/// A Fortran-contiguous array is "contiguous" in rust-numpy's loose (C OR F)
+/// sense, so its raw memory IS a valid slice — but that slice is in
+/// column-major order and does NOT match the logical row-major sequence
+/// `with_host_read`/`with_host_write` promise. Loosening the C-contiguity
+/// pre-gate would therefore hand callers silently transposed data instead of
+/// refusing, which the strided `[:, ::2]` fixture cannot catch (that view is
+/// neither C- nor F-contiguous and would be rejected either way).
+#[cfg(feature = "numpy")]
+#[test]
+fn numpy_fortran_contiguous_array_has_no_borrowed_host_view() {
+    type PyArrayF64 = pyo3::Py<numpy::PyArray<f64, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        use numpy::PyUntypedArrayMethods;
+        use pyo3::ffi::c_str;
+
+        // Logical row-major values [[0, 1, 2], [3, 4, 5]], stored in memory as
+        // [0, 3, 1, 4, 2, 5].
+        let view = py
+            .eval(
+                c_str!(
+                    "__import__('numpy').asfortranarray(\
+                     __import__('numpy').arange(6, dtype='float64').reshape(2, 3))"
+                ),
+                None,
+                None,
+            )
+            .unwrap()
+            .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
+            .unwrap();
+        let mut tensor = view.to_owned().unbind();
+
+        // Precondition: the raw memory IS borrowable, it is just in the wrong order.
+        assert!(PyUntypedArrayMethods::is_fortran_contiguous(&view));
+        assert!(!<PyArrayF64 as TensorLike<f64>>::is_contiguous(&tensor));
+
+        assert_eq!(
+            tensor.with_host_read(<[f64]>::to_vec).unwrap(),
+            None,
+            "an F-contiguous array must be refused, never exposed as [0, 3, 1, 4, 2, 5]"
+        );
+        assert_eq!(
+            tensor.with_host_write(|values| values.len()).unwrap(),
+            None,
+            "an F-contiguous array must be refused rather than written through in memory order"
+        );
+
+        // The refusal left the array untouched; the owned fallback still repacks correctly.
+        assert_eq!(tensor.to_vec().unwrap(), vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0]);
+    });
+}
+
+// NOTE: a burn dtype-mismatch test was written and then REMOVED. The
+// only way to build a `BurnTensor<f32>` holding F64 `TensorData` is
+// `BurnTensor::<f32>::from_ranked` over a second backend instantiation
+// (`NdArray<f64>`), and instantiating that backend flips burn 0.21's global
+// default float dtype for the whole test binary — it made the pre-existing
+// `burn_ndarray_float_tensors_expose_metadata_spaces_and_batches` fail with
+// `expected F64, got F32`. The mismatch path is covered by construction
+// instead: `with_host_read` is `TensorData::as_slice`, exactly what the
+// already-tested `to_vec` is built on, so both fail identically.
+
+#[cfg(feature = "burn")]
+#[test]
+fn burn_host_views_handle_zero_length_tensors() {
+    use gymnasium_core::backend::burn::BurnTensor;
+
+    let mut tensor =
+        <BurnTensor<f32> as TensorLike<f32>>::from_shape_vec(&[0], Vec::new()).unwrap();
+    assert_eq!(
+        tensor.with_host_read(<[f32]>::to_vec).unwrap(),
+        Some(vec![])
+    );
+    assert_eq!(
+        tensor.with_host_write(|values| values.len()).unwrap(),
+        Some(0)
+    );
+}
+
+// ---------------------------------------------------------------------------
+// Copy-spy proof that the owned-copy hot paths adopt the borrowed-host
+// views.
+//
+// One spy tensor, three modes, covering the whole tri-state at the ADOPTION
+// sites (host_views covers it at the provider sites):
+//   BORROWED  — real views: every hot path must complete with ZERO copies.
+//   ABSENT    — `Ok(None)`: every hot path must still succeed, via owned copies.
+//   ERRORING  — `Err(_)`: every hot path must propagate and pay ZERO copies,
+//               i.e. a detected conflict never degrades into a silent copy.
+// Together they make the adoption observable without a wall-clock benchmark.
+// ---------------------------------------------------------------------------
+
+mod copy_spy {
+    use gymnasium_core::{
+        env::{Env, EnvConfig, ResetReturn, StepReturn},
+        space::BoxSpace,
+        GymnasiumError, GymnasiumResult, TensorLike,
+    };
+    use std::borrow::Cow;
+    use std::cell::Cell;
+    use std::marker::PhantomData;
+
+    /// The backend offers real borrowed host views.
+    pub const BORROWED: u8 = 0;
+    /// The backend has no sound borrowed path (`Ok(None)`).
+    pub const ABSENT: u8 = 1;
+    /// The backend DETECTED an aliasing/borrow conflict (`Err`).
+    pub const ERRORING: u8 = 2;
+
+    /// Message carried by every `ERRORING` spy refusal.
+    pub const CONFLICT: &str = "spy detected a borrow conflict";
+
+    // Counters are thread-local, and libtest runs every `#[test]` on its own
+    // thread, so each test observes only its own copies.
+    thread_local! {
+        static TO_VEC_CALLS: Cell<usize> = const { Cell::new(0) };
+        static REPLACE_CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn reset_counters() {
+        TO_VEC_CALLS.with(|calls| calls.set(0));
+        REPLACE_CALLS.with(|calls| calls.set(0));
+    }
+
+    pub fn to_vec_calls() -> usize {
+        TO_VEC_CALLS.with(Cell::get)
+    }
+
+    pub fn replace_calls() -> usize {
+        REPLACE_CALLS.with(Cell::get)
+    }
+
+    pub fn copies() -> usize {
+        to_vec_calls() + replace_calls()
+    }
+
+    /// A host-backed tensor that counts owned round-trips. `MODE` is one of
+    /// [`BORROWED`], [`ABSENT`] or [`ERRORING`] and selects which of the three
+    /// The outcomes the borrowed-view methods report.
+    pub struct CopySpyTensor<const MODE: u8> {
+        shape: Vec<usize>,
+        values: Vec<f32>,
+    }
+
+    impl<const MODE: u8> CopySpyTensor<MODE> {
+        pub fn new(shape: Vec<usize>, values: Vec<f32>) -> Self {
+            Self { shape, values }
+        }
+
+        pub fn values(&self) -> &[f32] {
+            &self.values
+        }
+    }
+
+    impl<const MODE: u8> TensorLike<f32> for CopySpyTensor<MODE> {
+        fn shape(&self) -> Cow<'_, [usize]> {
+            Cow::Borrowed(&self.shape)
+        }
+
+        fn from_shape_vec(shape: &[usize], data: Vec<f32>) -> GymnasiumResult<Self> {
+            Ok(Self {
+                shape: shape.to_vec(),
+                values: data,
+            })
+        }
+
+        fn is_contiguous(&self) -> bool {
+            true
+        }
+
+        fn ensure_contiguous(&mut self) -> GymnasiumResult<()> {
+            Ok(())
+        }
+
+        fn to_vec(&self) -> GymnasiumResult<Vec<f32>> {
+            TO_VEC_CALLS.with(|calls| calls.set(calls.get() + 1));
+            Ok(self.values.clone())
+        }
+
+        fn replace_from_vec(&mut self, data: Vec<f32>) -> GymnasiumResult<()> {
+            REPLACE_CALLS.with(|calls| calls.set(calls.get() + 1));
+            self.values = data;
+            Ok(())
+        }
+
+        fn with_host_read<R>(&self, f: impl FnOnce(&[f32]) -> R) -> GymnasiumResult<Option<R>> {
+            match MODE {
+                BORROWED => Ok(Some(f(&self.values))),
+                ABSENT => Ok(None),
+                _ => Err(GymnasiumError::ValueError(CONFLICT.to_string())),
+            }
+        }
+
+        fn with_host_write<R>(
+            &mut self,
+            f: impl FnOnce(&mut [f32]) -> R,
+        ) -> GymnasiumResult<Option<R>> {
+            match MODE {
+                BORROWED => Ok(Some(f(&mut self.values))),
+                ABSENT => Ok(None),
+                _ => Err(GymnasiumError::ValueError(CONFLICT.to_string())),
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct SpyEnvConfig;
+
+    impl EnvConfig for SpyEnvConfig {}
+
+    /// Minimal [`Env`] carrier: the wrappers under test are driven directly, so
+    /// `step`/`reset` are never reached.
+    pub struct SpyEnv<T> {
+        action_space: BoxSpace<f32>,
+        observation_space: BoxSpace<f32>,
+        marker: PhantomData<fn() -> T>,
+    }
+
+    impl<T> Env for SpyEnv<T>
+    where
+        T: TensorLike<f32>,
+    {
+        type DType = f32;
+        type TensorLike = T;
+        type ActionDType = f32;
+        type ActionTensorLike = T;
+        type Config = SpyEnvConfig;
+        type ActionSpace = BoxSpace<f32>;
+        type ObservationSpace = BoxSpace<f32>;
+        type RewardType = f32;
+        type InfoType = ();
+
+        fn action_space(&self) -> &Self::ActionSpace {
+            &self.action_space
+        }
+
+        fn observation_space(&self) -> &Self::ObservationSpace {
+            &self.observation_space
+        }
+
+        fn new(_cfg: Self::Config) -> GymnasiumResult<Self> {
+            Ok(Self {
+                action_space: BoxSpace::new_identical_bounds(vec![4], -1.0, 1.0)?,
+                observation_space: BoxSpace::new_identical_bounds(vec![4], -10.0, 10.0)?,
+                marker: PhantomData,
+            })
+        }
+
+        fn step(&mut self, _action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
+            unimplemented!("not exercised by the copy-spy tests")
+        }
+
+        fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+            unimplemented!("not exercised by the copy-spy tests")
+        }
+    }
+}
+
+/// The three headline hot paths must complete with ZERO owned round-trips when
+/// the backend offers borrowed host views.
+#[test]
+fn borrowed_host_views_eliminate_owned_copies_in_hot_paths() {
+    use copy_spy::{copies, replace_calls, reset_counters, to_vec_calls, CopySpyTensor, SpyEnv};
+    use gymnasium_core::{
+        env::Env, space::BoxSpace, wrappers::normalize::NormalizeObservation, ActionClipping,
+        Space, Wrapper,
+    };
+
+    type Spy = CopySpyTensor<{ copy_spy::BORROWED }>;
+
+    let env = SpyEnv::<Spy>::new(copy_spy::SpyEnvConfig).expect("env construction");
+
+    // (1) `ActionClipping::wrap_action` — in-place clamp.
+    reset_counters();
+    let mut action = Spy::new(vec![4], vec![-2.0, -0.5, 0.5, 2.0]);
+    ActionClipping::new(-1.0_f32, 1.0)
+        .wrap_action(&env, &mut action)
+        .expect("clipping must succeed over a borrowed view");
+    assert_eq!(action.values(), [-1.0, -0.5, 0.5, 1.0]);
+    assert_eq!(
+        copies(),
+        0,
+        "ActionClipping must not copy: {} to_vec + {} replace_from_vec",
+        to_vec_calls(),
+        replace_calls()
+    );
+
+    // (2) `NormalizeObservation::wrap_observation` — read + normalized write-back.
+    reset_counters();
+    let mut wrapper = NormalizeObservation::<SpyEnv<Spy>>::new();
+    let mut observation = Spy::new(vec![4], vec![1.0, 2.0, 3.0, 4.0]);
+    wrapper
+        .wrap_observation(&env, &mut observation)
+        .expect("normalization must succeed over a borrowed view");
+    assert_eq!(wrapper.count(), 1, "statistics must still be committed");
+    assert_eq!(observation.values(), [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(
+        copies(),
+        0,
+        "NormalizeObservation must not copy: {} to_vec + {} replace_from_vec",
+        to_vec_calls(),
+        replace_calls()
+    );
+
+    // (3) `BoxSpace::contains` — read-only bounds check.
+    reset_counters();
+    let space = BoxSpace::new_identical_bounds(vec![4], -1.0_f32, 1.0).expect("valid space");
+    let inside = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 1.0]);
+    let outside = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 7.0]);
+    assert!(Space::contains(&space, &inside));
+    assert!(!Space::contains(&space, &outside));
+    assert_eq!(
+        copies(),
+        0,
+        "BoxSpace::contains must not copy: {} to_vec + {} replace_from_vec",
+        to_vec_calls(),
+        replace_calls()
+    );
+}
+
+/// The identical paths must still produce identical results against a backend
+/// with no borrowed capability — through the owned fallback, copies and all.
+///
+/// Each path is counted SEPARATELY: one aggregate `copies() > 0` would be
+/// satisfied by a single copying path while another had silently stopped
+/// falling back.
+#[test]
+fn absent_host_views_still_drive_hot_paths_through_owned_copies() {
+    use copy_spy::{copies, reset_counters, CopySpyTensor, SpyEnv};
+    use gymnasium_core::{
+        env::Env, space::BoxSpace, wrappers::normalize::NormalizeObservation, ActionClipping,
+        Space, Wrapper,
+    };
+
+    type Spy = CopySpyTensor<{ copy_spy::ABSENT }>;
+
+    let env = SpyEnv::<Spy>::new(copy_spy::SpyEnvConfig).expect("env construction");
+
+    // (1) `ActionClipping::wrap_action`.
+    reset_counters();
+    let mut action = Spy::new(vec![4], vec![-2.0, -0.5, 0.5, 2.0]);
+    ActionClipping::new(-1.0_f32, 1.0)
+        .wrap_action(&env, &mut action)
+        .expect("clipping must succeed through the owned fallback");
+    assert_eq!(action.values(), [-1.0, -0.5, 0.5, 1.0]);
+    assert!(
+        copies() > 0,
+        "ActionClipping must have fallen back to the owned round-trip"
+    );
+
+    // (2) `NormalizeObservation::wrap_observation`.
+    reset_counters();
+    let mut wrapper = NormalizeObservation::<SpyEnv<Spy>>::new();
+    let mut observation = Spy::new(vec![4], vec![1.0, 2.0, 3.0, 4.0]);
+    wrapper
+        .wrap_observation(&env, &mut observation)
+        .expect("normalization must succeed through the owned fallback");
+    assert_eq!(wrapper.count(), 1);
+    assert_eq!(observation.values(), [0.0, 0.0, 0.0, 0.0]);
+    assert!(
+        copies() > 0,
+        "NormalizeObservation must have fallen back to the owned round-trip"
+    );
+
+    // (3) `BoxSpace::contains`.
+    reset_counters();
+    let space = BoxSpace::new_identical_bounds(vec![4], -1.0_f32, 1.0).expect("valid space");
+    let inside = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 1.0]);
+    let outside = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 7.0]);
+    assert!(Space::contains(&space, &inside));
+    assert!(!Space::contains(&space, &outside));
+    assert!(
+        copies() > 0,
+        "BoxSpace::contains must have fallen back to the owned round-trip"
+    );
+}
+
+/// The error half at the adoption sites: a provider that DETECTED an
+/// aliasing/borrow conflict must surface as a propagated error, never as a silent
+/// retry through the owned copy path.
+#[test]
+fn detected_conflicts_propagate_from_hot_paths_without_falling_back_to_copies() {
+    use copy_spy::{copies, replace_calls, reset_counters, to_vec_calls, CopySpyTensor, SpyEnv};
+    use gymnasium_core::{
+        env::Env, space::BoxSpace, wrappers::normalize::NormalizeObservation, ActionClipping,
+        GymnasiumError, Space, SpaceCheck, SpaceCheckIssue, Wrapper,
+    };
+
+    type Spy = CopySpyTensor<{ copy_spy::ERRORING }>;
+
+    let env = SpyEnv::<Spy>::new(copy_spy::SpyEnvConfig).expect("env construction");
+
+    // (1) `ActionClipping::wrap_action` propagates and leaves the action alone.
+    reset_counters();
+    let mut action = Spy::new(vec![4], vec![-2.0, -0.5, 0.5, 2.0]);
+    let error = ActionClipping::new(-1.0_f32, 1.0)
+        .wrap_action(&env, &mut action)
+        .expect_err("a detected conflict must propagate out of wrap_action");
+    assert!(matches!(error, GymnasiumError::ValueError(_)));
+    assert!(error.to_string().contains(copy_spy::CONFLICT));
+    assert_eq!(
+        action.values(),
+        [-2.0, -0.5, 0.5, 2.0],
+        "a refused write must leave the action untouched"
+    );
+    assert_eq!(
+        copies(),
+        0,
+        "ActionClipping must not retry a detected conflict as a copy: {} to_vec + {} \
+         replace_from_vec",
+        to_vec_calls(),
+        replace_calls()
+    );
+
+    // (2) `NormalizeObservation::wrap_observation` propagates without advancing state.
+    reset_counters();
+    let mut wrapper = NormalizeObservation::<SpyEnv<Spy>>::new();
+    let mut observation = Spy::new(vec![4], vec![1.0, 2.0, 3.0, 4.0]);
+    let error = wrapper
+        .wrap_observation(&env, &mut observation)
+        .expect_err("a detected conflict must propagate out of wrap_observation");
+    assert!(matches!(error, GymnasiumError::ValueError(_)));
+    assert!(error.to_string().contains(copy_spy::CONFLICT));
+    assert_eq!(
+        observation.values(),
+        [1.0, 2.0, 3.0, 4.0],
+        "a refused write must leave the observation untouched"
+    );
+    assert_eq!(
+        wrapper.count(),
+        0,
+        "a backend error must not advance the running statistics"
+    );
+    assert_eq!(
+        copies(),
+        0,
+        "NormalizeObservation must not retry a detected conflict as a copy: {} to_vec + {} \
+         replace_from_vec",
+        to_vec_calls(),
+        replace_calls()
+    );
+
+    // (3) `Space::check` cannot return a `Result`, so it reports the conflict as
+    // the same `TensorReadError` diagnostic an owned export failure produces —
+    // and still does not retry the read as a copy.
+    reset_counters();
+    let space = BoxSpace::new_identical_bounds(vec![4], -1.0_f32, 1.0).expect("valid space");
+    let value = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 1.0]);
+    let check = Space::check(&space, &value);
+    assert!(
+        matches!(
+            check,
+            SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError { ref reason })
+                if reason.contains(copy_spy::CONFLICT)
+        ),
+        "unexpected check outcome: {check:?}"
+    );
+    assert!(!Space::contains(&space, &value));
+    assert_eq!(
+        copies(),
+        0,
+        "BoxSpace::check must not retry a detected conflict as a copy: {} to_vec + {} \
+         replace_from_vec",
+        to_vec_calls(),
+        replace_calls()
+    );
+}

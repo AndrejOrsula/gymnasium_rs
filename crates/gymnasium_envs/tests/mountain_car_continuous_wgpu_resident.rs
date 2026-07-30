@@ -1,11 +1,12 @@
 //! `WgpuResidentMountainCarContinuous` end-to-end (feature `cubecl-wgpu`): the SECOND continuous
-//! resident env steps from an on-device `f32` force action handle, packs a `[position, velocity]`
+//! resident env steps from an on-device `f32` force action lease, packs a `[position, velocity]`
 //! obs, terminates at the goal, truncates at the 999-step cap, and autoresets — all on-device.
 //! Only under `--features cubecl-wgpu`.
 #![cfg(feature = "cubecl-wgpu")]
 
 use cubecl::prelude::*;
 use cubecl::wgpu::WgpuRuntime;
+use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumResult};
 use gymnasium_envs::{ResidentContinuousEnv, WgpuResidentMountainCarContinuous};
 
 /// One f32 scalar step mirroring the kernel's physics EXACTLY (same clip/clamp/wall-stop/goal/reward
@@ -41,6 +42,43 @@ fn read_u32(h: cubecl::server::Handle) -> Vec<u32> {
     u32::from_bytes(&client.read_one_unchecked(h)).to_vec()
 }
 
+/// Read a typed `f32` device lease back to the host — the leases are the only door onto the
+/// resident observation and transition signals.
+fn read_lease_f32(lease: GymnasiumResult<CubeClWgpuBuffer>) -> Vec<f32> {
+    read_f32(
+        lease
+            .expect("device lease metadata must match its allocation")
+            .into_handle(),
+    )
+}
+
+/// Read a typed `u32` device lease back to the host.
+fn read_lease_u32(lease: GymnasiumResult<CubeClWgpuBuffer>) -> Vec<u32> {
+    read_u32(
+        lease
+            .expect("device lease metadata must match its allocation")
+            .into_handle(),
+    )
+}
+
+/// A typed `[N, ACT_DIM]` `f32` force lease over freshly uploaded host values.
+fn force(client: &ComputeClient<WgpuRuntime>, values: &[f32]) -> CubeClWgpuBuffer {
+    use cubecl::wgpu::WgpuDevice;
+
+    let n = values.len() / WgpuResidentMountainCarContinuous::ACT_DIM;
+    // SAFETY: the handle is allocated here by the default WGPU client, whose selector is
+    // `WgpuDevice::default()`.
+    unsafe {
+        CubeClWgpuBuffer::try_from_handle(
+            client.create_from_slice(f32::as_bytes(values)),
+            vec![n, WgpuResidentMountainCarContinuous::ACT_DIM],
+            DeviceDType::F32,
+            WgpuDevice::default(),
+        )
+    }
+    .expect("typed continuous action")
+}
+
 /// After reset, the obs is `[N, 2] = [position, velocity]` with each lane's init state drawn into
 /// `position ∈ [-0.6, -0.4)`, `velocity = 0` on-device.
 #[test]
@@ -49,7 +87,7 @@ fn wgpu_resident_mcc_reset_obs_is_pos_vel_in_bounds() {
     let mut env = WgpuResidentMountainCarContinuous::new(n, 7);
     assert_eq!(env.num_envs(), n);
     env.reset();
-    let obs = read_f32(env.obs_packed_handle());
+    let obs = read_lease_f32(env.obs_packed_buffer());
     assert_eq!(
         obs.len(),
         n * WgpuResidentMountainCarContinuous::OBS_DIM,
@@ -75,7 +113,7 @@ fn wgpu_resident_mcc_matches_scalar_oracle_to_goal() {
     env.reset();
     let client = WgpuRuntime::client(&Default::default());
 
-    let obs0 = read_f32(env.obs_packed_handle());
+    let obs0 = read_lease_f32(env.obs_packed_buffer());
     let (mut opos, mut ovel) = (obs0[0], obs0[1]);
 
     let mut terminated = false;
@@ -83,14 +121,15 @@ fn wgpu_resident_mcc_matches_scalar_oracle_to_goal() {
     for step_i in 0..999usize {
         // Bang-bang energy pumping (the textbook MountainCarContinuous solution), from the ORACLE.
         let a = if ovel >= 0.0 { 1.0f32 } else { -1.0f32 };
-        let action = client.create_from_slice(f32::as_bytes(&[a]));
-        let dstep = env.step_device(action);
+        let dstep = env
+            .step_device(force(&client, &[a]))
+            .expect("typed resident step");
 
         let (npos, nvel, orew, oterm) = mcc_scalar_step(opos, ovel, a);
-        let kobs = read_f32(env.obs_packed_handle());
-        let krew = read_f32(dstep.reward);
-        let kterm = read_u32(dstep.terminated);
-        let ktrunc = read_u32(dstep.truncated);
+        let kobs = read_lease_f32(env.obs_packed_buffer());
+        let krew = read_lease_f32(dstep.reward_buffer());
+        let kterm = read_lease_u32(dstep.terminated_buffer());
+        let ktrunc = read_lease_u32(dstep.truncated_buffer());
 
         assert!(
             (kobs[0] - npos).abs() <= 1e-4,
@@ -144,15 +183,20 @@ fn wgpu_resident_mcc_matches_scalar_oracle_to_goal() {
 
     // One more step after the terminal: the lane autoresets on-device (first=1, reward 0, fresh
     // init position in [-0.6, -0.4)).
-    let action = client.create_from_slice(f32::as_bytes(&[0.0f32]));
-    let dstep = env.step_device(action);
+    let dstep = env
+        .step_device(force(&client, &[0.0]))
+        .expect("typed resident step");
     assert_eq!(
-        read_u32(dstep.first)[0],
+        read_lease_u32(dstep.first_buffer())[0],
         1,
         "terminal lane autoresets (first=1)"
     );
-    assert_eq!(read_f32(dstep.reward)[0], 0.0, "reset step reward is 0");
-    let robs = read_f32(env.obs_packed_handle());
+    assert_eq!(
+        read_lease_f32(dstep.reward_buffer())[0],
+        0.0,
+        "reset step reward is 0"
+    );
+    let robs = read_lease_f32(env.obs_packed_buffer());
     assert!(
         (-0.6..-0.4).contains(&robs[0]),
         "reset draws a fresh init position, got {}",
@@ -169,8 +213,9 @@ fn wgpu_resident_mcc_distinguishes_step_cap_from_goal() {
     let client = WgpuRuntime::client(&Default::default());
 
     for step_i in 0..999usize {
-        let action = client.create_from_slice(f32::as_bytes(&[0.0f32]));
-        let step = env.step_device(action);
+        let step = env
+            .step_device(force(&client, &[0.0]))
+            .expect("typed resident step");
         if step_i == 0 {
             assert_eq!(
                 step.observation_buffer().unwrap().shape(),
@@ -183,8 +228,8 @@ fn wgpu_resident_mcc_distinguishes_step_cap_from_goal() {
             assert!(step.infos().is_empty());
             assert!(step.final_infos().is_empty());
         }
-        let terminated = read_u32(step.terminated)[0];
-        let truncated = read_u32(step.truncated)[0];
+        let terminated = read_lease_u32(step.terminated_buffer())[0];
+        let truncated = read_lease_u32(step.truncated_buffer())[0];
         assert_eq!(terminated, 0, "zero force must not reach the goal");
         assert_eq!(
             truncated,
@@ -193,11 +238,12 @@ fn wgpu_resident_mcc_distinguishes_step_cap_from_goal() {
         );
     }
 
-    let action = client.create_from_slice(f32::as_bytes(&[0.0f32]));
-    let reset_step = env.step_device(action);
-    assert_eq!(read_u32(reset_step.first)[0], 1);
-    assert_eq!(read_u32(reset_step.terminated)[0], 0);
-    assert_eq!(read_u32(reset_step.truncated)[0], 0);
+    let reset_step = env
+        .step_device(force(&client, &[0.0]))
+        .expect("typed resident step");
+    assert_eq!(read_lease_u32(reset_step.first_buffer())[0], 1);
+    assert_eq!(read_lease_u32(reset_step.terminated_buffer())[0], 0);
+    assert_eq!(read_lease_u32(reset_step.truncated_buffer())[0], 0);
 }
 
 /// Same seed + same action stream reproduce bit-for-bit (on-device init draw + kernel both
@@ -213,9 +259,17 @@ fn wgpu_resident_mcc_is_run_to_run_deterministic() {
         for i in 0..60usize {
             let base = (i % 3) as f32 - 1.0; // -1.0, 0.0, 1.0, ...
             let acts = vec![base, -base, 0.5, -0.5];
-            let dstep = env.step_device(client.create_from_slice(f32::as_bytes(&acts)));
-            trace.extend_from_slice(&client.read_one_unchecked(dstep.reward));
-            trace.extend_from_slice(&client.read_one_unchecked(env.obs_packed_handle()));
+            let dstep = env
+                .step_device(force(&client, &acts))
+                .expect("typed resident step");
+            trace
+                .extend_from_slice(&client.read_one_unchecked(
+                    dstep.reward_buffer().expect("reward lease").into_handle(),
+                ));
+            trace.extend_from_slice(
+                &client
+                    .read_one_unchecked(env.obs_packed_buffer().expect("obs lease").into_handle()),
+            );
         }
         trace
     };
@@ -230,7 +284,7 @@ fn wgpu_resident_mcc_tiles_beyond_one_workgroup() {
     let mut env = WgpuResidentMountainCarContinuous::new(n, 5);
     env.reset();
 
-    let obs = read_f32(env.obs_packed_handle());
+    let obs = read_lease_f32(env.obs_packed_buffer());
     assert_eq!(obs.len(), n * 2);
     let (last_pos, last_vel) = (obs[(n - 1) * 2], obs[(n - 1) * 2 + 1]);
     assert!(
@@ -239,8 +293,10 @@ fn wgpu_resident_mcc_tiles_beyond_one_workgroup() {
     );
 
     let client = WgpuRuntime::client(&Default::default());
-    let dstep = env.step_device(client.create_from_slice(f32::as_bytes(&vec![1.0f32; n])));
-    let reward = read_f32(dstep.reward);
+    let dstep = env
+        .step_device(force(&client, &vec![1.0f32; n]))
+        .expect("typed resident step");
+    let reward = read_lease_f32(dstep.reward_buffer());
     // No lane reaches the goal in one step from the valley floor, so every reward is -0.1·1² = -0.1.
     assert!(
         reward.iter().all(|&r| (r + 0.1).abs() <= 1e-4),

@@ -36,6 +36,8 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 #[cfg(feature = "cubecl-wgpu")]
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+#[cfg(feature = "cubecl-wgpu")]
+use gymnasium_core::CubeClWgpuBuffer;
 use gymnasium_core::{
     batch_tensors,
     space::{BoxSpace, DiscreteSpace, Space},
@@ -48,7 +50,10 @@ use rand::{rngs::StdRng, RngExt};
 use super::cart_pole::{CartPoleConfig, CartPoleState};
 use super::resident::cube_grid;
 #[cfg(feature = "cubecl-wgpu")]
-use super::resident::{hash_draw, launch_dims, validate_launch_elements, ResidentCore};
+use super::resident::{
+    hash_draw, launch_dims, resident_lease, validate_action_buffer, validate_launch_elements,
+    ResidentCore,
+};
 use super::{observation, seeded_rng, DiscreteAction, Observation};
 
 // MUST mirror super::cart_pole exactly (the parity test is the drift guard).
@@ -898,7 +903,8 @@ pub struct ResidentRollout {
     pub first: Vec<Vec<bool>>,
 }
 
-/// The per-transition device signals from [`WgpuResidentCartPole::step_device`] — moved to
+/// The per-transition device signals from the resident CartPole's
+/// [`ResidentPixelEnv::step_device`](super::resident::ResidentPixelEnv::step_device) — moved to
 /// [`super::resident`] as the env-agnostic transition type; re-exported here so the
 /// `cart_pole_cubecl::DeviceStep` path (and its `lib.rs` re-export) keep resolving.
 #[cfg(feature = "cubecl-wgpu")]
@@ -958,7 +964,10 @@ impl WgpuResidentCartPole {
     /// handles via `pack_obs` — no host read. This is the obs `Handle` a policy net wraps
     /// (bridge it to a Burn `Tensor<Wgpu>`); it is a fresh buffer independent of the resident
     /// state, so holding/reading it never blocks a later step.
-    pub fn obs_packed_handle(&self) -> Handle {
+    ///
+    /// Private producer detail: consumers take the typed [`Self::obs_packed_buffer`] lease, which
+    /// attaches the shape/dtype/device this bare handle cannot carry.
+    fn obs_packed_handle(&self) -> Handle {
         let client = self.core.client();
         let n = self.core.num_envs;
         let elems = n * Self::OBS_DIM;
@@ -981,12 +990,38 @@ impl WgpuResidentCartPole {
         out
     }
 
+    /// Typed lease over the CURRENT resident STATE observation: `[N, OBS_DIM]` row-major `f32`,
+    /// on-device.
+    ///
+    /// The state-vector counterpart of the pixel
+    /// [`ResidentPixelEnv::render_packed_buffer`](super::resident::ResidentPixelEnv::render_packed_buffer)
+    /// lease — resident CartPole is the one env that offers both, because a state-space policy and
+    /// a conv policy train on the same environment. Continuous resident envs expose the same
+    /// channel through
+    /// [`ResidentContinuousEnv::obs_packed_buffer`](super::resident::ResidentContinuousEnv::obs_packed_buffer).
+    pub fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+        // SAFETY (`resident_lease`): `obs_packed_handle` allocates its output from THIS env's own
+        // `self.core.client()`, whose selector is `self.device()` — the device passed here.
+        unsafe {
+            resident_lease(
+                self.obs_packed_handle(),
+                vec![self.core.num_envs, Self::OBS_DIM],
+                gymnasium_core::DeviceDType::F32,
+                self.device(),
+            )
+        }
+    }
+
     /// The CURRENT resident state RENDERED as pixels — one `[N, C, H, W]` (C·H·W = 2·16·16)
     /// row-major device buffer, drawn on-device by `render_pixels` (no host render). This is
     /// the PIXEL obs `Handle` a conv policy wraps (bridge to a Burn `Tensor<Wgpu, 4>`); the
     /// pixel regime where the wedge compounds — GPU-parallel rendering AND a GPU-favorable
     /// Conv2d update. Independent fresh buffer, so reading it never blocks a later step.
-    pub fn render_packed_handle(&self) -> Handle {
+    ///
+    /// Private producer detail: consumers take the typed
+    /// [`ResidentPixelEnv::render_packed_buffer`](super::resident::ResidentPixelEnv::render_packed_buffer)
+    /// lease, which attaches the shape/dtype/device this bare handle cannot carry.
+    fn render_packed_handle(&self) -> Handle {
         let client = self.core.client();
         let n = self.core.num_envs;
         let elems = n * Self::RENDER_C * Self::RENDER_H * Self::RENDER_W;
@@ -1067,31 +1102,12 @@ impl WgpuResidentCartPole {
     /// host — the browser-safe counterpart of [`Self::reset`]. `reset`'s `read_one_unchecked` is a
     /// SYNCHRONOUS GPU→host read that PANICS on wasm ("blocking futures unsupported"); this variant
     /// advances the resident state on-device and returns nothing, so a wasm caller reads the state
-    /// later via [`Self::obs_packed_handle`] (a device handle, no blocking read).
+    /// later via [`Self::obs_packed_buffer`] (a device lease, no blocking read).
     pub fn reset_device(&mut self) {
         self.core.reset_flags();
         // `launch_step` writes the fresh init state into `self.core.state` in place (autoreset with
         // every lane `done`); we drop the returned transition handles instead of reading them.
         let _ = self.launch_step(&vec![0u32; self.core.num_envs]);
-    }
-
-    /// One resident step driven by a DEVICE action handle (`[N]` u32 bytes), for the fully
-    /// on-device wedge: the action comes straight from an on-device policy (e.g. a Burn net
-    /// via the cubecl↔Burn bridge) and never touches the host. Advances the resident state +
-    /// `done` in place; returns this transition's reward / terminated / truncated / first handles
-    /// (device — batch-read at the end). Pair with [`Self::obs_packed_handle`] for the next obs.
-    pub fn step_device(&mut self, action: Handle) -> DeviceStep {
-        let step = self.launch_step_handle(action);
-        step.with_observation(
-            self.render_packed_handle(),
-            vec![
-                self.core.num_envs,
-                Self::RENDER_C,
-                Self::RENDER_H,
-                Self::RENDER_W,
-            ],
-            gymnasium_core::DeviceDType::F32,
-        )
     }
 
     /// Run `actions.len()` GPU-resident steps (one `[N]` action row each), collecting the
@@ -1172,11 +1188,48 @@ impl super::resident::ResidentPixelEnv for WgpuResidentCartPole {
         WgpuResidentCartPole::reset_device(self);
     }
 
-    fn render_packed_handle(&self) -> Handle {
-        WgpuResidentCartPole::render_packed_handle(self)
+    fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+        // SAFETY (`resident_lease`): `render_packed_handle` allocates its output from THIS env's
+        // own `self.core.client()`, whose selector is `self.device()` — the device passed here.
+        unsafe {
+            resident_lease(
+                self.render_packed_handle(),
+                vec![
+                    self.core.num_envs,
+                    <Self as super::resident::ResidentPixelEnv>::RENDER_C,
+                    <Self as super::resident::ResidentPixelEnv>::RENDER_H,
+                    <Self as super::resident::ResidentPixelEnv>::RENDER_W,
+                ],
+                gymnasium_core::DeviceDType::F32,
+                self.device(),
+            )
+        }
     }
 
-    fn step_device(&mut self, action: Handle) -> DeviceStep {
-        WgpuResidentCartPole::step_device(self, action)
+    /// One resident step driven by a DEVICE action lease (`[N]` `u32`), for the fully on-device
+    /// wedge: the action comes straight from an on-device policy (e.g. a Burn net via the
+    /// cubecl↔Burn bridge) and never touches the host. Validated before any launch, so an `Err`
+    /// leaves resident state unchanged. Advances the resident state + `done` in place and returns
+    /// this transition's signals (device — batch-read at the end); the transition carries the
+    /// pixel render as its observation, and [`WgpuResidentCartPole::obs_packed_buffer`] gives the
+    /// state-vector view of the same step.
+    fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        validate_action_buffer(
+            &action,
+            &[self.core.num_envs],
+            gymnasium_core::DeviceDType::U32,
+            self.device(),
+        )?;
+        let step = self.launch_step_handle(action.into_handle());
+        Ok(step.with_observation(
+            self.render_packed_handle(),
+            vec![
+                self.core.num_envs,
+                <Self as super::resident::ResidentPixelEnv>::RENDER_C,
+                <Self as super::resident::ResidentPixelEnv>::RENDER_H,
+                <Self as super::resident::ResidentPixelEnv>::RENDER_W,
+            ],
+            gymnasium_core::DeviceDType::F32,
+        ))
     }
 }

@@ -76,6 +76,60 @@ where
     /// copying, or repacking required to export storage safely.
     fn to_vec(&self) -> Result<Vec<T>>;
 
+    /// Runs `f` over a borrowed host view of the logical (C-order) element
+    /// sequence, holding any provider guard for the closure's full duration.
+    ///
+    /// The borrowed slice never escapes the closure, so backends that need a
+    /// guard (a NumPy borrow flag, a device lease) can keep it alive for
+    /// exactly as long as the view is observable.
+    ///
+    /// Returns `Ok(None)` when the provider has no sound borrowed path — a
+    /// non-contiguous layout, device-resident or object storage — in which case
+    /// the caller must fall back to [`TensorLike::to_vec`]. Returns `Err` when
+    /// the provider *detected* a real conflict (for example NumPy's borrow
+    /// checker reporting an existing mutable borrow); callers must propagate
+    /// such an error and never swallow it into a silent copy.
+    ///
+    /// `f` must not re-enter the same tensor: calling another `TensorLike`
+    /// method on it (for example [`TensorLike::to_vec`]) from inside the
+    /// closure can panic or fail on providers with borrow tracking, because the
+    /// view's guard is still held.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the backend detects an aliasing/borrow conflict or
+    /// cannot interpret its storage as the requested element type.
+    fn with_host_read<R>(&self, f: impl FnOnce(&[T]) -> R) -> Result<Option<R>>
+    where
+        Self: Sized,
+    {
+        let _ = &f;
+        Ok(None)
+    }
+
+    /// Runs `f` over a mutable borrowed host view of the logical (C-order)
+    /// element sequence, holding any provider guard for the closure's full
+    /// duration.
+    ///
+    /// Mutations are applied in place: storage identity is preserved, unlike
+    /// [`TensorLike::replace_from_vec`], which may rebind the tensor to fresh
+    /// storage. `Ok(None)` and `Err` carry the same contract as
+    /// [`TensorLike::with_host_read`], and the same re-entrancy rule applies:
+    /// `f` must not call another `TensorLike` method on the same tensor while
+    /// the view's guard is held.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error when the backend detects an aliasing/borrow conflict or
+    /// cannot interpret its storage as the requested element type.
+    fn with_host_write<R>(&mut self, f: impl FnOnce(&mut [T]) -> R) -> Result<Option<R>>
+    where
+        Self: Sized,
+    {
+        let _ = &f;
+        Ok(None)
+    }
+
     /// Replaces tensor values in logical shape order.
     ///
     /// The default implementation builds a fresh tensor with the current shape,

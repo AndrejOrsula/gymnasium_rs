@@ -1,4 +1,6 @@
-use crate::space::{checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform};
+use crate::space::{
+    with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
+};
 use crate::{
     backend::{DType, TensorLike},
     GymnasiumError, Result,
@@ -39,12 +41,7 @@ where
             });
         }
 
-        let values = match checked_tensor_values(value) {
-            Ok(values) => values,
-            Err(check) => return check,
-        };
-
-        match &self.bounds {
+        with_checked_tensor_values(value, |values| match &self.bounds {
             BoxBounds::Identical((low, high)) => values
                 .iter()
                 .position(|v| !(v >= low && v <= high))
@@ -67,7 +64,7 @@ where
                         SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
                     })
             }
-        }
+        })
     }
 }
 

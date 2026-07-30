@@ -4,7 +4,7 @@
 //! stabilisation). State (`position`, `velocity`) + a per-lane step counter live as device handles
 //! held across steps; [`WgpuResidentMountainCarContinuous::step_device`] takes a CONTINUOUS `f32`
 //! force action handle and runs physics + reward + autoreset on-device with zero host sync.
-//! [`WgpuResidentMountainCarContinuous::obs_packed_handle`] emits `[N, 2] = [position, velocity]`
+//! [`ResidentContinuousEnv::obs_packed_buffer`] emits `[N, 2] = [position, velocity]`
 //! (the observation IS the state, unlike Pendulum's `[cos θ, sin θ, θ̇]`).
 //!
 //! Autoreset fires on EITHER a true goal termination (`position ≥ 0.45 ∧ velocity ≥ goal_velocity`)
@@ -24,10 +24,11 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
-use gymnasium_core::GymnasiumResult;
+use gymnasium_core::{CubeClWgpuBuffer, GymnasiumResult};
 
 use super::resident::{
-    fresh_u32_flag_buffer, hash_draw, launch_dims, DeviceStep, ResidentContinuousEnv, ResidentCore,
+    fresh_u32_flag_buffer, hash_draw, launch_dims, resident_lease, validate_action_buffer,
+    DeviceStep, ResidentContinuousEnv, ResidentCore,
 };
 
 /// Units per cube (mirrors the resident Pendulum block); bounds the cubecl thread count.
@@ -186,7 +187,8 @@ fn classify_mcc_boundary(
 /// A fully GPU-RESIDENT batched continuous MountainCar on the wgpu runtime — the second continuous
 /// resident collector env. State (`position`, `velocity`, `step_count`) lives as device handles held
 /// across steps; [`Self::step_device`] runs one on-device step (physics + reward + goal/step-cap
-/// autoreset) driven by a CONTINUOUS `f32` force handle, and [`Self::obs_packed_handle`] emits the
+/// autoreset) driven by a CONTINUOUS `f32` force lease, and
+/// [`ResidentContinuousEnv::obs_packed_buffer`] emits the
 /// `[N, 2]` `[position, velocity]` observation — both without a host round-trip. Implements
 /// [`ResidentContinuousEnv`], so oniro's resident SAC/PPO/TD-MPC2 trainers are monomorphised over it
 /// exactly as over [`super::pendulum_cubecl::WgpuResidentPendulum`].
@@ -295,12 +297,37 @@ impl WgpuResidentMountainCarContinuous {
         self.launch_step_handle(action_h)
     }
 
+    /// The CURRENT resident state as one row-major `[N, 2]` device obs buffer
+    /// `[position, velocity]`, packed on-device via `pack_obs_mcc` — no host read. A fresh buffer
+    /// independent of the resident state, so reading it never blocks a later step.
+    ///
+    /// Private producer detail: consumers take the typed
+    /// [`ResidentContinuousEnv::obs_packed_buffer`] lease, which attaches the shape/dtype/device
+    /// this bare handle cannot carry.
+    fn obs_packed_handle(&self) -> Handle {
+        let client = self.core.client();
+        let n = self.core.num_envs;
+        let obs_dim = <Self as ResidentContinuousEnv>::OBS_DIM;
+        let out = client.empty(n * obs_dim * core::mem::size_of::<f32>());
+        let (cubes, dim) = launch_dims(n as u32, MCC_CUBE_BLOCK);
+        unsafe {
+            pack_obs_mcc::launch::<WgpuRuntime>(
+                &client,
+                cubes,
+                dim,
+                ArrayArg::from_raw_parts(self.core.state.clone(), n * 2),
+                ArrayArg::from_raw_parts(out.clone(), n * obs_dim),
+            );
+        }
+        out
+    }
+
     /// Reset every lane to a fresh on-device init state WITHOUT any host read — the browser-safe
     /// counterpart of [`ResidentContinuousEnv::reset`] (mirrors the resident CartPole's
     /// `reset_device`). `launch_step` advances the resident state on-device (autoreset with every
     /// lane `done`) and the returned transition handles are dropped, so nothing crosses to the
     /// host and this never triggers the wasm-unsafe blocking `read_one_unchecked`. A wasm caller
-    /// reads the fresh state later via [`ResidentContinuousEnv::obs_packed_handle`].
+    /// reads the fresh state later via [`ResidentContinuousEnv::obs_packed_buffer`].
     pub fn reset_device(&mut self) {
         self.core.reset_flags();
         let client = self.core.client();
@@ -339,7 +366,7 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
     }
 
     /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step). No
-    /// host read — the next `obs_packed_handle`/`step_device` sees the fresh states.
+    /// host read — the next `obs_packed_buffer`/`step_device` sees the fresh states.
     fn reset(&mut self) {
         self.core.reset_flags();
         let client = self.core.client();
@@ -347,36 +374,36 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
         let _ = self.launch_step(&vec![0.0f32; self.core.num_envs]);
     }
 
-    /// The CURRENT resident state as one row-major `[N, 2]` device obs buffer `[position, velocity]`,
-    /// packed on-device via `pack_obs_mcc` — no host read. A fresh buffer independent of the
-    /// resident state, so reading it never blocks a later step.
-    fn obs_packed_handle(&self) -> Handle {
-        let client = self.core.client();
-        let n = self.core.num_envs;
-        let out = client.empty(n * Self::OBS_DIM * core::mem::size_of::<f32>());
-        let (cubes, dim) = launch_dims(n as u32, MCC_CUBE_BLOCK);
+    fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+        // SAFETY (`resident_lease`): `obs_packed_handle` allocates its output from THIS env's own
+        // `self.core.client()`, whose selector is `self.core.device()` — the device passed here.
         unsafe {
-            pack_obs_mcc::launch::<WgpuRuntime>(
-                &client,
-                cubes,
-                dim,
-                ArrayArg::from_raw_parts(self.core.state.clone(), n * 2),
-                ArrayArg::from_raw_parts(out.clone(), n * Self::OBS_DIM),
-            );
+            resident_lease(
+                self.obs_packed_handle(),
+                vec![self.core.num_envs, Self::OBS_DIM],
+                gymnasium_core::DeviceDType::F32,
+                self.core.device(),
+            )
         }
-        out
     }
 
-    /// One resident step driven by a DEVICE `f32` action handle (`[N]` force bytes), for the
+    /// One resident step driven by a DEVICE `f32` action lease (`[N, 1]` force values), for the
     /// fully-on-device wedge: the action comes straight from an on-device policy and never touches
-    /// the host. Advances the resident state + `done` in place; returns this transition's
-    /// reward/terminated/truncated/first handles (device — batch-read at rollout end).
-    fn step_device(&mut self, action: Handle) -> DeviceStep {
-        let step = self.launch_step_handle(action);
-        step.with_observation(
+    /// the host. Validated before any launch, so an `Err` leaves resident state unchanged.
+    /// Advances the resident state + `done` in place; returns this transition's
+    /// reward/terminated/truncated/first signals (device — batch-read at rollout end).
+    fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        validate_action_buffer(
+            &action,
+            &[self.core.num_envs, Self::ACT_DIM],
+            gymnasium_core::DeviceDType::F32,
+            self.core.device(),
+        )?;
+        let step = self.launch_step_handle(action.into_handle());
+        Ok(step.with_observation(
             self.obs_packed_handle(),
             vec![self.core.num_envs, Self::OBS_DIM],
             gymnasium_core::DeviceDType::F32,
-        )
+        ))
     }
 }

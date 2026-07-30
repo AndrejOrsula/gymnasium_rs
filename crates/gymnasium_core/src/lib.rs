@@ -51,7 +51,18 @@ pub use utils::{
     error::{GymnasiumError, PythonSpaceKind},
     result::GymnasiumResult,
 };
-pub use wrappers::{clipping::ActionClipping, time_limit::TimeLimit, WrappedEnv, Wrapper};
+pub use wrappers::{
+    clipping::ActionClipping,
+    normalize::{NormalizeObservation, NormalizeObservationState},
+    normalize_reward::{NormalizeReward, NormalizeRewardState},
+    record_episode_statistics::RecordEpisodeStatistics,
+    time_limit::TimeLimit,
+    vector::{VectorWrapper, WrappedVectorEnv},
+    vector_normalize::VectorNormalizeObservation,
+    vector_normalize_reward::{VectorNormalizeReward, VectorNormalizeRewardState},
+    vector_record_episode_statistics::VectorRecordEpisodeStatistics,
+    WrappedEnv, Wrapper,
+};
 
 #[cfg(feature = "python")]
 pub use backend::python::{

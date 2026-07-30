@@ -4,8 +4,38 @@
 //! K-step sequence with a single host sync. Only under `--features cubecl-wgpu`.
 #![cfg(feature = "cubecl-wgpu")]
 
+use cubecl::server::Handle;
 use gymnasium_core::{BackendKind, CubeClWgpuBuffer, DeviceDType, DeviceKind, VectorAutoResetMode};
 use gymnasium_envs::{ResidentPixelEnv, WgpuResidentCartPole};
+
+/// The packed `[N, OBS_DIM]` STATE observation as a raw handle to read back, taken through the
+/// typed lease that is now the only door onto it.
+fn obs_handle(env: &WgpuResidentCartPole) -> Handle {
+    env.obs_packed_buffer()
+        .expect("resident obs lease metadata must match its allocation")
+        .into_handle()
+}
+
+/// The `[N, C, H, W]` pixel render as a raw handle to read back, via the typed lease.
+fn render_handle(env: &WgpuResidentCartPole) -> Handle {
+    ResidentPixelEnv::render_packed_buffer(env)
+        .expect("resident render lease metadata must match its allocation")
+        .into_handle()
+}
+
+/// A typed `[N]` `u32` action lease over a handle allocated by the default WGPU client.
+fn action_lease(
+    handle: Handle,
+    shape: Vec<usize>,
+) -> gymnasium_core::GymnasiumResult<CubeClWgpuBuffer> {
+    use cubecl::wgpu::WgpuDevice;
+
+    // SAFETY: every caller below allocates `handle` from the default WGPU client, which is the
+    // client whose selector is `WgpuDevice::default()`.
+    unsafe {
+        CubeClWgpuBuffer::try_from_handle(handle, shape, DeviceDType::U32, WgpuDevice::default())
+    }
+}
 
 #[test]
 fn wgpu_resident_constructor_is_fallible_and_device_explicit() {
@@ -112,21 +142,27 @@ fn wgpu_resident_step_k_collects_and_autoresets() {
     );
 }
 
-/// `obs_packed_handle` packs the four per-dim resident state arrays into one row-major
+/// `obs_packed_buffer` packs the four per-dim resident state arrays into one row-major
 /// `[N, OBS_DIM]` device buffer (the shape a policy net / the Burn bridge wants). It must
-/// equal the current state — here the fresh init returned by `reset` — lane-for-lane.
+/// equal the current state — here the fresh init returned by `reset` — lane-for-lane, and the
+/// lease must describe that shape/dtype/device.
 #[test]
-fn wgpu_resident_obs_packed_handle_matches_per_dim_state() {
+fn wgpu_resident_obs_packed_buffer_matches_per_dim_state() {
     use cubecl::prelude::*;
-    use cubecl::wgpu::WgpuRuntime;
+    use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 
     let n = 6usize;
     let mut env = WgpuResidentCartPole::new(n, 7);
     let init = env.reset(); // Vec<[f32; 4]> — the current resident state after reset.
 
-    let handle = env.obs_packed_handle();
+    let lease = env
+        .obs_packed_buffer()
+        .expect("resident obs lease metadata must match its allocation");
+    assert_eq!(lease.shape(), &[n, WgpuResidentCartPole::OBS_DIM]);
+    assert_eq!(lease.dtype(), DeviceDType::F32);
+    assert_eq!(lease.device(), &WgpuDevice::default());
     let client = WgpuRuntime::client(&Default::default());
-    let packed = f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
+    let packed = f32::from_bytes(&client.read_one_unchecked(lease.into_handle())).to_vec();
     assert_eq!(packed.len(), n * 4, "packed obs must be [N, OBS_DIM]");
 
     for (i, row) in init.iter().enumerate() {
@@ -138,14 +174,14 @@ fn wgpu_resident_obs_packed_handle_matches_per_dim_state() {
             );
         }
     }
-    println!("WgpuResidentCartPole obs_packed_handle: {n}x4 packed obs matches per-dim state");
+    println!("WgpuResidentCartPole obs_packed_buffer: {n}x4 packed obs matches per-dim state");
 }
 
-/// `step_device` advances the resident rollout from an on-device action `Handle` (as an
+/// `step_device` advances the resident rollout from an on-device action lease (as an
 /// on-device policy would produce), with no host actions: the state must change and a live
 /// step must score reward 1.
 #[test]
-fn wgpu_resident_step_device_advances_from_device_action_handle() {
+fn wgpu_resident_step_device_advances_from_device_action_lease() {
     use cubecl::prelude::*;
     use cubecl::wgpu::WgpuRuntime;
 
@@ -155,14 +191,18 @@ fn wgpu_resident_step_device_advances_from_device_action_handle() {
     let client = WgpuRuntime::client(&Default::default());
 
     let read = |h| f32::from_bytes(&client.read_one_unchecked(h)).to_vec();
-    let obs_before = read(env.obs_packed_handle());
+    let obs_before = read(obs_handle(&env));
 
-    // A device action handle (all push-right), standing in for an on-device policy's output.
-    let action = client.create_from_slice(u32::as_bytes(&vec![1u32; n]));
-    let step = env.step_device(action);
+    // A device action lease (all push-right), standing in for an on-device policy's output.
+    let action = action_lease(
+        client.create_from_slice(u32::as_bytes(&vec![1u32; n])),
+        vec![n],
+    )
+    .expect("typed pixel action");
+    let step = env.step_device(action).expect("typed resident step");
 
-    let reward = read(step.reward);
-    let obs_after = read(env.obs_packed_handle());
+    let reward = read(step.reward_buffer().expect("reward lease").into_handle());
+    let obs_after = read(obs_handle(&env));
     assert_eq!(reward.len(), n);
     assert!(
         reward.iter().all(|&r| r == 1.0),
@@ -172,11 +212,14 @@ fn wgpu_resident_step_device_advances_from_device_action_handle() {
         obs_before, obs_after,
         "state must advance after step_device"
     );
-    println!("WgpuResidentCartPole step_device: advanced {n} lanes from a device action handle");
+    println!("WgpuResidentCartPole step_device: advanced {n} lanes from a device action lease");
 }
 
+/// The typed action door is the ONLY door: a mis-described action is rejected either when the
+/// lease is minted (byte extent, handle offsets) or by `step_device` (shape/dtype/device), and in
+/// every case the resident state is left untouched.
 #[test]
-fn wgpu_resident_checked_pixel_step_rejects_wrong_bytes_without_mutation() {
+fn wgpu_resident_typed_pixel_step_rejects_wrong_actions_without_mutation() {
     use cubecl::prelude::*;
     use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 
@@ -190,12 +233,12 @@ fn wgpu_resident_checked_pixel_step_rejects_wrong_bytes_without_mutation() {
     let _ = env.reset();
     let client = WgpuRuntime::client(&Default::default());
     let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
-    let before = read(env.obs_packed_handle());
+    let before = read(obs_handle(&env));
 
+    // Too few bytes for `[N]` u32: rejected at the mint, so no lease ever reaches the env.
     let short_action = client.create_from_slice(u32::as_bytes(&vec![1u32; n - 1]));
-    let error = env
-        .step_device_checked(short_action)
-        .expect_err("wrong action byte length must fail before launch");
+    let error = action_lease(short_action, vec![n])
+        .expect_err("wrong action byte length must fail before any lease exists");
     assert!(
         error
             .to_string()
@@ -204,37 +247,49 @@ fn wgpu_resident_checked_pixel_step_rejects_wrong_bytes_without_mutation() {
         "error must report expected action shape and byte length: {error}"
     );
     assert_eq!(
-        read(env.obs_packed_handle()),
+        read(obs_handle(&env)),
         before,
         "rejected action must not advance resident state"
     );
 
     let mut invalid_offset_action = client.create_from_slice(u32::as_bytes(&vec![1u32; n]));
     invalid_offset_action.offset_start = Some((n * core::mem::size_of::<u32>() + 1) as u64);
-    let error = env
-        .step_device_checked(invalid_offset_action)
+    let error = action_lease(invalid_offset_action, vec![n])
         .expect_err("invalid raw handle offsets must fail without arithmetic underflow");
     assert!(
         error.to_string().contains("offsets") && error.to_string().contains("exceed"),
         "error must describe invalid handle offsets: {error}"
     );
-    assert_eq!(read(env.obs_packed_handle()), before);
+    assert_eq!(read(obs_handle(&env)), before);
 
+    // Right bytes, wrong SHAPE: the lease mints, and `step_device` rejects it before any launch.
+    let wrong_shape = action_lease(
+        client.create_from_slice(u32::as_bytes(&vec![1u32; n])),
+        vec![2, 2],
+    )
+    .expect("metadata matches the raw byte extent");
+    let error = env
+        .step_device(wrong_shape)
+        .expect_err("typed action shape must be checked before launch");
+    assert!(error.to_string().contains("shape must be [4], got [2, 2]"));
+    assert_eq!(read(obs_handle(&env)), before);
+
+    // Right bytes and shape, wrong DTYPE: also rejected before any launch.
     // SAFETY: the handle is allocated here by the default WGPU client.
-    let wrong_shape = unsafe {
+    let wrong_dtype = unsafe {
         CubeClWgpuBuffer::try_from_handle(
-            client.create_from_slice(u32::as_bytes(&vec![1u32; n])),
-            vec![2, 2],
-            DeviceDType::U32,
+            client.create_from_slice(f32::as_bytes(&vec![1.0f32; n])),
+            vec![n],
+            DeviceDType::F32,
             WgpuDevice::default(),
         )
     }
     .expect("metadata matches the raw byte extent");
     let error = env
-        .step_buffer(wrong_shape)
-        .expect_err("typed action shape must be checked before launch");
-    assert!(error.to_string().contains("shape must be [4], got [2, 2]"));
-    assert_eq!(read(env.obs_packed_handle()), before);
+        .step_device(wrong_dtype)
+        .expect_err("typed action dtype must be checked before launch");
+    assert!(error.to_string().contains("dtype must be u32, got f32"));
+    assert_eq!(read(obs_handle(&env)), before);
 }
 
 #[test]
@@ -247,8 +302,7 @@ fn wgpu_resident_typed_pixel_buffers_preserve_transport_metadata() {
     let _ = env.reset();
     let client = WgpuRuntime::client(&Default::default());
 
-    let render = env
-        .render_packed_buffer()
+    let render = ResidentPixelEnv::render_packed_buffer(&env)
         .expect("resident render metadata must match allocation");
     assert_eq!(
         render.shape(),
@@ -262,24 +316,22 @@ fn wgpu_resident_typed_pixel_buffers_preserve_transport_metadata() {
     assert_eq!(render.dtype(), DeviceDType::F32);
     assert_eq!(render.device(), &WgpuDevice::default());
     let metadata = render.metadata();
-    assert_eq!(metadata.backend, BackendKind::Other("cubecl-wgpu"));
+    assert_eq!(metadata.backend, BackendKind::CubeClWgpu);
     assert_eq!(
         metadata.device,
-        DeviceKind::Other("DefaultDevice".to_string())
+        DeviceKind::Provider {
+            backend: "cubecl-wgpu",
+            device: "DefaultDevice".to_string(),
+        }
     );
     assert!(metadata.is_contiguous);
 
-    // SAFETY: the handle is allocated here by the default WGPU client.
-    let action = unsafe {
-        CubeClWgpuBuffer::try_from_handle(
-            client.create_from_slice(u32::as_bytes(&vec![1u32; n])),
-            vec![n],
-            DeviceDType::U32,
-            WgpuDevice::default(),
-        )
-    }
+    let action = action_lease(
+        client.create_from_slice(u32::as_bytes(&vec![1u32; n])),
+        vec![n],
+    )
     .expect("typed pixel action");
-    let step = env.step_buffer(action).expect("typed resident step");
+    let step = env.step_device(action).expect("typed resident step");
     assert_eq!(step.device(), env.device());
     assert_eq!(step.num_envs(), n);
     assert_eq!(step.auto_reset_mode(), VectorAutoResetMode::NextStep);
@@ -340,7 +392,7 @@ fn wgpu_resident_step_k_tiles_beyond_one_workgroup() {
     println!("WgpuResidentCartPole tiled: {n} lanes (> 1 workgroup) x {k} steps ran across a CubeCount grid");
 }
 
-/// `render_packed_handle` draws each lane's state to an on-device `[N, C, H, W]` image: it must
+/// `render_packed_buffer` draws each lane's state to an on-device `[N, C, H, W]` image: it must
 /// light some pixels, respond to state changes, and encode cart position (pushing right shifts
 /// the cart's brightness into the right half of the frame).
 #[test]
@@ -359,7 +411,7 @@ fn wgpu_resident_render_encodes_cart_position() {
     let client = WgpuRuntime::client(&Default::default());
     let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
 
-    let img0 = read(env.render_packed_handle());
+    let img0 = read(render_handle(&env));
     assert_eq!(img0.len(), n * c * h * w, "render is [N, C, H, W]");
     assert!(
         img0.iter().any(|&v| v > 0.5),
@@ -369,7 +421,7 @@ fn wgpu_resident_render_encodes_cart_position() {
     // Push right for a bounded window (x grows positive, no termination): the cart moves right.
     let actions: Vec<Vec<u32>> = (0..40).map(|_| vec![1u32; n]).collect();
     let _ = env.step_k(&actions);
-    let img1 = read(env.render_packed_handle());
+    let img1 = read(render_handle(&env));
     assert!(img0 != img1, "render must change as the state changes");
 
     // Brightness of channel 0's cart band (bottom 3 rows) in the RIGHT half, summed over lanes.
@@ -395,7 +447,7 @@ fn wgpu_resident_render_encodes_cart_position() {
 }
 
 /// The render's element count (`N·C·H·W`) overflows a 1D cube grid's 65535-per-dim limit at
-/// large N, so `render_packed_handle` tiles across a 2D grid. N = 9000 forces it: every lane —
+/// large N, so the render tiles across a 2D grid. N = 9000 forces it: every lane —
 /// including the LAST — must still render (a mis-linearized `ABSOLUTE_POS` would drop the tail).
 #[test]
 fn wgpu_resident_render_2d_grid_covers_all_lanes() {
@@ -411,7 +463,7 @@ fn wgpu_resident_render_2d_grid_covers_all_lanes() {
     let mut env = WgpuResidentCartPole::new(n, 2);
     env.reset();
     let client = WgpuRuntime::client(&Default::default());
-    let img = f32::from_bytes(&client.read_one_unchecked(env.render_packed_handle())).to_vec();
+    let img = f32::from_bytes(&client.read_one_unchecked(render_handle(&env))).to_vec();
 
     assert_eq!(img.len(), n * c * h * w);
     assert!(

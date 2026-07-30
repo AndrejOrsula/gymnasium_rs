@@ -6,7 +6,7 @@
 //!
 //! A resident env holds its whole state as device tensors and exposes an on-device observation
 //! (a pixel render for [`ResidentPixelEnv`], a packed state vector for [`ResidentContinuousEnv`])
-//! plus a fully-on-device step (action handle in → reward/terminated/truncated/first handles out).
+//! plus a fully-on-device step (action lease in → reward/terminated/truncated/first leases out).
 //! Nothing crosses to the host between steps, so a consumer (e.g. oniro's conv-DQN or continuous
 //! actor-critic collector) can observe → act → step entirely on the GPU. Generic trainers are
 //! written once over a trait and monomorphized per env: pixel envs over [`ResidentPixelEnv`]
@@ -36,17 +36,22 @@ use gymnasium_core::{
 /// observation plus reward, terminated, truncated, and episode-start (`first`) signals. Buffers
 /// remain on-device; host `infos` and `final_infos` use the ordinary empty [`VectorInfo`] contract
 /// because the current resident environments emit no info values.
+///
+/// Consumers read every signal through the typed `*_buffer()` accessors, which attach the shape,
+/// dtype and device selector the raw CubeCL handles do not carry. The handles themselves are
+/// `pub(super)` producer state: the resident environments in this module tree assemble and read
+/// them directly, nothing outside does.
 #[cfg(feature = "cubecl-wgpu")]
 #[derive(Debug, Clone)]
 pub struct DeviceStep {
     /// `[N]` reward (env-defined; e.g. 1.0 on a live step, 0.0 on a reset step).
-    pub reward: Handle,
+    pub(super) reward: Handle,
     /// `[N]` termination flags (u32 0/1).
-    pub terminated: Handle,
+    pub(super) terminated: Handle,
     /// `[N]` time-limit truncation flags (u32 0/1).
-    pub truncated: Handle,
+    pub(super) truncated: Handle,
     /// `[N]` episode-start flags (u32 0/1, set on a reset step).
-    pub first: Handle,
+    pub(super) first: Handle,
     observation: Option<(Handle, Vec<usize>, DeviceDType)>,
     infos: VectorInfo,
     final_infos: VectorInfo,
@@ -175,8 +180,34 @@ impl DeviceStep {
     }
 }
 
+/// Mint a typed lease over a handle a resident producer just allocated.
+///
+/// The ONE `unsafe` import point the resident environments share: each of them hands out its
+/// observation / render / action-driven signals as typed [`CubeClWgpuBuffer`] leases, and this is
+/// where the shape, dtype and device selector get attached.
+///
+/// # Safety
+///
+/// `handle` must have been allocated by `WgpuRuntime::client(device)`. Resident producers satisfy
+/// this by construction — every handle they lease out comes from their own `ResidentCore::client()`,
+/// whose selector IS the `device` they pass here. The byte extent against `shape`/`dtype` is the
+/// only part checked (by `try_from_handle`).
 #[cfg(feature = "cubecl-wgpu")]
-fn validate_action_buffer(
+pub(super) unsafe fn resident_lease(
+    handle: Handle,
+    shape: Vec<usize>,
+    dtype: DeviceDType,
+    device: &WgpuDevice,
+) -> GymnasiumResult<CubeClWgpuBuffer> {
+    // SAFETY: forwarded to this function's own caller contract, discharged at each producer.
+    unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, device.clone()) }
+}
+
+/// Reject an action lease whose shape, dtype or device does not match what the resident kernel
+/// expects, BEFORE any launch. Every resident env's `step_device` calls this first, so an invalid
+/// action leaves resident state untouched.
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) fn validate_action_buffer(
     action: &CubeClWgpuBuffer,
     expected_shape: &[usize],
     expected_dtype: DeviceDType,
@@ -458,7 +489,7 @@ impl ResidentCore {
         launch(&client, cubes, dim, &buffers);
         // Resident: the packed output becomes the next step's state; `done` = this step's
         // terminated. A fresh `out_state` is allocated each launch, so a handle returned to a
-        // consumer (e.g. `obs_packed_handle`'s copy source) is never mutated in place afterwards.
+        // consumer (e.g. `obs_packed_buffer`'s copy source) is never mutated in place afterwards.
         self.state = out_state;
         self.done = out_terminated.clone();
         DeviceStep {
@@ -549,59 +580,20 @@ pub trait ResidentPixelEnv {
     fn reset_env(&mut self);
 
     /// The CURRENT state RENDERED as pixels — one `[N, RENDER_C, RENDER_H, RENDER_W]` row-major
-    /// device buffer, drawn on-device (no host render). Bridge it into a conv policy's tensor.
+    /// `f32` device lease, drawn on-device (no host render). Bridge it into a conv policy's tensor.
     /// A fresh buffer independent of the resident state, so reading it never blocks a later step.
-    fn render_packed_handle(&self) -> Handle;
-
-    /// Typed view of [`Self::render_packed_handle`] with `[N, C, H, W]`, `f32`, and device
-    /// metadata attached.
-    fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
-        // SAFETY: the trait implementation produces this handle with the default WGPU client.
-        unsafe {
-            CubeClWgpuBuffer::try_from_handle(
-                self.render_packed_handle(),
-                vec![
-                    self.num_envs(),
-                    Self::RENDER_C,
-                    Self::RENDER_H,
-                    Self::RENDER_W,
-                ],
-                DeviceDType::F32,
-                self.device().clone(),
-            )
-        }
-    }
-
-    /// One resident step driven by a DEVICE action handle (`[N]` u32 bytes, straight from an
-    /// on-device policy). Advances the resident state + `done` in place; returns this
-    /// transition's reward/terminated/truncated/first handles (device — batch-read at rollout end).
-    fn step_device(&mut self, action: Handle) -> DeviceStep;
-
-    /// Typed resident step. Validates `[N]` `u32` action metadata before any kernel launch.
-    fn step_buffer(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        validate_action_buffer(&action, &[self.num_envs()], DeviceDType::U32, self.device())?;
-        Ok(self.step_device(action.into_handle()))
-    }
-
-    /// Checked form of [`Self::step_device`].
     ///
-    /// Validates that `action` contains exactly `[num_envs]` contiguous `u32` values before
-    /// launching a kernel. An error leaves resident state unchanged. A raw CubeCL handle does not
-    /// expose its originating device, so callers must still guarantee it belongs to the default
-    /// WGPU device; prefer [`Self::step_buffer`] when device metadata is available.
-    fn step_device_checked(&mut self, action: Handle) -> GymnasiumResult<DeviceStep> {
-        // SAFETY: this legacy raw method documents the default-WGPU origin requirement. New code
-        // should use step_buffer so that the unsafe import remains at the producer adapter.
-        let action = unsafe {
-            CubeClWgpuBuffer::try_from_handle(
-                action,
-                vec![self.num_envs()],
-                DeviceDType::U32,
-                self.device().clone(),
-            )?
-        };
-        self.step_buffer(action)
-    }
+    /// The lease carries the shape, dtype and device selector a raw CubeCL handle does not, so a
+    /// consumer can check it against its own device before binding it to a kernel.
+    fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer>;
+
+    /// One resident step driven by a DEVICE action lease (`[N]` `u32`, straight from an on-device
+    /// policy). Advances the resident state + `done` in place; returns this transition's
+    /// reward/terminated/truncated/first signals (device — batch-read at rollout end).
+    ///
+    /// The action's shape, dtype and device are validated before any kernel launch, so an `Err`
+    /// leaves resident state unchanged.
+    fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep>;
 }
 
 /// A GPU-resident CONTINUOUS-action environment whose observation is an on-device packed state
@@ -696,65 +688,25 @@ pub trait ResidentContinuousEnv {
     fn device(&self) -> &WgpuDevice;
 
     /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step). No
-    /// host read — the next `obs_packed_handle`/`step_device` sees the fresh states.
+    /// host read — the next `obs_packed_buffer`/`step_device` sees the fresh states.
     fn reset(&mut self);
 
-    /// The CURRENT resident state packed into one row-major `[N, OBS_DIM]` device obs buffer,
+    /// The CURRENT resident state packed into one row-major `[N, OBS_DIM]` `f32` device obs lease,
     /// on-device (no host read). A fresh buffer independent of the resident state, so reading it
     /// never blocks a later step.
-    fn obs_packed_handle(&self) -> Handle;
-
-    /// Typed view of [`Self::obs_packed_handle`] with `[N, OBS_DIM]`, `f32`, and device metadata
-    /// attached.
-    fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
-        // SAFETY: the trait implementation produces this handle with the default WGPU client.
-        unsafe {
-            CubeClWgpuBuffer::try_from_handle(
-                self.obs_packed_handle(),
-                vec![self.num_envs(), Self::OBS_DIM],
-                DeviceDType::F32,
-                self.device().clone(),
-            )
-        }
-    }
-
-    /// One resident step driven by a DEVICE `f32` action handle (`[N, ACT_DIM]` torque/force
-    /// values, straight from an on-device policy). Advances the resident state + `done` in place;
-    /// returns this transition's reward/terminated/truncated/first handles (device — batch-read at
-    /// rollout end).
-    fn step_device(&mut self, action: Handle) -> DeviceStep;
-
-    /// Typed resident step. Validates `[N, ACT_DIM]` `f32` action metadata before any kernel
-    /// launch.
-    fn step_buffer(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        validate_action_buffer(
-            &action,
-            &[self.num_envs(), Self::ACT_DIM],
-            DeviceDType::F32,
-            self.device(),
-        )?;
-        Ok(self.step_device(action.into_handle()))
-    }
-
-    /// Checked form of [`Self::step_device`].
     ///
-    /// Validates that `action` contains exactly `[num_envs, ACT_DIM]` contiguous `f32` values
-    /// before launching a kernel. An error leaves resident state unchanged. A raw CubeCL handle
-    /// does not expose its originating device, so callers must still guarantee it belongs to the
-    /// default WGPU device; prefer [`Self::step_buffer`] when device metadata is available.
-    fn step_device_checked(&mut self, action: Handle) -> GymnasiumResult<DeviceStep> {
-        // SAFETY: this legacy raw method documents the default-WGPU origin requirement. New code
-        // should use step_buffer so that the unsafe import remains at the producer adapter.
-        let action = unsafe {
-            CubeClWgpuBuffer::try_from_handle(
-                action,
-                vec![self.num_envs(), Self::ACT_DIM],
-                DeviceDType::F32,
-                self.device().clone(),
-            )?
-        };
-        self.step_buffer(action)
-    }
+    /// The lease carries the shape, dtype and device selector a raw CubeCL handle does not, so a
+    /// consumer can check it against its own device before binding it to a kernel.
+    fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer>;
+
+    /// One resident step driven by a DEVICE `f32` action lease (`[N, ACT_DIM]` torque/force
+    /// values, straight from an on-device policy). Advances the resident state + `done` in place;
+    /// returns this transition's reward/terminated/truncated/first signals (device — batch-read at
+    /// rollout end).
+    ///
+    /// The action's shape, dtype and device are validated before any kernel launch, so an `Err`
+    /// leaves resident state unchanged.
+    fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep>;
 }
 
 #[cfg(all(test, feature = "cubecl-wgpu"))]

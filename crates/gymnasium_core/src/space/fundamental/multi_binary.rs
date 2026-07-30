@@ -1,4 +1,6 @@
-use crate::space::{checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform};
+use crate::space::{
+    with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
+};
 use crate::{backend::TensorLike, GymnasiumError, Result};
 
 /// Multi-dimensional binary space with values in `{0, 1}`.
@@ -29,24 +31,21 @@ where
             });
         }
 
-        let values = match checked_tensor_values(value) {
-            Ok(values) => values,
-            Err(check) => return check,
-        };
+        with_checked_tensor_values(value, |values| {
+            if values.len() != self.num_elements() {
+                return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                    expected: self.num_elements(),
+                    actual: values.len(),
+                });
+            }
 
-        if values.len() != self.num_elements() {
-            return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
-                expected: self.num_elements(),
-                actual: values.len(),
-            });
-        }
-
-        values
-            .iter()
-            .position(|value| *value > 1)
-            .map_or(SpaceCheck::Valid, |index| {
-                SpaceCheck::Invalid(SpaceCheckIssue::InvalidValue { index })
-            })
+            values
+                .iter()
+                .position(|value| *value > 1)
+                .map_or(SpaceCheck::Valid, |index| {
+                    SpaceCheck::Invalid(SpaceCheckIssue::InvalidValue { index })
+                })
+        })
     }
 }
 

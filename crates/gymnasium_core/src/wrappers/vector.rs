@@ -9,19 +9,82 @@
 //!
 //! # Scope
 //!
-//! This module only provides the trait and the [`WrappedVectorEnv`] adapter shell that threads
-//! its hooks through a real [`VectorEnv`]. It intentionally does **not** include any vector-level
-//! normalizer (the batched analogue of [`super::normalize::NormalizeObservation`] /
-//! [`super::normalize_reward::NormalizeReward`]).
+//! This module provides the trait and the [`WrappedVectorEnv`] adapter shell that threads its
+//! hooks through a real [`VectorEnv`]. The concrete vector wrappers built on it live in sibling
+//! modules:
 //!
-//! That is deliberately left as follow-up work: a per-worker normalizer built by running the
-//! existing scalar [`Wrapper`](crate::wrappers::Wrapper) normalizers independently inside each
-//! worker would be statistically wrong, since each worker's running mean/variance estimator would
-//! only ever see `1/num_envs` of the trajectory instead of folding statistics across every worker.
-//! [`VectorWrapper::wrap_rewards`]/[`VectorWrapper::wrap_batched_observation`] receive the *entire*
-//! per-step batch in one call precisely so that a future implementation can maintain one running
-//! estimator shared across all `num_envs` workers, matching Gymnasium's vector `NormalizeReward`/
-//! `NormalizeObservation` semantics.
+//! - [`VectorNormalizeObservation`](super::vector_normalize::VectorNormalizeObservation) —
+//!   observation normalization against **one** per-dimension running mean/variance estimator
+//!   shared across every worker lane.
+//! - [`VectorNormalizeReward`](super::vector_normalize_reward::VectorNormalizeReward) — scale-only
+//!   reward normalization against one shared running estimator of the discounted return, with a
+//!   per-lane discounted-return accumulator.
+//! - [`VectorRecordEpisodeStatistics`](super::vector_record_episode_statistics::VectorRecordEpisodeStatistics)
+//!   — per-lane episode return/length, emitted as a nested `"episode"` info entry with `"r"`/`"l"`.
+//!
+//! Sharing statistics is the entire reason these exist as vector wrappers rather than as the
+//! scalar [`Wrapper`](crate::wrappers::Wrapper) normalizers attached inside each worker of a
+//! [`SyncVectorEnv`](crate::env::SyncVectorEnv): a per-worker estimator would only ever see
+//! `1/num_envs` of the trajectory stream instead of folding statistics across every worker.
+//! [`VectorWrapper::wrap_rewards`]/[`VectorWrapper::wrap_batched_observation`]/
+//! [`VectorWrapper::wrap_step_return`] receive the *entire* per-step batch in one call precisely
+//! so a single shared estimator can be maintained, matching Gymnasium's vector
+//! `NormalizeReward`/`NormalizeObservation` semantics.
+//!
+//! # Batch and autoreset semantics
+//!
+//! Two rules are shared by every wrapper in this layer and are worth stating once:
+//!
+//! - **Batch-shared statistics.** Within one batch, *all* `num_envs` rows update the shared
+//!   estimator first (in worker order), and only then is every row transformed with the resulting
+//!   statistics — so all lanes of one batch see the same statistics, rather than lane `i` being
+//!   normalized before lane `i + 1` has been folded in.
+//! - **Final observations are transform-only**. [`VectorWrapper::wrap_final_observations`]
+//!   normalizes the masked rows with the statistics as of *after* the primary batch update but
+//!   contributes no update of its own: a final observation was already counted when it was that
+//!   worker's primary observation.
+//!
+//! Lane classification goes through
+//! [`VectorStepReturn::worker_step`](crate::env::VectorStepReturn::worker_step). Under
+//! [`VectorAutoResetMode::NextStep`] a lane that ended on the *previous* step contributes a
+//! synthetic reset entry carrying a placeholder reward that never existed in the environment
+//! ([`VectorWorkerStepKind::NextStepAutoReset`](crate::env::VectorWorkerStepKind::NextStepAutoReset),
+//! i.e. `!VectorWorkerStep::records_transition()`); such lanes advance no statistics and their
+//! reward is passed through untouched, because a scalar wrapper would never observe that
+//! transition. A [`SameStepAutoReset`](crate::env::VectorWorkerStepKind::SameStepAutoReset) lane
+//! carries a *real* terminal reward and is processed normally.
+//!
+//! ## Divergence from Gymnasium
+//!
+//! Gymnasium's vector `NormalizeReward` zeroes a lane's discounted-return accumulator on
+//! `terminated[i]` only. [`VectorNormalizeReward`](super::vector_normalize_reward::VectorNormalizeReward)
+//! zeroes it on `terminated[i] || truncated[i]`, matching the scalar
+//! [`NormalizeReward`](super::normalize_reward::NormalizeReward), whose accumulator is zeroed by
+//! [`Wrapper::post_reset`](crate::wrappers::Wrapper::post_reset) and therefore restarts after a
+//! truncation just as it does after a termination. The zeroing happens *after* the ending lane's
+//! reward has been scaled, so that reward is still scaled by statistics that include its own
+//! return.
+//!
+//! # Recommended stack order
+//!
+//! [`WrappedVectorEnv`] carries exactly one statically-typed wrapper; stacks are built by nesting
+//! through [`WrappedVectorEnv::wrap`], where the *first* wrapper applied is closest to the
+//! environment and therefore runs first on the way out of
+//! [`VectorEnv::step`]. The recommended order is
+//!
+//! ```text
+//! env
+//!   -> VectorRecordEpisodeStatistics   (innermost: records RAW environment rewards)
+//!   -> VectorNormalizeReward           (rescales the rewards the agent sees)
+//!   -> VectorNormalizeObservation      (outermost)
+//! ```
+//!
+//! with the statistics wrapper innermost so reported episode returns stay in the environment's
+//! own reward units and remain comparable across runs, while the agent still receives normalized
+//! rewards. Stacking it outside
+//! [`VectorNormalizeReward`](super::vector_normalize_reward::VectorNormalizeReward) instead
+//! records normalized returns; neither is wrong, but the reported number then depends on the
+//! normalizer's running statistics.
 
 use crate::{
     env::{
@@ -55,7 +118,13 @@ pub trait VectorWrapper<V: VectorEnv> {
 
     /// In-place modification of the entire [`VectorStepReturn`] returned by
     /// [`VectorEnv::step()`]. Applied after [`VectorWrapper::post_step()`].
-    fn wrap_step_return(&self, _env: &V, _step_return: &mut VectorStepReturn<V>) -> Result<()> {
+    ///
+    /// Takes `&mut self` so a wrapper can carry running state updated from the *whole* step
+    /// return. This is the only hook that sees `rewards` alongside
+    /// `terminations`/`truncations`/`auto_reset_mask`, which a reward normalizer needs in order to
+    /// tell a real transition from a synthetic autoreset entry and to know when a per-lane
+    /// accumulator must restart; [`VectorWrapper::wrap_rewards`] sees the rewards alone.
+    fn wrap_step_return(&mut self, _env: &V, _step_return: &mut VectorStepReturn<V>) -> Result<()> {
         Ok(())
     }
 
@@ -71,7 +140,15 @@ pub trait VectorWrapper<V: VectorEnv> {
 
     /// In-place modification of the entire [`VectorResetReturn`] returned by
     /// [`VectorEnv::reset()`]. Applied after [`VectorWrapper::post_reset()`].
-    fn wrap_reset_return(&self, _env: &V, _reset_return: &mut VectorResetReturn<V>) -> Result<()> {
+    ///
+    /// Takes `&mut self` so a wrapper can carry running state; it is the only reset-side hook that
+    /// sees [`VectorResetReturn::reset_mask`], i.e. which workers a (possibly partial) reset
+    /// actually touched.
+    fn wrap_reset_return(
+        &mut self,
+        _env: &V,
+        _reset_return: &mut VectorResetReturn<V>,
+    ) -> Result<()> {
         Ok(())
     }
 
@@ -81,12 +158,35 @@ pub trait VectorWrapper<V: VectorEnv> {
     ///
     /// Takes `&mut self` so a wrapper can carry running state (e.g. a shared running
     /// mean/variance estimator, see the module-level docs). Note this does **not** touch
-    /// [`VectorStepReturn::final_observations`]; a future observation-normalizing wrapper must
-    /// decide separately whether/how to transform final observations.
+    /// [`VectorStepReturn::final_observations`]; see [`VectorWrapper::wrap_final_observations`]
+    /// for that.
     fn wrap_batched_observation(
         &mut self,
         _env: &V,
         _observations: &mut V::BatchedTensorLike,
+    ) -> Result<()> {
+        Ok(())
+    }
+
+    /// In-place modification of [`VectorStepReturn::final_observations`], when present. Called
+    /// only when `step_return.final_observations.is_some()`, e.g. under
+    /// [`VectorAutoResetMode::SameStep`] for workers
+    /// that terminated/truncated this step. `mask` is
+    /// [`VectorStepReturn::final_observation_mask`], marking which workers contributed a final
+    /// observation.
+    ///
+    /// This is applied after [`VectorWrapper::wrap_batched_observation()`], as a separate hook:
+    /// a final observation belongs to the episode that just ended, not the freshly reset one
+    /// carried in [`VectorStepReturn::observations`].
+    ///
+    /// Implementations must be transform-only here and must not advance running statistics
+    /// (e.g. a running mean/variance estimator) from final observations, to keep stat updates
+    /// consistent with the scalar wrapper equivalence documented on such wrappers.
+    fn wrap_final_observations(
+        &mut self,
+        _env: &V,
+        _observations: &mut V::BatchedTensorLike,
+        _mask: &[bool],
     ) -> Result<()> {
         Ok(())
     }
@@ -156,6 +256,17 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         Self { env, wrapper }
     }
 
+    /// Stack another [`VectorWrapper`] outside this one.
+    ///
+    /// [`WrappedVectorEnv<V, W>`] already implements [`VectorEnv`], so wrapping it again with
+    /// `wrapper2` produces a [`WrappedVectorEnv<WrappedVectorEnv<V, W>, W2>`] whose hooks run
+    /// after (for actions/pre-hooks: before) `W`'s, i.e. `wrapper2` is the outermost layer. This
+    /// is the documented way to compose more than one [`VectorWrapper`] around a [`VectorEnv`],
+    /// mirroring nesting `WrappedEnv` for the scalar [`Wrapper`](crate::wrappers::Wrapper) case.
+    pub fn wrap<W2: VectorWrapper<Self>>(self, wrapper2: W2) -> WrappedVectorEnv<Self, W2> {
+        WrappedVectorEnv::new(self, wrapper2)
+    }
+
     /// Wrapper for [`VectorEnv::step()`] that applies the [`VectorWrapper`] hooks in sequence.
     pub fn step(&mut self, mut actions: V::BatchedActionTensorLike) -> Result<VectorStepReturn<V>>
     where
@@ -170,6 +281,13 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         self.wrapper.wrap_step_return(&self.env, &mut step_return)?;
         self.wrapper
             .wrap_batched_observation(&self.env, &mut step_return.observations)?;
+        if let Some(final_observations) = step_return.final_observations.as_mut() {
+            self.wrapper.wrap_final_observations(
+                &self.env,
+                final_observations,
+                &step_return.final_observation_mask,
+            )?;
+        }
         self.wrapper
             .wrap_rewards(&self.env, &mut step_return.rewards)?;
         self.wrapper.wrap_infos(&self.env, &mut step_return.infos)?;
@@ -387,17 +505,30 @@ mod tests {
         Obs::from_shape_vec(ndarray::IxDyn(&[1]), vec![state as f32]).unwrap()
     }
 
+    /// Batched observation with `state` repeated across both workers, matching the shape
+    /// [`SyncVectorEnv`] stacks per-worker observations into.
+    fn batched_obs(state: usize) -> Obs {
+        Obs::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![state as f32; 2]).unwrap()
+    }
+
     fn actions(values: &[usize]) -> Act {
         Act::from_shape_vec(ndarray::IxDyn(&[values.len(), 1]), values.to_vec()).unwrap()
     }
 
     fn sync_env(terminal_at: usize) -> SyncVectorEnv<TestEnv> {
+        sync_env_with_mode(terminal_at, VectorAutoResetMode::Disabled)
+    }
+
+    fn sync_env_with_mode(
+        terminal_at: usize,
+        auto_reset_mode: VectorAutoResetMode,
+    ) -> SyncVectorEnv<TestEnv> {
         SyncVectorEnv::from_envs(
             vec![
                 TestEnv::new(TestEnvConfig { terminal_at }).unwrap(),
                 TestEnv::new(TestEnvConfig { terminal_at }).unwrap(),
             ],
-            VectorAutoResetMode::Disabled,
+            auto_reset_mode,
         )
         .unwrap()
     }
@@ -462,6 +593,80 @@ mod tests {
         assert_eq!(
             wrapped.batched_observation_space().num_envs(),
             wrapped.env.batched_observation_space().num_envs()
+        );
+    }
+
+    /// A batch-aware [`VectorWrapper`] that negates every worker's observation in-place, applied
+    /// both to [`VectorWrapper::wrap_batched_observation`] and
+    /// [`VectorWrapper::wrap_final_observations`] so the two hooks can be told apart by whether
+    /// `final_observations` also comes out negated.
+    struct NegateObservations {
+        final_observation_calls: usize,
+    }
+
+    impl<V> VectorWrapper<V> for NegateObservations
+    where
+        V: VectorEnv<BatchedTensorLike = Obs>,
+    {
+        fn wrap_batched_observation(
+            &mut self,
+            _env: &V,
+            observations: &mut V::BatchedTensorLike,
+        ) -> Result<()> {
+            observations.mapv_inplace(|value| -value);
+            Ok(())
+        }
+
+        fn wrap_final_observations(
+            &mut self,
+            _env: &V,
+            observations: &mut V::BatchedTensorLike,
+            _mask: &[bool],
+        ) -> Result<()> {
+            self.final_observation_calls += 1;
+            observations.mapv_inplace(|value| -value);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn wrapped_vector_env_wraps_same_step_final_observations() {
+        let mut wrapped = WrappedVectorEnv::new(
+            sync_env_with_mode(1, VectorAutoResetMode::SameStep),
+            NegateObservations {
+                final_observation_calls: 0,
+            },
+        );
+
+        wrapped.reset(VectorResetOptions::new()).unwrap();
+        // `terminal_at == 1`, so both workers terminate on the very first step and, under
+        // `SameStep` autoreset, are reset within the same call: `observations` carries the
+        // (negated) reset observation while `final_observations` carries the (negated) terminal
+        // observation.
+        let step = wrapped.step(actions(&[0, 1])).unwrap();
+
+        assert_eq!(
+            wrapped.wrapper.final_observation_calls, 1,
+            "wrap_final_observations was called exactly once for the step"
+        );
+        assert_eq!(
+            step.final_observation_mask,
+            vec![true, true],
+            "both workers terminated on the first step"
+        );
+        let final_observations = step
+            .final_observations
+            .as_ref()
+            .expect("SameStep autoreset carries final_observations");
+        assert_eq!(
+            final_observations,
+            &batched_obs(1).mapv(|value| -value),
+            "final observation was negated by wrap_final_observations"
+        );
+        assert_eq!(
+            step.observations,
+            batched_obs(0).mapv(|value| -value),
+            "reset observation was negated by wrap_batched_observation, independently"
         );
     }
 

@@ -1,4 +1,6 @@
-use crate::space::{checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform};
+use crate::space::{
+    with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
+};
 use crate::{
     backend::{DType, TensorLike},
     GymnasiumError, Result,
@@ -43,25 +45,22 @@ where
             });
         }
 
-        let values = match checked_tensor_values(value) {
-            Ok(values) => values,
-            Err(check) => return check,
-        };
+        with_checked_tensor_values(value, |values| {
+            if values.len() != self.nvec.len() {
+                return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                    expected: self.nvec.len(),
+                    actual: values.len(),
+                });
+            }
 
-        if values.len() != self.nvec.len() {
-            return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
-                expected: self.nvec.len(),
-                actual: values.len(),
-            });
-        }
-
-        values
-            .iter()
-            .zip(self.start.iter().zip(self.end.iter()))
-            .position(|(value, (start, end))| value < start || end <= value)
-            .map_or(SpaceCheck::Valid, |index| {
-                SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
-            })
+            values
+                .iter()
+                .zip(self.start.iter().zip(self.end.iter()))
+                .position(|(value, (start, end))| value < start || end <= value)
+                .map_or(SpaceCheck::Valid, |index| {
+                    SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
+                })
+        })
     }
 }
 

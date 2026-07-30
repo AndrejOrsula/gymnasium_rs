@@ -9,8 +9,12 @@ pub mod clipping;
 pub mod normalize;
 pub mod normalize_reward;
 pub mod record_episode_statistics;
+mod stats;
 pub mod time_limit;
 pub mod vector;
+pub mod vector_normalize;
+pub mod vector_normalize_reward;
+pub mod vector_record_episode_statistics;
 
 /// Abstraction for wrapping [`Env`] instances with additional functionality.
 pub trait Wrapper<E: Env> {

@@ -43,6 +43,24 @@ where
         Ok(())
     }
 
+    /// Borrows the backing storage when the logical (row-major) order matches
+    /// the memory order; any other layout returns `Ok(None)`.
+    fn with_host_read<R>(&self, f: impl FnOnce(&[T]) -> R) -> Result<Option<R>> {
+        if !ndarray::Array::is_standard_layout(self) {
+            return Ok(None);
+        }
+        Ok(self.as_slice().map(f))
+    }
+
+    /// Mutably borrows the backing storage when the logical (row-major) order
+    /// matches the memory order; any other layout returns `Ok(None)`.
+    fn with_host_write<R>(&mut self, f: impl FnOnce(&mut [T]) -> R) -> Result<Option<R>> {
+        if !ndarray::Array::is_standard_layout(self) {
+            return Ok(None);
+        }
+        Ok(self.as_slice_mut().map(f))
+    }
+
     fn to_vec(&self) -> Result<Vec<T>> {
         if ndarray::Array::is_standard_layout(self) {
             let values = self

@@ -107,7 +107,11 @@ Within the tensor interface, `to_vec()` is the owned-value export path. It may
 copy or repack non-contiguous backend storage while preserving logical shape
 order. `replace_from_vec()` is the safe mutation path; its default replaces
 backend storage without assuming unique access to foreign or reference-counted
-buffers.
+buffers. `with_host_read()`/`with_host_write()` offer an optional borrowed
+fast path over the same logical element order: providers with a sound host
+view run the closure copy-free under a guard, providers without one report
+`Ok(None)` so callers fall back to the owned round trip, and a detected
+borrow/aliasing conflict is an error rather than a silent copy.
 
 With `cubecl-wgpu`, `CubeClWgpuBuffer` is the typed resident-device transport
 lease. It attaches logical shape, dtype, and WGPU device-selector metadata to a CubeCL
@@ -115,12 +119,31 @@ allocation, validates byte extent at import, and keeps raw-handle conversion an
 explicit provider adapter. Importing a raw handle is `unsafe` because CubeCL
 does not expose its originating runtime/device for validation. Resident traits
 expose fallible explicit-device constructors, validated per-dimension
-continuous-action bounds, and safe typed observation/action paths alongside
-their compatibility raw-handle methods.
+continuous-action bounds, and typed observation/action lease paths as the
+only device seam; raw-handle import remains confined to the explicit
+`unsafe` provider adapter.
 Resident transitions attach their fresh observation and explicit empty
 ordinary/final info maps. With NextStep autoreset, the same observation lease
 is the final observation for lanes selected by the device termination or
 truncation masks.
+
+### Vector wrappers
+
+`gymnasium_core` provides `VectorWrapper` and the `WrappedVectorEnv` adapter for
+wrapping a `VectorEnv` over its batched types, with stacking by nesting through
+`WrappedVectorEnv::wrap`. `VectorNormalizeObservation` and
+`VectorNormalizeReward` keep a single running mean/variance estimator shared
+across every worker lane, unlike the scalar `NormalizeObservation` and
+`NormalizeReward` attached inside each worker of a `SyncVectorEnv`, where each
+estimator would only ever see `1/num_envs` of the trajectory stream.
+`VectorRecordEpisodeStatistics` keeps per-lane episode return and length counters
+and injects them as a nested `"episode"` info entry with `"r"`/`"l"`. All three
+skip the synthetic NextStep autoreset entries a scalar wrapper would never
+observe, and normalizers treat final observations as transform-only. The
+recommended stack order puts `VectorRecordEpisodeStatistics` closest to the
+environment, so reported episode returns stay in the environment's own reward
+units while the agent still receives normalized rewards. Both normalizers expose
+`state()`/`set_state()` snapshots for checkpointing.
 
 ### Terminal visualization
 

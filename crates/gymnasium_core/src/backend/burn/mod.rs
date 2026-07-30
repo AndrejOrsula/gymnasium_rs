@@ -102,6 +102,30 @@ where
         Ok(())
     }
 
+    /// Borrows the host `TensorData` bytes as a typed slice.
+    ///
+    /// Burn 0.21 stores host data contiguously in logical order, so the borrow
+    /// always succeeds for a matching element type; a dtype/alignment mismatch
+    /// is a real error (`to_vec` fails identically, since it is built on the
+    /// same `as_slice`), not a `None` fallback.
+    fn with_host_read<R>(&self, f: impl FnOnce(&[T]) -> R) -> Result<Option<R>> {
+        let values = self.data.as_slice::<T>().map_err(|err| {
+            GymnasiumError::TypeError(format!("failed to borrow Burn tensor values: {err:?}"))
+        })?;
+        Ok(Some(f(values)))
+    }
+
+    /// Mutably borrows the host `TensorData` bytes as a typed slice, mutating
+    /// the stored data in place.
+    fn with_host_write<R>(&mut self, f: impl FnOnce(&mut [T]) -> R) -> Result<Option<R>> {
+        let values = self.data.as_mut_slice::<T>().map_err(|err| {
+            GymnasiumError::TypeError(format!(
+                "failed to mutably borrow Burn tensor values: {err:?}"
+            ))
+        })?;
+        Ok(Some(f(values)))
+    }
+
     fn to_vec(&self) -> Result<Vec<T>> {
         self.data.to_vec::<T>().map_err(|err| {
             GymnasiumError::TypeError(format!("failed to export Burn tensor values: {err:?}"))
