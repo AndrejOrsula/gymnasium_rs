@@ -8,8 +8,11 @@ use gymnasium_core::{
 use rand::SeedableRng;
 
 use crate::{
-    catalog::{AnyNativeEnv, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig},
+    catalog::{
+        AnyNativeEnv, AnyNativeVectorEnv, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig,
+    },
     classic_control::DiscreteAction,
+    preview::run_with_cleanup,
 };
 
 /// Construction config for a recorded scalar rollout over a Rust-native environment.
@@ -457,57 +460,76 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         &self,
         cfg: NativeRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedRollout> {
+        let span = tracing::info_span!(
+            "gymnasium.rollout.record",
+            environment_id = cfg.env_id(),
+            execution = "scalar",
+            requested_steps = cfg.steps(),
+            seed = cfg.seed(),
+        );
+        let _entered = span.enter();
         let spec = self.catalog.spec(cfg.env_id())?.clone();
-        let mut env = self.catalog.make(
+        let env = self.catalog.make(
             NativeEnvConfig::new(cfg.env_id())
                 .with_seed(cfg.seed())
                 .with_render_mode(cfg.render_mode().clone()),
         )?;
-        let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
-        let mut recorder =
-            ScalarTrajectoryRecorder::<AnyNativeEnv>::new(RecorderOptions::default());
+        let (reset_observation, reset_render_text, steps, batch) = run_with_cleanup(
+            env,
+            |env| {
+                let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
+                let mut recorder =
+                    ScalarTrajectoryRecorder::<AnyNativeEnv>::new(RecorderOptions::default());
 
-        let reset = env.reset()?;
-        let reset_observation = TensorRecord::from_tensor(&reset.observation)?;
-        recorder.record_reset(&reset.observation, &reset.info)?;
-        let reset_render_text = env.render_text()?;
+                let reset = env.reset()?;
+                let reset_observation = TensorRecord::from_tensor(&reset.observation)?;
+                recorder.record_reset(&reset.observation, &reset.info)?;
+                let reset_render_text = env.render_text()?;
 
-        let mut steps = Vec::new();
-        for step_index in 1..=cfg.steps() {
-            let action: DiscreteAction = env.action_space().sample(&mut rng)?;
-            let step = env.step(action.clone())?;
-            let action_record = TensorRecord::from_tensor(&action)?;
-            let observation_record = TensorRecord::from_tensor(&step.observation)?;
-            recorder.record_step(
-                &action,
-                &step.observation,
-                step.reward,
-                step.terminated,
-                step.truncated,
-                &step.info,
-            )?;
-            let render_text = env.render_text()?;
-            let terminated = step.terminated;
-            let truncated = step.truncated;
+                let mut steps = Vec::new();
+                for step_index in 1..=cfg.steps() {
+                    let action: DiscreteAction = env.action_space().sample(&mut rng)?;
+                    let step = env.step(action.clone())?;
+                    let action_record = TensorRecord::from_tensor(&action)?;
+                    let observation_record = TensorRecord::from_tensor(&step.observation)?;
+                    recorder.record_step(
+                        &action,
+                        &step.observation,
+                        step.reward,
+                        step.terminated,
+                        step.truncated,
+                        &step.info,
+                    )?;
+                    let render_text = env.render_text()?;
+                    let terminated = step.terminated;
+                    let truncated = step.truncated;
 
-            steps.push(NativeRecordedStep {
-                step_index,
-                action: action_record,
-                observation: observation_record,
-                reward: step.reward,
-                terminated,
-                truncated,
-                render_text,
-            });
+                    steps.push(NativeRecordedStep {
+                        step_index,
+                        action: action_record,
+                        observation: observation_record,
+                        reward: step.reward,
+                        terminated,
+                        truncated,
+                        render_text,
+                    });
 
-            if terminated || truncated {
-                break;
-            }
-        }
+                    if terminated || truncated {
+                        break;
+                    }
+                }
 
-        env.close()?;
+                let batch = recorder.into_trajectory_batch(metadata_from_spec(&cfg, &spec));
+                Ok((reset_observation, reset_render_text, steps, batch))
+            },
+            |env: &mut AnyNativeEnv| env.close(),
+        )?;
 
-        let batch = recorder.into_trajectory_batch(metadata_from_spec(&cfg, &spec));
+        tracing::info!(
+            recorded_steps = steps.len(),
+            episode_count = batch.len(),
+            "recorded native rollout"
+        );
 
         Ok(NativeRecordedRollout {
             spec,
@@ -522,68 +544,87 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         &self,
         cfg: NativeVectorRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedVectorRollout> {
+        let span = tracing::info_span!(
+            "gymnasium.rollout.record",
+            environment_id = cfg.env_id(),
+            execution = "vector",
+            requested_steps = cfg.steps(),
+            num_envs = cfg.num_envs(),
+            seed = cfg.seed(),
+            auto_reset_mode = cfg.auto_reset_mode().as_str(),
+        );
+        let _entered = span.enter();
         let spec = self.catalog.spec(cfg.env_id())?.clone();
-        let mut env = self.catalog.make_vector(
+        let env = self.catalog.make_vector(
             NativeVectorEnvConfig::new(cfg.env_id(), cfg.num_envs())
                 .with_seed(cfg.seed())
                 .with_render_mode(cfg.render_mode().clone())
                 .with_auto_reset_mode(cfg.auto_reset_mode()),
         )?;
-        let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
-        let mut recorder = VectorTrajectoryRecorder::<f32, usize, f32>::new(
-            cfg.num_envs(),
-            RecorderOptions::default()
-                .with_auto_reset_mode(dataset_auto_reset_mode(cfg.auto_reset_mode())),
+        let (reset_observations, reset_render_texts, steps, batch) = run_with_cleanup(
+            env,
+            |env| {
+                let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
+                let mut recorder = VectorTrajectoryRecorder::<f32, usize, f32>::new(
+                    cfg.num_envs(),
+                    RecorderOptions::default()
+                        .with_auto_reset_mode(dataset_auto_reset_mode(cfg.auto_reset_mode())),
+                );
+
+                let reset = env.reset(VectorResetOptions::new())?;
+                let reset_observations = TensorRecord::from_tensor(&reset.observations)?;
+                recorder.record_reset(env, &reset)?;
+                let reset_render_texts = env.render_texts()?;
+
+                let mut steps = Vec::new();
+                for step_index in 1..=cfg.steps() {
+                    let actions: DiscreteAction = env.batched_action_space().sample(&mut rng)?;
+                    let step = env.step(actions.clone())?;
+                    let action_record = TensorRecord::from_tensor(&actions)?;
+                    let observation_record = TensorRecord::from_tensor(&step.observations)?;
+                    recorder.record_step(env, &actions, &step)?;
+                    let worker_steps = step.worker_steps(cfg.num_envs())?;
+                    let render_texts = env.render_texts()?;
+                    let stop_after_step = cfg.auto_reset_mode() == VectorAutoResetMode::Disabled
+                        && step
+                            .terminations
+                            .iter()
+                            .zip(step.truncations.iter())
+                            .any(|(terminated, truncated)| *terminated || *truncated);
+
+                    steps.push(NativeRecordedVectorStep {
+                        step_index,
+                        actions: action_record,
+                        observations: observation_record,
+                        rewards: step.rewards,
+                        terminations: step.terminations,
+                        truncations: step.truncations,
+                        auto_reset_mask: step.auto_reset_mask,
+                        final_observation_mask: step.final_observation_mask,
+                        worker_steps,
+                        render_texts,
+                    });
+
+                    if stop_after_step {
+                        break;
+                    }
+                }
+
+                let mut metadata = metadata_from_spec(&cfg, &spec);
+                metadata = metadata
+                    .with_tag("num_envs", cfg.num_envs().to_string())
+                    .with_tag("auto_reset_mode", cfg.auto_reset_mode().as_str());
+                let batch = recorder.into_trajectory_batch(metadata);
+                Ok((reset_observations, reset_render_texts, steps, batch))
+            },
+            |env: &mut AnyNativeVectorEnv| env.close(),
+        )?;
+
+        tracing::info!(
+            recorded_steps = steps.len(),
+            episode_count = batch.len(),
+            "recorded native vector rollout"
         );
-
-        let reset = env.reset(VectorResetOptions::new())?;
-        let reset_observations = TensorRecord::from_tensor(&reset.observations)?;
-        recorder.record_reset(&reset)?;
-        let reset_render_texts = env.render_texts()?;
-
-        let mut steps = Vec::new();
-        for step_index in 1..=cfg.steps() {
-            let actions: DiscreteAction = env.batched_action_space().sample(&mut rng)?;
-            let step = env.step(actions.clone())?;
-            let action_record = TensorRecord::from_tensor(&actions)?;
-            let observation_record = TensorRecord::from_tensor(&step.observations)?;
-            recorder.record_step(&actions, &step)?;
-            let worker_steps = (0..cfg.num_envs())
-                .map(|worker_index| step.worker_step(worker_index))
-                .collect::<GymnasiumResult<Vec<_>>>()?;
-            let render_texts = env.render_texts()?;
-            let stop_after_step = cfg.auto_reset_mode() == VectorAutoResetMode::Disabled
-                && step
-                    .terminations
-                    .iter()
-                    .zip(step.truncations.iter())
-                    .any(|(terminated, truncated)| *terminated || *truncated);
-
-            steps.push(NativeRecordedVectorStep {
-                step_index,
-                actions: action_record,
-                observations: observation_record,
-                rewards: step.rewards,
-                terminations: step.terminations,
-                truncations: step.truncations,
-                auto_reset_mask: step.auto_reset_mask,
-                final_observation_mask: step.final_observation_mask,
-                worker_steps,
-                render_texts,
-            });
-
-            if stop_after_step {
-                break;
-            }
-        }
-
-        env.close()?;
-
-        let mut metadata = metadata_from_spec(&cfg, &spec);
-        metadata = metadata
-            .with_tag("num_envs", cfg.num_envs().to_string())
-            .with_tag("auto_reset_mode", cfg.auto_reset_mode().as_str());
-        let batch = recorder.into_trajectory_batch(metadata);
 
         Ok(NativeRecordedVectorRollout {
             spec,

@@ -21,6 +21,7 @@ ratatui-core = { workspace = true }
 ratatui-image = { workspace = true, optional = true, features = ["crossterm"] }
 ratatui-widgets = { workspace = true }
 thiserror = { workspace = true }
+tracing = { workspace = true }
 
 [dev-dependencies]
 insta = { workspace = true }

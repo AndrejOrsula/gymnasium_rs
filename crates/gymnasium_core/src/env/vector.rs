@@ -6,8 +6,8 @@ use num_traits::Zero;
 use super::{CheckOptions, CheckReport, Env, EnvCheckMode, RenderOutput, ResetOptions};
 use crate::{
     backend::{DType, TensorLike},
-    space::{SpaceCheck, SpaceCheckIssue, SpaceSampleUniform},
-    GymnasiumError, Info, InfoValue, Result, Space,
+    space::{SpaceCheck, SpaceCheckIssue, SpaceCompatibility, SpaceSampleUniform},
+    GymnasiumError, Info, InfoValue, MutationDisposition, Result, Space, VectorOperation,
 };
 
 /// Autoreset behavior for vectorized environments.
@@ -337,9 +337,14 @@ impl<S> BatchSpace<S> {
             ));
         }
 
-        let mut shape = Vec::with_capacity(single.shape().len() + 1);
+        let single_shape = single.fixed_tensor_shape().map_err(|issue| {
+            GymnasiumError::SpaceError(format!(
+                "BatchSpace::new cannot batch a space without a fixed tensor shape: {issue}"
+            ))
+        })?;
+        let mut shape = Vec::with_capacity(single_shape.len() + 1);
         shape.push(num_envs);
-        shape.extend_from_slice(single.shape());
+        shape.extend_from_slice(single_shape);
         Ok(Self {
             single,
             num_envs,
@@ -381,7 +386,7 @@ where
         }
 
         let Ok(worker_values) =
-            split_batched_tensor::<A, T>(value, self.num_envs, self.single.shape())
+            split_batched_tensor::<A, T>(value, self.num_envs, &self.shape[1..])
         else {
             return SpaceCheck::Invalid(SpaceCheckIssue::Rejected);
         };
@@ -419,6 +424,34 @@ pub struct VectorResetReturn<V: VectorEnv> {
     pub observations: V::BatchedTensorLike,
     pub infos: VectorInfo,
     pub reset_mask: Vec<bool>,
+}
+
+impl<V> VectorResetReturn<V>
+where
+    V: VectorEnv,
+{
+    /// Validate reset fields that do not require the producer's observation space.
+    pub fn validate_structure(&self, expected: usize) -> Result<()> {
+        validate_vector_step_len("reset_mask", self.reset_mask.len(), expected)?;
+        validate_vector_step_len("infos", self.infos.num_envs(), expected)?;
+        if !self.reset_mask.iter().any(|reset| *reset) {
+            return Err(GymnasiumError::ValueError(
+                "vector reset result must reset at least one worker".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Validate one complete reset result against its producing environment.
+    pub fn validate_for(&self, env: &V) -> Result<()> {
+        let expected = env.num_envs();
+        self.validate_structure(expected)?;
+        validate_vector_observations(
+            "reset observations",
+            env.batched_observation_space(),
+            &self.observations,
+        )
+    }
 }
 
 /// Return value of [`VectorEnv::step`].
@@ -562,6 +595,73 @@ impl<V> VectorStepReturn<V>
 where
     V: VectorEnv,
 {
+    /// Validate shape-independent vector-return structure.
+    pub fn validate_structure(&self, expected: usize) -> Result<()> {
+        self.validate_worker_lengths(expected)?;
+
+        let has_any_final = self.final_observation_mask.iter().any(|value| *value);
+        match (has_any_final, self.final_observations.is_some()) {
+            (true, false) => {
+                return Err(GymnasiumError::ValueError(
+                    "final_observation_mask contains true but final_observations is absent"
+                        .to_string(),
+                ));
+            }
+            (false, true) => {
+                return Err(GymnasiumError::ValueError(
+                    "final_observations is present but final_observation_mask contains no true entries"
+                        .to_string(),
+                ));
+            }
+            _ => {}
+        }
+
+        for worker_index in 0..expected {
+            self.worker_step_unchecked(worker_index)?;
+        }
+        Ok(())
+    }
+
+    /// Validate one complete step result against its producing environment and autoreset mode.
+    pub fn validate_for(&self, env: &V) -> Result<()> {
+        let expected = env.num_envs();
+        self.validate_structure(expected)?;
+        validate_vector_observations(
+            "step observations",
+            env.batched_observation_space(),
+            &self.observations,
+        )?;
+        if let Some(final_observations) = &self.final_observations {
+            validate_vector_observations(
+                "final observations",
+                env.batched_observation_space(),
+                final_observations,
+            )?;
+        }
+
+        for worker_index in 0..expected {
+            let worker = self.worker_step_unchecked(worker_index)?;
+            let legal = match env.auto_reset_mode() {
+                VectorAutoResetMode::Disabled => worker.kind() == VectorWorkerStepKind::Transition,
+                VectorAutoResetMode::NextStep => {
+                    worker.kind() != VectorWorkerStepKind::SameStepAutoReset
+                }
+                VectorAutoResetMode::SameStep => {
+                    worker.kind() != VectorWorkerStepKind::NextStepAutoReset
+                        && worker.done() == self.auto_reset_mask[worker_index]
+                }
+            };
+            if !legal {
+                return Err(GymnasiumError::ValueError(format!(
+                    "worker {worker_index} returned '{}' under '{}' autoreset mode",
+                    worker.kind().as_str(),
+                    env.auto_reset_mode().as_str(),
+                )));
+            }
+        }
+        Ok(())
+    }
+
     pub fn validate_worker_lengths(&self, expected: usize) -> Result<()> {
         validate_vector_step_len("rewards", self.rewards.len(), expected)?;
         validate_vector_step_len("terminations", self.terminations.len(), expected)?;
@@ -579,13 +679,34 @@ where
 
     pub fn worker_step(&self, worker_index: usize) -> Result<VectorWorkerStep> {
         let num_workers = self.rewards.len();
-        self.validate_worker_lengths(num_workers)?;
+        self.validate_structure(num_workers)?;
         if worker_index >= num_workers {
             return Err(GymnasiumError::ValueError(format!(
                 "Worker index {worker_index} is outside vector step return with {num_workers} workers"
             )));
         }
 
+        self.worker_step_unchecked(worker_index)
+    }
+
+    /// Classify every worker after one whole-return validation pass.
+    pub fn worker_steps(&self, expected: usize) -> Result<Vec<VectorWorkerStep>> {
+        self.validate_structure(expected)?;
+        (0..expected)
+            .map(|worker_index| self.worker_step_unchecked(worker_index))
+            .collect()
+    }
+
+    /// Validate this return against its producer and classify every worker in one pass.
+    #[cfg(feature = "dataset")]
+    pub(crate) fn worker_steps_for(&self, env: &V) -> Result<Vec<VectorWorkerStep>> {
+        self.validate_for(env)?;
+        (0..env.num_envs())
+            .map(|worker_index| self.worker_step_unchecked(worker_index))
+            .collect()
+    }
+
+    fn worker_step_unchecked(&self, worker_index: usize) -> Result<VectorWorkerStep> {
         let terminated = self.terminations[worker_index];
         let truncated = self.truncations[worker_index];
         let done = terminated || truncated;
@@ -681,6 +802,13 @@ enum WorkerState {
 }
 
 /// Synchronous vectorization wrapper for ordinary scalar [`Env`] instances.
+///
+/// A reset/step failure classified as [`MutationDisposition::ProviderUnknown`] or
+/// [`MutationDisposition::Poisoned`] poisons the aggregate. While poisoned, stepping and partial
+/// resets are rejected; a successful full-worker reset is the only in-place recovery and clears
+/// the poison. Closing remains allowed and attempts every not-yet-attempted worker exactly once.
+/// A failed close is terminal for this aggregate and is never retried, because the provider's
+/// close state is unknown.
 pub struct SyncVectorEnv<E: Env> {
     envs: Vec<E>,
     action_space: E::ActionSpace,
@@ -690,6 +818,9 @@ pub struct SyncVectorEnv<E: Env> {
     auto_reset_mode: VectorAutoResetMode,
     states: Vec<WorkerState>,
     last_observations: Vec<Option<E::TensorLike>>,
+    poisoned: bool,
+    close_attempted: Vec<bool>,
+    close_failed: bool,
 }
 
 impl<E> SyncVectorEnv<E>
@@ -708,18 +839,21 @@ where
         let observation_space = first.observation_space().clone();
 
         for (worker_index, env) in envs.iter().enumerate().skip(1) {
-            if env.action_space().shape() != action_space.shape() {
+            if matches!(
+                action_space.compatibility(env.action_space()),
+                SpaceCompatibility::Incompatible { .. }
+            ) {
                 return Err(GymnasiumError::InvalidConfigError(format!(
-                    "Worker {worker_index} action space shape {:?} does not match {:?}",
-                    env.action_space().shape(),
-                    action_space.shape()
+                    "Worker {worker_index} action space is semantically incompatible with worker 0"
                 )));
             }
-            if env.observation_space().shape() != observation_space.shape() {
+            if matches!(
+                observation_space.compatibility(env.observation_space()),
+                SpaceCompatibility::Incompatible { .. }
+            ) {
                 return Err(GymnasiumError::InvalidConfigError(format!(
-                    "Worker {worker_index} observation space shape {:?} does not match {:?}",
-                    env.observation_space().shape(),
-                    observation_space.shape()
+                    "Worker {worker_index} observation space is semantically incompatible with \
+                     worker 0"
                 )));
             }
         }
@@ -740,6 +874,9 @@ where
             auto_reset_mode,
             states: vec![WorkerState::NeedsReset; num_envs],
             last_observations: (0..num_envs).map(|_| None).collect(),
+            poisoned: false,
+            close_attempted: vec![false; num_envs],
+            close_failed: false,
         })
     }
 
@@ -771,13 +908,66 @@ where
     }
 
     fn ensure_not_closed(&self, operation: &str) -> Result<()> {
-        if self.states.contains(&WorkerState::Closed) {
+        if self.close_attempted.iter().any(|attempted| *attempted) {
             Err(GymnasiumError::EnvLifecycleError(format!(
                 "{operation} called after close"
+            )))
+        } else if self.poisoned {
+            Err(GymnasiumError::EnvLifecycleError(format!(
+                "{operation} called while vector environment is poisoned; perform a full reset or close"
             )))
         } else {
             Ok(())
         }
+    }
+
+    fn ensure_step_allowed(&self) -> Result<()> {
+        if self.close_attempted.iter().any(|attempted| *attempted) {
+            return Err(vector_operation_error(
+                VectorOperation::Step,
+                None,
+                Vec::new(),
+                MutationDisposition::Closed,
+                GymnasiumError::EnvLifecycleError("step called after close began".to_string()),
+            ));
+        }
+        if self.poisoned {
+            return Err(vector_operation_error(
+                VectorOperation::Step,
+                None,
+                Vec::new(),
+                MutationDisposition::Poisoned,
+                GymnasiumError::EnvLifecycleError(
+                    "step called while vector environment is poisoned; perform a full reset or close"
+                        .to_string(),
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn ensure_reset_allowed(&self, reset_mask: &[bool]) -> Result<()> {
+        if self.close_attempted.iter().any(|attempted| *attempted) {
+            return Err(vector_operation_error(
+                VectorOperation::Reset,
+                None,
+                Vec::new(),
+                MutationDisposition::Closed,
+                GymnasiumError::EnvLifecycleError("reset called after close began".to_string()),
+            ));
+        }
+        if self.poisoned && !reset_mask.iter().all(|reset| *reset) {
+            return Err(vector_operation_error(
+                VectorOperation::Reset,
+                None,
+                Vec::new(),
+                MutationDisposition::Poisoned,
+                GymnasiumError::EnvLifecycleError(
+                    "poisoned vector environment requires a full-worker reset".to_string(),
+                ),
+            ));
+        }
+        Ok(())
     }
 }
 
@@ -827,11 +1017,36 @@ where
     where
         Self: Sized,
     {
-        self.ensure_not_closed("reset")?;
         let num_envs = self.num_envs();
-        let (reset_mask, worker_options) = options.resolve(num_envs)?.into_parts();
+        let plan = options.resolve(num_envs).map_err(|source| {
+            vector_operation_error(
+                VectorOperation::Reset,
+                None,
+                Vec::new(),
+                MutationDisposition::Unchanged,
+                source,
+            )
+        })?;
+        let (reset_mask, worker_options) = plan.into_parts();
+        self.ensure_reset_allowed(&reset_mask)?;
+
+        for (worker_index, should_reset) in reset_mask.iter().copied().enumerate() {
+            if !should_reset && self.last_observations[worker_index].is_none() {
+                return Err(vector_operation_error(
+                    VectorOperation::Reset,
+                    Some(worker_index),
+                    Vec::new(),
+                    MutationDisposition::Unchanged,
+                    GymnasiumError::EnvLifecycleError(format!(
+                        "Vector worker {worker_index} has no cached observation; reset it first"
+                    )),
+                ));
+            }
+        }
+
         let mut reset_infos = (0..num_envs).map(|_| None).collect::<Vec<_>>();
         let mut reset_observations = (0..num_envs).map(|_| None).collect::<Vec<_>>();
+        let mut committed_workers = Vec::new();
 
         for (worker_index, (should_reset, worker_options)) in reset_mask
             .iter()
@@ -840,77 +1055,159 @@ where
             .enumerate()
         {
             if should_reset {
-                let reset = self.envs[worker_index]
-                    .reset_with(worker_options)
-                    .map_err(|source| vector_worker_error("reset", worker_index, source))?;
+                let reset = match self.envs[worker_index].reset_with(worker_options) {
+                    Ok(reset) => reset,
+                    Err(source) => {
+                        self.poisoned = true;
+                        return Err(vector_operation_error(
+                            VectorOperation::Reset,
+                            Some(worker_index),
+                            committed_workers,
+                            MutationDisposition::ProviderUnknown,
+                            source,
+                        ));
+                    }
+                };
                 reset_infos[worker_index] = Some(reset.info);
                 reset_observations[worker_index] = Some(reset.observation);
-                self.states[worker_index] = WorkerState::Ready;
+                committed_workers.push(worker_index);
             }
         }
 
-        let observations = {
+        let observations_result = {
             let mut refs = Vec::with_capacity(num_envs);
             for worker_index in 0..num_envs {
                 if reset_mask[worker_index] {
                     refs.push(
                         reset_observations[worker_index]
                             .as_ref()
-                            .expect("reset observation exists for reset worker"),
+                            .expect("successful reset always stores its observation"),
                     );
                 } else {
-                    refs.push(self.last_observation(worker_index)?);
+                    refs.push(
+                        self.last_observations[worker_index]
+                            .as_ref()
+                            .expect("unreset observations were preflighted"),
+                    );
                 }
             }
             batch_tensors::<E::DType, E::TensorLike>(refs)
-        }?;
+        };
+        let observations = match observations_result {
+            Ok(observations) => observations,
+            Err(source) => {
+                self.poisoned = true;
+                return Err(vector_operation_error(
+                    VectorOperation::Reset,
+                    None,
+                    committed_workers,
+                    MutationDisposition::Poisoned,
+                    source,
+                ));
+            }
+        };
+
+        let infos = match VectorInfo::from_optional_infos(num_envs, reset_infos) {
+            Ok(infos) => infos,
+            Err(source) => {
+                self.poisoned = true;
+                return Err(vector_operation_error(
+                    VectorOperation::Reset,
+                    None,
+                    committed_workers,
+                    MutationDisposition::Poisoned,
+                    source,
+                ));
+            }
+        };
+
+        let reset_return = VectorResetReturn {
+            observations,
+            infos,
+            reset_mask,
+        };
+        if let Err(source) = reset_return.validate_for(self) {
+            self.poisoned = true;
+            return Err(vector_operation_error(
+                VectorOperation::Reset,
+                None,
+                committed_workers,
+                MutationDisposition::Poisoned,
+                source,
+            ));
+        }
 
         for (worker_index, observation) in reset_observations.iter_mut().enumerate() {
             if let Some(observation) = observation.take() {
                 self.last_observations[worker_index] = Some(observation);
+                self.states[worker_index] = WorkerState::Ready;
             }
         }
-
-        Ok(VectorResetReturn {
-            observations,
-            infos: VectorInfo::from_optional_infos(num_envs, reset_infos)?,
-            reset_mask,
-        })
+        self.poisoned = false;
+        Ok(reset_return)
     }
 
     fn step(&mut self, actions: Self::BatchedActionTensorLike) -> Result<VectorStepReturn<Self>>
     where
         Self: Sized,
     {
-        self.ensure_not_closed("step")?;
+        self.ensure_step_allowed()?;
         if let Some(issue) = self.batched_action_space.check(&actions).issue() {
-            return Err(GymnasiumError::SpaceError(format!(
-                "Vector action rejected by batched_action_space: {issue}"
-            )));
+            return Err(vector_operation_error(
+                VectorOperation::Step,
+                None,
+                Vec::new(),
+                MutationDisposition::Unchanged,
+                GymnasiumError::SpaceError(format!(
+                    "Vector action rejected by batched_action_space: {issue}"
+                )),
+            ));
         }
 
         for (worker_index, state) in self.states.iter().copied().enumerate() {
             match (state, self.auto_reset_mode) {
                 (WorkerState::NeedsReset, _) => {
-                    return Err(GymnasiumError::EnvLifecycleError(format!(
-                        "Vector worker {worker_index} step called before reset"
-                    )));
+                    return Err(vector_operation_error(
+                        VectorOperation::Step,
+                        Some(worker_index),
+                        Vec::new(),
+                        MutationDisposition::Unchanged,
+                        GymnasiumError::EnvLifecycleError(format!(
+                            "Vector worker {worker_index} step called before reset"
+                        )),
+                    ));
                 }
                 (WorkerState::Closed, _) => {
-                    return Err(GymnasiumError::EnvLifecycleError(
-                        "step called after close".to_string(),
+                    return Err(vector_operation_error(
+                        VectorOperation::Step,
+                        Some(worker_index),
+                        Vec::new(),
+                        MutationDisposition::Closed,
+                        GymnasiumError::EnvLifecycleError("step called after close".to_string()),
                     ));
                 }
                 (WorkerState::Done, VectorAutoResetMode::Disabled) => {
-                    return Err(GymnasiumError::EnvLifecycleError(format!(
-                        "Vector worker {worker_index} step called after episode ended; call \
-                         reset with a reset mask first"
-                    )));
+                    return Err(vector_operation_error(
+                        VectorOperation::Step,
+                        Some(worker_index),
+                        Vec::new(),
+                        MutationDisposition::Unchanged,
+                        GymnasiumError::EnvLifecycleError(format!(
+                            "Vector worker {worker_index} step called after episode ended; call \
+                             reset with a reset mask first"
+                        )),
+                    ));
                 }
                 (WorkerState::Done, VectorAutoResetMode::SameStep) => {
-                    return Err(GymnasiumError::EnvLifecycleError(format!(
-                        "Vector worker {worker_index} is unexpectedly pending same-step reset"
-                    )));
+                    return Err(vector_operation_error(
+                        VectorOperation::Step,
+                        Some(worker_index),
+                        Vec::new(),
+                        MutationDisposition::Unchanged,
+                        GymnasiumError::EnvLifecycleError(format!(
+                            "Vector worker {worker_index} is unexpectedly pending same-step reset"
+                        )),
+                    ));
                 }
                 (WorkerState::Done | WorkerState::Ready, VectorAutoResetMode::NextStep)
                 | (
@@ -924,7 +1221,16 @@ where
             &actions,
             self.num_envs(),
             self.action_space.shape(),
-        )?;
+        )
+        .map_err(|source| {
+            vector_operation_error(
+                VectorOperation::Step,
+                None,
+                Vec::new(),
+                MutationDisposition::Unchanged,
+                source,
+            )
+        })?;
         let num_envs = self.num_envs();
         let mut observations = Vec::with_capacity(num_envs);
         let mut infos = (0..num_envs).map(|_| None).collect::<Vec<_>>();
@@ -935,6 +1241,7 @@ where
         let mut auto_reset_mask = vec![false; num_envs];
         let mut final_observation_mask = vec![false; num_envs];
         let mut final_observation_values = (0..num_envs).map(|_| None).collect::<Vec<_>>();
+        let mut committed_workers = Vec::with_capacity(num_envs);
 
         for (worker_index, action) in actions.into_iter().enumerate() {
             match self.states[worker_index] {
@@ -950,9 +1257,20 @@ where
                 }
                 WorkerState::Done => match self.auto_reset_mode {
                     VectorAutoResetMode::NextStep => {
-                        let reset = self.envs[worker_index].reset().map_err(|source| {
-                            vector_worker_error("autoreset", worker_index, source)
-                        })?;
+                        let reset = match self.envs[worker_index].reset() {
+                            Ok(reset) => reset,
+                            Err(source) => {
+                                self.poisoned = true;
+                                return Err(vector_operation_error(
+                                    VectorOperation::Step,
+                                    Some(worker_index),
+                                    committed_workers,
+                                    MutationDisposition::ProviderUnknown,
+                                    source,
+                                ));
+                            }
+                        };
+                        committed_workers.push(worker_index);
                         rewards.push(E::RewardType::zero());
                         terminations.push(false);
                         truncations.push(false);
@@ -974,9 +1292,20 @@ where
                     }
                 },
                 WorkerState::Ready => {
-                    let step = self.envs[worker_index]
-                        .step(action)
-                        .map_err(|source| vector_worker_error("step", worker_index, source))?;
+                    let step = match self.envs[worker_index].step(action) {
+                        Ok(step) => step,
+                        Err(source) => {
+                            self.poisoned = true;
+                            return Err(vector_operation_error(
+                                VectorOperation::Step,
+                                Some(worker_index),
+                                committed_workers,
+                                MutationDisposition::ProviderUnknown,
+                                source,
+                            ));
+                        }
+                    };
+                    committed_workers.push(worker_index);
                     let done = step.terminated || step.truncated;
                     rewards.push(step.reward);
                     terminations.push(step.terminated);
@@ -997,9 +1326,19 @@ where
                                 self.states[worker_index] = WorkerState::Done;
                             }
                             VectorAutoResetMode::SameStep => {
-                                let reset = self.envs[worker_index].reset().map_err(|source| {
-                                    vector_worker_error("autoreset", worker_index, source)
-                                })?;
+                                let reset = match self.envs[worker_index].reset() {
+                                    Ok(reset) => reset,
+                                    Err(source) => {
+                                        self.poisoned = true;
+                                        return Err(vector_operation_error(
+                                            VectorOperation::Step,
+                                            Some(worker_index),
+                                            committed_workers,
+                                            MutationDisposition::ProviderUnknown,
+                                            source,
+                                        ));
+                                    }
+                                };
                                 observations.push(reset.observation);
                                 infos[worker_index] = Some(reset.info);
                                 auto_reset_mask[worker_index] = true;
@@ -1015,7 +1354,20 @@ where
             }
         }
 
-        let batched_observations = batch_tensors::<E::DType, E::TensorLike>(observations.iter())?;
+        let batched_observations =
+            match batch_tensors::<E::DType, E::TensorLike>(observations.iter()) {
+                Ok(observations) => observations,
+                Err(source) => {
+                    self.poisoned = true;
+                    return Err(vector_operation_error(
+                        VectorOperation::Step,
+                        None,
+                        committed_workers,
+                        MutationDisposition::Poisoned,
+                        source,
+                    ));
+                }
+            };
         let final_observations = if final_observation_mask.iter().any(|value| *value) {
             let final_refs = (0..num_envs)
                 .map(|worker_index| {
@@ -1024,26 +1376,76 @@ where
                         .unwrap_or(&observations[worker_index])
                 })
                 .collect::<Vec<_>>();
-            Some(batch_tensors::<E::DType, E::TensorLike>(final_refs)?)
+            match batch_tensors::<E::DType, E::TensorLike>(final_refs) {
+                Ok(observations) => Some(observations),
+                Err(source) => {
+                    self.poisoned = true;
+                    return Err(vector_operation_error(
+                        VectorOperation::Step,
+                        None,
+                        committed_workers,
+                        MutationDisposition::Poisoned,
+                        source,
+                    ));
+                }
+            }
         } else {
             None
+        };
+
+        let infos = match VectorInfo::from_optional_infos(num_envs, infos) {
+            Ok(infos) => infos,
+            Err(source) => {
+                self.poisoned = true;
+                return Err(vector_operation_error(
+                    VectorOperation::Step,
+                    None,
+                    committed_workers,
+                    MutationDisposition::Poisoned,
+                    source,
+                ));
+            }
+        };
+        let final_infos = match VectorInfo::from_optional_infos(num_envs, final_infos) {
+            Ok(infos) => infos,
+            Err(source) => {
+                self.poisoned = true;
+                return Err(vector_operation_error(
+                    VectorOperation::Step,
+                    None,
+                    committed_workers,
+                    MutationDisposition::Poisoned,
+                    source,
+                ));
+            }
         };
 
         for (worker_index, observation) in observations.into_iter().enumerate() {
             self.last_observations[worker_index] = Some(observation);
         }
 
-        Ok(VectorStepReturn {
+        let step_return = VectorStepReturn {
             observations: batched_observations,
             rewards,
             terminations,
             truncations,
-            infos: VectorInfo::from_optional_infos(num_envs, infos)?,
+            infos,
             auto_reset_mask,
             final_observation_mask,
             final_observations,
-            final_infos: VectorInfo::from_optional_infos(num_envs, final_infos)?,
-        })
+            final_infos,
+        };
+        if let Err(source) = step_return.validate_for(self) {
+            self.poisoned = true;
+            return Err(vector_operation_error(
+                VectorOperation::Step,
+                None,
+                committed_workers,
+                MutationDisposition::Poisoned,
+                source,
+            ));
+        }
+        Ok(step_return)
     }
 
     fn render(&mut self) -> Result<Vec<RenderOutput>> {
@@ -1059,35 +1461,61 @@ where
     }
 
     fn close(&mut self) -> Result<()> {
-        if self
-            .states
-            .iter()
-            .all(|state| *state == WorkerState::Closed)
-        {
+        if self.close_attempted.iter().all(|attempted| *attempted) {
+            if self.close_failed {
+                return Err(vector_operation_error(
+                    VectorOperation::Close,
+                    None,
+                    Vec::new(),
+                    MutationDisposition::Closed,
+                    GymnasiumError::EnvLifecycleError(
+                        "close was already attempted for every worker and at least one provider failed"
+                            .to_string(),
+                    ),
+                ));
+            }
             return Ok(());
         }
 
+        let mut committed_workers = Vec::new();
+        let mut failures = Vec::new();
         for (worker_index, env) in self.envs.iter_mut().enumerate() {
-            env.close()
-                .map_err(|source| vector_worker_error("close", worker_index, source))?;
+            if self.close_attempted[worker_index] {
+                continue;
+            }
+            self.close_attempted[worker_index] = true;
+            match env.close() {
+                Ok(()) => {
+                    committed_workers.push(worker_index);
+                    self.states[worker_index] = WorkerState::Closed;
+                }
+                Err(source) => failures.push((worker_index, source)),
+            }
         }
-        self.states.fill(WorkerState::Closed);
-        Ok(())
-    }
-}
 
-impl<E> SyncVectorEnv<E>
-where
-    E: Env,
-{
-    fn last_observation(&self, worker_index: usize) -> Result<&E::TensorLike> {
-        self.last_observations[worker_index]
-            .as_ref()
-            .ok_or_else(|| {
-                GymnasiumError::EnvLifecycleError(format!(
-                    "Vector worker {worker_index} has no cached observation; reset it first"
-                ))
-            })
+        let mut failures = failures.into_iter();
+        let Some((failed_worker, first_source)) = failures.next() else {
+            return Ok(());
+        };
+        let additional = failures
+            .map(|(worker, error)| format!("worker {worker}: {error}"))
+            .collect::<Vec<_>>();
+        let source = if additional.is_empty() {
+            first_source
+        } else {
+            GymnasiumError::DependencyError(format!(
+                "{first_source}; additional close failures: {}",
+                additional.join("; ")
+            ))
+        };
+        self.close_failed = true;
+        Err(vector_operation_error(
+            VectorOperation::Close,
+            Some(failed_worker),
+            committed_workers,
+            MutationDisposition::ProviderUnknown,
+            source,
+        ))
     }
 }
 
@@ -1331,6 +1759,12 @@ where
 
     let single_len = num_elements(single_shape)?;
 
+    if single_len == 0 {
+        return (0..num_envs)
+            .map(|_| T::from_shape_vec(single_shape, Vec::new()))
+            .collect();
+    }
+
     // Borrowed-host fast path: carve the per-worker chunks directly out of the backend's storage,
     // paying one copy per chunk instead of a whole-tensor export plus a per-chunk copy. Tensor
     // construction deliberately happens after the provider guard is released. `Ok(None)` = no
@@ -1409,6 +1843,22 @@ fn vector_worker_error(
     }
 }
 
+fn vector_operation_error(
+    operation: VectorOperation,
+    failed_worker: Option<usize>,
+    committed_workers: Vec<usize>,
+    disposition: MutationDisposition,
+    source: GymnasiumError,
+) -> GymnasiumError {
+    GymnasiumError::VectorOperationError {
+        operation,
+        failed_worker,
+        committed_workers,
+        disposition,
+        source: Box::new(source),
+    }
+}
+
 fn validate_vector_step_len(field: &str, actual: usize, expected: usize) -> Result<()> {
     if actual == expected {
         Ok(())
@@ -1416,6 +1866,20 @@ fn validate_vector_step_len(field: &str, actual: usize, expected: usize) -> Resu
         Err(GymnasiumError::ValueError(format!(
             "{field} must have {expected} worker entries, got {actual}"
         )))
+    }
+}
+
+fn validate_vector_observations<A, T, S>(label: &str, space: &S, value: &T) -> Result<()>
+where
+    A: DType,
+    T: TensorLike<A>,
+    S: Space<A, T>,
+{
+    match space.check(value) {
+        SpaceCheck::Valid => Ok(()),
+        SpaceCheck::Invalid(issue) => Err(GymnasiumError::ValueError(format!(
+            "{label} are invalid for batched_observation_space: {issue}"
+        ))),
     }
 }
 

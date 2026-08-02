@@ -78,6 +78,108 @@ where
     }
 }
 
+/// The alphabet used by a text space.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum TextAlphabet {
+    /// ASCII letters and decimal digits.
+    AsciiAlphanumeric,
+}
+
+/// Semantic identity for a space, with the dtype kept in the type parameter.
+///
+/// The default [`Space::semantics`] implementation uses only the tensor shape so existing
+/// external implementations remain source-compatible. Built-in spaces override it with the
+/// values that affect membership. No runtime dtype tag is stored: `A` remains part of the Rust
+/// type-level interface.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpaceSemantics<A: DType> {
+    /// A space that exposes only its tensor shape through the default interface.
+    Shape { shape: Vec<usize> },
+    /// A bounded tensor space.
+    Box {
+        shape: Vec<usize>,
+        bounds: BoxBounds<A>,
+    },
+    /// A scalar discrete space.
+    Discrete { n: usize, start: usize },
+    /// A binary tensor space, retaining both its element count and layout.
+    MultiBinary { count: usize, shape: Vec<usize> },
+    /// A tensor product of discrete ranges.
+    MultiDiscrete {
+        shape: Vec<usize>,
+        nvec: Vec<A>,
+        start: Vec<A>,
+    },
+    /// A variable-length text space.
+    Text {
+        min_len: usize,
+        max_len: usize,
+        alphabet: TextAlphabet,
+    },
+    /// An ordered tuple of nested spaces.
+    Tuple { members: Vec<Self> },
+    /// An ordered dictionary of named nested spaces.
+    Dict { entries: Vec<(String, Self)> },
+}
+
+/// Result of comparing two spaces through the owning [`Space`] interface.
+#[derive(Clone, Debug, PartialEq)]
+pub enum SpaceCompatibility<A: DType> {
+    /// The spaces have the same typed semantic identity.
+    Compatible,
+    /// The spaces differ in shape or another membership-defining semantic.
+    Incompatible {
+        expected: SpaceSemantics<A>,
+        actual: SpaceSemantics<A>,
+    },
+}
+
+impl<A: DType> SpaceCompatibility<A> {
+    #[must_use]
+    pub const fn is_compatible(&self) -> bool {
+        matches!(self, Self::Compatible)
+    }
+
+    #[must_use]
+    pub const fn is_incompatible(&self) -> bool {
+        !self.is_compatible()
+    }
+}
+
+/// Typed reason that a space cannot be represented as one fixed tensor per worker.
+#[derive(Clone, Debug, Eq, PartialEq)]
+pub enum SpaceBatchabilityIssue {
+    /// Text samples have lengths in a range rather than one fixed tensor shape.
+    VariableLengthText {
+        min_len: usize,
+        max_len: usize,
+        alphabet: TextAlphabet,
+    },
+    /// A nested member cannot participate in a fixed-tensor batch.
+    Nested { path: String, issue: Box<Self> },
+}
+
+impl std::fmt::Display for SpaceBatchabilityIssue {
+    fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::VariableLengthText {
+                min_len,
+                max_len,
+                alphabet,
+            } => write!(
+                f,
+                "text space has variable length {min_len}..={max_len} ({alphabet:?})"
+            ),
+            Self::Nested { path, issue } => {
+                write!(
+                    f,
+                    "nested space {path} is not fixed-tensor batchable: {issue}"
+                )
+            }
+        }
+    }
+}
+
 /// Interface for all spaces that specify the valid values of actions and observations for each
 /// environment.
 ///
@@ -121,6 +223,56 @@ pub trait Space<A: DType, T: TensorLike<A>> {
         } else {
             SpaceCheck::Invalid(SpaceCheckIssue::Rejected)
         }
+    }
+
+    /// Describe the membership-defining semantics of this space.
+    ///
+    /// Existing external implementations default to shape-only semantics. Built-in spaces
+    /// override this method so callers do not accidentally treat equal-shaped but
+    /// semantically different spaces as interchangeable.
+    fn semantics(&self) -> SpaceSemantics<A> {
+        SpaceSemantics::Shape {
+            shape: self.shape().to_vec(),
+        }
+    }
+
+    /// Return whether a semantic witness is compatible with this space.
+    ///
+    /// Existing external implementations keep shape-only compatibility by accepting every
+    /// witness after [`Space::compatibility`] has compared shapes. Built-in spaces override this
+    /// hook with their membership-defining values. A shape-only witness is accepted so a built-in
+    /// space remains compatible with an external implementation that has not opted into semantic
+    /// witnesses.
+    #[doc(hidden)]
+    fn matches_semantics(&self, _other: &SpaceSemantics<A>) -> bool {
+        true
+    }
+
+    /// Compare this space with another space of the same type-level dtype and tensor backend.
+    ///
+    /// The result carries typed semantic witnesses for an incompatibility; callers do not need
+    /// to parse a formatted error. Comparison is symmetric: each implementation evaluates the
+    /// other's witness, while defaulted external implementations remain shape-only.
+    fn compatibility(&self, other: &dyn Space<A, T>) -> SpaceCompatibility<A> {
+        let expected = self.semantics();
+        let actual = other.semantics();
+        if self.shape() == other.shape()
+            && self.matches_semantics(&actual)
+            && other.matches_semantics(&expected)
+        {
+            SpaceCompatibility::Compatible
+        } else {
+            SpaceCompatibility::Incompatible { expected, actual }
+        }
+    }
+
+    /// Return the fixed sample shape used by fixed-tensor batching.
+    ///
+    /// Existing external implementations are assumed to produce fixed tensors by default. A
+    /// variable-length implementation must override this method with a typed rejection. Shapes
+    /// containing zero dimensions remain valid fixed tensor shapes.
+    fn fixed_tensor_shape(&self) -> std::result::Result<&[usize], SpaceBatchabilityIssue> {
+        Ok(self.shape())
     }
 }
 

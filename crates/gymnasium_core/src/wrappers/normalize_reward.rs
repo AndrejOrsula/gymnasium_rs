@@ -2,9 +2,16 @@
 
 use core::marker::PhantomData;
 
-use num_traits::ToPrimitive;
+use num_traits::{Float, ToPrimitive};
 
-use crate::{env::Env, wrappers::stats::RunningMeanStd, wrappers::Wrapper, Result};
+use crate::{
+    env::Env,
+    wrappers::stats::{
+        checked_discounted_return, validate_epsilon, validate_gamma, RunningMeanStd,
+    },
+    wrappers::Wrapper,
+    GymnasiumError, Result,
+};
 
 /// A [`Wrapper`] that rescales each reward by the running standard deviation of the
 /// **discounted return**, not the raw reward. The analogue of Gymnasium's `NormalizeReward`.
@@ -17,7 +24,8 @@ use crate::{env::Env, wrappers::stats::RunningMeanStd, wrappers::Wrapper, Result
 ///
 /// The `mean`/`m2`/`count` statistics accumulate across episodes and are never reset, matching
 /// Gymnasium; only the per-episode `discounted_return` accumulator is reset by
-/// [`Wrapper::post_reset`].
+/// [`Wrapper::post_reset`]. Non-finite rewards are rejected before either the reward or running
+/// state is changed.
 pub struct NormalizeReward<E: Env> {
     discounted_return: f64,
     mean: f64,
@@ -64,17 +72,39 @@ impl<E: Env> NormalizeReward<E> {
     }
 
     /// Set the discount factor used to accumulate the running discounted return.
+    ///
+    /// This legacy fluent builder retains source compatibility. Use
+    /// [`NormalizeReward::try_with_gamma`] when invalid configuration should be rejected at
+    /// construction time; an invalid value supplied here is rejected by the next fallible
+    /// wrapper operation.
     #[must_use]
     pub fn with_gamma(mut self, gamma: f64) -> Self {
         self.gamma = gamma;
         self
     }
 
+    /// Set gamma while rejecting non-finite values immediately.
+    pub fn try_with_gamma(mut self, gamma: f64) -> Result<Self> {
+        validate_gamma(gamma)?;
+        self.gamma = gamma;
+        Ok(self)
+    }
+
     /// Set the numerical-stability epsilon added to the variance before the square root.
+    ///
+    /// This legacy fluent builder retains source compatibility. Use
+    /// [`NormalizeReward::try_with_epsilon`] for immediate validation.
     #[must_use]
     pub fn with_epsilon(mut self, epsilon: f64) -> Self {
         self.epsilon = epsilon;
         self
+    }
+
+    /// Set epsilon while rejecting non-finite or non-positive values immediately.
+    pub fn try_with_epsilon(mut self, epsilon: f64) -> Result<Self> {
+        validate_epsilon(epsilon)?;
+        self.epsilon = epsilon;
+        Ok(self)
     }
 
     /// Number of discounted returns folded into the running statistics so far.
@@ -100,13 +130,24 @@ impl<E: Env> NormalizeReward<E> {
     ///
     /// Every field of [`NormalizeRewardState`] is a scalar, so unlike
     /// [`super::normalize::NormalizeObservation::set_state`] there is no dimensionality to
-    /// validate; this always succeeds. It returns `Result` rather than `()` to keep the two
-    /// wrappers' checkpointing APIs uniform.
+    /// validate. Finite values, non-negative `m2`, and a coherent zero-count state are checked
+    /// before any field is installed.
     pub fn set_state(&mut self, state: NormalizeRewardState) -> Result<()> {
+        if !state.discounted_return.is_finite() {
+            return Err(GymnasiumError::ValueError(
+                "NormalizeReward discounted return must be finite".to_string(),
+            ));
+        }
+        if state.count == 0 && state.discounted_return != 0.0 {
+            return Err(GymnasiumError::ValueError(
+                "NormalizeReward count is zero but discounted return is non-zero".to_string(),
+            ));
+        }
+        let staged = RunningMeanStd::from_parts(vec![state.mean], vec![state.m2], state.count)?;
         self.discounted_return = state.discounted_return;
-        self.mean = state.mean;
-        self.m2 = state.m2;
-        self.count = state.count;
+        self.mean = staged.mean()[0];
+        self.m2 = staged.m2()[0];
+        self.count = staged.count();
         Ok(())
     }
 }
@@ -119,15 +160,22 @@ impl<E: Env> Default for NormalizeReward<E> {
 
 impl<E: Env> Wrapper<E> for NormalizeReward<E> {
     fn wrap_reward(&mut self, _env: &E, reward: &mut E::RewardType) -> Result<()> {
-        let r = reward.to_f64().unwrap_or(0.0);
-        if r.is_nan() {
-            // Skip folding a NaN reward into `discounted_return`/the Welford estimator:
-            // `discounted_return` carries state across steps (`* gamma + reward`), so a NaN
-            // reward would otherwise poison every subsequent step's discounted return forever.
-            // Leave the already-NaN reward as-is rather than trying to "fix" upstream NaN.
-            return Ok(());
+        validate_gamma(self.gamma)?;
+        validate_epsilon(self.epsilon)?;
+        if !reward.is_finite() {
+            return Err(GymnasiumError::ValueError(
+                "NormalizeReward reward must be finite".to_string(),
+            ));
         }
-        let discounted_return = self.discounted_return * self.gamma + r;
+        let r = reward.to_f64().ok_or_else(|| {
+            GymnasiumError::TypeError("NormalizeReward reward cannot be converted to f64".into())
+        })?;
+        if !r.is_finite() {
+            return Err(GymnasiumError::ValueError(
+                "NormalizeReward reward must be finite".to_string(),
+            ));
+        }
+        let discounted_return = checked_discounted_return(self.discounted_return, self.gamma, r)?;
 
         // Fold the discounted return (a single scalar, i.e. a dim-1 sample) into the shared
         // Welford estimator; `mean[0]`/`m2[0]` map directly onto this wrapper's scalar
@@ -138,12 +186,20 @@ impl<E: Env> Wrapper<E> for NormalizeReward<E> {
         // Unlike `NormalizeObservation`, the reward itself (not the discounted return) is
         // rescaled, and only by the running standard deviation — no mean-centering — so this
         // does not go through `RunningMeanStd::normalize_in_place`.
-        let variance = staged.m2()[0] / staged.count() as f64;
-        let normalized = r / (variance + self.epsilon).sqrt();
-        if let Some(converted) = num_traits::cast(normalized) {
-            *reward = converted;
+        let normalized = staged.scale_value(r, self.epsilon)?;
+        let converted = num_traits::cast::<f64, E::RewardType>(normalized).ok_or_else(|| {
+            GymnasiumError::TypeError(
+                "NormalizeReward normalized value cannot be represented by the reward dtype"
+                    .to_string(),
+            )
+        })?;
+        if !converted.is_finite() {
+            return Err(GymnasiumError::ValueError(
+                "NormalizeReward normalized reward became non-finite".to_string(),
+            ));
         }
 
+        *reward = converted;
         self.discounted_return = discounted_return;
         self.mean = staged.mean()[0];
         self.m2 = staged.m2()[0];
@@ -152,6 +208,8 @@ impl<E: Env> Wrapper<E> for NormalizeReward<E> {
     }
 
     fn post_reset(&mut self, _env: &E) -> Result<()> {
+        validate_gamma(self.gamma)?;
+        validate_epsilon(self.epsilon)?;
         self.discounted_return = 0.0;
         Ok(())
     }
@@ -284,7 +342,27 @@ mod tests {
 
     #[cfg(feature = "ndarray")]
     #[test]
-    fn nan_reward_does_not_poison_running_statistics() {
+    fn post_reset_rejects_invalid_configuration_before_mutation() {
+        let env = TestEnv::new(TestEnvConfig).expect("env construction");
+
+        for mut wrapper in [
+            NormalizeReward::<TestEnv>::new().with_gamma(f64::NAN),
+            NormalizeReward::<TestEnv>::new().with_epsilon(0.0),
+        ] {
+            wrapper.discounted_return = 3.5;
+            let before = wrapper.state();
+            let error = wrapper
+                .post_reset(&env)
+                .expect_err("invalid configuration must reject reset");
+
+            assert!(matches!(error, GymnasiumError::ValueError(_)));
+            assert_eq!(wrapper.state(), before);
+        }
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn non_finite_reward_is_rejected_before_mutation() {
         let env = TestEnv::new(TestEnvConfig).expect("env construction");
         let mut wrapper = NormalizeReward::<TestEnv>::new();
 
@@ -298,40 +376,22 @@ mod tests {
             .wrap_reward(&env, &mut second)
             .expect("normal reward must normalize successfully");
 
-        // A NaN reward must be skipped rather than folded into `discounted_return`/the Welford
-        // estimator.
+        let state_before = wrapper.state();
         let mut nan_reward = f32::NAN;
-        wrapper
+        let error = wrapper
             .wrap_reward(&env, &mut nan_reward)
-            .expect("a NaN reward must not cause an error");
-        assert!(nan_reward.is_nan(), "NaN value is left as-is");
+            .expect_err("a NaN reward must be rejected");
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert!(nan_reward.is_nan(), "the rejected value is unchanged");
+        assert_eq!(wrapper.state(), state_before);
 
-        assert!(
-            wrapper.discounted_return.is_finite(),
-            "discounted_return must remain finite after a NaN reward, got {}",
-            wrapper.discounted_return
-        );
-        assert!(
-            wrapper.mean.is_finite(),
-            "mean must remain finite after a NaN reward, got {}",
-            wrapper.mean
-        );
-        assert!(
-            wrapper.m2.is_finite(),
-            "m2 must remain finite after a NaN reward, got {}",
-            wrapper.m2
-        );
-
-        // Normalizing a subsequent, ordinary reward must still produce a finite value — if the
-        // NaN had poisoned `discounted_return`/`mean`/`m2`, this would now be NaN forever.
-        let mut next_reward = 1.5_f32;
-        wrapper
-            .wrap_reward(&env, &mut next_reward)
-            .expect("normal reward must normalize successfully");
-        assert!(
-            next_reward.is_finite(),
-            "subsequent normalization must not be poisoned by the earlier NaN"
-        );
+        let mut infinite_reward = f32::INFINITY;
+        let error = wrapper
+            .wrap_reward(&env, &mut infinite_reward)
+            .expect_err("an infinite reward must be rejected");
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert!(infinite_reward.is_infinite());
+        assert_eq!(wrapper.state(), state_before);
     }
 
     #[cfg(feature = "ndarray")]
@@ -384,6 +444,43 @@ mod tests {
             restored.state(),
             "running statistics must stay in lockstep after the restore"
         );
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn set_state_rejects_non_finite_statistics_without_mutation() {
+        let env = TestEnv::new(TestEnvConfig).expect("env construction");
+        let mut wrapper = NormalizeReward::<TestEnv>::new();
+        let mut reward = 1.0_f32;
+        wrapper
+            .wrap_reward(&env, &mut reward)
+            .expect("reward must normalize successfully");
+        let before = wrapper.state();
+
+        let error = wrapper
+            .set_state(NormalizeRewardState {
+                discounted_return: 0.0,
+                mean: f64::NAN,
+                m2: 0.0,
+                count: 1,
+            })
+            .expect_err("non-finite restored statistics must be rejected");
+
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert_eq!(wrapper.state(), before);
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn try_builders_reject_non_finite_configuration() {
+        assert!(matches!(
+            NormalizeReward::<TestEnv>::new().try_with_gamma(f64::INFINITY),
+            Err(GymnasiumError::ValueError(_))
+        ));
+        assert!(matches!(
+            NormalizeReward::<TestEnv>::new().try_with_epsilon(f64::NAN),
+            Err(GymnasiumError::ValueError(_))
+        ));
     }
 
     #[cfg(feature = "serde")]

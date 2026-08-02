@@ -2,8 +2,16 @@ use std::borrow::Cow;
 
 use crate::{
     env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn},
-    Result,
+    EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
 };
+
+fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {
+    GymnasiumError::EnvironmentOperationError {
+        operation,
+        disposition: MutationDisposition::ProviderUnknown,
+        source: Box::new(source),
+    }
+}
 
 pub mod clipping;
 pub mod normalize;
@@ -235,18 +243,35 @@ impl<E: Env> WrappedEnv<E> {
     /// Wrapper for [`Env::step()`] that applies all [`Wrapper`] instances in sequence.
     pub fn step(&mut self, mut action: E::ActionTensorLike) -> Result<StepReturn<E>> {
         for wrapper in &mut self.wrappers {
-            wrapper.wrap_action(&self.env, &mut action)?;
-            wrapper.pre_step(&self.env)?;
+            wrapper
+                .wrap_action(&self.env, &mut action)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+            wrapper
+                .pre_step(&self.env)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
         }
 
-        let mut step_return = self.env.step(action)?;
+        let mut step_return = self
+            .env
+            .step(action)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
 
         for wrapper in &mut self.wrappers {
-            wrapper.post_step(&self.env)?;
-            wrapper.wrap_step_return(&self.env, &mut step_return)?;
-            wrapper.wrap_observation(&self.env, &mut step_return.observation)?;
-            wrapper.wrap_reward(&self.env, &mut step_return.reward)?;
-            wrapper.wrap_info(&self.env, &mut step_return.info)?;
+            wrapper
+                .post_step(&self.env)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+            wrapper
+                .wrap_step_return(&self.env, &mut step_return)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+            wrapper
+                .wrap_observation(&self.env, &mut step_return.observation)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+            wrapper
+                .wrap_reward(&self.env, &mut step_return.reward)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+            wrapper
+                .wrap_info(&self.env, &mut step_return.info)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
         }
 
         Ok(step_return)
@@ -255,16 +280,29 @@ impl<E: Env> WrappedEnv<E> {
     /// Wrapper for [`Env::reset()`] that applies all [`Wrapper`] instances in sequence.
     pub fn reset(&mut self) -> Result<ResetReturn<E>> {
         for wrapper in &mut self.wrappers {
-            wrapper.pre_reset(&self.env)?;
+            wrapper
+                .pre_reset(&self.env)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
         }
 
-        let mut reset_return = self.env.reset()?;
+        let mut reset_return = self
+            .env
+            .reset()
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
 
         for wrapper in &mut self.wrappers {
-            wrapper.post_reset(&self.env)?;
-            wrapper.wrap_reset_return(&self.env, &mut reset_return)?;
-            wrapper.wrap_observation(&self.env, &mut reset_return.observation)?;
-            wrapper.wrap_info(&self.env, &mut reset_return.info)?;
+            wrapper
+                .post_reset(&self.env)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+            wrapper
+                .wrap_reset_return(&self.env, &mut reset_return)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+            wrapper
+                .wrap_observation(&self.env, &mut reset_return.observation)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+            wrapper
+                .wrap_info(&self.env, &mut reset_return.info)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
         }
 
         Ok(reset_return)
@@ -274,16 +312,29 @@ impl<E: Env> WrappedEnv<E> {
     /// forwarding `options` to the inner [`Env`] instead of dropping them.
     pub fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<E>> {
         for wrapper in &mut self.wrappers {
-            wrapper.pre_reset(&self.env)?;
+            wrapper
+                .pre_reset(&self.env)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
         }
 
-        let mut reset_return = self.env.reset_with(options)?;
+        let mut reset_return = self
+            .env
+            .reset_with(options)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
 
         for wrapper in &mut self.wrappers {
-            wrapper.post_reset(&self.env)?;
-            wrapper.wrap_reset_return(&self.env, &mut reset_return)?;
-            wrapper.wrap_observation(&self.env, &mut reset_return.observation)?;
-            wrapper.wrap_info(&self.env, &mut reset_return.info)?;
+            wrapper
+                .post_reset(&self.env)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+            wrapper
+                .wrap_reset_return(&self.env, &mut reset_return)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+            wrapper
+                .wrap_observation(&self.env, &mut reset_return.observation)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+            wrapper
+                .wrap_info(&self.env, &mut reset_return.info)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
         }
 
         Ok(reset_return)
@@ -292,14 +343,23 @@ impl<E: Env> WrappedEnv<E> {
     /// Wrapper for [`Env::render()`] that applies all [`Wrapper`] instances in sequence.
     pub fn render(&mut self) -> Result<RenderOutput> {
         for wrapper in &mut self.wrappers {
-            wrapper.pre_render(&self.env)?;
+            wrapper
+                .pre_render(&self.env)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Render, err))?;
         }
 
-        let mut render_output = self.env.render()?;
+        let mut render_output = self
+            .env
+            .render()
+            .map_err(|err| provider_unknown(EnvironmentOperation::Render, err))?;
 
         for wrapper in &mut self.wrappers {
-            wrapper.post_render(&self.env)?;
-            wrapper.wrap_render_output(&self.env, &mut render_output)?;
+            wrapper
+                .post_render(&self.env)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Render, err))?;
+            wrapper
+                .wrap_render_output(&self.env, &mut render_output)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Render, err))?;
         }
 
         Ok(render_output)
@@ -308,13 +368,19 @@ impl<E: Env> WrappedEnv<E> {
     /// Wrapper for [`Env::close()`] that applies all [`Wrapper`] instances in sequence.
     pub fn close(&mut self) -> Result<()> {
         for wrapper in &mut self.wrappers {
-            wrapper.pre_close(&self.env)?;
+            wrapper
+                .pre_close(&self.env)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Close, err))?;
         }
 
-        self.env.close()?;
+        self.env
+            .close()
+            .map_err(|err| provider_unknown(EnvironmentOperation::Close, err))?;
 
         for wrapper in &mut self.wrappers {
-            wrapper.post_close(&self.env)?;
+            wrapper
+                .post_close(&self.env)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Close, err))?;
         }
 
         Ok(())

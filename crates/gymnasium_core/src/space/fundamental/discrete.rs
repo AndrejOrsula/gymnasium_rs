@@ -1,4 +1,6 @@
-use crate::space::{checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform};
+use crate::space::{
+    checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics,
+};
 use crate::{backend::TensorLike, GymnasiumError, Result};
 
 #[derive(Clone)]
@@ -44,6 +46,23 @@ where
             SpaceCheck::Valid
         } else {
             SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index: 0 })
+        }
+    }
+
+    fn semantics(&self) -> SpaceSemantics<usize> {
+        SpaceSemantics::Discrete {
+            n: self.range.end - self.range.start,
+            start: self.range.start,
+        }
+    }
+
+    fn matches_semantics(&self, other: &SpaceSemantics<usize>) -> bool {
+        match other {
+            SpaceSemantics::Shape { .. } => true,
+            SpaceSemantics::Discrete { n, start } => {
+                self.range.start == *start && self.range.end - self.range.start == *n
+            }
+            _ => false,
         }
     }
 }

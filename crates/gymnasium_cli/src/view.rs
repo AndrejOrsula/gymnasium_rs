@@ -17,7 +17,7 @@ use gymnasium_tui::{
 };
 use rand::{rngs::StdRng, SeedableRng};
 
-use crate::{native_env, CliError, CliResult};
+use crate::{cleanup, native_env, CliError, CliResult};
 
 #[cfg(test)]
 const DEFAULT_FALLBACK_FPS: NonZeroU32 = NonZeroU32::new(20).unwrap();
@@ -180,9 +180,8 @@ impl ScalarTile {
         if self.closed {
             return Ok(());
         }
-        self.env.close()?;
         self.closed = true;
-        Ok(())
+        self.env.close().map_err(cleanup::provider_unknown_close)
     }
 }
 
@@ -472,15 +471,12 @@ impl VectorLiveApp {
         let actions = batch_tensors::<usize, gymnasium::envs::DiscreteAction>(actions.iter())?;
         let step = self.env.step(actions)?;
         let count = self.workers.len();
-        step.validate_worker_lengths(count)?;
+        let semantics = step.worker_steps(count)?;
         let observations = split_batched_tensor::<f32, gymnasium::envs::Observation>(
             &step.observations,
             count,
             &self.single_observation_shape,
         )?;
-        let semantics = (0..count)
-            .map(|index| step.worker_step(index))
-            .collect::<gymnasium::GymnasiumResult<Vec<_>>>()?;
         let visuals = vector_visuals(&mut self.env, count)?;
 
         for ((((worker, observation), visual), semantic), reward) in self
@@ -497,7 +493,7 @@ impl VectorLiveApp {
     }
 
     fn close_vector(&mut self) -> CliResult<()> {
-        close_retryable(&mut self.closed, || self.env.close().map_err(Into::into))
+        close_once(&mut self.closed, || self.env.close().map_err(Into::into))
     }
 
     fn fixed_width_error(&self) -> CliError {
@@ -659,52 +655,28 @@ fn visual_from_output(output: RenderOutput, context: &str) -> CliResult<(Option<
 }
 
 fn close_after_initialization_error(
-    mut env: gymnasium::envs::AnyNativeEnv,
+    env: gymnasium::envs::AnyNativeEnv,
     primary: CliError,
-    index: usize,
+    _index: usize,
 ) -> CliError {
-    close_resource_after_error(
-        &mut env,
-        primary,
-        &format!("tile {index} initialization close"),
-        Env::close,
-    )
+    cleanup::run_with_cleanup(env, |_| Err::<(), _>(primary), Env::close)
+        .expect_err("injected initialization failure must remain an error")
 }
 
 fn close_after_vector_initialization_error(
-    mut env: gymnasium::envs::AnyNativeVectorEnv,
+    env: gymnasium::envs::AnyNativeVectorEnv,
     primary: CliError,
 ) -> CliError {
-    close_resource_after_error(
-        &mut env,
-        primary,
-        "vector initialization close",
-        VectorEnv::close,
-    )
+    cleanup::run_with_cleanup(env, |_| Err::<(), _>(primary), VectorEnv::close)
+        .expect_err("injected vector initialization failure must remain an error")
 }
 
-fn close_resource_after_error<T, E>(
-    resource: &mut T,
-    primary: CliError,
-    context: &str,
-    close: impl FnOnce(&mut T) -> Result<(), E>,
-) -> CliError
-where
-    E: Display,
-{
-    match close(resource) {
-        Ok(()) => primary,
-        Err(cleanup) => with_cleanup(primary, vec![format!("{context}: {cleanup}")]),
-    }
-}
-
-fn close_retryable<E>(closed: &mut bool, close: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
+fn close_once<E>(closed: &mut bool, close: impl FnOnce() -> Result<(), E>) -> Result<(), E> {
     if *closed {
         return Ok(());
     }
-    close()?;
     *closed = true;
-    Ok(())
+    close()
 }
 
 fn close_scalar_tiles(tiles: &mut [ScalarTile]) -> Vec<String> {
@@ -734,10 +706,13 @@ fn with_cleanup(primary: CliError, cleanup: Vec<String>) -> CliError {
     if cleanup.is_empty() {
         primary
     } else {
-        CliError::unsupported(format!(
-            "{primary}; cleanup errors: {}",
-            cleanup.join(" | ")
-        ))
+        CliError::PrimaryAndCleanup {
+            primary: Box::new(primary),
+            cleanup: Box::new(CliError::unsupported(format!(
+                "cleanup errors: {}",
+                cleanup.join(" | ")
+            ))),
+        }
     }
 }
 
@@ -1168,30 +1143,30 @@ mod tests {
     }
 
     #[test]
-    fn vector_live_view_retryable_close_marks_closed_only_after_success() {
+    fn vector_live_view_failed_close_is_not_retried() {
         let mut closed = false;
         let mut attempts = 0;
 
-        let first = close_retryable(&mut closed, || {
+        let first = close_once(&mut closed, || {
             attempts += 1;
             Err("injected close failure")
         });
         assert_eq!(first, Err("injected close failure"));
-        assert!(!closed);
+        assert!(closed);
 
-        close_retryable(&mut closed, || {
+        close_once(&mut closed, || {
             attempts += 1;
             Ok::<(), &str>(())
         })
         .unwrap();
         assert!(closed);
 
-        close_retryable(&mut closed, || {
+        close_once(&mut closed, || {
             attempts += 1;
             Ok::<(), &str>(())
         })
         .unwrap();
-        assert_eq!(attempts, 2);
+        assert_eq!(attempts, 1);
     }
 
     #[test]
@@ -1474,22 +1449,23 @@ mod tests {
 
     #[test]
     fn vector_constructor_cleanup_is_attempted_exactly_once_and_preserved() {
-        let mut resource = ();
         let mut attempts = 0;
 
-        let error = close_resource_after_error(
-            &mut resource,
-            CliError::unsupported("vector construction failed"),
-            "vector initialization close",
+        let error = cleanup::run_with_cleanup(
+            (),
+            |_| Err::<(), _>(CliError::unsupported("vector construction failed")),
             |_| {
                 attempts += 1;
-                Err("injected close failure")
+                Err(gymnasium::GymnasiumError::ValueError(
+                    "injected close failure".to_string(),
+                ))
             },
-        );
+        )
+        .unwrap_err();
 
         assert_eq!(attempts, 1);
         let message = error.to_string();
         assert!(message.contains("vector construction failed"));
-        assert!(message.contains("vector initialization close: injected close failure"));
+        assert!(message.contains("injected close failure"));
     }
 }

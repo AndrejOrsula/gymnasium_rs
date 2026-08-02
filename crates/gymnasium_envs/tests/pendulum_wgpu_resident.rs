@@ -188,6 +188,21 @@ fn wgpu_resident_typed_continuous_step_rejects_wrong_actions_without_mutation() 
         .expect_err("typed action shape must be checked before launch");
     assert!(error.to_string().contains("shape must be [3, 1], got [3]"));
     assert_eq!(read(obs_handle(&env)), before);
+
+    // Correct metadata is not enough: the provider-side validation kernel rejects both NaN and
+    // values outside Pendulum's [-2, 2] action domain before resident state can change.
+    for invalid_values in [vec![f32::NAN; n], vec![3.0f32; n]] {
+        let invalid_action = action_lease(
+            client.create_from_slice(f32::as_bytes(&invalid_values)),
+            vec![n, WgpuResidentPendulum::ACT_DIM],
+        )
+        .expect("metadata matches the raw byte extent");
+        let error = env
+            .step_device(invalid_action)
+            .expect_err("invalid device action values must fail before launch");
+        assert!(error.to_string().contains("not finite or is outside"));
+        assert_eq!(read(obs_handle(&env)), before);
+    }
 }
 
 #[test]

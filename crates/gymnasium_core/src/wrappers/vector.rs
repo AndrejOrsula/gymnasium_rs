@@ -91,8 +91,16 @@ use crate::{
         RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
         VectorResetReturn, VectorStepReturn,
     },
-    Result,
+    EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
 };
+
+fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {
+    GymnasiumError::EnvironmentOperationError {
+        operation,
+        disposition: MutationDisposition::ProviderUnknown,
+        source: Box::new(source),
+    }
+}
 
 /// Abstraction for wrapping [`VectorEnv`] instances with additional functionality.
 ///
@@ -272,25 +280,51 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     where
         V: Sized,
     {
-        self.wrapper.wrap_actions(&self.env, &mut actions)?;
-        self.wrapper.pre_step(&self.env)?;
-
-        let mut step_return = self.env.step(actions)?;
-
-        self.wrapper.post_step(&self.env)?;
-        self.wrapper.wrap_step_return(&self.env, &mut step_return)?;
         self.wrapper
-            .wrap_batched_observation(&self.env, &mut step_return.observations)?;
+            .wrap_actions(&self.env, &mut actions)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+        self.wrapper
+            .pre_step(&self.env)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+
+        let mut step_return = self
+            .env
+            .step(actions)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+        step_return
+            .validate_for(&self.env)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+
+        self.wrapper
+            .post_step(&self.env)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+        self.wrapper
+            .wrap_step_return(&self.env, &mut step_return)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+        self.wrapper
+            .wrap_batched_observation(&self.env, &mut step_return.observations)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
         if let Some(final_observations) = step_return.final_observations.as_mut() {
-            self.wrapper.wrap_final_observations(
-                &self.env,
-                final_observations,
-                &step_return.final_observation_mask,
-            )?;
+            self.wrapper
+                .wrap_final_observations(
+                    &self.env,
+                    final_observations,
+                    &step_return.final_observation_mask,
+                )
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
         }
         self.wrapper
-            .wrap_rewards(&self.env, &mut step_return.rewards)?;
-        self.wrapper.wrap_infos(&self.env, &mut step_return.infos)?;
+            .wrap_rewards(&self.env, &mut step_return.rewards)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+        self.wrapper
+            .wrap_infos(&self.env, &mut step_return.infos)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+        self.wrapper
+            .wrap_infos(&self.env, &mut step_return.final_infos)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+        step_return
+            .validate_for(&self.env)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
 
         Ok(step_return)
     }
@@ -300,39 +334,69 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     where
         V: Sized,
     {
-        self.wrapper.pre_reset(&self.env)?;
+        self.wrapper
+            .pre_reset(&self.env)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
 
-        let mut reset_return = self.env.reset(options)?;
+        let mut reset_return = self
+            .env
+            .reset(options)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+        reset_return
+            .validate_for(&self.env)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
 
-        self.wrapper.post_reset(&self.env)?;
         self.wrapper
-            .wrap_reset_return(&self.env, &mut reset_return)?;
+            .post_reset(&self.env)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
         self.wrapper
-            .wrap_batched_observation(&self.env, &mut reset_return.observations)?;
+            .wrap_reset_return(&self.env, &mut reset_return)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
         self.wrapper
-            .wrap_infos(&self.env, &mut reset_return.infos)?;
+            .wrap_batched_observation(&self.env, &mut reset_return.observations)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+        self.wrapper
+            .wrap_infos(&self.env, &mut reset_return.infos)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+        reset_return
+            .validate_for(&self.env)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
 
         Ok(reset_return)
     }
 
     /// Wrapper for [`VectorEnv::render()`] that applies the [`VectorWrapper`] hooks in sequence.
     pub fn render(&mut self) -> Result<Vec<RenderOutput>> {
-        self.wrapper.pre_render(&self.env)?;
-
-        let mut render_output = self.env.render()?;
-
-        self.wrapper.post_render(&self.env)?;
         self.wrapper
-            .wrap_render_output(&self.env, &mut render_output)?;
+            .pre_render(&self.env)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Render, err))?;
+
+        let mut render_output = self
+            .env
+            .render()
+            .map_err(|err| provider_unknown(EnvironmentOperation::Render, err))?;
+
+        self.wrapper
+            .post_render(&self.env)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Render, err))?;
+        self.wrapper
+            .wrap_render_output(&self.env, &mut render_output)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Render, err))?;
 
         Ok(render_output)
     }
 
     /// Wrapper for [`VectorEnv::close()`] that applies the [`VectorWrapper`] hooks in sequence.
     pub fn close(&mut self) -> Result<()> {
-        self.wrapper.pre_close(&self.env)?;
-        self.env.close()?;
-        self.wrapper.post_close(&self.env)?;
+        self.wrapper
+            .pre_close(&self.env)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Close, err))?;
+        self.env
+            .close()
+            .map_err(|err| provider_unknown(EnvironmentOperation::Close, err))?;
+        self.wrapper
+            .post_close(&self.env)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Close, err))?;
         Ok(())
     }
 }
@@ -540,6 +604,18 @@ mod tests {
         calls: usize,
     }
 
+    struct StampInfos(&'static str);
+
+    impl<V: VectorEnv> VectorWrapper<V> for StampInfos {
+        fn wrap_infos(&self, env: &V, infos: &mut VectorInfo) -> Result<()> {
+            infos.insert_column(
+                self.0,
+                vec![Some(crate::InfoValue::Bool(true)); env.num_envs()],
+            )?;
+            Ok(())
+        }
+    }
+
     impl<V: VectorEnv<RewardType = f32>> VectorWrapper<V> for RewardScale {
         fn wrap_rewards(&mut self, _env: &V, rewards: &mut Vec<V::RewardType>) -> Result<()> {
             self.calls += 1;
@@ -668,6 +744,25 @@ mod tests {
             batched_obs(0).mapv(|value| -value),
             "reset observation was negated by wrap_batched_observation, independently"
         );
+    }
+
+    #[test]
+    fn nested_wrappers_transform_primary_reset_and_final_infos() {
+        let mut wrapped = WrappedVectorEnv::new(
+            sync_env_with_mode(1, VectorAutoResetMode::SameStep),
+            StampInfos("inner"),
+        )
+        .wrap(StampInfos("outer"));
+
+        let reset = wrapped.reset(VectorResetOptions::new()).unwrap();
+        assert!(reset.infos.get("inner").is_some());
+        assert!(reset.infos.get("outer").is_some());
+
+        let step = wrapped.step(actions(&[0, 1])).unwrap();
+        for infos in [&step.infos, &step.final_infos] {
+            assert!(infos.get("inner").is_some());
+            assert!(infos.get("outer").is_some());
+        }
     }
 
     #[test]

@@ -23,9 +23,12 @@ use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, GymnasiumResult};
 
+#[cfg(test)]
+use super::resident::validate_host_discrete_action_row;
 use super::resident::{
-    hash_draw, launch_dims, resident_lease, validate_action_buffer, validate_launch_elements,
-    DeviceStep, ResidentCore, ResidentPixelEnv,
+    catch_provider_panic, hash_draw, launch_dims, resident_lease, validate_buffer_bytes,
+    validate_device_discrete_action_buffer, validate_launch_elements, DeviceStep, ResidentCore,
+    ResidentPixelEnv,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count and stays
@@ -200,6 +203,11 @@ impl WgpuResidentFlappy {
 
     /// Build a resident Flappy for `num_envs` lanes with RNG `seed`. All lanes start "done", so
     /// the first [`Self::reset_env`] draws a fresh on-device init state per lane.
+    ///
+    /// # Panics
+    ///
+    /// Panics when configuration validation or the underlying provider cannot construct the
+    /// environment. Use [`Self::try_new`] when the caller needs a typed error.
     pub fn new(num_envs: usize, seed: u64) -> Self {
         Self::try_new(num_envs, seed)
             .unwrap_or_else(|error| panic!("invalid resident Flappy configuration: {error}"))
@@ -212,9 +220,14 @@ impl WgpuResidentFlappy {
 
     /// Fallible constructor with an explicit WGPU device selector.
     pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
-        validate_launch_elements(
+        let render_elements = validate_launch_elements(
             num_envs,
             Self::RENDER_C * Self::RENDER_H * Self::RENDER_W,
+            "Flappy render",
+        )?;
+        validate_buffer_bytes(
+            render_elements,
+            core::mem::size_of::<f32>(),
             "Flappy render",
         )?;
         Ok(Self {
@@ -258,15 +271,19 @@ impl WgpuResidentFlappy {
     }
 
     /// [`Self::launch_step_handle`] with a host-provided action slice (uploads it first).
-    fn launch_step(&mut self, actions: &[u32]) -> DeviceStep {
-        assert_eq!(
-            actions.len(),
+    #[cfg(test)]
+    fn launch_step(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep> {
+        validate_host_discrete_action_row(
+            actions,
             self.core.num_envs,
-            "actions len must equal num_envs"
-        );
-        let client = self.core.client();
-        let action_h = client.create_from_slice(u32::as_bytes(actions));
-        self.launch_step_handle(action_h)
+            <Self as ResidentPixelEnv>::N_ACTIONS,
+            "Flappy",
+        )?;
+        catch_provider_panic("Flappy host action upload and step launch", || {
+            let client = self.core.client();
+            let action_h = client.create_from_slice(u32::as_bytes(actions));
+            Ok(self.launch_step_handle(action_h))
+        })
     }
 
     /// The CURRENT resident state RENDERED as pixels — one `[N, C, H, W]` row-major device buffer
@@ -320,7 +337,9 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
         self.core.reset_flags();
         // One all-lanes-done autoreset draws every lane's fresh init state on-device; discard the
         // output handles (no host read — the next render/step sees the fresh states).
-        let _ = self.launch_step(&vec![0u32; self.core.num_envs]);
+        let client = self.core.client();
+        let reset_actions = vec![0u32; self.core.num_envs];
+        let _ = self.launch_step_handle(client.create_from_slice(u32::as_bytes(&reset_actions)));
     }
 
     fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
@@ -342,23 +361,25 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
     }
 
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        validate_action_buffer(
+        validate_device_discrete_action_buffer(
             &action,
             &[self.core.num_envs],
-            gymnasium_core::DeviceDType::U32,
+            <Self as ResidentPixelEnv>::N_ACTIONS,
             self.core.device(),
         )?;
-        let step = self.launch_step_handle(action.into_handle());
-        Ok(step.with_observation(
-            self.render_packed_handle(),
-            vec![
-                self.core.num_envs,
-                Self::RENDER_C,
-                Self::RENDER_H,
-                Self::RENDER_W,
-            ],
-            gymnasium_core::DeviceDType::F32,
-        ))
+        catch_provider_panic("Flappy resident step launch", || {
+            let step = self.launch_step_handle(action.into_handle());
+            Ok(step.with_observation(
+                self.render_packed_handle(),
+                vec![
+                    self.core.num_envs,
+                    Self::RENDER_C,
+                    Self::RENDER_H,
+                    Self::RENDER_W,
+                ],
+                gymnasium_core::DeviceDType::F32,
+            ))
+        })
     }
 }
 
@@ -411,7 +432,8 @@ mod tests {
                 client.create_from_slice(f32::as_bytes(&[8.0f32, 0.0f32, 0.5f32, 8.0f32]));
             env.core.done = client.create_from_slice(u32::as_bytes(&[0u32]));
             env.core.episode = client.create_from_slice(u32::as_bytes(&[episode]));
-            let _ = env.launch_step(&[0u32]);
+            env.launch_step(&[0u32])
+                .expect("valid Flappy host action row");
             f32::from_bytes(&client.read_one_unchecked(env.core.state.clone())).to_vec()[3]
         };
 

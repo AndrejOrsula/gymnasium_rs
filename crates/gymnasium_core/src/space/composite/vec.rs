@@ -1,7 +1,8 @@
 use crate::{
     backend::{DType, TensorLike},
     space::{
-        tensor_values, DynSpaceSampleUniform, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
+        tensor_values, DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue,
+        SpaceSampleUniform, SpaceSemantics,
     },
     GymnasiumError, Result, Space,
 };
@@ -103,6 +104,44 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for TupleSpace<A, T> {
         }
 
         SpaceCheck::Valid
+    }
+
+    fn semantics(&self) -> SpaceSemantics<A> {
+        SpaceSemantics::Tuple {
+            members: self
+                .members
+                .iter()
+                .map(|member| member.semantics())
+                .collect(),
+        }
+    }
+
+    fn matches_semantics(&self, other: &SpaceSemantics<A>) -> bool {
+        match other {
+            SpaceSemantics::Shape { .. } => true,
+            SpaceSemantics::Tuple { members } => {
+                self.members.len() == members.len()
+                    && self
+                        .members
+                        .iter()
+                        .zip(members)
+                        .all(|(member, semantics)| member.matches_semantics(semantics))
+            }
+            _ => false,
+        }
+    }
+
+    fn fixed_tensor_shape(&self) -> std::result::Result<&[usize], SpaceBatchabilityIssue> {
+        for (index, member) in self.members.iter().enumerate() {
+            if let Err(issue) = member.fixed_tensor_shape() {
+                return Err(SpaceBatchabilityIssue::Nested {
+                    path: format!("[{index}]"),
+                    issue: Box::new(issue),
+                });
+            }
+        }
+
+        Ok(&self.shape)
     }
 }
 

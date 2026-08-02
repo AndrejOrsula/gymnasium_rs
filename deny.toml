@@ -48,6 +48,3 @@ skip-tree = []
 [sources]
 unknown-registry = "deny"
 unknown-git = "deny"
-
-[sources.allow-org]
-github = ["AndrejOrsula"]

@@ -1,5 +1,6 @@
 use crate::space::{
     with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
+    SpaceSemantics,
 };
 use crate::{
     backend::{DType, TensorLike},
@@ -61,6 +62,24 @@ where
                     SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
                 })
         })
+    }
+
+    fn semantics(&self) -> SpaceSemantics<V> {
+        SpaceSemantics::MultiDiscrete {
+            shape: self.shape.clone(),
+            nvec: self.nvec.clone(),
+            start: self.start.clone(),
+        }
+    }
+
+    fn matches_semantics(&self, other: &SpaceSemantics<V>) -> bool {
+        match other {
+            SpaceSemantics::Shape { .. } => true,
+            SpaceSemantics::MultiDiscrete { shape, nvec, start } => {
+                self.shape == *shape && self.nvec == *nvec && self.start == *start
+            }
+            _ => false,
+        }
     }
 }
 

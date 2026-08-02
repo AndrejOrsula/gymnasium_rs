@@ -1,6 +1,6 @@
 use crate::{
     backend::{DType, TensorLike},
-    space::{SpaceCheck, SpaceSampleUniform},
+    space::{SpaceBatchabilityIssue, SpaceCheck, SpaceSampleUniform, SpaceSemantics},
     Result, Space,
 };
 use std::sync::Arc;
@@ -35,6 +35,18 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for DynSpaceSampleUniform<A, T> {
 
     fn check(&self, value: &T) -> SpaceCheck {
         self.0.check(value)
+    }
+
+    fn semantics(&self) -> SpaceSemantics<A> {
+        self.0.semantics()
+    }
+
+    fn matches_semantics(&self, other: &SpaceSemantics<A>) -> bool {
+        self.0.matches_semantics(other)
+    }
+
+    fn fixed_tensor_shape(&self) -> std::result::Result<&[usize], SpaceBatchabilityIssue> {
+        self.0.fixed_tensor_shape()
     }
 }
 

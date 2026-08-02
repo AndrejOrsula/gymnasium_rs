@@ -1,8 +1,16 @@
 use super::{Env, Info, IntoInfo, RenderOutput, ResetOptions};
 use crate::{
     backend::{DType, TensorLike},
-    Result, Space,
+    EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Space,
 };
+
+fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {
+    GymnasiumError::EnvironmentOperationError {
+        operation,
+        disposition: MutationDisposition::ProviderUnknown,
+        source: Box::new(source),
+    }
+}
 
 /// Object-safe return value for [`DynEnv::step`].
 pub struct DynStepReturn<T, R> {
@@ -67,34 +75,46 @@ where
         &mut self,
         action: E::ActionTensorLike,
     ) -> Result<DynStepReturn<E::TensorLike, E::RewardType>> {
-        let step = Env::step(self, action)?;
+        let step = Env::step(self, action)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
         Ok(DynStepReturn {
             observation: step.observation,
             reward: step.reward,
             terminated: step.terminated,
             truncated: step.truncated,
-            info: step.info.into_info()?,
+            info: step
+                .info
+                .into_info()
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?,
         })
     }
 
     fn reset(&mut self) -> Result<DynResetReturn<E::TensorLike>> {
-        let reset = Env::reset(self)?;
+        let reset =
+            Env::reset(self).map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
         Ok(DynResetReturn {
             observation: reset.observation,
-            info: reset.info.into_info()?,
+            info: reset
+                .info
+                .into_info()
+                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?,
         })
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> Result<DynResetReturn<E::TensorLike>> {
-        let reset = Env::reset_with(self, options)?;
+        let reset = Env::reset_with(self, options)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
         Ok(DynResetReturn {
             observation: reset.observation,
-            info: reset.info.into_info()?,
+            info: reset
+                .info
+                .into_info()
+                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?,
         })
     }
 
     fn render(&mut self) -> Result<RenderOutput> {
-        Env::render(self)
+        Env::render(self).map_err(|err| provider_unknown(EnvironmentOperation::Render, err))
     }
 
     fn render_fps(&self) -> Option<u32> {
@@ -102,7 +122,7 @@ where
     }
 
     fn close(&mut self) -> Result<()> {
-        Env::close(self)
+        Env::close(self).map_err(|err| provider_unknown(EnvironmentOperation::Close, err))
     }
 }
 

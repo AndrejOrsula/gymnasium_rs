@@ -51,8 +51,10 @@ use super::cart_pole::{CartPoleConfig, CartPoleState};
 use super::resident::cube_grid;
 #[cfg(feature = "cubecl-wgpu")]
 use super::resident::{
-    hash_draw, launch_dims, resident_lease, validate_action_buffer, validate_launch_elements,
-    ResidentCore,
+    catch_provider_panic, hash_draw, launch_dims, read_device_values, resident_lease,
+    validate_buffer_bytes, validate_device_discrete_action_buffer,
+    validate_host_discrete_action_row, validate_host_discrete_action_rows,
+    validate_launch_elements, ResidentCore,
 };
 use super::{observation, seeded_rng, DiscreteAction, Observation};
 
@@ -925,6 +927,11 @@ impl WgpuResidentCartPole {
 
     /// Build a resident CartPole for `num_envs` lanes with RNG `seed`. All lanes start
     /// "done", so the first [`Self::reset`] draws a fresh on-device init state per lane.
+    ///
+    /// # Panics
+    ///
+    /// Panics when configuration validation or the underlying provider cannot construct the
+    /// environment. Use [`Self::try_new`] when the caller needs a typed error.
     pub fn new(num_envs: usize, seed: u64) -> Self {
         Self::try_new(num_envs, seed)
             .unwrap_or_else(|error| panic!("invalid resident CartPole configuration: {error}"))
@@ -937,9 +944,14 @@ impl WgpuResidentCartPole {
 
     /// Fallible constructor with an explicit WGPU device selector.
     pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
-        validate_launch_elements(
+        let render_elements = validate_launch_elements(
             num_envs,
             Self::RENDER_C * Self::RENDER_H * Self::RENDER_W,
+            "CartPole render",
+        )?;
+        validate_buffer_bytes(
+            render_elements,
+            core::mem::size_of::<f32>(),
             "CartPole render",
         )?;
         Ok(Self {
@@ -1043,15 +1055,18 @@ impl WgpuResidentCartPole {
     /// resident state + `done` in place, and return this step's transition signals. The fresh
     /// packed `[N, OBS_DIM]` state is committed into `self.core.state` (read it back there when the
     /// host needs the observation, e.g. [`Self::reset`] / [`Self::step_k`]).
-    fn launch_step(&mut self, actions: &[u32]) -> DeviceStep {
-        assert_eq!(
-            actions.len(),
+    fn launch_step(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep> {
+        validate_host_discrete_action_row(
+            actions,
             self.core.num_envs,
-            "actions len must equal num_envs"
-        );
-        let client = self.core.client();
-        let action_h = client.create_from_slice(u32::as_bytes(actions));
-        self.launch_step_handle(action_h)
+            Self::N_ACTIONS,
+            "CartPole",
+        )?;
+        catch_provider_panic("CartPole host action upload and step launch", || {
+            let client = self.core.client();
+            let action_h = client.create_from_slice(u32::as_bytes(actions));
+            Ok(self.launch_step_handle(action_h))
+        })
     }
 
     /// [`Self::launch_step`] driven by an already-on-device action handle (`[N]` u32 bytes;
@@ -1087,7 +1102,9 @@ impl WgpuResidentCartPole {
     /// observations. Runs one autoreset step with every lane `done`.
     pub fn reset(&mut self) -> Vec<[f32; 4]> {
         self.core.reset_flags();
-        let _ = self.launch_step(&vec![0u32; self.core.num_envs]);
+        let client = self.core.client();
+        let reset_actions = vec![0u32; self.core.num_envs];
+        let _ = self.launch_step_handle(client.create_from_slice(u32::as_bytes(&reset_actions)));
         let client = self.core.client();
         // The launch committed the fresh init into `self.core.state`, packed `[N, OBS_DIM]`
         // lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
@@ -1107,56 +1124,88 @@ impl WgpuResidentCartPole {
         self.core.reset_flags();
         // `launch_step` writes the fresh init state into `self.core.state` in place (autoreset with
         // every lane `done`); we drop the returned transition handles instead of reading them.
-        let _ = self.launch_step(&vec![0u32; self.core.num_envs]);
+        let client = self.core.client();
+        let reset_actions = vec![0u32; self.core.num_envs];
+        let _ = self.launch_step_handle(client.create_from_slice(u32::as_bytes(&reset_actions)));
     }
 
     /// Run `actions.len()` GPU-resident steps (one `[N]` action row each), collecting the
-    /// whole sequence with a SINGLE host sync at the end. Terminations reset on-device
-    /// mid-rollout (NextStep) with no host involvement between steps.
-    pub fn step_k(&mut self, actions: &[Vec<u32>]) -> ResidentRollout {
+    /// whole sequence with a SINGLE host sync at the end. Every row's shape and action domain are
+    /// checked before the first launch, so an invalid rollout leaves resident state unchanged.
+    /// Terminations reset on-device mid-rollout (NextStep) with no host involvement between steps.
+    pub fn step_k(&mut self, actions: &[Vec<u32>]) -> GymnasiumResult<ResidentRollout> {
+        validate_host_discrete_action_rows(
+            actions,
+            self.core.num_envs,
+            Self::N_ACTIONS,
+            "CartPole",
+        )?;
         let k = actions.len();
         // Each launch keeps its packed-state + reward + term + first buffers device-resident; they
         // stay alive (the state via the retained clone, the rest via the `DeviceStep`) until the
         // single batch read below, so device memory scales with K.
         let mut handles: Vec<(Handle, DeviceStep)> = Vec::with_capacity(k);
         for row in actions {
-            let step = self.launch_step(row);
+            let step = self.launch_step(row)?;
             // The launch committed this step's fresh packed state into `self.core.state`; retain a
             // clone so it survives (each launch allocates a NEW output, never mutating this one).
             handles.push((self.core.state.clone(), step));
         }
-        let client = self.core.client();
-        let n = self.core.num_envs;
-        let mut observations = Vec::with_capacity(k);
-        let mut rewards = Vec::with_capacity(k);
-        let mut terminated = Vec::with_capacity(k);
-        let mut truncated = Vec::with_capacity(k);
-        let mut first = Vec::with_capacity(k);
-        let d = Self::OBS_DIM;
-        for (out_state, step) in handles {
-            // `out_state` is packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
-            let s = f32::from_bytes(&client.read_one_unchecked(out_state)).to_vec();
-            let term = u32::from_bytes(&client.read_one_unchecked(step.terminated)).to_vec();
-            let trunc = u32::from_bytes(&client.read_one_unchecked(step.truncated)).to_vec();
-            let rew = f32::from_bytes(&client.read_one_unchecked(step.reward)).to_vec();
-            let fst = u32::from_bytes(&client.read_one_unchecked(step.first)).to_vec();
-            observations.push(
-                (0..n)
-                    .map(|i| [s[i * d], s[i * d + 1], s[i * d + 2], s[i * d + 3]])
-                    .collect(),
-            );
-            rewards.push(rew);
-            terminated.push(term.iter().map(|&t| t == 1).collect());
-            truncated.push(trunc.iter().map(|&t| t == 1).collect());
-            first.push(fst.iter().map(|&f| f == 1).collect());
-        }
-        ResidentRollout {
-            observations,
-            rewards,
-            terminated,
-            truncated,
-            first,
-        }
+        catch_provider_panic("CartPole rollout readback", || {
+            let client = self.core.client();
+            let n = self.core.num_envs;
+            let mut observations = Vec::with_capacity(k);
+            let mut rewards = Vec::with_capacity(k);
+            let mut terminated = Vec::with_capacity(k);
+            let mut truncated = Vec::with_capacity(k);
+            let mut first = Vec::with_capacity(k);
+            let d = Self::OBS_DIM;
+            for (out_state, step) in handles {
+                // `out_state` is packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
+                let s = read_device_values::<f32>(
+                    &client,
+                    out_state,
+                    n.checked_mul(d).ok_or_else(|| {
+                        GymnasiumError::ValueError(
+                            "resident CartPole observation length overflows".to_string(),
+                        )
+                    })?,
+                    "CartPole rollout observation",
+                )?;
+                let term = read_device_values::<u32>(
+                    &client,
+                    step.terminated,
+                    n,
+                    "CartPole rollout termination",
+                )?;
+                let trunc = read_device_values::<u32>(
+                    &client,
+                    step.truncated,
+                    n,
+                    "CartPole rollout truncation",
+                )?;
+                let rew =
+                    read_device_values::<f32>(&client, step.reward, n, "CartPole rollout reward")?;
+                let fst =
+                    read_device_values::<u32>(&client, step.first, n, "CartPole rollout first")?;
+                observations.push(
+                    (0..n)
+                        .map(|i| [s[i * d], s[i * d + 1], s[i * d + 2], s[i * d + 3]])
+                        .collect(),
+                );
+                rewards.push(rew);
+                terminated.push(term.iter().map(|&t| t == 1).collect());
+                truncated.push(trunc.iter().map(|&t| t == 1).collect());
+                first.push(fst.iter().map(|&f| f == 1).collect());
+            }
+            Ok(ResidentRollout {
+                observations,
+                rewards,
+                terminated,
+                truncated,
+                first,
+            })
+        })
     }
 }
 
@@ -1214,22 +1263,24 @@ impl super::resident::ResidentPixelEnv for WgpuResidentCartPole {
     /// pixel render as its observation, and [`WgpuResidentCartPole::obs_packed_buffer`] gives the
     /// state-vector view of the same step.
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        validate_action_buffer(
+        validate_device_discrete_action_buffer(
             &action,
             &[self.core.num_envs],
-            gymnasium_core::DeviceDType::U32,
+            Self::N_ACTIONS,
             self.device(),
         )?;
-        let step = self.launch_step_handle(action.into_handle());
-        Ok(step.with_observation(
-            self.render_packed_handle(),
-            vec![
-                self.core.num_envs,
-                <Self as super::resident::ResidentPixelEnv>::RENDER_C,
-                <Self as super::resident::ResidentPixelEnv>::RENDER_H,
-                <Self as super::resident::ResidentPixelEnv>::RENDER_W,
-            ],
-            gymnasium_core::DeviceDType::F32,
-        ))
+        catch_provider_panic("CartPole resident step launch", || {
+            let step = self.launch_step_handle(action.into_handle());
+            Ok(step.with_observation(
+                self.render_packed_handle(),
+                vec![
+                    self.core.num_envs,
+                    <Self as super::resident::ResidentPixelEnv>::RENDER_C,
+                    <Self as super::resident::ResidentPixelEnv>::RENDER_H,
+                    <Self as super::resident::ResidentPixelEnv>::RENDER_W,
+                ],
+                gymnasium_core::DeviceDType::F32,
+            ))
+        })
     }
 }

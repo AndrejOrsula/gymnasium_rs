@@ -1,6 +1,9 @@
 #![cfg(all(feature = "dataset", feature = "ndarray"))]
 
 #[cfg(feature = "arrow")]
+use gymnasium_core::dataset::ArrowIpcTrajectoryWriter;
+use gymnasium_core::dataset::{TrajectoryBatch, TrajectoryWriter};
+#[cfg(feature = "arrow")]
 use gymnasium_core::summarize_arrow_ipc;
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
@@ -8,11 +11,23 @@ use gymnasium_core::{
     InfoFilter, InfoValue, InfoValueKind, JsonlTrajectoryWriter, RecorderOptions, RenderOutput,
     ScalarTrajectoryRecorder, StepRecordRef, StepReturn, SyncVectorEnv, TensorRecord,
     VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorTrajectoryRecorder,
+    DATASET_SCHEMA_VERSION,
 };
 use ndarray::{arr1, Array, IxDyn};
 
 type F32Tensor = Array<f32, IxDyn>;
 type UsizeTensor = Array<usize, IxDyn>;
+
+fn write_one_batch<W, O, A, R>(
+    writer: &mut W,
+    batch: &TrajectoryBatch<O, A, R>,
+) -> GymnasiumResult<()>
+where
+    W: TrajectoryWriter<O, A, R>,
+{
+    writer.write_batch(batch)?;
+    writer.finish()
+}
 
 // The scalar-recorder tests below use `CounterEnv` purely as a TYPE witness:
 // `ScalarTrajectoryRecorder<E: Env>` projects only `E::{DType, ActionDType, RewardType}` (it
@@ -391,12 +406,12 @@ fn vector_recorder_consumes_same_step_returns_with_final_observations() {
     );
 
     let reset = env.reset(VectorResetOptions::new()).unwrap();
-    recorder.record_reset(&reset).unwrap();
+    recorder.record_reset(&env, &reset).unwrap();
 
     let step_actions = batched_actions(&[0, 1]);
     let step = env.step(step_actions.clone()).unwrap();
     assert_eq!(step.auto_reset_mask, vec![true, true]);
-    recorder.record_step(&step_actions, &step).unwrap();
+    recorder.record_step(&env, &step_actions, &step).unwrap();
 
     let completed = recorder.completed_episodes().collect::<Vec<_>>();
     assert_eq!(completed.len(), 2);
@@ -441,18 +456,22 @@ fn vector_recorder_skips_next_step_autoreset_placeholders() {
     );
 
     let reset = env.reset(VectorResetOptions::new()).unwrap();
-    recorder.record_reset(&reset).unwrap();
+    recorder.record_reset(&env, &reset).unwrap();
 
     let done_actions = batched_actions(&[0, 1]);
     let done_step = env.step(done_actions.clone()).unwrap();
     assert_eq!(done_step.terminations, vec![true, true]);
-    recorder.record_step(&done_actions, &done_step).unwrap();
+    recorder
+        .record_step(&env, &done_actions, &done_step)
+        .unwrap();
 
     let reset_actions = batched_actions(&[0, 1]);
     let reset_step = env.step(reset_actions.clone()).unwrap();
     assert_eq!(reset_step.auto_reset_mask, vec![true, true]);
     assert_eq!(reset_step.rewards, vec![0.0, 0.0]);
-    recorder.record_step(&reset_actions, &reset_step).unwrap();
+    recorder
+        .record_step(&env, &reset_actions, &reset_step)
+        .unwrap();
 
     let batch = recorder.into_trajectory_batch(DatasetMetadata::new("vector", "rs/counter"));
     assert_eq!(batch.len(), 4);
@@ -511,7 +530,7 @@ fn metadata_and_jsonl_writer_preserve_schema_and_episode_records() {
     let mut buffer = Vec::new();
     {
         let mut writer = JsonlTrajectoryWriter::new(&mut buffer);
-        writer.write_batch(&batch).unwrap();
+        write_one_batch(&mut writer, &batch).unwrap();
     }
     let output = String::from_utf8(buffer).unwrap();
     assert!(output
@@ -531,7 +550,7 @@ fn metadata_and_jsonl_writer_preserve_schema_and_episode_records() {
 fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
     use arrow_array::{Array, Float64Array, StringArray, UInt64Array};
     use arrow_ipc::reader::FileReader;
-    use std::fs::File;
+    use std::{fs::File, io::Cursor};
 
     let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(
         RecorderOptions::new().with_info_filter(InfoFilter::all()),
@@ -550,7 +569,22 @@ fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
             &record_info,
         )
         .unwrap();
-    let batch = recorder.into_trajectory_batch(DatasetMetadata::new("scalar", "rs/test"));
+    let batch = recorder.into_trajectory_batch(
+        DatasetMetadata::new("scalar", "rs/test")
+            .with_package_version("1.3.0")
+            .with_tag("suite", "arrow"),
+    );
+
+    let mut bytes = Vec::new();
+    {
+        let mut writer = ArrowIpcTrajectoryWriter::new(&mut bytes, &batch).unwrap();
+        write_one_batch(&mut writer, &batch).unwrap();
+    }
+    let generic_reader = FileReader::try_new(Cursor::new(bytes), None).unwrap();
+    assert_eq!(
+        generic_reader.collect::<Result<Vec<_>, _>>().unwrap().len(),
+        1
+    );
 
     let record_batch = batch.to_arrow_record_batch().unwrap();
     assert_eq!(record_batch.num_rows(), 2);
@@ -604,11 +638,39 @@ fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
         "experimental"
     );
     assert_eq!(metadata.get("gymnasium_rs.env_id").unwrap(), "rs/test");
+    let complete_metadata: DatasetMetadata = serde_json::from_str(
+        metadata
+            .get("gymnasium_rs.dataset_metadata")
+            .expect("complete dataset metadata"),
+    )
+    .unwrap();
+    assert_eq!(&complete_metadata, batch.metadata());
     let batches = reader.collect::<Result<Vec<_>, _>>().unwrap();
     assert_eq!(batches.len(), 1);
     assert_eq!(batches[0].num_rows(), 2);
 
     std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[cfg(feature = "arrow")]
+fn arrow_writer_rejects_metadata_drift_after_header_creation() {
+    let metadata = DatasetMetadata::new("same", "rs/test/same").with_tag("variant", "first");
+    let first = TrajectoryBatch::<f32, usize, f32>::new(metadata.clone(), Vec::new());
+    let second =
+        TrajectoryBatch::<f32, usize, f32>::new(metadata.with_tag("variant", "second"), Vec::new());
+    let mut bytes = Vec::new();
+    let mut writer = ArrowIpcTrajectoryWriter::new(&mut bytes, &first).unwrap();
+
+    writer.write_batch(&first).unwrap();
+    let error = writer.write_batch(&second).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("schema or metadata does not match the writer header"),
+        "{error}"
+    );
+    writer.finish().unwrap();
 }
 
 #[test]
@@ -625,10 +687,10 @@ fn arrow_record_batch_preserves_vector_resets_worker_boundaries_and_final_observ
     );
 
     let reset = env.reset(VectorResetOptions::new()).unwrap();
-    recorder.record_reset(&reset).unwrap();
+    recorder.record_reset(&env, &reset).unwrap();
     let step_actions = batched_actions(&[0, 1]);
     let step = env.step(step_actions.clone()).unwrap();
-    recorder.record_step(&step_actions, &step).unwrap();
+    recorder.record_step(&env, &step_actions, &step).unwrap();
     let batch = recorder.into_trajectory_batch(DatasetMetadata::new("vector", "rs/counter"));
 
     let record_batch = batch.to_arrow_record_batch().unwrap();
@@ -755,6 +817,46 @@ fn arrow_ipc_summary_rejects_files_without_gymnasium_schema_marker() {
     let err = summarize_arrow_ipc(&path).unwrap_err();
 
     assert!(format!("{err}").contains("gymnasium_rs.arrow_schema"));
+
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[cfg(feature = "arrow")]
+fn arrow_ipc_summary_rejects_unsupported_dataset_schema_version() {
+    use arrow_ipc::writer::FileWriter;
+    use arrow_schema::Schema;
+    use std::{fs::File, sync::Arc};
+
+    let domain_batch = TrajectoryBatch::<f32, usize, f32>::new(
+        DatasetMetadata::new("invalid-version", "rs/test"),
+        Vec::new(),
+    );
+    let record_batch = domain_batch.to_arrow_record_batch().unwrap();
+    let mut metadata = record_batch.schema().metadata().clone();
+    metadata.insert(
+        "gymnasium_rs.schema_version".to_string(),
+        (DATASET_SCHEMA_VERSION + 1).to_string(),
+    );
+    let schema = Arc::new(Schema::new_with_metadata(
+        record_batch.schema().fields().clone(),
+        metadata,
+    ));
+    let path = temp_path("gymnasium_dataset_wrong_version", "arrow");
+    {
+        let file = File::create(&path).unwrap();
+        let mut writer = FileWriter::try_new(file, schema.as_ref()).unwrap();
+        writer.finish().unwrap();
+    }
+
+    let error = summarize_arrow_ipc(&path).unwrap_err();
+    assert!(
+        error.to_string().contains(&format!(
+            "Unsupported dataset schema version {}; expected {DATASET_SCHEMA_VERSION}",
+            DATASET_SCHEMA_VERSION + 1
+        )),
+        "{error}"
+    );
 
     std::fs::remove_file(path).unwrap();
 }

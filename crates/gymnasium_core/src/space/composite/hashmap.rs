@@ -2,7 +2,8 @@ use crate::{
     backend::{DType, TensorLike},
     space::{
         composite::vec::{member_offsets, validate_ordered_members},
-        DynSpaceSampleUniform, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
+        DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue,
+        SpaceSampleUniform, SpaceSemantics,
     },
     GymnasiumError, Result, Space,
 };
@@ -123,6 +124,44 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for DictSpace<A, T> {
         }
 
         SpaceCheck::Valid
+    }
+
+    fn semantics(&self) -> SpaceSemantics<A> {
+        SpaceSemantics::Dict {
+            entries: self
+                .entries
+                .iter()
+                .map(|(key, member)| (key.clone(), member.semantics()))
+                .collect(),
+        }
+    }
+
+    fn matches_semantics(&self, other: &SpaceSemantics<A>) -> bool {
+        match other {
+            SpaceSemantics::Shape { .. } => true,
+            SpaceSemantics::Dict { entries } => {
+                self.entries.len() == entries.len()
+                    && self.entries.iter().zip(entries).all(
+                        |((key, member), (other_key, semantics))| {
+                            key == other_key && member.matches_semantics(semantics)
+                        },
+                    )
+            }
+            _ => false,
+        }
+    }
+
+    fn fixed_tensor_shape(&self) -> std::result::Result<&[usize], SpaceBatchabilityIssue> {
+        for (key, member) in &self.entries {
+            if let Err(issue) = member.fixed_tensor_shape() {
+                return Err(SpaceBatchabilityIssue::Nested {
+                    path: key.clone(),
+                    issue: Box::new(issue),
+                });
+            }
+        }
+
+        Ok(&self.shape)
     }
 }
 

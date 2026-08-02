@@ -1,9 +1,10 @@
 //! CLI tool for the Rust implementation of Gymnasium.
 
-use std::{fmt::Display, num::NonZeroU32, path::PathBuf, process::ExitCode};
+use std::{fmt::Display, io::Write, num::NonZeroU32, path::PathBuf, process::ExitCode};
 
 use clap::{Parser, Subcommand, ValueEnum};
 mod availability;
+mod cleanup;
 mod dataset;
 mod formatting;
 #[cfg(feature = "envs")]
@@ -16,16 +17,32 @@ mod parsing;
 #[cfg(feature = "python")]
 mod python_env;
 mod recording;
+mod telemetry;
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 mod view;
 #[cfg(all(feature = "dataset", feature = "ratatui"))]
 mod watch;
 
 fn main() -> ExitCode {
-    match run(Args::parse()) {
-        Ok(()) => ExitCode::SUCCESS,
+    if let Err(error) = telemetry::init() {
+        let _ = writeln!(std::io::stderr().lock(), "error: {error}");
+        return ExitCode::FAILURE;
+    }
+
+    let args = Args::parse();
+    let command = args.command.name();
+    let span = tracing::info_span!("gymnasium.cli.command", command);
+    let _entered = span.enter();
+    tracing::debug!("dispatching command");
+
+    match run(args) {
+        Ok(()) => {
+            tracing::info!("command completed");
+            ExitCode::SUCCESS
+        }
         Err(err) => {
-            eprintln!("error: {err}");
+            let _ = writeln!(std::io::stderr().lock(), "error: {err}");
+            tracing::error!(error = %err, "command failed");
             ExitCode::FAILURE
         }
     }
@@ -146,6 +163,20 @@ enum Command {
     },
 }
 
+impl Command {
+    const fn name(&self) -> &'static str {
+        match self {
+            Self::List { .. } => "list",
+            Self::Check { .. } => "check",
+            Self::Rollout { .. } => "rollout",
+            Self::Record { .. } => "record",
+            Self::Dataset { .. } => "dataset",
+            Self::Watch { .. } => "watch",
+            Self::View { .. } => "view",
+        }
+    }
+}
+
 #[derive(Subcommand, Debug)]
 enum DatasetCommand {
     /// Validate and summarize an experimental Arrow IPC trajectory dataset.
@@ -167,6 +198,10 @@ enum CliError {
     Gymnasium(GymnasiumError),
     Io(std::io::Error),
     Unsupported(String),
+    PrimaryAndCleanup {
+        primary: Box<CliError>,
+        cleanup: Box<CliError>,
+    },
 }
 
 impl CliError {
@@ -193,6 +228,12 @@ impl Display for CliError {
             Self::Gymnasium(err) => write!(f, "{err}"),
             Self::Io(err) => write!(f, "{err}"),
             Self::Unsupported(message) => write!(f, "{message}"),
+            Self::PrimaryAndCleanup { primary, cleanup } => {
+                write!(
+                    f,
+                    "operation failed: {primary}; cleanup also failed: {cleanup}"
+                )
+            }
         }
     }
 }
@@ -202,6 +243,7 @@ impl std::error::Error for CliError {}
 type CliResult<T> = Result<T, CliError>;
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(all(feature = "envs", feature = "ratatui")), allow(dead_code))]
 struct ViewRequest<'a> {
     env_id: &'a str,
     interactive: bool,
@@ -215,6 +257,7 @@ struct ViewRequest<'a> {
 }
 
 #[derive(Clone, Copy, Debug)]
+#[cfg_attr(not(all(feature = "dataset", feature = "ratatui")), allow(dead_code))]
 struct WatchRequest<'a> {
     path: &'a std::path::Path,
     format: Option<WatchFormat>,
@@ -308,7 +351,6 @@ fn watch(request: WatchRequest<'_>) -> CliResult<()> {
 #[cfg(not(all(feature = "dataset", feature = "ratatui")))]
 fn watch(request: WatchRequest<'_>) -> CliResult<()> {
     let mut missing = Vec::new();
-    let _format = request.format;
     #[cfg(not(feature = "dataset"))]
     missing.push("dataset");
     #[cfg(not(feature = "ratatui"))]
@@ -406,15 +448,8 @@ fn view(request: ViewRequest<'_>) -> CliResult<()> {
     let ViewRequest {
         env_id,
         interactive,
-        vector,
-        count,
-        focus,
-        width,
-        height,
-        seed,
-        fallback_fps,
+        ..
     } = request;
-    let _ = (vector, count, focus, width, height, seed, fallback_fps);
     let mode = if interactive {
         "interactive terminal viewing"
     } else {

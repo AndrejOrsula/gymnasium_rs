@@ -7,14 +7,14 @@
 
 use crate::{GymnasiumError, Result};
 
-/// Per-dimension Welford running mean/variance. NaN elements are skipped per dimension
-/// (matching the scalar `NormalizeObservation` contract): a NaN sample element neither updates
-/// that dimension's `mean`/`m2` nor is it overwritten by [`RunningMeanStd::normalize_in_place`].
+/// Per-dimension Welford running mean/variance.
 ///
 /// Dimensions are sized lazily from the first non-empty sample passed to [`RunningMeanStd::update`]
 /// (mirroring the scalar wrappers' lazy-dim-sizing behavior on their very first observation).
 /// Once sized, a later `update` call with a differently-shaped sample is rejected with
 /// [`GymnasiumError::ValueError`] rather than silently discarding the accumulated statistics.
+/// Every sample value must be finite. Validation happens before any dimension, count, or sample
+/// output is changed, so a rejected sample leaves the estimator unchanged.
 #[derive(Debug, Clone, PartialEq)]
 pub(crate) struct RunningMeanStd {
     mean: Vec<f64>,
@@ -39,16 +39,21 @@ impl RunningMeanStd {
     /// match the established dimensionality, else this returns
     /// [`GymnasiumError::ValueError`] and leaves the statistics unchanged.
     ///
-    /// NaN elements are skipped per dimension: `self.mean`/`self.m2` at that index are left
-    /// untouched (a NaN sample must not permanently poison a dimension's statistics), but
-    /// `self.count` still advances so the single running divisor stays uniform across dimensions
-    /// (matching the pre-extraction scalar-wrapper behavior).
+    /// Every element must be finite. Non-finite samples are rejected before the estimator is
+    /// resized or its count is advanced. The complete Welford update is staged on local vectors
+    /// and committed only after all arithmetic remains finite.
     pub(crate) fn update(&mut self, sample: &[f64]) -> Result<()> {
+        if let Some(index) = sample.iter().position(|value| !value.is_finite()) {
+            return Err(GymnasiumError::ValueError(format!(
+                "RunningMeanStd sample value at index {index} must be finite"
+            )));
+        }
+
         let n = sample.len();
-        if self.mean.is_empty() && n > 0 {
-            self.mean = vec![0.0; n];
-            self.m2 = vec![0.0; n];
-        } else if self.mean.len() != n {
+        if n == 0 && self.mean.is_empty() {
+            return Ok(());
+        }
+        if !(self.mean.is_empty() && n > 0) && self.mean.len() != n {
             return Err(GymnasiumError::ValueError(format!(
                 "RunningMeanStd dimensionality mismatch: expected {} element(s), got {}",
                 self.mean.len(),
@@ -56,46 +61,157 @@ impl RunningMeanStd {
             )));
         }
 
-        self.count += 1;
-        let count = self.count as f64;
-        for ((mean, m2), &x) in self
-            .mean
-            .iter_mut()
-            .zip(self.m2.iter_mut())
-            .zip(sample.iter())
-        {
-            if x.is_nan() {
-                // Skip folding a NaN element into the running estimator: `mean`/`m2` are never
-                // reset, so one NaN sample would otherwise permanently poison this dimension's
-                // statistics.
-                continue;
+        let next_count = self.count.checked_add(1).ok_or_else(|| {
+            GymnasiumError::ValueError(
+                "RunningMeanStd sample count overflow: cannot accept another sample".to_string(),
+            )
+        })?;
+        let count = next_count as f64;
+        let mut next_mean = if self.mean.is_empty() && n > 0 {
+            vec![0.0; n]
+        } else {
+            self.mean.clone()
+        };
+        let mut next_m2 = if self.m2.is_empty() && n > 0 {
+            vec![0.0; n]
+        } else {
+            self.m2.clone()
+        };
+
+        for (index, &x) in sample.iter().enumerate() {
+            let mean = next_mean[index];
+            let m2 = next_m2[index];
+            let delta = x - mean;
+            if !delta.is_finite() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "RunningMeanStd mean update overflow at index {index}"
+                )));
             }
-            let delta = x - *mean;
-            *mean += delta / count;
-            let delta2 = x - *mean;
-            *m2 += delta * delta2;
+            let updated_mean = mean + delta / count;
+            if !updated_mean.is_finite() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "RunningMeanStd mean became non-finite at index {index}"
+                )));
+            }
+            let delta2 = x - updated_mean;
+            if !delta2.is_finite() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "RunningMeanStd variance update overflow at index {index}"
+                )));
+            }
+            let increment = delta * delta2;
+            if !increment.is_finite() || increment < 0.0 {
+                return Err(GymnasiumError::ValueError(format!(
+                    "RunningMeanStd variance update became invalid at index {index}"
+                )));
+            }
+            let updated_m2 = m2 + increment;
+            if !updated_m2.is_finite() || updated_m2 < 0.0 {
+                return Err(GymnasiumError::ValueError(format!(
+                    "RunningMeanStd m2 became invalid at index {index}"
+                )));
+            }
+            next_mean[index] = updated_mean;
+            next_m2[index] = updated_m2;
         }
+
+        self.mean = next_mean;
+        self.m2 = next_m2;
+        self.count = next_count;
         Ok(())
     }
 
     /// Normalize `values` in place: `(x - mean) / sqrt(m2/count + epsilon)` per dimension.
     ///
-    /// Identity (no-op) while `count == 0` (no statistics established yet). NaN elements pass
-    /// through untouched, matching [`RunningMeanStd::update`]'s NaN-skip contract. `values` is
-    /// zipped against the established `mean`/`m2`, so elements beyond the established
-    /// dimensionality (or when `values` is shorter) are simply not visited.
-    pub(crate) fn normalize_in_place(&self, values: &mut [f64], epsilon: f64) {
+    /// Identity (no-op) while `count == 0` (no statistics established yet). Every value must be
+    /// finite. The normalized values are staged and copied back only after all arithmetic is
+    /// finite, so an error leaves the input slice unchanged. `values` is zipped against the
+    /// established `mean`/`m2`, so elements beyond the established dimensionality (or when
+    /// `values` is shorter) are simply not visited.
+    pub(crate) fn normalize_in_place(&self, values: &mut [f64], epsilon: f64) -> Result<()> {
+        validate_epsilon(epsilon)?;
+        if let Some(index) = values.iter().position(|value| !value.is_finite()) {
+            return Err(GymnasiumError::ValueError(format!(
+                "RunningMeanStd value at index {index} must be finite"
+            )));
+        }
         if self.count == 0 {
-            return;
+            return Ok(());
         }
         let count = self.count as f64;
-        for ((value, mean), m2) in values.iter_mut().zip(self.mean.iter()).zip(self.m2.iter()) {
-            if value.is_nan() {
-                continue;
-            }
+        let mut normalized = values.to_vec();
+        for ((output, &value), (&mean, &m2)) in normalized
+            .iter_mut()
+            .zip(values.iter())
+            .zip(self.mean.iter().zip(self.m2.iter()))
+        {
             let variance = m2 / count;
-            *value = (*value - mean) / (variance + epsilon).sqrt();
+            if !variance.is_finite() || variance < 0.0 {
+                return Err(GymnasiumError::ValueError(
+                    "RunningMeanStd variance became invalid while normalizing".to_string(),
+                ));
+            }
+            let variance_with_epsilon = variance + epsilon;
+            if !variance_with_epsilon.is_finite() || variance_with_epsilon <= 0.0 {
+                return Err(GymnasiumError::ValueError(
+                    "RunningMeanStd variance plus epsilon became invalid while normalizing"
+                        .to_string(),
+                ));
+            }
+            let centered = value - mean;
+            if !centered.is_finite() {
+                return Err(GymnasiumError::ValueError(
+                    "RunningMeanStd centering overflowed while normalizing".to_string(),
+                ));
+            }
+            let normalized_value = centered / variance_with_epsilon.sqrt();
+            if !normalized_value.is_finite() {
+                return Err(GymnasiumError::ValueError(
+                    "RunningMeanStd normalization became non-finite".to_string(),
+                ));
+            }
+            *output = normalized_value;
         }
+        values.copy_from_slice(&normalized);
+        Ok(())
+    }
+
+    /// Scale a finite scalar by the running standard deviation without subtracting the mean.
+    /// This is the reward-normalization transform.
+    pub(crate) fn scale_value(&self, value: f64, epsilon: f64) -> Result<f64> {
+        validate_epsilon(epsilon)?;
+        if !value.is_finite() {
+            return Err(GymnasiumError::ValueError(
+                "RunningMeanStd value to scale must be finite".to_string(),
+            ));
+        }
+        if self.count == 0 {
+            return Ok(value);
+        }
+        let (&m2, _) = self.m2.first().zip(self.mean.first()).ok_or_else(|| {
+            GymnasiumError::ValueError(
+                "RunningMeanStd has no scalar dimension to scale".to_string(),
+            )
+        })?;
+        let variance = m2 / self.count as f64;
+        if !variance.is_finite() || variance < 0.0 {
+            return Err(GymnasiumError::ValueError(
+                "RunningMeanStd variance became invalid while scaling".to_string(),
+            ));
+        }
+        let variance_with_epsilon = variance + epsilon;
+        if !variance_with_epsilon.is_finite() || variance_with_epsilon <= 0.0 {
+            return Err(GymnasiumError::ValueError(
+                "RunningMeanStd variance plus epsilon became invalid while scaling".to_string(),
+            ));
+        }
+        let normalized = value / variance_with_epsilon.sqrt();
+        if !normalized.is_finite() {
+            return Err(GymnasiumError::ValueError(
+                "RunningMeanStd scaling became non-finite".to_string(),
+            ));
+        }
+        Ok(normalized)
     }
 
     /// Per-dimension running mean.
@@ -114,8 +230,9 @@ impl RunningMeanStd {
     }
 
     /// Validated resurrection of previously snapshotted parts (e.g. from a wrapper's
-    /// checkpointed state). Returns [`GymnasiumError::ValueError`] when `mean`/`m2` disagree in
-    /// length (an internally inconsistent state) instead of constructing an unsound estimator.
+    /// checkpointed state). Returns [`GymnasiumError::ValueError`] when the vectors disagree in
+    /// length, contain non-finite or negative `m2` values, or describe a non-zero state with no
+    /// samples. The input vectors are validated before the estimator is constructed.
     pub(crate) fn from_parts(mean: Vec<f64>, m2: Vec<f64>, count: u64) -> Result<Self> {
         if mean.len() != m2.len() {
             return Err(GymnasiumError::ValueError(format!(
@@ -124,8 +241,74 @@ impl RunningMeanStd {
                 m2.len()
             )));
         }
+
+        if let Some(index) = mean.iter().position(|value| !value.is_finite()) {
+            return Err(GymnasiumError::ValueError(format!(
+                "RunningMeanStd mean at index {index} must be finite"
+            )));
+        }
+        if let Some(index) = m2
+            .iter()
+            .position(|value| !value.is_finite() || *value < 0.0)
+        {
+            return Err(GymnasiumError::ValueError(format!(
+                "RunningMeanStd m2 at index {index} must be finite and non-negative"
+            )));
+        }
+        if count == 0
+            && mean
+                .iter()
+                .zip(m2.iter())
+                .any(|(&mean, &m2)| mean != 0.0 || m2 != 0.0)
+        {
+            return Err(GymnasiumError::ValueError(
+                "RunningMeanStd count is zero but mean/m2 are non-zero".to_string(),
+            ));
+        }
+        if count > 0 && mean.is_empty() {
+            return Err(GymnasiumError::ValueError(
+                "RunningMeanStd count is non-zero but no dimensions are established".to_string(),
+            ));
+        }
         Ok(Self { mean, m2, count })
     }
+}
+
+/// Validate the numerical-stability epsilon used by all normalizers.
+pub(crate) fn validate_epsilon(epsilon: f64) -> Result<()> {
+    if !epsilon.is_finite() || epsilon <= 0.0 {
+        return Err(GymnasiumError::ValueError(format!(
+            "normalizer epsilon must be finite and greater than zero, got {epsilon}"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate a reward discount factor before it can participate in state updates.
+pub(crate) fn validate_gamma(gamma: f64) -> Result<()> {
+    if !gamma.is_finite() {
+        return Err(GymnasiumError::ValueError(format!(
+            "normalizer gamma must be finite, got {gamma}"
+        )));
+    }
+    Ok(())
+}
+
+/// Compute one discounted return without allowing floating-point overflow to enter wrapper
+/// state.
+pub(crate) fn checked_discounted_return(previous: f64, gamma: f64, reward: f64) -> Result<f64> {
+    if !previous.is_finite() || !gamma.is_finite() || !reward.is_finite() {
+        return Err(GymnasiumError::ValueError(
+            "discounted-return inputs must be finite".to_string(),
+        ));
+    }
+    let discounted_return = previous * gamma + reward;
+    if !discounted_return.is_finite() {
+        return Err(GymnasiumError::ValueError(
+            "discounted return became non-finite".to_string(),
+        ));
+    }
+    Ok(discounted_return)
 }
 
 impl Default for RunningMeanStd {
@@ -198,46 +381,43 @@ mod tests {
     }
 
     #[test]
-    fn update_skips_nan_elements_without_poisoning_that_dimension() {
+    fn update_rejects_non_finite_samples_without_mutation() {
         let mut estimator = RunningMeanStd::new();
         estimator.update(&[1.0]).expect("normal sample");
         estimator.update(&[2.0]).expect("normal sample");
+        let before = estimator.clone();
 
-        estimator
+        let err = estimator
             .update(&[f64::NAN])
-            .expect("a NaN element must not cause an error");
+            .expect_err("a NaN sample must be rejected");
+        assert!(matches!(err, GymnasiumError::ValueError(_)));
+        assert_eq!(
+            estimator, before,
+            "a rejected non-finite sample must leave statistics unchanged"
+        );
 
-        assert!(
-            estimator.mean()[0].is_finite(),
-            "mean must remain finite after a NaN sample, got {}",
-            estimator.mean()[0]
-        );
-        assert!(
-            estimator.m2()[0].is_finite(),
-            "m2 must remain finite after a NaN sample, got {}",
-            estimator.m2()[0]
-        );
-        // count still advances even though the NaN sample was skipped for mean/m2.
-        assert_eq!(estimator.count(), 3);
-
-        estimator.update(&[1.5]).expect("subsequent normal sample");
-        assert!(
-            estimator.mean()[0].is_finite(),
-            "subsequent update must not be poisoned by the earlier NaN"
-        );
+        let err = estimator
+            .update(&[f64::INFINITY])
+            .expect_err("an infinite sample must be rejected");
+        assert!(matches!(err, GymnasiumError::ValueError(_)));
+        assert_eq!(estimator, before);
     }
 
     #[test]
-    fn normalize_in_place_skips_nan_values_leaving_them_untouched() {
+    fn normalize_in_place_rejects_non_finite_values_without_mutation() {
         let mut estimator = RunningMeanStd::new();
         estimator.update(&[1.0, 2.0]).expect("update must succeed");
         estimator.update(&[3.0, 4.0]).expect("update must succeed");
 
         let mut values = [f64::NAN, 4.0];
-        estimator.normalize_in_place(&mut values, 1e-8);
+        let before = values;
+        let err = estimator
+            .normalize_in_place(&mut values, 1e-8)
+            .expect_err("a non-finite value must be rejected");
 
-        assert!(values[0].is_nan(), "NaN element must be left untouched");
-        assert!(values[1].is_finite(), "non-NaN element must be normalized");
+        assert!(matches!(err, GymnasiumError::ValueError(_)));
+        assert!(values[0].is_nan(), "the rejected NaN must remain unchanged");
+        assert_eq!(values[1], before[1], "other values must remain unchanged");
     }
 
     #[test]
@@ -292,17 +472,45 @@ mod tests {
     }
 
     #[test]
+    fn from_parts_rejects_invalid_statistics() {
+        for (mean, m2, count) in [
+            (vec![f64::NAN], vec![0.0], 1),
+            (vec![0.0], vec![f64::INFINITY], 1),
+            (vec![0.0], vec![-1.0], 1),
+            (vec![1.0], vec![0.0], 0),
+            (vec![], vec![], 1),
+        ] {
+            let err = RunningMeanStd::from_parts(mean, m2, count)
+                .expect_err("invalid restored statistics must be rejected");
+            assert!(matches!(err, GymnasiumError::ValueError(_)));
+        }
+    }
+
+    #[test]
+    fn update_rejects_count_overflow_without_mutation() {
+        let mut estimator = RunningMeanStd::from_parts(vec![1.0], vec![0.0], u64::MAX)
+            .expect("finite max-count state must be representable");
+        let before = estimator.clone();
+
+        let err = estimator
+            .update(&[2.0])
+            .expect_err("the count must not wrap around");
+
+        assert!(matches!(err, GymnasiumError::ValueError(_)));
+        assert_eq!(estimator, before);
+    }
+
+    #[test]
     fn normalize_in_place_is_identity_while_count_is_zero() {
         let estimator = RunningMeanStd::new();
-        let mut values = [1.0, -2.0, f64::NAN];
+        let mut values = [1.0, -2.0, 3.0];
 
-        estimator.normalize_in_place(&mut values, 1e-8);
+        estimator
+            .normalize_in_place(&mut values, 1e-8)
+            .expect("finite values are an identity while count is zero");
 
         assert_eq!(values[0], 1.0, "no statistics established yet: identity");
         assert_eq!(values[1], -2.0, "no statistics established yet: identity");
-        assert!(
-            values[2].is_nan(),
-            "NaN element must remain NaN (and untouched) under the identity no-op"
-        );
+        assert_eq!(values[2], 3.0, "no statistics established yet: identity");
     }
 }

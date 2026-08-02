@@ -1,7 +1,7 @@
 use crate::{
     env::{BoxDynEnvFor, DynEnvExt, IntoInfo, RenderMode},
     wrappers::{time_limit::TimeLimit, WrappedEnv},
-    Env, GymnasiumError, Result,
+    Env, GymnasiumError, GymnasiumResult, Result,
 };
 use std::{
     any::{type_name, Any},
@@ -375,6 +375,31 @@ struct RegistryEntry {
 
 type Constructor = Arc<dyn Fn(Box<dyn Any>) -> Box<dyn Any> + Send + Sync>;
 
+/// Creates one concrete environment from its typed configuration.
+///
+/// This seam keeps runtime behavior on [`Env`] while allowing construction to
+/// inject owned dependencies, pools, or test fixtures. Ordinary registrations
+/// continue to use [`Env::new`]; callers only need a custom factory when
+/// construction genuinely varies. Cloned registries share the same retained
+/// factory instance, so mutable factory state requires internal synchronization.
+pub trait EnvFactory<E>: Send + Sync + 'static
+where
+    E: Env,
+{
+    /// Builds one environment from its complete typed configuration.
+    fn create(&self, config: E::Config) -> GymnasiumResult<E>;
+}
+
+impl<E, F> EnvFactory<E> for F
+where
+    E: Env,
+    F: Fn(E::Config) -> GymnasiumResult<E> + Send + Sync + 'static,
+{
+    fn create(&self, config: E::Config) -> GymnasiumResult<E> {
+        self(config)
+    }
+}
+
 /// Owned environment registry.
 ///
 /// Use this as the primary API when tests, libraries, or applications need explicit control over
@@ -396,6 +421,18 @@ impl Registry {
     where
         E: Env + 'static,
     {
+        self.register_with_factory::<E, _>(spec, E::new)
+    }
+
+    /// Register an environment with an explicit construction adapter.
+    ///
+    /// The factory is invoked after registry lookup and, for the process-wide
+    /// registry, after its lock has been released.
+    pub fn register_with_factory<E, F>(&mut self, spec: EnvSpec, factory: F) -> Result<()>
+    where
+        E: Env + 'static,
+        F: EnvFactory<E>,
+    {
         self.validate_available(&spec)?;
 
         let expected_config = type_name::<E::Config>();
@@ -411,8 +448,16 @@ impl Registry {
                     return Box::new(error);
                 }
             };
-            Box::new(E::new(cfg))
+            Box::new(factory.create(cfg))
         });
+
+        tracing::debug!(
+            environment_id = spec.id(),
+            entry_point = spec.entry_point(),
+            environment_type = type_name::<E>(),
+            factory_type = type_name::<F>(),
+            "registering environment factory"
+        );
 
         for alias in spec.aliases() {
             self.aliases.insert(alias.clone(), spec.id().to_string());
@@ -575,18 +620,34 @@ fn invoke_constructor<E>(
 where
     E: Env + 'static,
 {
+    let span = tracing::debug_span!(
+        "gymnasium.registry.construct",
+        environment_id = spec.id(),
+        entry_point = spec.entry_point(),
+        requested_type = type_name::<E>(),
+    );
+    let _entered = span.enter();
     let output = constructor(cfg);
     match output.downcast::<Result<E>>() {
-        Ok(env) => {
-            let env = *env;
-            Ok((spec, env?))
+        Ok(env) => match *env {
+            Ok(env) => {
+                tracing::debug!("environment construction completed");
+                Ok((spec, env))
+            }
+            Err(error) => {
+                tracing::warn!(error = %error, "environment factory returned an error");
+                Err(error)
+            }
+        },
+        Err(_) => {
+            tracing::warn!("environment constructor returned an incompatible type");
+            Err(GymnasiumError::TypeError(format!(
+                "Environment ID '{}' is registered as '{}' but cannot be downcast into '{}'",
+                spec.id(),
+                spec.entry_point(),
+                type_name::<E>(),
+            )))
         }
-        Err(_) => Err(GymnasiumError::TypeError(format!(
-            "Environment ID '{}' is registered as '{}' but cannot be downcast into '{}'",
-            spec.id(),
-            spec.entry_point(),
-            type_name::<E>(),
-        ))),
     }
 }
 
@@ -633,6 +694,15 @@ where
     E: Env + 'static,
 {
     registry_write(global_registry())?.register::<E>(spec)
+}
+
+/// Register an environment with an explicit factory in the global registry.
+pub fn register_with_factory<E, F>(spec: EnvSpec, factory: F) -> Result<()>
+where
+    E: Env + 'static,
+    F: EnvFactory<E>,
+{
+    registry_write(global_registry())?.register_with_factory::<E, F>(spec, factory)
 }
 
 /// Build a global-registry environment and apply registry-level wrappers.

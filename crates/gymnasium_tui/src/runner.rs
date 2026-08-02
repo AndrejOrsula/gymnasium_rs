@@ -814,11 +814,20 @@ where
         return Ok(None);
     }
 
-    let Some(session) = detector.detect().ok().map(GraphicsSession::new) else {
-        app.configure_graphics(None)
-            .map_err(|error| format!("application graphics fallback: {error}"))?;
-        return Ok(None);
+    let picker = match detector.detect() {
+        Ok(picker) => picker,
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                output = target.as_str(),
+                "graphics protocol detection failed; using portable widgets"
+            );
+            app.configure_graphics(None)
+                .map_err(|error| format!("application graphics fallback: {error}"))?;
+            return Ok(None);
+        }
     };
+    let session = GraphicsSession::new(picker);
     app.configure_graphics(Some(session.context()))
         .map_err(|error| format!("application graphics setup: {error}"))?;
     Ok(Some(session))
@@ -1009,6 +1018,11 @@ impl RestoreSession {
             return;
         }
         if let Err(error) = restore() {
+            tracing::warn!(
+                cleanup_stage = label,
+                error = %error,
+                "terminal cleanup stage failed"
+            );
             self.arm(stage);
             errors.push(format!("{label}: {error}"));
         }
@@ -1242,13 +1256,26 @@ where
     A: TerminalApp,
     W: Write,
 {
+    let span = tracing::info_span!(
+        "gymnasium.tui.session",
+        output = target.as_str(),
+        mode = app.mode().as_str(),
+        tile_count = app.tile_count(),
+    );
+    let _entered = span.enter();
+    tracing::debug!("starting terminal session");
+
     let failure = match FailureInjection::from_process_environment() {
         Ok(failure) => failure,
-        Err(primary) => return finish_before_session(app, primary),
+        Err(primary) => {
+            tracing::warn!(error = %primary, "invalid terminal failure-injection configuration");
+            return finish_before_session(app, primary);
+        }
     };
     if let Err(error) =
         validate_terminal_matrix(stdin_is_terminal, output_is_terminal, target.as_str())
     {
+        tracing::warn!(error = %error, "terminal contract validation failed");
         return finish_before_session(app, error.primary);
     }
 
@@ -1257,7 +1284,10 @@ where
     let ops: Arc<dyn TerminalOps> = Arc::new(RealTerminalOps);
     let session = match TerminalSession::activate(target, ops) {
         Ok(session) => session,
-        Err(primary) => return finish_before_session(app, primary),
+        Err(primary) => {
+            tracing::warn!(error = %primary, "terminal session activation failed");
+            return finish_before_session(app, primary);
+        }
     };
     let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
         let mut terminal = setup_terminal(writer, &session.state, failure)?;
@@ -1295,9 +1325,28 @@ where
     let cleanup = restore_state.take_cleanup_errors();
 
     match outcome {
-        Ok(Ok(())) => finish_after_restore(app, None, cleanup),
-        Ok(Err(primary)) => finish_after_restore(app, Some(primary), cleanup),
+        Ok(Ok(())) => {
+            let result = finish_after_restore(app, None, cleanup);
+            record_terminal_result(&result);
+            result
+        }
+        Ok(Err(primary)) => {
+            let result = finish_after_restore(app, Some(primary), cleanup);
+            record_terminal_result(&result);
+            result
+        }
         Err(payload) => resume_original_panic_after_close(app, cleanup, payload),
+    }
+}
+
+fn record_terminal_result(result: &Result<(), RunnerError>) {
+    match result {
+        Ok(()) => tracing::info!("terminal session completed"),
+        Err(error) => tracing::error!(
+            error = %error.primary_message(),
+            cleanup_error_count = error.cleanup_errors().len(),
+            "terminal session failed"
+        ),
     }
 }
 
@@ -1327,6 +1376,7 @@ fn finish_after_restore<A: TerminalApp>(
     mut cleanup: Vec<String>,
 ) -> Result<(), RunnerError> {
     if let Err(error) = app.close() {
+        tracing::warn!(error = %error, "terminal application close failed");
         cleanup.push(format!("application close: {error}"));
     }
     finish_result(primary, cleanup)

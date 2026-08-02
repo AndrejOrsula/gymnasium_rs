@@ -4,7 +4,8 @@ use gymnasium::{
 
 use crate::{
     availability::python_envs_unavailable,
-    formatting::summarize_tensor,
+    cleanup::run_with_cleanup,
+    formatting::{render_text_if_available, summarize_tensor},
     pacing::{frame_interval, Pacer},
     CliResult,
 };
@@ -114,7 +115,7 @@ where
 }
 
 fn rollout_typed_env<E>(
-    mut env: E,
+    env: E,
     env_id: &str,
     steps: u64,
     seed: u64,
@@ -124,10 +125,28 @@ where
     E: Env<DType = f32, TensorLike = gymnasium::envs::Observation, RewardType = f32>,
     E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
 {
+    run_with_cleanup(
+        env,
+        |env| rollout_typed_env_body(env, env_id, steps, seed, &render_mode),
+        Env::close,
+    )
+}
+
+fn rollout_typed_env_body<E>(
+    env: &mut E,
+    env_id: &str,
+    steps: u64,
+    seed: u64,
+    render_mode: &RenderMode,
+) -> CliResult<()>
+where
+    E: Env<DType = f32, TensorLike = gymnasium::envs::Observation, RewardType = f32>,
+    E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
+{
     use rand::SeedableRng;
 
     let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-    let frame_interval = frame_interval(env.render_fps(), &render_mode);
+    let frame_interval = frame_interval(env.render_fps(), render_mode);
     let mut pacer = Pacer::new(frame_interval);
 
     let reset = env.reset()?;
@@ -136,7 +155,7 @@ where
         "reset: {}",
         summarize_tensor::<f32, gymnasium::envs::Observation>(&reset.observation)
     );
-    render_text_if_available(&mut env)?;
+    render_text_if_available(env)?;
     pacer.pace();
 
     for step_index in 1..=steps {
@@ -149,7 +168,7 @@ where
             step.truncated,
             summarize_tensor::<f32, gymnasium::envs::Observation>(&step.observation)
         );
-        render_text_if_available(&mut env)?;
+        render_text_if_available(env)?;
         pacer.pace();
 
         if step.terminated || step.truncated {
@@ -157,7 +176,6 @@ where
         }
     }
 
-    env.close()?;
     Ok(())
 }
 
@@ -174,13 +192,4 @@ pub(super) fn canonical_env_id(
 
 pub(super) fn is_native_env_id(env_id: &str) -> bool {
     env_id.starts_with("rs/")
-}
-
-fn render_text_if_available<E: Env>(env: &mut E) -> GymnasiumResult<()> {
-    let output = env.render()?;
-    let text = output.as_text().unwrap_or_default();
-    if !text.is_empty() {
-        println!("{text}");
-    }
-    Ok(())
 }

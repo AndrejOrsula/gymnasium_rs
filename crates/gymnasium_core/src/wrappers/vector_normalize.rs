@@ -8,7 +8,9 @@ use crate::{
     backend::TensorLike,
     env::VectorEnv,
     wrappers::{
-        normalize::NormalizeObservationState, stats::RunningMeanStd, vector::VectorWrapper,
+        normalize::NormalizeObservationState,
+        stats::{validate_epsilon, RunningMeanStd},
+        vector::VectorWrapper,
     },
     GymnasiumError, Result,
 };
@@ -56,7 +58,8 @@ enum Pass<'a> {
 /// retain responsibility for safe synchronization, copying, repacking and device-preserving
 /// replacement. The statistics update is staged on a copy and only committed once the backend
 /// replacement succeeds, so an export/import error cannot advance wrapper state without changing
-/// the observations.
+/// the observations. Non-finite values in primary or final observation batches are rejected before
+/// either the batch or running statistics are changed.
 pub struct VectorNormalizeObservation<V: VectorEnv> {
     stats: RunningMeanStd,
     epsilon: f64,
@@ -75,10 +78,22 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
     }
 
     /// Set the numerical-stability epsilon added to the variance before the square root.
+    ///
+    /// This legacy fluent builder retains source compatibility. Use
+    /// [`VectorNormalizeObservation::try_with_epsilon`] when invalid configuration should be
+    /// rejected at construction time; an invalid value supplied here is rejected by the next
+    /// fallible wrapper operation.
     #[must_use]
     pub fn with_epsilon(mut self, epsilon: f64) -> Self {
         self.epsilon = epsilon;
         self
+    }
+
+    /// Set epsilon while rejecting non-finite or non-positive values immediately.
+    pub fn try_with_epsilon(mut self, epsilon: f64) -> Result<Self> {
+        validate_epsilon(epsilon)?;
+        self.epsilon = epsilon;
+        Ok(self)
     }
 
     /// Number of worker rows folded into the shared running statistics so far.
@@ -117,16 +132,17 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
     /// A wrapper that has not yet observed anything has no established dimensionality yet, so it
     /// accepts any internally consistent state and adopts its dimensionality.
     pub fn set_state(&mut self, state: NormalizeObservationState) -> Result<()> {
+        let staged = RunningMeanStd::from_parts(state.mean, state.m2, state.count)?;
         let established = self.stats.mean().len();
-        if established != 0 && established != state.mean.len() {
+        if established != 0 && established != staged.mean().len() {
             return Err(GymnasiumError::ValueError(format!(
                 "NormalizeObservationState dimensionality mismatch: wrapper expects {} \
                  element(s), state has {}",
                 established,
-                state.mean.len()
+                staged.mean().len()
             )));
         }
-        self.stats = RunningMeanStd::from_parts(state.mean, state.m2, state.count)?;
+        self.stats = staged;
         Ok(())
     }
 }
@@ -150,8 +166,39 @@ where
         observations: &mut V::BatchedTensorLike,
         pass: Pass<'_>,
     ) -> Result<()> {
+        validate_epsilon(self.epsilon)?;
         let num_envs = env.num_envs();
-        let mut values = observations.to_vec()?;
+        let values = observations.to_vec()?;
+        if let Pass::FinalOnly(mask) = &pass {
+            if mask.len() != num_envs {
+                return Err(GymnasiumError::ValueError(format!(
+                    "VectorNormalizeObservation final-observation mask has {} element(s), expected {}",
+                    mask.len(),
+                    num_envs
+                )));
+            }
+        }
+
+        let mut sample_values = Vec::with_capacity(values.len());
+        for (index, value) in values.iter().enumerate() {
+            if !value.is_finite() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "VectorNormalizeObservation sample value at index {index} must be finite"
+                )));
+            }
+            let converted = value.to_f64().ok_or_else(|| {
+                GymnasiumError::TypeError(format!(
+                    "VectorNormalizeObservation sample value at index {index} cannot be converted to f64"
+                ))
+            })?;
+            if !converted.is_finite() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "VectorNormalizeObservation sample value at index {index} must be finite"
+                )));
+            }
+            sample_values.push(converted);
+        }
+
         if num_envs == 0 || values.is_empty() {
             return Ok(());
         }
@@ -180,9 +227,9 @@ where
             Pass::FinalOnly(mask) => mask.get(worker_index).copied().unwrap_or(false),
         };
 
-        let mut rows: Vec<Vec<f64>> = values
+        let mut rows: Vec<Vec<f64>> = sample_values
             .chunks(row_len)
-            .map(|row| row.iter().map(|v| v.to_f64().unwrap_or(0.0)).collect())
+            .map(ToOwned::to_owned)
             .collect();
 
         // Stage everything on a copy of the running statistics until the backend replacement
@@ -198,30 +245,33 @@ where
         }
         for (worker_index, row) in rows.iter_mut().enumerate() {
             if selected(worker_index) {
-                staged.normalize_in_place(row, self.epsilon);
+                staged.normalize_in_place(row, self.epsilon)?;
             }
         }
 
-        for (worker_index, (chunk, row)) in values.chunks_mut(row_len).zip(rows.iter()).enumerate()
-        {
+        let mut converted_values = Vec::with_capacity(values.len());
+        for (worker_index, (chunk, row)) in values.chunks(row_len).zip(rows.iter()).enumerate() {
             if !selected(worker_index) {
-                // Not normalized: leave the exported value untouched rather than round-tripping
-                // it through `f64`.
+                // Not normalized: preserve the original dtype values exactly.
+                converted_values.extend(chunk.iter().cloned());
                 continue;
             }
-            for (value, normalized) in chunk.iter_mut().zip(row.iter()) {
-                if normalized.is_nan() {
-                    // NaN elements pass through `RunningMeanStd::normalize_in_place` untouched;
-                    // leave the already-NaN value as-is rather than trying to "fix" upstream NaN.
-                    continue;
+            for (index, normalized) in row.iter().enumerate() {
+                let converted = num_traits::cast::<f64, V::DType>(*normalized).ok_or_else(|| {
+                    GymnasiumError::TypeError(format!(
+                        "VectorNormalizeObservation normalized value at row {worker_index}, index {index} cannot be represented by the observation dtype"
+                    ))
+                })?;
+                if !converted.is_finite() {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "VectorNormalizeObservation normalized value at row {worker_index}, index {index} became non-finite"
+                    )));
                 }
-                if let Some(converted) = num_traits::cast(*normalized) {
-                    *value = converted;
-                }
+                converted_values.push(converted);
             }
         }
 
-        observations.replace_from_vec(values)?;
+        observations.replace_from_vec(converted_values)?;
         self.stats = staged;
         Ok(())
     }
@@ -442,6 +492,22 @@ mod tests {
     }
 
     #[test]
+    fn non_finite_batch_is_rejected_before_mutation() {
+        let env = probe_env(2);
+        let mut wrapper = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+        let mut observations = batch(2, vec![1.0, f32::NAN]);
+
+        let error = wrapper
+            .wrap_batched_observation(&env, &mut observations)
+            .expect_err("a non-finite observation must be rejected");
+
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert_eq!(flat(&observations)[0], 1.0);
+        assert!(flat(&observations)[1].is_nan());
+        assert_eq!(wrapper.count(), 0);
+    }
+
+    #[test]
     fn set_state_rejects_a_dimensionality_mismatch_and_an_inconsistent_state() {
         let env = probe_env(2);
         let mut wrapper = VectorNormalizeObservation::<ProbeVectorEnv>::new();
@@ -474,6 +540,25 @@ mod tests {
             ),
             "a state whose mean/m2 lengths disagree must be rejected"
         );
+
+        let before = wrapper.state();
+        let invalid = NormalizeObservationState {
+            mean: vec![f64::NAN, 0.0],
+            m2: vec![0.0, 0.0],
+            count: 2,
+        };
+        assert!(
+            matches!(
+                wrapper.set_state(invalid),
+                Err(GymnasiumError::ValueError(_))
+            ),
+            "a state with a non-finite mean must be rejected"
+        );
+        assert_eq!(
+            wrapper.state(),
+            before,
+            "rejected state must not mutate the wrapper"
+        );
     }
 
     #[test]
@@ -497,5 +582,14 @@ mod tests {
         let variance = state.m2[0] / state.count as f64;
         let expected = ((2.0 - state.mean[0]) / (variance + 1.0).sqrt()) as f32;
         assert!((flat(&next)[0] - expected).abs() < 1e-6);
+    }
+
+    #[test]
+    fn try_with_epsilon_rejects_non_finite_configuration() {
+        let error = VectorNormalizeObservation::<ProbeVectorEnv>::new()
+            .try_with_epsilon(f64::INFINITY)
+            .err()
+            .expect("non-finite epsilon must be rejected");
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
     }
 }

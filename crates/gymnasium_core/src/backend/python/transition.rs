@@ -1,14 +1,37 @@
-use crate::{backend::TensorLike, DType, GymnasiumError, RenderMode, RenderOutput, Result, Space};
-use pyo3::{
-    types::{IntoPyDict, PyAnyMethods, PyDict, PyTuple},
-    Bound, Py, PyAny, Python,
+use crate::{
+    backend::TensorLike, DType, EnvironmentOperation, GymnasiumError, InfoValue,
+    MutationDisposition, RenderMode, RenderOutput, Result, Space,
 };
+use pyo3::{
+    types::{IntoPyDict, PyAnyMethods, PyDict, PyDictMethods, PyList, PyTuple},
+    Bound, IntoPyObject, Py, PyAny, Python,
+};
+use std::collections::BTreeMap;
+use std::convert::Infallible;
+
+fn operation_error(
+    operation: EnvironmentOperation,
+    disposition: MutationDisposition,
+    source: GymnasiumError,
+) -> GymnasiumError {
+    GymnasiumError::EnvironmentOperationError {
+        operation,
+        disposition,
+        source: Box::new(source),
+    }
+}
 
 pub(crate) fn make_env<'py>(
     py: Python<'py>,
     env_id: &str,
     render_mode: &RenderMode,
 ) -> Result<Bound<'py, PyAny>> {
+    let span = tracing::debug_span!(
+        "gymnasium.python.construct",
+        environment_id = env_id,
+        render_mode = %render_mode,
+    );
+    let _entered = span.enter();
     check_gymnasium_version(py)?;
     if *render_mode == RenderMode::None {
         Ok(gymnasium_sys::registration::make(
@@ -31,9 +54,31 @@ where
     F: for<'py> FnOnce(C, &'py Bound<'py, PyAny>) -> Result<E>,
 {
     Python::attach(|py| {
-        check_gymnasium_version(py)?;
-        build_env(cfg, env.bind(py))
+        let bound = env.bind(py);
+        let result = check_gymnasium_version(py).and_then(|()| build_env(cfg, bound));
+        close_on_build_error(bound, result)
     })
+}
+
+/// Close a Python provider that was constructed or supplied successfully but could not be bound
+/// to a typed adapter. This is the fallback path's ownership boundary: a failed close is attempted
+/// once and preserved alongside the adapter-construction failure.
+pub(crate) fn close_on_build_error<T>(env: &Bound<'_, PyAny>, result: Result<T>) -> Result<T> {
+    let Err(primary) = result else {
+        return result;
+    };
+
+    match env.call_method0("close") {
+        Ok(_) => Err(primary),
+        Err(cleanup) => Err(GymnasiumError::PrimaryAndCleanupError {
+            primary: Box::new(primary),
+            cleanup: Box::new(operation_error(
+                EnvironmentOperation::Close,
+                MutationDisposition::ProviderUnknown,
+                cleanup.into(),
+            )),
+        }),
+    }
 }
 
 /// Guards the shared construction path of all four Python adapters
@@ -49,6 +94,11 @@ pub(crate) fn check_gymnasium_version(py: Python<'_>) -> Result<()> {
     let pinned_version = gymnasium_sys::GYMNASIUM_PACKAGE_VERSION;
 
     if gymnasium_major_version_mismatch(&installed_version, pinned_version) {
+        tracing::warn!(
+            installed_version,
+            pinned_version,
+            "Python Gymnasium major version is incompatible with generated bindings"
+        );
         return Err(GymnasiumError::VersionMismatchError(format!(
             "installed Python Gymnasium package version '{installed_version}' has a different \
              major version than the '{pinned_version}' the gymnasium_sys bindings were \
@@ -56,6 +106,12 @@ pub(crate) fn check_gymnasium_version(py: Python<'_>) -> Result<()> {
 gymnasium_sys (see crates/gymnasium_sys/generated/README.md)"
         )));
     }
+
+    tracing::debug!(
+        installed_version,
+        pinned_version,
+        "validated Python Gymnasium binding version"
+    );
 
     Ok(())
 }
@@ -71,22 +127,137 @@ fn leading_version_component(version: &str) -> &str {
 pub(crate) fn call_reset<'py>(
     env: &Bound<'py, PyAny>,
     seed: Option<u64>,
+    info: Option<&BTreeMap<String, InfoValue>>,
 ) -> Result<Bound<'py, PyTuple>> {
-    let output = if let Some(seed) = seed {
-        let py = env.py();
-        let kwargs = [("seed", seed)].into_py_dict(py)?;
-        env.call_method("reset", (), Some(&kwargs))
-    } else {
-        env.call_method0("reset")
-    }?;
+    tracing::trace!(
+        seeded = seed.is_some(),
+        options = info.is_some(),
+        "calling Python Gymnasium reset"
+    );
 
-    expect_reset_output(output)
+    // Convert the complete Rust-side options tree before calling the provider. This keeps
+    // conversion failures out of the provider call and gives every adapter the same kwargs.
+    let options = info
+        .map(|info| reset_info_to_py(env.py(), info))
+        .transpose()
+        .map_err(|err| {
+            operation_error(
+                EnvironmentOperation::Reset,
+                MutationDisposition::Unchanged,
+                err,
+            )
+        })?;
+    let output = if seed.is_none() && options.is_none() {
+        env.call_method0("reset")
+    } else {
+        let py = env.py();
+        let kwargs = PyDict::new(py);
+        if let Some(seed) = seed {
+            kwargs
+                .set_item("seed", seed)
+                .map_err(GymnasiumError::from)
+                .map_err(|err| {
+                    operation_error(
+                        EnvironmentOperation::Reset,
+                        MutationDisposition::Unchanged,
+                        err,
+                    )
+                })?;
+        }
+        if let Some(options) = options {
+            kwargs
+                .set_item("options", options)
+                .map_err(GymnasiumError::from)
+                .map_err(|err| {
+                    operation_error(
+                        EnvironmentOperation::Reset,
+                        MutationDisposition::Unchanged,
+                        err,
+                    )
+                })?;
+        }
+        env.call_method("reset", (), Some(&kwargs))
+    }
+    .map_err(GymnasiumError::from)
+    .map_err(|err| {
+        operation_error(
+            EnvironmentOperation::Reset,
+            MutationDisposition::ProviderUnknown,
+            err,
+        )
+    })?;
+
+    expect_reset_output(output).map_err(|err| {
+        operation_error(
+            EnvironmentOperation::Reset,
+            MutationDisposition::ProviderUnknown,
+            err,
+        )
+    })
+}
+
+fn reset_info_to_py<'py>(
+    py: Python<'py>,
+    info: &BTreeMap<String, InfoValue>,
+) -> Result<Bound<'py, PyDict>> {
+    let dict = PyDict::new(py);
+    for (key, value) in info {
+        dict.set_item(key, info_value_to_py(py, value)?)?;
+    }
+    Ok(dict)
+}
+
+fn info_value_to_py<'py>(py: Python<'py>, value: &InfoValue) -> Result<Py<PyAny>> {
+    match value {
+        InfoValue::Null => Ok(py.None()),
+        InfoValue::Bool(value) => Ok(infallible((*value).into_pyobject(py))
+            .to_owned()
+            .into_any()
+            .unbind()),
+        InfoValue::I64(value) => Ok(infallible((*value).into_pyobject(py)).into_any().unbind()),
+        InfoValue::U64(value) => Ok(infallible((*value).into_pyobject(py)).into_any().unbind()),
+        InfoValue::F64(value) => Ok(infallible((*value).into_pyobject(py)).into_any().unbind()),
+        InfoValue::String(value) => Ok(infallible(value.clone().into_pyobject(py))
+            .into_any()
+            .unbind()),
+        InfoValue::List(values) => {
+            let values = values
+                .iter()
+                .map(|value| info_value_to_py(py, value))
+                .collect::<Result<Vec<_>>>()?;
+            Ok(PyList::new(py, values)?.into_any().unbind())
+        }
+        InfoValue::Map(values) => {
+            let dict = PyDict::new(py);
+            for (key, value) in values {
+                dict.set_item(key, info_value_to_py(py, value)?)?;
+            }
+            Ok(dict.into_any().unbind())
+        }
+    }
+}
+
+fn infallible<T>(result: std::result::Result<T, Infallible>) -> T {
+    match result {
+        Ok(value) => value,
+        Err(never) => match never {},
+    }
 }
 
 pub(crate) fn close_env(env: &Py<PyAny>) -> Result<()> {
+    tracing::debug!("closing Python Gymnasium environment");
     Python::attach(|py| {
         let env = env.bind(py);
-        let _ = env.call_method0("close")?;
+        let _ = env
+            .call_method0("close")
+            .map_err(GymnasiumError::from)
+            .map_err(|err| {
+                operation_error(
+                    EnvironmentOperation::Close,
+                    MutationDisposition::ProviderUnknown,
+                    err,
+                )
+            })?;
         Ok(())
     })
 }
@@ -114,24 +285,75 @@ where
     match render_mode {
         RenderMode::Image => Python::attach(|py| {
             let env = env.bind(py);
-            let render_output = env.call_method0("render")?;
-            image_output(render_output)
+            let render_output = env
+                .call_method0("render")
+                .map_err(GymnasiumError::from)
+                .map_err(|err| {
+                    operation_error(
+                        EnvironmentOperation::Render,
+                        MutationDisposition::ProviderUnknown,
+                        err,
+                    )
+                })?;
+            image_output(render_output).map_err(|err| {
+                operation_error(
+                    EnvironmentOperation::Render,
+                    MutationDisposition::ProviderUnknown,
+                    err,
+                )
+            })
         }),
         RenderMode::Text => Python::attach(|py| {
             let env = env.bind(py);
-            let render_output = env.call_method0("render")?;
-            let render_output: String = render_output.extract()?;
+            let render_output = env
+                .call_method0("render")
+                .map_err(GymnasiumError::from)
+                .map_err(|err| {
+                    operation_error(
+                        EnvironmentOperation::Render,
+                        MutationDisposition::ProviderUnknown,
+                        err,
+                    )
+                })?;
+            let render_output: String = render_output
+                .extract()
+                .map_err(GymnasiumError::from)
+                .map_err(|err| {
+                    operation_error(
+                        EnvironmentOperation::Render,
+                        MutationDisposition::ProviderUnknown,
+                        err,
+                    )
+                })?;
 
             Ok(RenderOutput::text(render_output))
         }),
         RenderMode::Scene => Python::attach(|py| {
             let env = env.bind(py);
-            let render_output = env.call_method0("render")?;
+            let render_output = env
+                .call_method0("render")
+                .map_err(GymnasiumError::from)
+                .map_err(|err| {
+                    operation_error(
+                        EnvironmentOperation::Render,
+                        MutationDisposition::ProviderUnknown,
+                        err,
+                    )
+                })?;
             Ok(RenderOutput::opaque(render_output.unbind()))
         }),
         RenderMode::Human | RenderMode::Other(_) => Python::attach(|py| {
             let env = env.bind(py);
-            let _render_output = env.call_method0("render")?;
+            let _render_output = env
+                .call_method0("render")
+                .map_err(GymnasiumError::from)
+                .map_err(|err| {
+                    operation_error(
+                        EnvironmentOperation::Render,
+                        MutationDisposition::ProviderUnknown,
+                        err,
+                    )
+                })?;
 
             Ok(RenderOutput::None)
         }),

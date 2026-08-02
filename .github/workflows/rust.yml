@@ -106,6 +106,12 @@ jobs:
       - name: cargo test gymnasium_cli (watch missing dataset)
         run: cargo test -p gymnasium_cli --no-default-features --features ratatui watch_requires_precise --verbose
 
+      ## isolated core feature profiles
+      - name: cargo test gymnasium_core (cubecl-wgpu all targets)
+        run: cargo test -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features cubecl-wgpu --all-targets --locked
+      - name: cargo test gymnasium_core (python all targets)
+        run: cargo test -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features python --all-targets --locked
+
       ## cargo test
       - name: cargo test
         run: cargo test --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --all-targets --verbose

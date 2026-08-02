@@ -1078,11 +1078,19 @@ fn info_to_py(py: Python<'_>, info: Info) -> PyResult<Py<PyAny>> {
 
 #[cfg(feature = "envs")]
 fn vector_info_to_py(py: Python<'_>, infos: &VectorInfo) -> PyResult<Py<PyAny>> {
-    Ok(vector_info_dict(py, infos)?.into_any().unbind())
+    Ok(vector_info_dict(py, infos, "vector reset info", false)?
+        .into_any()
+        .unbind())
 }
 
 #[cfg(feature = "envs")]
-fn vector_info_dict<'py>(py: Python<'py>, infos: &VectorInfo) -> PyResult<Bound<'py, PyDict>> {
+fn vector_info_dict<'py>(
+    py: Python<'py>,
+    infos: &VectorInfo,
+    context: &str,
+    reserve_terminal_keys: bool,
+) -> PyResult<Bound<'py, PyDict>> {
+    validate_vector_info_namespace(infos, context, reserve_terminal_keys)?;
     let dict = PyDict::new(py);
     for (key, values) in infos.values() {
         let mut column = Vec::with_capacity(infos.num_envs());
@@ -1106,6 +1114,36 @@ fn vector_info_dict<'py>(py: Python<'py>, infos: &VectorInfo) -> PyResult<Bound<
 }
 
 #[cfg(feature = "envs")]
+fn validate_vector_info_namespace(
+    infos: &VectorInfo,
+    context: &str,
+    reserve_terminal_keys: bool,
+) -> PyResult<()> {
+    const TERMINAL_KEYS: [&str; 4] = ["final_obs", "_final_obs", "final_info", "_final_info"];
+
+    if reserve_terminal_keys {
+        for key in TERMINAL_KEYS {
+            if infos.values().contains_key(key) {
+                return Err(PyValueError::new_err(format!(
+                    "{context} key '{key}' is reserved for generated vector terminal info"
+                )));
+            }
+        }
+    }
+
+    for key in infos.values().keys() {
+        let mask_key = format!("_{key}");
+        if infos.values().contains_key(&mask_key) {
+            return Err(PyValueError::new_err(format!(
+                "{context} key '{mask_key}' collides with the generated presence mask for '{key}'"
+            )));
+        }
+    }
+
+    Ok(())
+}
+
+#[cfg(feature = "envs")]
 fn vector_step_info_to_py<V>(
     py: Python<'_>,
     step: &VectorStepReturn<V>,
@@ -1114,15 +1152,13 @@ fn vector_step_info_to_py<V>(
 where
     V: RustVectorEnv<DType = f32, BatchedTensorLike = ClassicObservation>,
 {
-    step.validate_worker_lengths(expected_num_envs)
+    let worker_steps = step
+        .worker_steps(expected_num_envs)
         .map_err(gymnasium_error_to_py)?;
 
-    let dict = vector_info_dict(py, &step.infos)?;
+    let dict = vector_info_dict(py, &step.infos, "vector step info", true)?;
     let mut same_step_final_mask = Vec::with_capacity(expected_num_envs);
-    for worker_index in 0..expected_num_envs {
-        let worker_step = step
-            .worker_step(worker_index)
-            .map_err(gymnasium_error_to_py)?;
+    for worker_step in worker_steps {
         same_step_final_mask.push(worker_step.kind() == VectorWorkerStepKind::SameStepAutoReset);
     }
 
@@ -1160,7 +1196,10 @@ where
             .map_err(gymnasium_error_to_py)?;
         let final_infos = VectorInfo::from_optional_infos(expected_num_envs, final_worker_infos)
             .map_err(gymnasium_error_to_py)?;
-        dict.set_item("final_info", vector_info_dict(py, &final_infos)?)?;
+        dict.set_item(
+            "final_info",
+            vector_info_dict(py, &final_infos, "vector final info", false)?,
+        )?;
         dict.set_item(
             "_final_info",
             numpy_array_bool(py, &[expected_num_envs], same_step_final_mask)?,
@@ -1536,6 +1575,47 @@ fn single_f32_from_sequence<'py>(
 }
 
 #[cfg(feature = "envs")]
+#[derive(Clone, Copy)]
+enum PythonExceptionKind {
+    Type,
+    Value,
+    Import,
+    Runtime,
+}
+
+#[cfg(feature = "envs")]
+fn python_exception_kind(error: &GymnasiumError) -> PythonExceptionKind {
+    match error {
+        GymnasiumError::TypeError(_) => PythonExceptionKind::Type,
+        GymnasiumError::ValueError(_)
+        | GymnasiumError::SpaceError(_)
+        | GymnasiumError::InvalidConfigError(_)
+        | GymnasiumError::RegistrationError(_)
+        | GymnasiumError::UnsupportedResetOptions { .. }
+        | GymnasiumError::UnsupportedPythonSpace { .. }
+        | GymnasiumError::UnsupportedEnvironmentCapability { .. } => PythonExceptionKind::Value,
+        GymnasiumError::VectorWorkerError { source, .. }
+        | GymnasiumError::VectorOperationError { source, .. }
+        | GymnasiumError::EnvironmentOperationError { source, .. } => python_exception_kind(source),
+        GymnasiumError::DependencyError(_) => PythonExceptionKind::Import,
+        #[cfg(feature = "ndarray")]
+        GymnasiumError::NdarrayShapeError(_) => PythonExceptionKind::Value,
+        _ => PythonExceptionKind::Runtime,
+    }
+}
+
+#[cfg(feature = "envs")]
+fn structured_gymnasium_error_to_py(error: &GymnasiumError, source: &GymnasiumError) -> PyErr {
+    let message = error.to_string();
+    match python_exception_kind(source) {
+        PythonExceptionKind::Type => PyTypeError::new_err(message),
+        PythonExceptionKind::Value => PyValueError::new_err(message),
+        PythonExceptionKind::Import => PyImportError::new_err(message),
+        PythonExceptionKind::Runtime => PyRuntimeError::new_err(message),
+    }
+}
+
+#[cfg(feature = "envs")]
 fn gymnasium_error_to_py(err: GymnasiumError) -> PyErr {
     match err {
         GymnasiumError::TypeError(message) => PyTypeError::new_err(message),
@@ -1552,22 +1632,11 @@ fn gymnasium_error_to_py(err: GymnasiumError) -> PyErr {
         error @ GymnasiumError::UnsupportedEnvironmentCapability { .. } => {
             PyValueError::new_err(error.to_string())
         }
-        ref error @ GymnasiumError::VectorWorkerError { ref source, .. } => match source.as_ref() {
-            GymnasiumError::TypeError(_) => PyTypeError::new_err(error.to_string()),
-            GymnasiumError::ValueError(_)
-            | GymnasiumError::SpaceError(_)
-            | GymnasiumError::InvalidConfigError(_)
-            | GymnasiumError::RegistrationError(_)
-            | GymnasiumError::UnsupportedResetOptions { .. }
-            | GymnasiumError::UnsupportedPythonSpace { .. }
-            | GymnasiumError::UnsupportedEnvironmentCapability { .. } => {
-                PyValueError::new_err(error.to_string())
-            }
-            #[cfg(feature = "ndarray")]
-            GymnasiumError::NdarrayShapeError(_) => PyValueError::new_err(error.to_string()),
-            GymnasiumError::DependencyError(_) => PyImportError::new_err(error.to_string()),
-            _ => PyRuntimeError::new_err(error.to_string()),
-        },
+        ref error @ GymnasiumError::VectorWorkerError { ref source, .. }
+        | ref error @ GymnasiumError::VectorOperationError { ref source, .. }
+        | ref error @ GymnasiumError::EnvironmentOperationError { ref source, .. } => {
+            structured_gymnasium_error_to_py(error, source)
+        }
         GymnasiumError::DependencyError(message) => PyImportError::new_err(message),
         GymnasiumError::EnvLifecycleError(message)
         | GymnasiumError::EnvCheckError(message)
@@ -1584,6 +1653,60 @@ fn gymnasium_error_to_py(err: GymnasiumError) -> PyErr {
 #[cfg(all(test, feature = "envs"))]
 mod tests {
     use super::*;
+
+    fn vector_info_with_keys(keys: &[&str]) -> VectorInfo {
+        let mut infos = VectorInfo::new(1);
+        for key in keys {
+            infos
+                .insert_column((*key).to_owned(), vec![Some(InfoValue::U64(1))])
+                .unwrap();
+        }
+        infos
+    }
+
+    #[test]
+    fn generated_vector_info_namespace_rejects_mask_and_terminal_collisions() {
+        Python::initialize();
+        let mask_collision = vector_info_with_keys(&["score", "_score"]);
+        let error =
+            validate_vector_info_namespace(&mask_collision, "vector step info", true).unwrap_err();
+        assert!(error.to_string().contains("generated presence mask"));
+        assert!(error.to_string().contains("_score"));
+
+        for reserved in ["final_obs", "_final_obs", "final_info", "_final_info"] {
+            let infos = vector_info_with_keys(&[reserved]);
+            let error =
+                validate_vector_info_namespace(&infos, "vector step info", true).unwrap_err();
+            assert!(error.to_string().contains(reserved));
+            assert!(error.to_string().contains("reserved"));
+        }
+
+        let final_collision = vector_info_with_keys(&["nested", "_nested"]);
+        let error = validate_vector_info_namespace(&final_collision, "vector final info", false)
+            .unwrap_err();
+        assert!(error.to_string().contains("vector final info"));
+    }
+
+    #[test]
+    fn generated_vector_info_namespace_accepts_nested_values_without_key_rewriting() {
+        Python::initialize();
+        let mut infos = VectorInfo::new(1);
+        infos
+            .insert_column(
+                "details",
+                vec![Some(InfoValue::Map(std::collections::BTreeMap::from([(
+                    "final_info".to_owned(),
+                    InfoValue::List(vec![InfoValue::String("kept".to_owned())]),
+                )])))],
+            )
+            .unwrap();
+
+        validate_vector_info_namespace(&infos, "vector step info", true).unwrap();
+        assert!(matches!(
+            infos.get("details").unwrap()[0],
+            Some(InfoValue::Map(_))
+        ));
+    }
 
     #[test]
     fn version_mismatch_maps_to_python_runtime_error() {
@@ -1645,6 +1768,36 @@ mod tests {
             });
             assert!(worker.is_instance_of::<PyValueError>(py));
             assert!(worker.to_string().contains("Vector worker 1"));
+        });
+    }
+
+    #[test]
+    fn operation_state_wrappers_preserve_python_input_error_classes() {
+        Python::initialize();
+        Python::attach(|py| {
+            let scalar = gymnasium_error_to_py(GymnasiumError::EnvironmentOperationError {
+                operation: gymnasium::EnvironmentOperation::Step,
+                disposition: gymnasium::MutationDisposition::ProviderUnknown,
+                source: Box::new(GymnasiumError::ValueError("invalid action".to_owned())),
+            });
+            assert!(scalar.is_instance_of::<PyValueError>(py));
+            assert!(scalar.to_string().contains("provider state unknown"));
+
+            let vector = gymnasium_error_to_py(GymnasiumError::VectorOperationError {
+                operation: gymnasium::VectorOperation::Reset,
+                failed_worker: None,
+                committed_workers: Vec::new(),
+                disposition: gymnasium::MutationDisposition::Unchanged,
+                source: Box::new(GymnasiumError::VectorWorkerError {
+                    operation: "reset option validation",
+                    worker_index: 1,
+                    source: Box::new(GymnasiumError::ValueError(
+                        "inactive worker options".to_owned(),
+                    )),
+                }),
+            });
+            assert!(vector.is_instance_of::<PyValueError>(py));
+            assert!(vector.to_string().contains("Vector worker 1"));
         });
     }
 }

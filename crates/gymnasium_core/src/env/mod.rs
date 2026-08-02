@@ -238,6 +238,18 @@ impl ResetOptions {
         &self.info
     }
 
+    /// Return the supported seed for a native scalar reset, rejecting unsupported info first.
+    pub fn native_scalar_seed(&self) -> Result<Option<u64>> {
+        if self.info.is_empty() {
+            Ok(self.seed)
+        } else {
+            Err(GymnasiumError::UnsupportedResetOptions {
+                seed_requested: self.seed.is_some(),
+                info_keys: self.info.keys().cloned().collect(),
+            })
+        }
+    }
+
     /// Return whether this value requests the ordinary no-options reset behavior.
     #[must_use]
     pub fn is_empty(&self) -> bool {

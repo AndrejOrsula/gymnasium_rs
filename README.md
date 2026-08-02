@@ -3,26 +3,27 @@
 <p align="left">
   <a href="https://crates.io/crates/gymnasium">                                        <img alt="crates.io"  src="https://img.shields.io/crates/v/gymnasium.svg"></a>
   <a href="https://docs.rs/gymnasium">                                                 <img alt="docs.rs"    src="https://docs.rs/gymnasium/badge.svg"></a>
-  <!-- <a href="https://pypi.org/project/gymnasium_rs/">                                    <img alt="pypi.org"   src="https://img.shields.io/pypi/v/gymnasium_rs.svg"></a> -->
   <a href="https://github.com/AndrejOrsula/gymnasium_rs/actions/workflows/rust.yml">   <img alt="Rust"       src="https://github.com/AndrejOrsula/gymnasium_rs/actions/workflows/rust.yml/badge.svg"></a>
-  <!-- <a href="https://github.com/AndrejOrsula/gymnasium_rs/actions/workflows/python.yml"> <img alt="Python"     src="https://github.com/AndrejOrsula/gymnasium_rs/actions/workflows/python.yml/badge.svg"></a> -->
   <a href="https://github.com/AndrejOrsula/gymnasium_rs/actions/workflows/docker.yml"> <img alt="Docker"     src="https://github.com/AndrejOrsula/gymnasium_rs/actions/workflows/docker.yml/badge.svg"></a>
   <a href="https://deps.rs/repo/github/AndrejOrsula/gymnasium_rs">                     <img alt="deps.rs"    src="https://deps.rs/repo/github/AndrejOrsula/gymnasium_rs/status.svg"></a>
   <a href="https://codecov.io/gh/AndrejOrsula/gymnasium_rs">                           <img alt="codecov.io" src="https://codecov.io/gh/AndrejOrsula/gymnasium_rs/branch/main/graph/badge.svg"></a>
 </p>
 
-Rust implementation of [Gymnasium](https://gymnasium.farama.org) API for reinforcement learning. This implementation is compatible and interoperable with the [Python implementation](https://github.com/Farama-Foundation/Gymnasium).
+Rust implementation of core [Gymnasium](https://gymnasium.farama.org)
+environment contracts for reinforcement learning, with explicit interop
+adapters for selected APIs from the
+[Python implementation](https://github.com/Farama-Foundation/Gymnasium).
 
 ## Overview
 
 The workspace contains these packages:
 
 - **[gymnasium](crates/gymnasium):** Public API
-- **[gymnasium_cli](crates/gymnasium_cli):** [WIP] CLI tool
+- **[gymnasium_cli](crates/gymnasium_cli):** Command-line environment, recording, viewing, and dataset tools
 - **[gymnasium_core](crates/gymnasium_core):** Core library
 - **[gymnasium_envs](crates/gymnasium_envs):** Native Rust environment implementations
-- **[gymnasium_py](crates/gymnasium_py):** [WIP] Python module named `gymnasium_rs` for interoperability with Rust environments (Rust -> Python)
-- **[gymnasium_sys](crates/gymnasium_sys):** Rust FFI bindings for the official Python implementation of `gymnasium`
+- **[gymnasium_py](crates/gymnasium_py):** Python module named `gymnasium_rs` exposing Rust-backed scalar and vector environments
+- **[gymnasium_sys](crates/gymnasium_sys):** Generated PyO3 bindings for selected Python Gymnasium registration APIs
 - **[gymnasium_tui](crates/gymnasium_tui):** Backend-independent terminal widgets and optional interactive runners
 
 All Cargo packages live under [`crates/`](crates/). Repository-wide manifests,
@@ -79,7 +80,8 @@ Optional features keep heavier interop paths explicit:
   optional `arrow` feature adds an experimental Apache Arrow export schema for
   recorded batches plus lightweight IPC schema summaries; Arrow is an
   interchange/export path, not the env stepping tensor representation or a
-  replay buffer.
+  replay buffer. JSONL and Arrow writers implement the shared
+  `TrajectoryWriter` batch/finalization boundary.
 
 Use `ndarray` for native Rust envs and default tests, plain Python objects for
 interop paths that should not depend on Rust NumPy bindings, and `numpy` when
@@ -137,13 +139,17 @@ across every worker lane, unlike the scalar `NormalizeObservation` and
 `NormalizeReward` attached inside each worker of a `SyncVectorEnv`, where each
 estimator would only ever see `1/num_envs` of the trajectory stream.
 `VectorRecordEpisodeStatistics` keeps per-lane episode return and length counters
-and injects them as a nested `"episode"` info entry with `"r"`/`"l"`. All three
-skip the synthetic NextStep autoreset entries a scalar wrapper would never
-observe, and normalizers treat final observations as transform-only. The
-recommended stack order puts `VectorRecordEpisodeStatistics` closest to the
-environment, so reported episode returns stay in the environment's own reward
-units while the agent still receives normalized rewards. Both normalizers expose
-`state()`/`set_state()` snapshots for checkpointing.
+and injects them as a nested `"episode"` info entry with `"r"`/`"l"`.
+`VectorNormalizeObservation` includes primary reset observations, including
+synthetic NextStep autoreset rows, in its shared estimator so it matches scalar
+normalization. Final observations are transform-only. `VectorNormalizeReward`
+and `VectorRecordEpisodeStatistics` skip synthetic NextStep entries because
+they do not represent environment transitions; SameStep terminal entries are
+processed normally. The recommended stack order puts
+`VectorRecordEpisodeStatistics` closest to the environment, so reported episode
+returns stay in the environment's own reward units while the agent still
+receives normalized rewards. Both normalizers expose `state()`/`set_state()`
+snapshots for checkpointing.
 
 ### Terminal visualization
 
@@ -179,7 +185,10 @@ cargo run --locked -p gymnasium_tui --features runner --example dashboard
 
 Build `gymnasium_cli` with `ratatui` for live scalar/vector `view`. Offline
 trajectory and metric `watch` additionally requires `dataset`; Arrow summary
-mode additionally requires `arrow`.
+mode additionally requires `arrow`. Current vector live view supports discrete
+catalog environments with Scene/Text output; continuous, RGB, and opaque vector
+rendering are rejected before terminal setup. `watch` is eager and offline: it
+loads existing trajectory frames and does not follow a growing file.
 
 Python users can create Rust-backed environments through the package wrapper:
 
@@ -216,18 +225,6 @@ This first Python vector adapter covers synchronous Rust-native vectorization.
 Native internally-batched simulators can use the same Rust `VectorEnv` contract
 without requiring one Rust env object per worker.
 
-<!-- ### <a href="#-python"><img src="https://www.svgrepo.com/show/354238/python.svg" width="16" height="16"></a> Python
-
-> This Python package requires the Rust toolchain to compile its native extension module. For the official installation instructions, please visit [rustup.rs](https://rustup.rs).
-
-Compile and install the `gymnasium_rs` Python package by installing this project through your package manager, e.g. using [`pip`](https://pypi.org/project/pip) as shown below:
-
-```bash
-pip install git+https://github.com/AndrejOrsula/gymnasium_rs.git
-```
-
-**Package source:** [`crates/gymnasium_py/python/`](crates/gymnasium_py/python/) -->
-
 ### <a href="#-cli-tool"><img src="https://www.svgrepo.com/show/353478/bash-icon.svg" width="16" height="16"></a> CLI tool
 
 Install the `gymnasium_rs` executable with `cargo`.
@@ -248,6 +245,14 @@ experimental Arrow IPC trajectory dataset:
 
 ```bash
 gymnasium dataset inspect rollout.arrow
+```
+
+Libraries emit structured `tracing` spans and events but never install a
+subscriber. The CLI owns a compact stderr subscriber; set `RUST_LOG` to opt
+into diagnostic detail while keeping command stdout stable for scripts:
+
+```bash
+RUST_LOG=gymnasium=debug gymnasium list
 ```
 
 <details>

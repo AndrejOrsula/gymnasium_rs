@@ -4,7 +4,6 @@ use ::std::borrow::Cow;
 pub mod common;
 #[cfg(feature = "cubecl-wgpu")]
 mod cubecl_wgpu;
-pub mod std;
 
 #[cfg(feature = "burn")]
 pub mod burn;

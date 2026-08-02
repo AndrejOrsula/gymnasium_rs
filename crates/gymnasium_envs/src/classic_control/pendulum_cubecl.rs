@@ -19,8 +19,9 @@ use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, GymnasiumResult};
 
 use super::resident::{
-    fresh_u32_flag_buffer, hash_draw, launch_dims, resident_lease, validate_action_buffer,
-    validate_launch_elements, DeviceStep, ResidentContinuousEnv, ResidentCore,
+    catch_provider_panic, fresh_u32_flag_buffer, hash_draw, launch_dims, resident_lease,
+    validate_buffer_bytes, validate_device_continuous_action_buffer, validate_launch_elements,
+    DeviceStep, ResidentContinuousEnv, ResidentCore,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count.
@@ -163,6 +164,11 @@ pub struct WgpuResidentPendulum {
 impl WgpuResidentPendulum {
     /// Build on the default WGPU device selector, retaining the original panic-on-invalid-config
     /// constructor for compatibility.
+    ///
+    /// # Panics
+    ///
+    /// Panics when configuration validation or the underlying provider cannot construct the
+    /// environment. Use [`Self::try_new`] when the caller needs a typed error.
     pub fn new(num_envs: usize, seed: u64) -> Self {
         Self::try_new(num_envs, seed)
             .unwrap_or_else(|error| panic!("invalid resident Pendulum configuration: {error}"))
@@ -176,13 +182,19 @@ impl WgpuResidentPendulum {
     /// Fallible constructor with an explicit WGPU device selector.
     pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
         <Self as ResidentContinuousEnv>::action_bounds()?;
-        validate_launch_elements(num_envs, Self::OBS_DIM, "Pendulum observation")?;
+        let obs_elements =
+            validate_launch_elements(num_envs, Self::OBS_DIM, "Pendulum observation")?;
+        validate_buffer_bytes(
+            obs_elements,
+            core::mem::size_of::<f32>(),
+            "Pendulum observation",
+        )?;
         let core = ResidentCore::try_new_on(num_envs, 2, seed, device)?;
-        let client = core.client();
-        Ok(Self {
-            core,
-            step_count: fresh_u32_flag_buffer(&client, num_envs, 0),
-        })
+        let step_count = catch_provider_panic("Pendulum auxiliary allocation", || {
+            let client = core.client();
+            Ok(fresh_u32_flag_buffer(&client, num_envs, 0))
+        })?;
+        Ok(Self { core, step_count })
     }
 
     /// WGPU device selector used by this environment.
@@ -225,18 +237,6 @@ impl WgpuResidentPendulum {
         step.with_end_flags(self.core.zero_flags(), truncated)
     }
 
-    /// [`Self::launch_step_handle`] with a host-provided action slice (uploads it first).
-    fn launch_step(&mut self, actions: &[f32]) -> DeviceStep {
-        assert_eq!(
-            actions.len(),
-            self.core.num_envs,
-            "actions len must equal num_envs"
-        );
-        let client = self.core.client();
-        let action_h = client.create_from_slice(f32::as_bytes(actions));
-        self.launch_step_handle(action_h)
-    }
-
     /// The CURRENT resident state as one row-major `[N, 3]` device obs buffer `[cos θ, sin θ, θ̇]`,
     /// packed on-device via `pack_obs_pendulum` — no host read. A fresh buffer independent of the
     /// resident state, so reading it never blocks a later step.
@@ -272,7 +272,8 @@ impl WgpuResidentPendulum {
         self.core.reset_flags();
         let client = self.core.client();
         self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
-        let _ = self.launch_step(&vec![0.0f32; self.core.num_envs]);
+        let reset_actions = vec![0.0f32; self.core.num_envs];
+        let _ = self.launch_step_handle(client.create_from_slice(f32::as_bytes(&reset_actions)));
     }
 }
 
@@ -312,7 +313,8 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
         self.core.reset_flags();
         let client = self.core.client();
         self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
-        let _ = self.launch_step(&vec![0.0f32; self.core.num_envs]);
+        let reset_actions = vec![0.0f32; self.core.num_envs];
+        let _ = self.launch_step_handle(client.create_from_slice(f32::as_bytes(&reset_actions)));
     }
 
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
@@ -334,17 +336,21 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     /// Advances the resident state + `done` in place; returns this transition's
     /// reward/terminated/truncated/first signals (device — batch-read at rollout end).
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        validate_action_buffer(
+        let (low, high) = <Self as ResidentContinuousEnv>::action_bounds()?;
+        validate_device_continuous_action_buffer(
             &action,
             &[self.core.num_envs, Self::ACT_DIM],
-            gymnasium_core::DeviceDType::F32,
+            low,
+            high,
             self.core.device(),
         )?;
-        let step = self.launch_step_handle(action.into_handle());
-        Ok(step.with_observation(
-            self.obs_packed_handle(),
-            vec![self.core.num_envs, Self::OBS_DIM],
-            gymnasium_core::DeviceDType::F32,
-        ))
+        catch_provider_panic("Pendulum resident step launch", || {
+            let step = self.launch_step_handle(action.into_handle());
+            Ok(step.with_observation(
+                self.obs_packed_handle(),
+                vec![self.core.num_envs, Self::OBS_DIM],
+                gymnasium_core::DeviceDType::F32,
+            ))
+        })
     }
 }

@@ -1,5 +1,6 @@
 use crate::space::{
     with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
+    SpaceSemantics,
 };
 use crate::{backend::TensorLike, GymnasiumError, Result};
 
@@ -46,6 +47,23 @@ where
                     SpaceCheck::Invalid(SpaceCheckIssue::InvalidValue { index })
                 })
         })
+    }
+
+    fn semantics(&self) -> SpaceSemantics<u8> {
+        SpaceSemantics::MultiBinary {
+            count: self.num_elements(),
+            shape: self.shape.clone(),
+        }
+    }
+
+    fn matches_semantics(&self, other: &SpaceSemantics<u8>) -> bool {
+        match other {
+            SpaceSemantics::Shape { .. } => true,
+            SpaceSemantics::MultiBinary { count, shape } => {
+                self.num_elements() == *count && self.shape == *shape
+            }
+            _ => false,
+        }
     }
 }
 

@@ -39,12 +39,93 @@ fn gymnasium_with_pythonpath(args: &[&str], python_path: &std::path::Path) -> Ou
         .expect("failed to run gymnasium CLI")
 }
 
+#[cfg(feature = "python")]
+fn gymnasium_with_pythonpath_and_env(
+    args: &[&str],
+    python_path: &std::path::Path,
+    key: &str,
+    value: &std::path::Path,
+) -> Output {
+    let paths = std::iter::once(python_path.to_path_buf())
+        .chain(
+            std::env::var_os("PYTHONPATH")
+                .into_iter()
+                .flat_map(|paths| std::env::split_paths(&paths).collect::<Vec<_>>()),
+        )
+        .collect::<Vec<_>>();
+    let python_path = std::env::join_paths(paths).expect("failed to build PYTHONPATH");
+
+    Command::new(env!("CARGO_BIN_EXE_gymnasium"))
+        .args(args)
+        .env("PYTHONPATH", python_path)
+        .env(key, value)
+        .output()
+        .expect("failed to run gymnasium CLI")
+}
+
 fn stdout(output: &Output) -> String {
     String::from_utf8_lossy(&output.stdout).into_owned()
 }
 
 fn stderr(output: &Output) -> String {
     String::from_utf8_lossy(&output.stderr).into_owned()
+}
+
+#[test]
+#[cfg(feature = "envs")]
+fn tracing_is_opt_in_and_never_changes_stdout_protocol() {
+    let plain = Command::new(env!("CARGO_BIN_EXE_gymnasium"))
+        .arg("list")
+        .env_remove("RUST_LOG")
+        .output()
+        .expect("failed to run gymnasium CLI without tracing");
+    let traced = Command::new(env!("CARGO_BIN_EXE_gymnasium"))
+        .arg("list")
+        .env("RUST_LOG", "gymnasium=debug")
+        .output()
+        .expect("failed to run gymnasium CLI with tracing");
+
+    assert!(plain.status.success(), "stderr: {}", stderr(&plain));
+    assert!(traced.status.success(), "stderr: {}", stderr(&traced));
+    assert_eq!(plain.stdout, traced.stdout);
+    assert!(plain.stderr.is_empty(), "stderr: {}", stderr(&plain));
+
+    let telemetry = stderr(&traced);
+    assert!(
+        telemetry.contains("gymnasium.cli.command"),
+        "stderr: {telemetry}"
+    );
+    assert!(
+        telemetry.contains("command=\"list\""),
+        "stderr: {telemetry}"
+    );
+    assert!(
+        telemetry.contains("initialized native environment catalog"),
+        "stderr: {telemetry}"
+    );
+}
+
+#[test]
+#[cfg(feature = "envs")]
+fn fatal_error_remains_visible_when_tracing_is_disabled() {
+    let output = Command::new(env!("CARGO_BIN_EXE_gymnasium"))
+        .args(["check", "rs/does-not-exist"])
+        .env("RUST_LOG", "off")
+        .output()
+        .expect("failed to run gymnasium CLI with tracing disabled");
+
+    assert!(!output.status.success());
+    assert!(output.stdout.is_empty(), "stdout: {}", stdout(&output));
+    let diagnostic = stderr(&output);
+    assert!(diagnostic.starts_with("error: "), "stderr: {diagnostic}");
+    assert!(
+        diagnostic.contains("rs/does-not-exist"),
+        "stderr: {diagnostic}"
+    );
+    assert!(
+        !diagnostic.contains("command failed"),
+        "stderr: {diagnostic}"
+    );
 }
 
 #[test]
@@ -195,6 +276,72 @@ fn check_runs_against_python_discrete_env_when_python_feature_is_enabled() {
     assert!(stdout.contains("env_id: CartPole-v1"));
     assert!(stdout.contains("check: issues-found"));
     assert!(stdout.contains("issues:"));
+}
+
+#[test]
+#[cfg(feature = "python")]
+fn check_closes_the_constructed_python_environment_once() {
+    if !python_gymnasium_available() {
+        eprintln!("Skipping Python CLI cleanup smoke because Python Gymnasium is not installed");
+        return;
+    }
+
+    let module_name = unique_python_module_name("gymnasium_cli_close_tracked");
+    let module_dir = write_python_module(
+        &module_name,
+        r#"
+import gymnasium as gym
+import numpy as np
+import os
+from gymnasium import spaces
+
+class CloseTrackedEnv(gym.Env):
+    metadata = {"render_modes": []}
+
+    def __init__(self, render_mode=None):
+        self.action_space = spaces.Box(
+            low=np.array([-1.0], dtype=np.float32),
+            high=np.array([1.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+        self.observation_space = spaces.Box(
+            low=np.array([-1.0], dtype=np.float32),
+            high=np.array([1.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        return np.array([0.0], dtype=np.float32), {}
+
+    def step(self, action):
+        return np.array([0.0], dtype=np.float32), 0.0, False, False, {}
+
+    def close(self):
+        with open(os.environ["GYMNASIUM_RS_CLOSE_MARKER"], "a", encoding="utf-8") as marker:
+            marker.write("closed\n")
+
+gym.register(
+    id="CloseTracked-v0",
+    entry_point=CloseTrackedEnv,
+    disable_env_checker=True,
+)
+"#,
+    );
+    let marker = module_dir.join("closed.txt");
+    let env_id = format!("{module_name}:CloseTracked-v0");
+
+    let output = gymnasium_with_pythonpath_and_env(
+        &["check", &env_id, "--seed", "3"],
+        &module_dir,
+        "GYMNASIUM_RS_CLOSE_MARKER",
+        &marker,
+    );
+    let close_calls = std::fs::read_to_string(&marker).unwrap_or_default();
+    std::fs::remove_dir_all(module_dir).unwrap();
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert_eq!(close_calls, "closed\n");
 }
 
 #[test]
@@ -432,6 +579,33 @@ fn rollout_writes_arrow_ipc_dataset() {
     );
     let bytes = std::fs::read(&path).unwrap();
     assert!(bytes.starts_with(b"ARROW1"));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[cfg(feature = "arrow")]
+fn rollout_rejects_aliasing_jsonl_and_arrow_paths_before_file_io() {
+    let path = temp_path("gymnasium-rollout-alias", "data");
+    std::fs::write(&path, b"existing destination").unwrap();
+    let output = gymnasium(&[
+        "rollout",
+        "rs/classic_control/cart_pole",
+        "--steps",
+        "1",
+        "--record",
+        path.to_str().unwrap(),
+        "--arrow",
+        path.to_str().unwrap(),
+    ]);
+
+    assert!(!output.status.success(), "stdout: {}", stdout(&output));
+    let diagnostic = stderr(&output);
+    assert!(diagnostic.contains("alias"), "stderr: {diagnostic}");
+    assert!(
+        diagnostic.contains("published paths: []"),
+        "stderr: {diagnostic}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"existing destination");
     std::fs::remove_file(path).unwrap();
 }
 

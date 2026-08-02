@@ -1,5 +1,6 @@
 use crate::space::{
     with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
+    SpaceSemantics,
 };
 use crate::{
     backend::{DType, TensorLike},
@@ -65,6 +66,21 @@ where
                     })
             }
         })
+    }
+
+    fn semantics(&self) -> SpaceSemantics<V> {
+        SpaceSemantics::Box {
+            shape: self.shape.clone(),
+            bounds: self.bounds.clone(),
+        }
+    }
+
+    fn matches_semantics(&self, other: &SpaceSemantics<V>) -> bool {
+        match other {
+            SpaceSemantics::Shape { .. } => true,
+            SpaceSemantics::Box { shape, bounds } => self.shape == *shape && self.bounds == *bounds,
+            _ => false,
+        }
     }
 }
 
@@ -223,7 +239,7 @@ fn num_elements(shape: &[usize]) -> Result<usize> {
     })
 }
 
-#[derive(Clone, Debug)]
+#[derive(Clone, Debug, PartialEq)]
 pub enum BoxBounds<V> {
     Identical((V, V)),
     Independent(Vec<(V, V)>),

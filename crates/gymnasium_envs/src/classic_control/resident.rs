@@ -31,6 +31,8 @@ use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{
     CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult, VectorAutoResetMode, VectorInfo,
 };
+#[cfg(feature = "cubecl-wgpu")]
+use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// The per-transition device signals from a resident env's [`ResidentPixelEnv::step_device`]:
 /// observation plus reward, terminated, truncated, and episode-start (`first`) signals. Buffers
@@ -203,9 +205,207 @@ pub(super) unsafe fn resident_lease(
     unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, device.clone()) }
 }
 
-/// Reject an action lease whose shape, dtype or device does not match what the resident kernel
-/// expects, BEFORE any launch. Every resident env's `step_device` calls this first, so an invalid
-/// action leaves resident state untouched.
+/// Turn a synchronous panic from CubeCL's currently infallible runtime/allocation API into a
+/// typed provider error. All resident configuration checks must happen before entering this
+/// wrapper so malformed dimensions never acquire a runtime or allocate provider memory.
+///
+/// CubeCL 0.10 does not expose fallible `client`, `empty`, or `create_from_slice` operations. This
+/// wrapper contains Rust panics from those calls; a process abort, a panic in foreign code, or an
+/// asynchronous device failure remains provider-owned and cannot be made fallible here.
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) fn catch_provider_panic<T>(
+    operation: &str,
+    operation_fn: impl FnOnce() -> GymnasiumResult<T>,
+) -> GymnasiumResult<T> {
+    match catch_unwind(AssertUnwindSafe(operation_fn)) {
+        Ok(result) => result,
+        Err(_) => Err(GymnasiumError::DependencyError(format!(
+            "CubeCL/WGPU {operation} panicked; CubeCL does not expose a fallible provider API"
+        ))),
+    }
+}
+
+/// Check an allocation's byte extent before the provider runtime is acquired.
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) fn validate_buffer_bytes(
+    elements: usize,
+    bytes_per_element: usize,
+    label: &str,
+) -> GymnasiumResult<usize> {
+    elements.checked_mul(bytes_per_element).ok_or_else(|| {
+        GymnasiumError::ValueError(format!(
+            "resident {label} allocation of {elements} elements overflows byte count"
+        ))
+    })
+}
+
+/// Validate a host-provided discrete action row before any device launch or resident mutation.
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) fn validate_host_discrete_action_row(
+    actions: &[u32],
+    num_envs: usize,
+    n_actions: usize,
+    label: &str,
+) -> GymnasiumResult<()> {
+    if actions.len() != num_envs {
+        return Err(GymnasiumError::ValueError(format!(
+            "resident {label} action shape must be [{num_envs}], got [{}]",
+            actions.len()
+        )));
+    }
+    let n_actions = u32::try_from(n_actions).map_err(|_| {
+        GymnasiumError::InvalidConfigError(format!(
+            "resident {label} action count {n_actions} exceeds the u32 action representation"
+        ))
+    })?;
+    if n_actions == 0 {
+        return Err(GymnasiumError::InvalidConfigError(format!(
+            "resident {label} action count must be at least 1"
+        )));
+    }
+    for (lane, &action) in actions.iter().enumerate() {
+        if action >= n_actions {
+            return Err(GymnasiumError::SpaceError(format!(
+                "resident {label} action at lane {lane} must be in [0, {n_actions}), got {action}"
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Validate every host row before a resident rollout starts. This keeps malformed later rows
+/// from allowing earlier rows to commit device state.
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) fn validate_host_discrete_action_rows(
+    rows: &[Vec<u32>],
+    num_envs: usize,
+    n_actions: usize,
+    label: &str,
+) -> GymnasiumResult<()> {
+    for (step, row) in rows.iter().enumerate() {
+        validate_host_discrete_action_row(
+            row,
+            num_envs,
+            n_actions,
+            &format!("{label} step {step}"),
+        )?;
+    }
+    Ok(())
+}
+
+/// Validate a flattened host continuous action row before any device launch or resident
+/// mutation. Values are checked for finiteness as well as the exact per-dimension domain.
+#[cfg(all(feature = "cubecl-wgpu", test))]
+pub(super) fn validate_host_continuous_action_row(
+    actions: &[f32],
+    num_envs: usize,
+    action_dim: usize,
+    low: &[f32],
+    high: &[f32],
+    label: &str,
+) -> GymnasiumResult<()> {
+    if action_dim == 0 || low.len() != action_dim || high.len() != action_dim {
+        return Err(GymnasiumError::InvalidConfigError(format!(
+            "resident {label} action bounds must contain one ordered interval per action dimension"
+        )));
+    }
+    for (dimension, (&lower, &upper)) in low.iter().zip(high).enumerate() {
+        if !lower.is_finite() || !upper.is_finite() || lower > upper {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "resident {label} action bounds at dimension {dimension} must be finite and ordered, got [{lower}, {upper}]"
+            )));
+        }
+    }
+    let expected_len = num_envs.checked_mul(action_dim).ok_or_else(|| {
+        GymnasiumError::ValueError(format!(
+            "resident {label} action shape [{num_envs}, {action_dim}] overflows element count"
+        ))
+    })?;
+    if actions.len() != expected_len {
+        return Err(GymnasiumError::ValueError(format!(
+            "resident {label} action shape must be [{num_envs}, {action_dim}], got [{}] flat values",
+            actions.len()
+        )));
+    }
+    for (flat_index, &action) in actions.iter().enumerate() {
+        let dimension = flat_index % action_dim;
+        if !action.is_finite() || action < low[dimension] || action > high[dimension] {
+            return Err(GymnasiumError::SpaceError(format!(
+                "resident {label} action at flat index {flat_index} must be finite and in [{}, {}], got {action}",
+                low[dimension], high[dimension]
+            )));
+        }
+    }
+    Ok(())
+}
+
+/// Device-side validation kernels. `CubeClWgpuBuffer` deliberately carries metadata, not host
+/// values, so the exact value check must inspect the provider buffer itself. Each invocation
+/// writes a private flag slot; there is no shared atomic/racy accumulator.
+#[cfg(feature = "cubecl-wgpu")]
+#[cube(launch)]
+fn validate_u32_action_values(action: &Array<u32>, invalid: &mut Array<u32>, n_actions: u32) {
+    if ABSOLUTE_POS < action.len() {
+        invalid[ABSOLUTE_POS] = select(action[ABSOLUTE_POS] < n_actions, 0u32, 1u32);
+    }
+}
+
+#[cfg(feature = "cubecl-wgpu")]
+#[cube(launch)]
+fn validate_f32_action_values(
+    action: &Array<f32>,
+    low: &Array<f32>,
+    high: &Array<f32>,
+    invalid: &mut Array<u32>,
+) {
+    if ABSOLUTE_POS < action.len() {
+        let dimension = ABSOLUTE_POS % low.len();
+        let value = action[ABSOLUTE_POS];
+        let non_finite = select(value.is_nan(), 1u32, select(value.is_inf(), 1u32, 0u32));
+        let out_of_bounds = select(
+            value < low[dimension],
+            1u32,
+            select(value > high[dimension], 1u32, 0u32),
+        );
+        invalid[ABSOLUTE_POS] = select(non_finite + out_of_bounds > 0u32, 1u32, 0u32);
+    }
+}
+
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) fn read_device_values<T: CubeElement>(
+    client: &ComputeClient<WgpuRuntime>,
+    handle: Handle,
+    expected_len: usize,
+    label: &str,
+) -> GymnasiumResult<Vec<T>> {
+    catch_provider_panic(label, || {
+        let bytes = client.read_one(handle).map_err(|error| {
+            GymnasiumError::DependencyError(format!("CubeCL/WGPU {label} read failed: {error}"))
+        })?;
+        let expected_bytes = expected_len
+            .checked_mul(core::mem::size_of::<T>())
+            .ok_or_else(|| {
+                GymnasiumError::ValueError(format!(
+                    "resident {label} read length {expected_len} overflows byte count"
+                ))
+            })?;
+        if bytes.len() != expected_bytes {
+            return Err(GymnasiumError::DependencyError(format!(
+                "CubeCL/WGPU {label} read returned {} bytes, expected {expected_bytes}",
+                bytes.len()
+            )));
+        }
+        Ok(T::from_bytes(&bytes).to_vec())
+    })
+}
+
+/// Reject an action lease whose shape, dtype or recorded device selector does not match what the
+/// resident kernel expects, BEFORE the validation or environment launch. Every resident env's
+/// `step_device` calls this first, so invalid metadata leaves resident state untouched.
+///
+/// The device selector check is necessarily metadata-only: CubeCL 0.10's raw `Handle` carries no
+/// public runtime/device identity or allocation extent. A `CubeClWgpuBuffer` made through its
+/// unsafe constructor must therefore still obey that constructor's provider-origin contract.
 #[cfg(feature = "cubecl-wgpu")]
 pub(super) fn validate_action_buffer(
     action: &CubeClWgpuBuffer,
@@ -233,6 +433,158 @@ pub(super) fn validate_action_buffer(
         )));
     }
     Ok(())
+}
+
+#[cfg(feature = "cubecl-wgpu")]
+fn checked_action_elements(expected_shape: &[usize], label: &str) -> GymnasiumResult<usize> {
+    let elements = expected_shape.iter().try_fold(1usize, |elements, &size| {
+        elements.checked_mul(size).ok_or_else(|| {
+            GymnasiumError::ValueError(format!(
+                "resident {label} shape {expected_shape:?} overflows element count"
+            ))
+        })
+    })?;
+    if elements == 0 {
+        return Err(GymnasiumError::ValueError(format!(
+            "resident {label} shape {expected_shape:?} must contain at least one element"
+        )));
+    }
+    u32::try_from(elements).map_err(|_| {
+        GymnasiumError::ValueError(format!(
+            "resident {label} element count {elements} exceeds the u32 kernel-index limit"
+        ))
+    })?;
+    Ok(elements)
+}
+
+/// Validate discrete values in a device-resident action without copying the action itself to the
+/// host. A provider validation kernel writes per-element validity flags; only those flags are read
+/// back, and the environment kernel is launched only after every flag is clear.
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) fn validate_device_discrete_action_buffer(
+    action: &CubeClWgpuBuffer,
+    expected_shape: &[usize],
+    n_actions: usize,
+    expected_device: &WgpuDevice,
+) -> GymnasiumResult<()> {
+    validate_action_buffer(action, expected_shape, DeviceDType::U32, expected_device)?;
+    let n_actions = u32::try_from(n_actions).map_err(|_| {
+        GymnasiumError::InvalidConfigError(format!(
+            "resident discrete action count {n_actions} exceeds the u32 action representation"
+        ))
+    })?;
+    if n_actions == 0 {
+        return Err(GymnasiumError::InvalidConfigError(
+            "resident discrete action count must be at least 1".to_string(),
+        ));
+    }
+    let elements = checked_action_elements(expected_shape, "discrete action")?;
+    let invalid_bytes = validate_buffer_bytes(
+        elements,
+        core::mem::size_of::<u32>(),
+        "discrete action validation",
+    )?;
+    let action_handle = action.clone_handle();
+    catch_provider_panic("discrete action validation", || {
+        let client = WgpuRuntime::client(expected_device);
+        let invalid = client.empty(invalid_bytes);
+        let (cubes, dim) = launch_dims(elements as u32, 64);
+        unsafe {
+            validate_u32_action_values::launch::<WgpuRuntime>(
+                &client,
+                cubes,
+                dim,
+                ArrayArg::from_raw_parts(action_handle, elements),
+                ArrayArg::from_raw_parts(invalid.clone(), elements),
+                n_actions,
+            );
+        }
+        let invalid =
+            read_device_values::<u32>(&client, invalid, elements, "discrete action validation")?;
+        if let Some(flat_index) = invalid.iter().position(|&flag| flag != 0) {
+            return Err(GymnasiumError::SpaceError(format!(
+                "resident device discrete action at flat index {flat_index} is outside [0, {n_actions})"
+            )));
+        }
+        Ok(())
+    })
+}
+
+/// Validate continuous values in a device-resident action without copying the action itself to
+/// the host. Exact f32 comparisons, including NaN/infinity rejection, run in the provider kernel;
+/// only per-element validity flags are read back.
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) fn validate_device_continuous_action_buffer(
+    action: &CubeClWgpuBuffer,
+    expected_shape: &[usize],
+    low: &[f32],
+    high: &[f32],
+    expected_device: &WgpuDevice,
+) -> GymnasiumResult<()> {
+    validate_action_buffer(action, expected_shape, DeviceDType::F32, expected_device)?;
+    if low.is_empty() || low.len() != high.len() {
+        return Err(GymnasiumError::InvalidConfigError(
+            "resident continuous action bounds must contain matching non-empty arrays".to_string(),
+        ));
+    }
+    for (dimension, (&lower, &upper)) in low.iter().zip(high).enumerate() {
+        if !lower.is_finite() || !upper.is_finite() || lower > upper {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "resident continuous action bounds at dimension {dimension} must be finite and ordered, got [{lower}, {upper}]"
+            )));
+        }
+    }
+    if expected_shape.last().copied() != Some(low.len()) {
+        return Err(GymnasiumError::ValueError(format!(
+            "resident continuous action shape {expected_shape:?} does not match {} action bounds",
+            low.len()
+        )));
+    }
+    let elements = checked_action_elements(expected_shape, "continuous action")?;
+    let invalid_bytes = validate_buffer_bytes(
+        elements,
+        core::mem::size_of::<u32>(),
+        "continuous action validation",
+    )?;
+    validate_buffer_bytes(
+        low.len(),
+        core::mem::size_of::<f32>(),
+        "continuous action lower bounds",
+    )?;
+    validate_buffer_bytes(
+        high.len(),
+        core::mem::size_of::<f32>(),
+        "continuous action upper bounds",
+    )?;
+    let action_handle = action.clone_handle();
+    catch_provider_panic("continuous action validation", || {
+        let client = WgpuRuntime::client(expected_device);
+        let low_handle = client.create_from_slice(f32::as_bytes(low));
+        let high_handle = client.create_from_slice(f32::as_bytes(high));
+        let invalid = client.empty(invalid_bytes);
+        let (cubes, dim) = launch_dims(elements as u32, 64);
+        unsafe {
+            validate_f32_action_values::launch::<WgpuRuntime>(
+                &client,
+                cubes,
+                dim,
+                ArrayArg::from_raw_parts(action_handle, elements),
+                ArrayArg::from_raw_parts(low_handle, low.len()),
+                ArrayArg::from_raw_parts(high_handle, high.len()),
+                ArrayArg::from_raw_parts(invalid.clone(), elements),
+            );
+        }
+        let invalid =
+            read_device_values::<u32>(&client, invalid, elements, "continuous action validation")?;
+        if let Some(flat_index) = invalid.iter().position(|&flag| flag != 0) {
+            let dimension = flat_index % low.len();
+            return Err(GymnasiumError::SpaceError(format!(
+                "resident device continuous action at flat index {flat_index} is not finite or is outside [{}, {}] for dimension {dimension}",
+                low[dimension], high[dimension]
+            )));
+        }
+        Ok(())
+    })
 }
 
 /// Validate an element count before it is narrowed to CubeCL's `u32` launch index.
@@ -419,18 +771,24 @@ impl ResidentCore {
                     "resident state shape [{num_envs}, {state_dim}] overflows byte count"
                 ))
             })?;
-        let client = WgpuRuntime::client(&device);
-        let zeros_state = vec![0u8; state_bytes];
-        Ok(Self {
-            num_envs,
-            state_dim,
-            state: client.create_from_slice(&zeros_state),
-            done: fresh_u32_flag_buffer(&client, num_envs, 1),
-            zero_flags: fresh_u32_flag_buffer(&client, num_envs, 0),
-            episode: fresh_u32_flag_buffer(&client, num_envs, 0),
-            seed_handle: client.create_from_slice(u32::as_bytes(&[fold_seed(seed)])),
-            device,
-        })
+        validate_buffer_bytes(num_envs, core::mem::size_of::<u32>(), "resident lane flags")?;
+        catch_provider_panic(
+            "resident runtime acquisition and initial allocation",
+            || {
+                let client = WgpuRuntime::client(&device);
+                let zeros_state = vec![0u8; state_bytes];
+                Ok(Self {
+                    num_envs,
+                    state_dim,
+                    state: client.create_from_slice(&zeros_state),
+                    done: fresh_u32_flag_buffer(&client, num_envs, 1),
+                    zero_flags: fresh_u32_flag_buffer(&client, num_envs, 0),
+                    episode: fresh_u32_flag_buffer(&client, num_envs, 0),
+                    seed_handle: client.create_from_slice(u32::as_bytes(&[fold_seed(seed)])),
+                    device,
+                })
+            },
+        )
     }
 
     /// WGPU client for this environment's selected device.
@@ -548,6 +906,11 @@ pub trait ResidentPixelEnv {
 
     /// Build a resident env for `num_envs` lanes with RNG `seed`. All lanes start "done", so the
     /// first [`Self::reset_env`] draws a fresh on-device init state per lane.
+    ///
+    /// # Panics
+    ///
+    /// Panics when configuration validation or the underlying provider cannot construct the
+    /// environment. Use [`Self::try_new`] when the caller needs a typed error.
     fn new(num_envs: usize, seed: u64) -> Self
     where
         Self: Sized,
@@ -591,8 +954,10 @@ pub trait ResidentPixelEnv {
     /// policy). Advances the resident state + `done` in place; returns this transition's
     /// reward/terminated/truncated/first signals (device — batch-read at rollout end).
     ///
-    /// The action's shape, dtype and device are validated before any kernel launch, so an `Err`
-    /// leaves resident state unchanged.
+    /// The action's shape, dtype, recorded device selector and exact discrete values are validated
+    /// before the environment kernel launch, so an action-validation `Err` leaves resident state
+    /// unchanged. Value validation uses a provider-side kernel because CubeCL does not expose a
+    /// fallible host read of an arbitrary device action without synchronizing it.
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep>;
 }
 
@@ -639,9 +1004,9 @@ pub trait ResidentContinuousEnv {
     {
         let low = Self::ACTION_LOW_PER_DIM;
         let high = Self::ACTION_HIGH_PER_DIM;
-        if low.len() != Self::ACT_DIM || high.len() != Self::ACT_DIM {
+        if Self::ACT_DIM == 0 || low.len() != Self::ACT_DIM || high.len() != Self::ACT_DIM {
             return Err(GymnasiumError::ValueError(format!(
-                "resident action bounds must each contain ACT_DIM={} values, got low={} and high={}",
+                "resident action bounds must each contain at least one ACT_DIM={} value, got low={} and high={}",
                 Self::ACT_DIM,
                 low.len(),
                 high.len()
@@ -660,6 +1025,11 @@ pub trait ResidentContinuousEnv {
 
     /// Build a resident env for `num_envs` lanes with RNG `seed`. All lanes start "done", so the
     /// first [`Self::reset`] draws a fresh on-device init state per lane.
+    ///
+    /// # Panics
+    ///
+    /// Panics when configuration validation or the underlying provider cannot construct the
+    /// environment. Use [`Self::try_new`] when the caller needs a typed error.
     fn new(num_envs: usize, seed: u64) -> Self
     where
         Self: Sized,
@@ -704,14 +1074,19 @@ pub trait ResidentContinuousEnv {
     /// returns this transition's reward/terminated/truncated/first signals (device — batch-read at
     /// rollout end).
     ///
-    /// The action's shape, dtype and device are validated before any kernel launch, so an `Err`
-    /// leaves resident state unchanged.
+    /// The action's shape, dtype, recorded device selector and exact per-dimension values are
+    /// validated before the environment kernel launch, so an action-validation `Err` leaves
+    /// resident state unchanged. Value validation uses a provider-side kernel because CubeCL does
+    /// not expose a fallible host read of an arbitrary device action without synchronizing it.
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep>;
 }
 
 #[cfg(all(test, feature = "cubecl-wgpu"))]
 mod tests {
-    use super::{cube_grid, fold_seed};
+    use super::{
+        cube_grid, fold_seed, validate_host_continuous_action_row,
+        validate_host_discrete_action_row,
+    };
     use cubecl::prelude::CubeCount;
 
     #[test]
@@ -729,5 +1104,32 @@ mod tests {
         };
         assert!(x <= 65_535 && y <= 65_535 && z <= 65_535);
         assert!(u64::from(x) * u64::from(y) * u64::from(z) >= u64::from(u32::MAX));
+    }
+
+    #[test]
+    fn resident_host_action_validation_rejects_bad_shapes_domains_and_values() {
+        let error = validate_host_discrete_action_row(&[0, 2], 2, 2, "CartPole")
+            .expect_err("out-of-domain discrete action must be rejected");
+        assert!(error.to_string().contains("must be in [0, 2)"));
+
+        let error = validate_host_discrete_action_row(&[0], 2, 2, "CartPole")
+            .expect_err("short discrete action row must be rejected");
+        assert!(error.to_string().contains("shape must be [2], got [1]"));
+
+        let error =
+            validate_host_continuous_action_row(&[f32::NAN], 1, 1, &[-1.0], &[1.0], "Pendulum")
+                .expect_err("non-finite continuous action must be rejected");
+        assert!(error.to_string().contains("must be finite"));
+
+        let error = validate_host_continuous_action_row(
+            &[1.5],
+            1,
+            1,
+            &[-1.0],
+            &[1.0],
+            "MountainCarContinuous",
+        )
+        .expect_err("out-of-domain continuous action must be rejected");
+        assert!(error.to_string().contains("must be finite and in [-1, 1]"));
     }
 }

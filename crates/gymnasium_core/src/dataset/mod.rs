@@ -11,12 +11,21 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    fs::{File, OpenOptions},
-    io::{BufRead, BufReader, BufWriter, Write},
     marker::PhantomData,
-    path::Path,
     time::{SystemTime, UNIX_EPOCH},
 };
+
+#[cfg(feature = "arrow")]
+mod arrow;
+mod jsonl;
+mod writer;
+
+#[cfg(feature = "arrow")]
+pub use arrow::{
+    summarize_arrow_ipc, ArrowColumnSummary, ArrowIpcSummary, ArrowIpcTrajectoryWriter,
+};
+pub use jsonl::{JsonlTrajectoryReader, JsonlTrajectoryWriter};
+pub use writer::TrajectoryWriter;
 
 pub const DATASET_SCHEMA_VERSION: u32 = 1;
 
@@ -808,28 +817,37 @@ where
         }
     }
 
-    pub fn record_reset<V>(&mut self, reset: &VectorResetReturn<V>) -> GymnasiumResult<()>
+    pub fn record_reset<V>(&mut self, env: &V, reset: &VectorResetReturn<V>) -> GymnasiumResult<()>
     where
         V: VectorEnv<DType = O>,
     {
-        self.validate_worker_len("reset_mask", reset.reset_mask.len())?;
-        self.validate_worker_len("reset infos", reset.infos.num_envs())?;
+        let num_workers = self.workers.len();
+        if env.num_envs() != num_workers {
+            return Err(GymnasiumError::ValueError(format!(
+                "Vector recorder owns {num_workers} worker(s), but the producer owns {}",
+                env.num_envs()
+            )));
+        }
+        reset.validate_for(env)?;
 
         let observations = split_recorder_batched_tensor::<O, V::BatchedTensorLike>(
             "reset observations",
             &reset.observations,
-            self.workers.len(),
+            num_workers,
         )?;
         let infos = reset.infos.to_infos();
 
-        for worker_index in 0..self.workers.len() {
-            if reset.reset_mask[worker_index] {
-                self.record_worker_reset(
-                    worker_index,
-                    &observations[worker_index],
-                    &infos[worker_index],
-                )?;
-            }
+        let prepared_resets = (0..num_workers)
+            .filter(|&worker_index| reset.reset_mask[worker_index])
+            .map(|worker_index| {
+                self.workers[worker_index]
+                    .stage_reset(&observations[worker_index], &infos[worker_index])
+                    .map(|reset| (worker_index, reset))
+            })
+            .collect::<GymnasiumResult<Vec<_>>>()?;
+
+        for (worker_index, reset) in prepared_resets {
+            self.workers[worker_index].commit_reset(reset);
         }
 
         Ok(())
@@ -844,12 +862,15 @@ where
     where
         T: TensorLike<O>,
     {
-        self.worker_mut(worker_index)?
-            .record_reset(observation, info)
+        let worker = self.worker_mut(worker_index)?;
+        let reset = worker.stage_reset(observation, info)?;
+        worker.commit_reset(reset);
+        Ok(())
     }
 
     pub fn record_step<V>(
         &mut self,
+        env: &V,
         actions: &V::BatchedActionTensorLike,
         step: &VectorStepReturn<V>,
     ) -> GymnasiumResult<()>
@@ -857,7 +878,13 @@ where
         V: VectorEnv<DType = O, ActionDType = A, RewardType = R>,
     {
         let num_workers = self.workers.len();
-        step.validate_worker_lengths(num_workers)?;
+        if env.num_envs() != num_workers {
+            return Err(GymnasiumError::ValueError(format!(
+                "Vector recorder owns {num_workers} worker(s), but the producer owns {}",
+                env.num_envs()
+            )));
+        }
+        let worker_steps = step.worker_steps_for(env)?;
 
         let actions = split_recorder_batched_tensor::<A, V::BatchedActionTensorLike>(
             "actions",
@@ -886,48 +913,70 @@ where
         };
         let infos = step.infos.to_infos();
         let final_infos = step.final_infos.to_infos();
+        let mut prepared_operations = Vec::with_capacity(num_workers);
 
-        for worker_index in 0..num_workers {
-            let worker_step = step.worker_step(worker_index)?;
+        for (worker_index, worker_step) in worker_steps.into_iter().enumerate() {
+            let mut worker_operations = Vec::with_capacity(2);
 
             if worker_step.records_transition() {
-                let observation = match worker_step
-                    .transition_observation_source()
-                    .expect("transition source exists when a transition is recorded")
-                {
+                let observation_source =
+                    worker_step.transition_observation_source().ok_or_else(|| {
+                        GymnasiumError::ValueError(format!(
+                            "worker {worker_index} has no transition observation source"
+                        ))
+                    })?;
+                let observation = match observation_source {
                     VectorStepObservationSource::Observations => &observations[worker_index],
-                    VectorStepObservationSource::FinalObservations => &final_observations
+                    VectorStepObservationSource::FinalObservations => final_observations
                         .as_ref()
-                        .expect("final observations are present when any final mask is true")
-                        [worker_index],
+                        .and_then(|observations| observations.get(worker_index))
+                        .ok_or_else(|| {
+                            GymnasiumError::ValueError(format!(
+                                "worker {worker_index} needs a final observation"
+                            ))
+                        })?,
                 };
-                let info = match worker_step
-                    .transition_info_source()
-                    .expect("transition info source exists when a transition is recorded")
-                {
+                let info_source = worker_step.transition_info_source().ok_or_else(|| {
+                    GymnasiumError::ValueError(format!(
+                        "worker {worker_index} has no transition info source"
+                    ))
+                })?;
+                let info = match info_source {
                     VectorStepInfoSource::Infos => &infos[worker_index],
                     VectorStepInfoSource::FinalInfos => &final_infos[worker_index],
                 };
 
-                self.record_worker_step(
-                    worker_index,
-                    StepRecordRef::new(
-                        &actions[worker_index],
-                        observation,
-                        step.rewards[worker_index],
-                        worker_step.terminated(),
-                        worker_step.truncated(),
-                        info,
-                    ),
-                )?;
+                let transition = self.workers[worker_index].stage_step(StepRecordRef::new(
+                    &actions[worker_index],
+                    observation,
+                    step.rewards[worker_index],
+                    worker_step.terminated(),
+                    worker_step.truncated(),
+                    info,
+                ))?;
+                worker_operations.push(PreparedWorkerOperation::Step(transition));
             }
 
             if worker_step.records_reset() {
-                self.record_worker_reset(
-                    worker_index,
-                    &observations[worker_index],
-                    &infos[worker_index],
-                )?;
+                let observation = observations.get(worker_index).ok_or_else(|| {
+                    GymnasiumError::ValueError(format!(
+                        "worker {worker_index} has no reset observation"
+                    ))
+                })?;
+                let info = infos.get(worker_index).ok_or_else(|| {
+                    GymnasiumError::ValueError(format!("worker {worker_index} has no reset info"))
+                })?;
+                let reset = self.workers[worker_index].stage_reset(observation, info)?;
+                worker_operations.push(PreparedWorkerOperation::Reset(reset));
+            }
+
+            prepared_operations.push((worker_index, worker_operations));
+        }
+
+        for (worker_index, operations) in prepared_operations {
+            let worker = &mut self.workers[worker_index];
+            for operation in operations {
+                worker.commit(operation);
             }
         }
 
@@ -943,14 +992,10 @@ where
         OT: TensorLike<O>,
         AT: TensorLike<A>,
     {
-        self.worker_mut(worker_index)?.record_step(
-            step.action,
-            step.observation,
-            step.reward,
-            step.terminated,
-            step.truncated,
-            step.info,
-        )
+        let worker = self.worker_mut(worker_index)?;
+        let transition = worker.stage_step(step)?;
+        worker.commit(PreparedWorkerOperation::Step(transition));
+        Ok(())
     }
 
     pub fn completed_episodes(&self) -> impl Iterator<Item = &Episode<O, A, R>> {
@@ -989,17 +1034,6 @@ where
             ))
         })
     }
-
-    fn validate_worker_len(&self, field: &str, actual: usize) -> GymnasiumResult<()> {
-        let expected = self.workers.len();
-        if actual == expected {
-            Ok(())
-        } else {
-            Err(GymnasiumError::ValueError(format!(
-                "{field} must have {expected} worker entries, got {actual}"
-            )))
-        }
-    }
 }
 
 fn split_recorder_batched_tensor<A, T>(
@@ -1023,6 +1057,11 @@ where
         )));
     }
     split_batched_tensor::<A, T>(tensor, num_workers, single_shape)
+}
+
+enum PreparedWorkerOperation<O, A, R> {
+    Reset(ResetRecord<O>),
+    Step(Transition<O, A, R>),
 }
 
 #[derive(Clone, Debug)]
@@ -1052,6 +1091,22 @@ where
     where
         T: TensorLike<O>,
     {
+        let reset = self.stage_reset(observation, info)?;
+        self.commit_reset(reset);
+        Ok(())
+    }
+
+    fn stage_reset<T>(&self, observation: &T, info: &Info) -> GymnasiumResult<ResetRecord<O>>
+    where
+        T: TensorLike<O>,
+    {
+        Ok(ResetRecord {
+            observation: TensorRecord::from_tensor(observation)?,
+            info: self.options.info_filter.filter(info),
+        })
+    }
+
+    fn commit_reset(&mut self, reset: ResetRecord<O>) {
         if let Some(episode) = self.current.take() {
             self.completed.push(episode);
         }
@@ -1059,13 +1114,9 @@ where
         self.current = Some(Episode {
             worker_index: self.worker_index,
             auto_reset_mode: self.options.auto_reset_mode,
-            reset: ResetRecord {
-                observation: TensorRecord::from_tensor(observation)?,
-                info: self.options.info_filter.filter(info),
-            },
+            reset,
             transitions: Vec::new(),
         });
-        Ok(())
     }
 
     fn record_step<OT, AT>(
@@ -1081,36 +1132,74 @@ where
         OT: TensorLike<O>,
         AT: TensorLike<A>,
     {
-        let observation = TensorRecord::from_tensor(observation)?;
-        let final_observation = if self.options.store_final_observation && (terminated || truncated)
-        {
-            Some(observation.clone())
-        } else {
-            None
-        };
-        let transition = Transition {
-            action: TensorRecord::from_tensor(action)?,
+        let transition = self.stage_step(StepRecordRef::new(
+            action,
             observation,
             reward,
             terminated,
             truncated,
+            info,
+        ))?;
+        self.commit(PreparedWorkerOperation::Step(transition));
+        Ok(())
+    }
+
+    fn stage_step<OT, AT>(
+        &self,
+        step: StepRecordRef<'_, OT, AT, R>,
+    ) -> GymnasiumResult<Transition<O, A, R>>
+    where
+        OT: TensorLike<O>,
+        AT: TensorLike<A>,
+    {
+        let observation = TensorRecord::from_tensor(step.observation)?;
+        let final_observation =
+            if self.options.store_final_observation && (step.terminated || step.truncated) {
+                Some(observation.clone())
+            } else {
+                None
+            };
+        let transition = Transition {
+            action: TensorRecord::from_tensor(step.action)?,
+            observation,
+            reward: step.reward,
+            terminated: step.terminated,
+            truncated: step.truncated,
             final_observation,
-            info: self.options.info_filter.filter(info),
+            info: self.options.info_filter.filter(step.info),
         };
 
-        let episode = self.current.as_mut().ok_or_else(|| {
-            GymnasiumError::EnvLifecycleError(
+        if self.current.is_none() {
+            return Err(GymnasiumError::EnvLifecycleError(
                 "Cannot record a transition before recording a reset observation".to_string(),
-            )
-        })?;
-        episode.transitions.push(transition);
-
-        if terminated || truncated {
-            let episode = self.current.take().expect("current episode is present");
-            self.completed.push(episode);
+            ));
         }
 
-        Ok(())
+        Ok(transition)
+    }
+
+    fn commit(&mut self, operation: PreparedWorkerOperation<O, A, R>) {
+        match operation {
+            PreparedWorkerOperation::Reset(reset) => self.commit_reset(reset),
+            PreparedWorkerOperation::Step(transition) => self.commit_step(transition),
+        }
+    }
+
+    fn commit_step(&mut self, transition: Transition<O, A, R>) {
+        let done = transition.terminated || transition.truncated;
+        self.current
+            .as_mut()
+            .expect("staged transition requires an active episode")
+            .transitions
+            .push(transition);
+
+        if done {
+            let episode = self
+                .current
+                .take()
+                .expect("staged transition left an active episode");
+            self.completed.push(episode);
+        }
     }
 
     fn completed_episodes(&self) -> &[Episode<O, A, R>] {
@@ -1130,721 +1219,5 @@ where
 
     fn into_trajectory_batch(self, metadata: DatasetMetadata) -> TrajectoryBatch<O, A, R> {
         TrajectoryBatch::new(metadata, self.into_completed_episodes())
-    }
-}
-
-pub struct JsonlTrajectoryWriter<W: Write> {
-    writer: BufWriter<W>,
-}
-
-/// Streaming reader for batches written by [`JsonlTrajectoryWriter`].
-///
-/// Appended files are returned one batch at a time. Physical blank lines are
-/// ignored but still count toward line-numbered diagnostics.
-pub struct JsonlTrajectoryReader<B: BufRead> {
-    reader: B,
-    line: String,
-    line_number: usize,
-    pending_metadata: Option<(DatasetMetadata, usize)>,
-}
-
-impl JsonlTrajectoryWriter<File> {
-    pub fn create(path: impl AsRef<Path>) -> GymnasiumResult<Self> {
-        let writer = File::create(path)?;
-        Ok(Self::new(writer))
-    }
-
-    pub fn append(path: impl AsRef<Path>) -> GymnasiumResult<Self> {
-        let writer = OpenOptions::new().create(true).append(true).open(path)?;
-        Ok(Self::new(writer))
-    }
-}
-
-impl<W> JsonlTrajectoryWriter<W>
-where
-    W: Write,
-{
-    #[must_use]
-    pub fn new(writer: W) -> Self {
-        Self {
-            writer: BufWriter::new(writer),
-        }
-    }
-
-    pub fn write_batch<O, A, R>(&mut self, batch: &TrajectoryBatch<O, A, R>) -> GymnasiumResult<()>
-    where
-        O: serde::Serialize,
-        A: serde::Serialize,
-        R: serde::Serialize,
-    {
-        let metadata_record: JsonlRecord<&DatasetMetadata, &Episode<O, A, R>> =
-            JsonlRecord::Metadata(batch.metadata());
-        serde_json::to_writer(&mut self.writer, &metadata_record).map_err(|err| {
-            GymnasiumError::ValueError(format!("Failed to serialize metadata: {err}"))
-        })?;
-        self.writer.write_all(b"\n")?;
-
-        for episode in batch.episodes() {
-            let episode_record: JsonlRecord<&DatasetMetadata, &Episode<O, A, R>> =
-                JsonlRecord::Episode(episode);
-            serde_json::to_writer(&mut self.writer, &episode_record).map_err(|err| {
-                GymnasiumError::ValueError(format!("Failed to serialize episode: {err}"))
-            })?;
-            self.writer.write_all(b"\n")?;
-        }
-
-        self.writer.flush()?;
-        Ok(())
-    }
-}
-
-impl JsonlTrajectoryReader<BufReader<File>> {
-    /// Opens a trajectory JSONL file for buffered streaming reads.
-    pub fn open(path: impl AsRef<Path>) -> GymnasiumResult<Self> {
-        Ok(Self::new(BufReader::new(File::open(path)?)))
-    }
-}
-
-impl<B> JsonlTrajectoryReader<B>
-where
-    B: BufRead,
-{
-    /// Wraps an existing buffered reader at physical line one.
-    #[must_use]
-    pub fn new(reader: B) -> Self {
-        Self {
-            reader,
-            line: String::new(),
-            line_number: 0,
-            pending_metadata: None,
-        }
-    }
-
-    /// Reads the next appended trajectory batch.
-    ///
-    /// A metadata record starts a batch and the next metadata record starts the
-    /// following batch. EOF returns the active final batch once, then `None`.
-    pub fn next_batch<O, A, R>(&mut self) -> GymnasiumResult<Option<TrajectoryBatch<O, A, R>>>
-    where
-        O: serde::de::DeserializeOwned,
-        A: serde::de::DeserializeOwned,
-        R: serde::de::DeserializeOwned,
-    {
-        let mut metadata = match self.pending_metadata.take() {
-            Some((metadata, line_number)) => {
-                validate_jsonl_metadata(&metadata, line_number)?;
-                Some(metadata)
-            }
-            None => None,
-        };
-        let mut episodes = Vec::new();
-
-        loop {
-            self.line.clear();
-            if self.reader.read_line(&mut self.line)? == 0 {
-                return Ok(metadata.map(|metadata| TrajectoryBatch::new(metadata, episodes)));
-            }
-            self.line_number = self.line_number.saturating_add(1);
-            if self.line.trim().is_empty() {
-                continue;
-            }
-
-            let record =
-                serde_json::from_str::<JsonlRecord<DatasetMetadata, Episode<O, A, R>>>(&self.line)
-                    .map_err(|err| {
-                        GymnasiumError::ValueError(format!(
-                            "Failed to deserialize trajectory record at line {}: {err}",
-                            self.line_number
-                        ))
-                    })?;
-
-            match record {
-                JsonlRecord::Metadata(next_metadata) => {
-                    if let Some(current_metadata) = metadata.take() {
-                        self.pending_metadata = Some((next_metadata, self.line_number));
-                        return Ok(Some(TrajectoryBatch::new(current_metadata, episodes)));
-                    }
-                    validate_jsonl_metadata(&next_metadata, self.line_number)?;
-                    metadata = Some(next_metadata);
-                }
-                JsonlRecord::Episode(episode) => {
-                    if metadata.is_none() {
-                        return Err(GymnasiumError::ValueError(format!(
-                            "Trajectory episode at line {} appeared before metadata",
-                            self.line_number
-                        )));
-                    }
-                    episodes.push(episode);
-                }
-            }
-        }
-    }
-}
-
-fn validate_jsonl_metadata(metadata: &DatasetMetadata, line_number: usize) -> GymnasiumResult<()> {
-    if metadata.schema_version() != DATASET_SCHEMA_VERSION {
-        return Err(GymnasiumError::ValueError(format!(
-            "Unsupported dataset schema version {} at line {line_number}; expected {}",
-            metadata.schema_version(),
-            DATASET_SCHEMA_VERSION
-        )));
-    }
-    Ok(())
-}
-
-#[derive(serde::Deserialize, serde::Serialize)]
-#[serde(tag = "type", content = "payload", rename_all = "snake_case")]
-enum JsonlRecord<M, E> {
-    Metadata(M),
-    Episode(E),
-}
-
-#[cfg(feature = "arrow")]
-pub use arrow::{summarize_arrow_ipc, ArrowColumnSummary, ArrowIpcSummary};
-
-#[cfg(feature = "arrow")]
-mod arrow {
-    use super::{AutoResetMode, TrajectoryBatch};
-    use crate::backend::DType;
-    use crate::{GymnasiumError, GymnasiumResult};
-    use arrow_array::{
-        Array, ArrayRef, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array,
-    };
-    use arrow_ipc::reader::FileReader;
-    use arrow_ipc::writer::FileWriter;
-    use arrow_schema::{DataType, Field, Schema};
-    use std::{collections::HashMap, fs::File, path::Path, sync::Arc};
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct ArrowIpcSummary {
-        metadata: HashMap<String, String>,
-        columns: Vec<ArrowColumnSummary>,
-        num_batches: usize,
-        num_rows: usize,
-        num_reset_rows: usize,
-        num_transition_rows: usize,
-    }
-
-    impl ArrowIpcSummary {
-        pub fn metadata(&self) -> &HashMap<String, String> {
-            &self.metadata
-        }
-
-        pub fn columns(&self) -> &[ArrowColumnSummary] {
-            &self.columns
-        }
-
-        pub fn num_batches(&self) -> usize {
-            self.num_batches
-        }
-
-        pub fn num_rows(&self) -> usize {
-            self.num_rows
-        }
-
-        pub fn num_reset_rows(&self) -> usize {
-            self.num_reset_rows
-        }
-
-        pub fn num_transition_rows(&self) -> usize {
-            self.num_transition_rows
-        }
-    }
-
-    #[derive(Clone, Debug, PartialEq, Eq)]
-    pub struct ArrowColumnSummary {
-        name: String,
-        data_type: DataType,
-        nullable: bool,
-    }
-
-    impl ArrowColumnSummary {
-        pub fn name(&self) -> &str {
-            &self.name
-        }
-
-        pub fn data_type(&self) -> &DataType {
-            &self.data_type
-        }
-
-        pub fn nullable(&self) -> bool {
-            self.nullable
-        }
-    }
-
-    pub fn summarize_arrow_ipc(path: impl AsRef<Path>) -> GymnasiumResult<ArrowIpcSummary> {
-        let file = File::open(path)?;
-        let reader = FileReader::try_new(file, None).map_err(|err| {
-            GymnasiumError::ValueError(format!("Failed to read Arrow IPC file: {err}"))
-        })?;
-        let schema = reader.schema();
-        validate_arrow_schema(schema.as_ref())?;
-
-        let mut summary = ArrowIpcSummary {
-            metadata: schema.metadata().clone(),
-            columns: arrow_columns(schema.as_ref()),
-            num_batches: 0,
-            num_rows: 0,
-            num_reset_rows: 0,
-            num_transition_rows: 0,
-        };
-
-        for batch in reader {
-            let batch = batch.map_err(|err| {
-                GymnasiumError::ValueError(format!("Failed to read Arrow IPC batch: {err}"))
-            })?;
-            validate_arrow_schema(batch.schema().as_ref())?;
-            count_rows(&batch, &mut summary)?;
-        }
-
-        Ok(summary)
-    }
-
-    impl<O, A, R> TrajectoryBatch<O, A, R>
-    where
-        O: DType + serde::Serialize,
-        A: DType + serde::Serialize,
-        R: Copy + Into<f64>,
-    {
-        pub fn to_arrow_record_batch(&self) -> GymnasiumResult<RecordBatch> {
-            let mut episode_indices = Vec::new();
-            let mut step_indices = Vec::new();
-            let mut row_types = Vec::new();
-            let mut worker_indices = Vec::new();
-            let mut auto_reset_modes = Vec::new();
-            let mut reset_observation_shapes = Vec::new();
-            let mut reset_observation_values = Vec::new();
-            let mut reset_infos = Vec::new();
-            let mut rewards = Vec::new();
-            let mut terminated = Vec::new();
-            let mut truncated = Vec::new();
-            let mut observation_shapes = Vec::new();
-            let mut observation_values = Vec::new();
-            let mut action_shapes = Vec::new();
-            let mut action_values = Vec::new();
-            let mut final_observation_shapes = Vec::new();
-            let mut final_observation_values = Vec::new();
-            let mut infos = Vec::new();
-
-            for (episode_index, episode) in self.episodes().iter().enumerate() {
-                episode_indices.push(episode_index as u64);
-                step_indices.push(None);
-                row_types.push("reset");
-                worker_indices.push(episode.worker_index().map(|index| index as u64));
-                auto_reset_modes.push(auto_reset_mode_name(episode.auto_reset_mode()));
-                reset_observation_shapes
-                    .push(Some(to_json(episode.reset().observation().shape())?));
-                reset_observation_values
-                    .push(Some(to_json(episode.reset().observation().values())?));
-                reset_infos.push(Some(to_json(episode.reset().info())?));
-                rewards.push(None);
-                terminated.push(None);
-                truncated.push(None);
-                observation_shapes.push(None);
-                observation_values.push(None);
-                action_shapes.push(None);
-                action_values.push(None);
-                final_observation_shapes.push(None);
-                final_observation_values.push(None);
-                infos.push(None);
-
-                for (step_index, transition) in episode.transitions().iter().enumerate() {
-                    episode_indices.push(episode_index as u64);
-                    step_indices.push(Some(step_index as u64));
-                    row_types.push("transition");
-                    worker_indices.push(episode.worker_index().map(|index| index as u64));
-                    auto_reset_modes.push(auto_reset_mode_name(episode.auto_reset_mode()));
-                    reset_observation_shapes.push(None);
-                    reset_observation_values.push(None);
-                    reset_infos.push(None);
-                    rewards.push(Some((*transition.reward()).into()));
-                    terminated.push(Some(transition.terminated()));
-                    truncated.push(Some(transition.truncated()));
-                    observation_shapes.push(Some(to_json(transition.observation().shape())?));
-                    observation_values.push(Some(to_json(transition.observation().values())?));
-                    action_shapes.push(Some(to_json(transition.action().shape())?));
-                    action_values.push(Some(to_json(transition.action().values())?));
-
-                    if let Some(final_observation) = transition.final_observation() {
-                        final_observation_shapes.push(Some(to_json(final_observation.shape())?));
-                        final_observation_values.push(Some(to_json(final_observation.values())?));
-                    } else {
-                        final_observation_shapes.push(None);
-                        final_observation_values.push(None);
-                    }
-
-                    infos.push(Some(to_json(transition.info())?));
-                }
-            }
-
-            let arrays: Vec<ArrayRef> = vec![
-                Arc::new(UInt64Array::from(episode_indices)),
-                Arc::new(UInt64Array::from(step_indices)),
-                Arc::new(StringArray::from(row_types)),
-                Arc::new(UInt64Array::from(worker_indices)),
-                Arc::new(StringArray::from(auto_reset_modes)),
-                Arc::new(StringArray::from(reset_observation_shapes)),
-                Arc::new(StringArray::from(reset_observation_values)),
-                Arc::new(StringArray::from(reset_infos)),
-                Arc::new(Float64Array::from(rewards)),
-                Arc::new(BooleanArray::from(terminated)),
-                Arc::new(BooleanArray::from(truncated)),
-                Arc::new(StringArray::from(observation_shapes)),
-                Arc::new(StringArray::from(observation_values)),
-                Arc::new(StringArray::from(action_shapes)),
-                Arc::new(StringArray::from(action_values)),
-                Arc::new(StringArray::from(final_observation_shapes)),
-                Arc::new(StringArray::from(final_observation_values)),
-                Arc::new(StringArray::from(infos)),
-            ];
-
-            RecordBatch::try_new(Arc::new(arrow_schema(self)), arrays)
-                .map_err(|err| GymnasiumError::ValueError(format!("Invalid Arrow batch: {err}")))
-        }
-
-        pub fn write_arrow_ipc(&self, path: impl AsRef<Path>) -> GymnasiumResult<()> {
-            let batch = self.to_arrow_record_batch()?;
-            let file = File::create(path)?;
-            let schema = batch.schema();
-            let mut writer = FileWriter::try_new(file, schema.as_ref()).map_err(|err| {
-                GymnasiumError::ValueError(format!("Failed to create Arrow writer: {err}"))
-            })?;
-            writer.write(&batch).map_err(|err| {
-                GymnasiumError::ValueError(format!("Failed to write Arrow batch: {err}"))
-            })?;
-            writer.finish().map_err(|err| {
-                GymnasiumError::ValueError(format!("Failed to finish Arrow file: {err}"))
-            })?;
-            Ok(())
-        }
-    }
-
-    fn arrow_schema<O, A, R>(batch: &TrajectoryBatch<O, A, R>) -> Schema {
-        Schema::new_with_metadata(
-            required_arrow_fields()
-                .into_iter()
-                .map(|(name, data_type, nullable)| Field::new(name, data_type, nullable))
-                .collect::<Vec<_>>(),
-            arrow_metadata(batch),
-        )
-    }
-
-    fn validate_arrow_schema(schema: &Schema) -> GymnasiumResult<()> {
-        match schema.metadata().get("gymnasium_rs.arrow_schema") {
-            Some(version) if version == "experimental" => {}
-            Some(version) => {
-                return Err(GymnasiumError::ValueError(format!(
-                    "Unsupported gymnasium_rs.arrow_schema metadata: {version}"
-                )));
-            }
-            None => {
-                return Err(GymnasiumError::ValueError(
-                    "Missing gymnasium_rs.arrow_schema metadata".to_string(),
-                ));
-            }
-        }
-
-        for (name, expected_data_type, expected_nullable) in required_arrow_fields() {
-            let field = schema.field_with_name(name).map_err(|_| {
-                GymnasiumError::ValueError(format!("Missing Arrow column `{name}`"))
-            })?;
-            if field.data_type() != &expected_data_type {
-                return Err(GymnasiumError::ValueError(format!(
-                    "Arrow column `{name}` has type {:?}, expected {:?}",
-                    field.data_type(),
-                    expected_data_type
-                )));
-            }
-            if field.is_nullable() != expected_nullable {
-                return Err(GymnasiumError::ValueError(format!(
-                    "Arrow column `{name}` nullable={}, expected {}",
-                    field.is_nullable(),
-                    expected_nullable
-                )));
-            }
-        }
-
-        Ok(())
-    }
-
-    fn arrow_columns(schema: &Schema) -> Vec<ArrowColumnSummary> {
-        schema
-            .fields()
-            .iter()
-            .map(|field| ArrowColumnSummary {
-                name: field.name().clone(),
-                data_type: field.data_type().clone(),
-                nullable: field.is_nullable(),
-            })
-            .collect()
-    }
-
-    fn count_rows(batch: &RecordBatch, summary: &mut ArrowIpcSummary) -> GymnasiumResult<()> {
-        let row_type = batch
-            .column_by_name("row_type")
-            .and_then(|column| column.as_any().downcast_ref::<StringArray>())
-            .ok_or_else(|| {
-                GymnasiumError::ValueError("Arrow column `row_type` is not Utf8".to_string())
-            })?;
-
-        summary.num_batches += 1;
-        summary.num_rows += batch.num_rows();
-
-        for row_index in 0..row_type.len() {
-            if row_type.is_null(row_index) {
-                return Err(GymnasiumError::ValueError(format!(
-                    "Arrow row_type is null at row {row_index}"
-                )));
-            }
-
-            match row_type.value(row_index) {
-                "reset" => summary.num_reset_rows += 1,
-                "transition" => summary.num_transition_rows += 1,
-                other => {
-                    return Err(GymnasiumError::ValueError(format!(
-                        "Unsupported Arrow row_type `{other}` at row {row_index}"
-                    )));
-                }
-            }
-        }
-
-        Ok(())
-    }
-
-    fn required_arrow_fields() -> Vec<(&'static str, DataType, bool)> {
-        vec![
-            ("episode_index", DataType::UInt64, false),
-            ("step_index", DataType::UInt64, true),
-            ("row_type", DataType::Utf8, false),
-            ("worker_index", DataType::UInt64, true),
-            ("auto_reset_mode", DataType::Utf8, false),
-            ("reset_observation_shape", DataType::Utf8, true),
-            ("reset_observation_values", DataType::Utf8, true),
-            ("reset_info", DataType::Utf8, true),
-            ("reward", DataType::Float64, true),
-            ("terminated", DataType::Boolean, true),
-            ("truncated", DataType::Boolean, true),
-            ("observation_shape", DataType::Utf8, true),
-            ("observation_values", DataType::Utf8, true),
-            ("action_shape", DataType::Utf8, true),
-            ("action_values", DataType::Utf8, true),
-            ("final_observation_shape", DataType::Utf8, true),
-            ("final_observation_values", DataType::Utf8, true),
-            ("info", DataType::Utf8, true),
-        ]
-    }
-
-    fn arrow_metadata<O, A, R>(batch: &TrajectoryBatch<O, A, R>) -> HashMap<String, String> {
-        HashMap::from([
-            (
-                "gymnasium_rs.schema_version".to_string(),
-                batch.metadata().schema_version().to_string(),
-            ),
-            (
-                "gymnasium_rs.dataset_name".to_string(),
-                batch.metadata().name().to_string(),
-            ),
-            (
-                "gymnasium_rs.env_id".to_string(),
-                batch.metadata().env_id().to_string(),
-            ),
-            (
-                "gymnasium_rs.created_unix_seconds".to_string(),
-                batch.metadata().created_unix_seconds().to_string(),
-            ),
-            (
-                "gymnasium_rs.arrow_schema".to_string(),
-                "experimental".to_string(),
-            ),
-        ])
-    }
-
-    fn auto_reset_mode_name(mode: AutoResetMode) -> &'static str {
-        match mode {
-            AutoResetMode::None => "none",
-            AutoResetMode::NextStep => "next_step",
-            AutoResetMode::SameStep => "same_step",
-        }
-    }
-
-    fn to_json<T>(value: T) -> GymnasiumResult<String>
-    where
-        T: serde::Serialize,
-    {
-        serde_json::to_string(&value).map_err(|err| {
-            GymnasiumError::ValueError(format!("Failed to serialize Arrow field: {err}"))
-        })
-    }
-}
-
-#[cfg(test)]
-mod jsonl_reader_tests {
-    use super::*;
-    use std::io::Cursor;
-
-    type TestBatch = TrajectoryBatch<i64, i64, f64>;
-
-    fn episode(reset_value: i64, reward: f64) -> Episode<i64, i64, f64> {
-        Episode {
-            worker_index: None,
-            auto_reset_mode: AutoResetMode::None,
-            reset: ResetRecord {
-                observation: TensorRecord {
-                    shape: vec![1],
-                    values: vec![reset_value],
-                },
-                info: Info::new(),
-            },
-            transitions: vec![Transition {
-                action: TensorRecord {
-                    shape: vec![1],
-                    values: vec![0],
-                },
-                observation: TensorRecord {
-                    shape: vec![1],
-                    values: vec![reset_value + 1],
-                },
-                reward,
-                terminated: true,
-                truncated: false,
-                final_observation: None,
-                info: Info::new(),
-            }],
-        }
-    }
-
-    fn batch(name: &str, reset_value: i64, reward: f64) -> TestBatch {
-        TrajectoryBatch::new(
-            DatasetMetadata::new(name, "rs/classic_control/cart_pole"),
-            vec![episode(reset_value, reward)],
-        )
-    }
-
-    fn write_batches(batches: &[&TestBatch]) -> Vec<u8> {
-        let mut bytes = Vec::new();
-        {
-            let mut writer = JsonlTrajectoryWriter::new(&mut bytes);
-            for batch in batches {
-                writer.write_batch(*batch).unwrap();
-            }
-        }
-        bytes
-    }
-
-    #[test]
-    fn jsonl_reader_round_trips_one_batch_and_finishes_with_none() {
-        let expected = batch("single", 1, 2.5);
-        let bytes = write_batches(&[&expected]);
-        let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes));
-
-        assert_eq!(
-            reader.next_batch::<i64, i64, f64>().unwrap(),
-            Some(expected)
-        );
-        assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), None);
-        assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), None);
-    }
-
-    #[test]
-    fn jsonl_reader_preserves_appended_and_empty_batches() {
-        let first = batch("first", 1, 1.0);
-        let empty = TrajectoryBatch::new(
-            DatasetMetadata::new("empty", "rs/classic_control/cart_pole"),
-            Vec::<Episode<i64, i64, f64>>::new(),
-        );
-        let third = batch("third", 3, 3.0);
-        let bytes = write_batches(&[&first, &empty, &third]);
-        let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes));
-
-        assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), Some(first));
-        assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), Some(empty));
-        assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), Some(third));
-        assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), None);
-    }
-
-    #[test]
-    fn jsonl_reader_open_reads_a_writer_created_file() {
-        let expected = batch("file", 7, 4.0);
-        let path = std::env::temp_dir().join(format!(
-            "gymnasium-jsonl-reader-{}-{}.jsonl",
-            std::process::id(),
-            SystemTime::now()
-                .duration_since(UNIX_EPOCH)
-                .unwrap()
-                .as_nanos()
-        ));
-        {
-            let mut writer = JsonlTrajectoryWriter::create(&path).unwrap();
-            writer.write_batch(&expected).unwrap();
-        }
-
-        let mut reader = JsonlTrajectoryReader::open(&path).unwrap();
-        assert_eq!(
-            reader.next_batch::<i64, i64, f64>().unwrap(),
-            Some(expected)
-        );
-        std::fs::remove_file(path).unwrap();
-    }
-
-    #[test]
-    fn jsonl_reader_reports_episode_before_metadata_at_physical_line() {
-        let record: JsonlRecord<DatasetMetadata, Episode<i64, i64, f64>> =
-            JsonlRecord::Episode(episode(1, 1.0));
-        let input = format!("\n \n{}\n", serde_json::to_string(&record).unwrap());
-        let mut reader = JsonlTrajectoryReader::new(Cursor::new(input));
-
-        let error = reader.next_batch::<i64, i64, f64>().unwrap_err();
-        assert!(
-            error
-                .to_string()
-                .contains("Trajectory episode at line 3 appeared before metadata"),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn jsonl_reader_reports_malformed_truncated_and_unknown_records_at_physical_line() {
-        for (input, expected) in [
-            ("\n{\"type\":\"metadata\",\"payload\":not-json}\n", "line 2"),
-            ("\n\n{\"type\":\"metadata\",\"payload\":", "line 3"),
-            ("\n\n\n{\"type\":\"unknown\",\"payload\":{}}\n", "line 4"),
-        ] {
-            let mut reader = JsonlTrajectoryReader::new(Cursor::new(input));
-            let error = reader.next_batch::<i64, i64, f64>().unwrap_err();
-            assert!(
-                error.to_string().contains(expected),
-                "expected {expected} in {error}"
-            );
-        }
-    }
-
-    #[test]
-    fn jsonl_reader_defers_lookahead_schema_error_until_the_next_batch() {
-        let valid = batch("valid", 1, 1.0);
-        let mut invalid_metadata = DatasetMetadata::new("future", "rs/test");
-        invalid_metadata.schema_version = DATASET_SCHEMA_VERSION + 1;
-        let invalid: JsonlRecord<DatasetMetadata, Episode<i64, i64, f64>> =
-            JsonlRecord::Metadata(invalid_metadata);
-        let mut bytes = write_batches(&[&valid]);
-        bytes.extend_from_slice(serde_json::to_string(&invalid).unwrap().as_bytes());
-        bytes.push(b'\n');
-        let invalid_line = bytes.iter().filter(|byte| **byte == b'\n').count();
-        let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes));
-
-        assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), Some(valid));
-        let error = reader.next_batch::<i64, i64, f64>().unwrap_err();
-        assert!(
-            error.to_string().contains(&format!(
-                "Unsupported dataset schema version {} at line {invalid_line}",
-                DATASET_SCHEMA_VERSION + 1
-            )),
-            "{error}"
-        );
-    }
-
-    #[test]
-    fn jsonl_reader_accepts_blank_only_input_as_empty() {
-        let mut reader = JsonlTrajectoryReader::new(Cursor::new("\n \n\t\n"));
-        assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), None);
     }
 }

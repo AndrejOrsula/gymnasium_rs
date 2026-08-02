@@ -67,9 +67,7 @@ def test_rust_scene_render_mode_uses_typed_python_schema():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
-    env = gymnasium_rs.make(
-        "rs/classic_control/cart_pole", seed=7, render_mode="scene"
-    )
+    env = gymnasium_rs.make("rs/classic_control/cart_pole", seed=7, render_mode="scene")
     try:
         assert env.render_mode == "scene"
         assert "scene" in env.metadata["render_modes"]
@@ -272,7 +270,9 @@ def test_vector_partial_reset_forwards_per_worker_seeds_without_reconstruction()
         assert np.array_equal(observations[1], before[1])
         assert infos == {}
 
-        with pytest.raises(ValueError, match=r"Vector worker 1.*reset option validation"):
+        with pytest.raises(
+            ValueError, match=r"Vector worker 1.*reset option validation"
+        ):
             envs.reset(
                 seed=[None, 103],
                 options={"reset_mask": np.array([True, False], dtype=np.bool_)},

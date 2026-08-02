@@ -1,10 +1,10 @@
 use gymnasium::{
-    space::SpaceSampleUniform, CheckOptions, Env, GymnasiumError, GymnasiumResult, PythonSpaceKind,
-    RenderMode,
+    space::SpaceSampleUniform, CheckOptions, Env, GymnasiumError, PythonSpaceKind, RenderMode,
 };
 
 use crate::{
-    formatting::summarize_tensor,
+    cleanup::run_with_cleanup,
+    formatting::{render_text_if_available, summarize_tensor},
     pacing::{frame_interval, Pacer},
     CliResult,
 };
@@ -18,7 +18,6 @@ pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> 
     match gymnasium::PythonEnv::<f32>::new(cfg) {
         Ok(mut env) => {
             check_env_instance(env_id, seed, strict, &mut env)?;
-            env.close()?;
         }
         Err(err) => match classify_integer_action_space_error(&err) {
             Some(PythonActionSpaceFallback::Discrete) => {
@@ -29,7 +28,6 @@ pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> 
                         render_mode: RenderMode::None,
                     })?;
                 check_env_instance(env_id, seed, strict, &mut env)?;
-                env.close()?;
             }
             Some(PythonActionSpaceFallback::MultiDiscrete) => {
                 let mut env = gymnasium::PythonMultiDiscreteActionEnv::<f32>::new(
@@ -40,7 +38,6 @@ pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> 
                     },
                 )?;
                 check_env_instance(env_id, seed, strict, &mut env)?;
-                env.close()?;
             }
             Some(PythonActionSpaceFallback::MultiBinary) => {
                 let mut env = gymnasium::PythonMultiBinaryActionEnv::<f32>::new(
@@ -51,7 +48,6 @@ pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> 
                     },
                 )?;
                 check_env_instance(env_id, seed, strict, &mut env)?;
-                env.close()?;
             }
             None => return Err(err.into()),
         },
@@ -97,66 +93,84 @@ pub(super) fn rollout(
         render_mode: render_mode.clone(),
     };
     match gymnasium::PythonEnv::<f32>::new(cfg) {
-        Ok(mut env) => {
-            rollout_instance::<gymnasium::PythonEnv<f32>, f32>(
-                env_id,
-                steps,
-                seed,
-                &render_mode,
-                &mut env,
-            )?;
-            env.close()?;
-        }
+        Ok(env) => run_with_cleanup(
+            env,
+            |env| {
+                rollout_instance::<gymnasium::PythonEnv<f32>, f32>(
+                    env_id,
+                    steps,
+                    seed,
+                    &render_mode,
+                    env,
+                )
+            },
+            Env::close,
+        )?,
         Err(err) => match classify_integer_action_space_error(&err) {
             Some(PythonActionSpaceFallback::Discrete) => {
-                let mut env =
+                let env =
                     gymnasium::PythonDiscreteActionEnv::<f32>::new(gymnasium::PythonEnvConfig {
                         env_id: env_id.to_string(),
                         seed: Some(seed),
                         render_mode: render_mode.clone(),
                     })?;
-                rollout_instance::<gymnasium::PythonDiscreteActionEnv<f32>, f32>(
-                    env_id,
-                    steps,
-                    seed,
-                    &render_mode,
-                    &mut env,
+                run_with_cleanup(
+                    env,
+                    |env| {
+                        rollout_instance::<gymnasium::PythonDiscreteActionEnv<f32>, f32>(
+                            env_id,
+                            steps,
+                            seed,
+                            &render_mode,
+                            env,
+                        )
+                    },
+                    Env::close,
                 )?;
-                env.close()?;
             }
             Some(PythonActionSpaceFallback::MultiDiscrete) => {
-                let mut env = gymnasium::PythonMultiDiscreteActionEnv::<f32>::new(
+                let env = gymnasium::PythonMultiDiscreteActionEnv::<f32>::new(
                     gymnasium::PythonEnvConfig {
                         env_id: env_id.to_string(),
                         seed: Some(seed),
                         render_mode: render_mode.clone(),
                     },
                 )?;
-                rollout_instance::<gymnasium::PythonMultiDiscreteActionEnv<f32>, f32>(
-                    env_id,
-                    steps,
-                    seed,
-                    &render_mode,
-                    &mut env,
+                run_with_cleanup(
+                    env,
+                    |env| {
+                        rollout_instance::<gymnasium::PythonMultiDiscreteActionEnv<f32>, f32>(
+                            env_id,
+                            steps,
+                            seed,
+                            &render_mode,
+                            env,
+                        )
+                    },
+                    Env::close,
                 )?;
-                env.close()?;
             }
             Some(PythonActionSpaceFallback::MultiBinary) => {
-                let mut env = gymnasium::PythonMultiBinaryActionEnv::<f32>::new(
+                let env = gymnasium::PythonMultiBinaryActionEnv::<f32>::new(
                     gymnasium::PythonEnvConfig {
                         env_id: env_id.to_string(),
                         seed: Some(seed),
                         render_mode: render_mode.clone(),
                     },
                 )?;
-                rollout_instance::<gymnasium::PythonMultiBinaryActionEnv<f32>, f32>(
-                    env_id,
-                    steps,
-                    seed,
-                    &render_mode,
-                    &mut env,
+                run_with_cleanup(
+                    env,
+                    |env| {
+                        rollout_instance::<gymnasium::PythonMultiBinaryActionEnv<f32>, f32>(
+                            env_id,
+                            steps,
+                            seed,
+                            &render_mode,
+                            env,
+                        )
+                    },
+                    Env::close,
                 )?;
-                env.close()?;
             }
             None => return Err(err.into()),
         },
@@ -207,16 +221,6 @@ where
 
         if step.terminated || step.truncated {
             break;
-        }
-    }
-    Ok(())
-}
-
-fn render_text_if_available<E: Env>(env: &mut E) -> GymnasiumResult<()> {
-    let output = env.render()?;
-    if let Some(text) = output.as_text() {
-        if !text.is_empty() {
-            println!("{text}");
         }
     }
     Ok(())
@@ -302,6 +306,21 @@ mod tests {
         let err = GymnasiumError::SpaceError(
             "action_space: Discrete Python spaces need typed integer action support".to_owned(),
         );
+
+        assert_eq!(classify_integer_action_space_error(&err), None);
+    }
+
+    #[test]
+    fn does_not_fallback_when_discarded_provider_cleanup_failed() {
+        let err = GymnasiumError::PrimaryAndCleanupError {
+            primary: Box::new(unsupported_python_space(
+                "action_space",
+                PythonSpaceKind::Discrete,
+            )),
+            cleanup: Box::new(GymnasiumError::ValueError(
+                "injected close failure".to_string(),
+            )),
+        };
 
         assert_eq!(classify_integer_action_space_error(&err), None);
     }

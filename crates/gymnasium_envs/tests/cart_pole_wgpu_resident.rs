@@ -47,6 +47,9 @@ fn wgpu_resident_constructor_is_fallible_and_device_explicit() {
     };
     assert!(error.to_string().contains("num_envs must be at least 1"));
 
+    // `new` intentionally keeps its compatibility panic contract; fallible callers use `try_new`.
+    assert!(std::panic::catch_unwind(|| WgpuResidentCartPole::new(0, 1)).is_err());
+
     let render_width = WgpuResidentCartPole::RENDER_C
         * WgpuResidentCartPole::RENDER_H
         * WgpuResidentCartPole::RENDER_W;
@@ -89,7 +92,7 @@ fn wgpu_resident_step_k_collects_and_autoresets() {
     // Push right every step: each lane drifts to x > 2.4, terminates, and autoresets.
     let k = 250usize;
     let actions: Vec<Vec<u32>> = (0..k).map(|_| vec![1u32; n]).collect();
-    let roll = env.step_k(&actions);
+    let roll = env.step_k(&actions).expect("valid resident rollout");
 
     assert_eq!(roll.observations.len(), k, "K observation rows");
     assert_eq!(roll.observations[0].len(), n, "N lanes per row");
@@ -140,6 +143,36 @@ fn wgpu_resident_step_k_collects_and_autoresets() {
     println!(
         "WgpuResidentCartPole step_k: {k} steps x {n} lanes, {checked} on-device autoresets observed (one host sync)"
     );
+}
+
+#[test]
+fn wgpu_resident_host_actions_are_checked_atomically() {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::WgpuRuntime;
+
+    let n = 4usize;
+    let mut env = WgpuResidentCartPole::new(n, 43);
+    env.reset_device();
+    let client = WgpuRuntime::client(&Default::default());
+    let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
+    let before = read(obs_handle(&env));
+
+    // The second row is outside Discrete(2). The full K-row pre-pass must reject it before the
+    // first valid row can launch and mutate the resident state.
+    let error = env
+        .step_k(&[vec![1u32; n], vec![2u32; n]])
+        .expect_err("out-of-domain host action must fail before any launch");
+    assert!(error.to_string().contains("CartPole step 1"));
+    assert!(error.to_string().contains("must be in [0, 2)"));
+    assert_eq!(read(obs_handle(&env)), before);
+
+    // A malformed later row is rejected by the same pre-pass, including its exact lane width.
+    let error = env
+        .step_k(&[vec![1u32; n], vec![1u32; n - 1]])
+        .expect_err("short host action row must fail before any launch");
+    assert!(error.to_string().contains("CartPole step 1"));
+    assert!(error.to_string().contains("got [3]"));
+    assert_eq!(read(obs_handle(&env)), before);
 }
 
 /// `obs_packed_buffer` packs the four per-dim resident state arrays into one row-major
@@ -290,6 +323,19 @@ fn wgpu_resident_typed_pixel_step_rejects_wrong_actions_without_mutation() {
         .expect_err("typed action dtype must be checked before launch");
     assert!(error.to_string().contains("dtype must be u32, got f32"));
     assert_eq!(read(obs_handle(&env)), before);
+
+    // Correct metadata is not enough: device-resident values are checked by a provider-side
+    // validation kernel before the environment kernel can mutate resident state.
+    let invalid_value = action_lease(
+        client.create_from_slice(u32::as_bytes(&vec![2u32; n])),
+        vec![n],
+    )
+    .expect("metadata matches the raw byte extent");
+    let error = env
+        .step_device(invalid_value)
+        .expect_err("out-of-domain device action must fail before launch");
+    assert!(error.to_string().contains("outside [0, 2)"));
+    assert_eq!(read(obs_handle(&env)), before);
 }
 
 #[test]
@@ -378,7 +424,7 @@ fn wgpu_resident_step_k_tiles_beyond_one_workgroup() {
 
     let k = 40usize;
     let actions: Vec<Vec<u32>> = (0..k).map(|_| vec![1u32; n]).collect();
-    let roll = env.step_k(&actions);
+    let roll = env.step_k(&actions).expect("valid resident rollout");
     assert_eq!(roll.observations.len(), k);
     assert_eq!(roll.observations[0].len(), n);
     // Step 0 has no prior termination, so every one of the N tiled lanes takes a live step.
@@ -420,7 +466,7 @@ fn wgpu_resident_render_encodes_cart_position() {
 
     // Push right for a bounded window (x grows positive, no termination): the cart moves right.
     let actions: Vec<Vec<u32>> = (0..40).map(|_| vec![1u32; n]).collect();
-    let _ = env.step_k(&actions);
+    let _ = env.step_k(&actions).expect("valid resident rollout");
     let img1 = read(render_handle(&env));
     assert!(img0 != img1, "render must change as the state changes");
 

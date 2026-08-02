@@ -22,8 +22,8 @@ use adapters::{
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
     Env, EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode,
-    RenderOutput, ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv, VectorResetOptions,
-    VectorResetReturn, VectorStepReturn,
+    RenderOutput, ResetOptions, ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv,
+    VectorResetOptions, VectorResetReturn, VectorStepReturn,
 };
 
 use crate::classic_control::{ContinuousAction, DiscreteAction, Observation};
@@ -245,6 +245,11 @@ impl NativeEnvCatalog {
     pub fn new() -> GymnasiumResult<Self> {
         let mut registry = Registry::new();
         adapters::register_catalog_envs(&mut registry)?;
+        tracing::debug!(
+            environment_count = registry.ids().len(),
+            alias_count = registry.aliases().len(),
+            "initialized native environment catalog"
+        );
         Ok(Self { registry })
     }
 
@@ -318,6 +323,13 @@ impl NativeEnvCatalog {
     }
 
     pub fn make_discrete(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeEnv> {
+        let span = tracing::debug_span!(
+            "gymnasium.native.construct",
+            environment_id = cfg.env_id(),
+            action_kind = "discrete",
+            execution = "scalar",
+        );
+        let _entered = span.enter();
         let spec = self.spec(cfg.env_id())?.clone();
         let adapter = adapter_for_id(spec.id()).ok_or_else(|| {
             unsupported_capability(spec.id(), "discrete-action scalar construction")
@@ -328,6 +340,13 @@ impl NativeEnvCatalog {
     }
 
     pub fn make_continuous(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeContinuousEnv> {
+        let span = tracing::debug_span!(
+            "gymnasium.native.construct",
+            environment_id = cfg.env_id(),
+            action_kind = "continuous",
+            execution = "scalar",
+        );
+        let _entered = span.enter();
         let spec = self.spec(cfg.env_id())?.clone();
         let adapter = continuous_adapter_for_id(spec.id()).ok_or_else(|| {
             unsupported_capability(spec.id(), "continuous-action scalar construction")
@@ -345,6 +364,15 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeVectorEnvConfig,
     ) -> GymnasiumResult<AnyNativeVectorEnv> {
+        let span = tracing::debug_span!(
+            "gymnasium.native.construct",
+            environment_id = cfg.env_id(),
+            action_kind = "discrete",
+            execution = "vector",
+            num_envs = cfg.num_envs(),
+            auto_reset_mode = cfg.auto_reset_mode().as_str(),
+        );
+        let _entered = span.enter();
         validate_vector_config(&cfg)?;
         let spec = self.spec(cfg.env_id())?.clone();
         let seeds = cfg.seeds()?;
@@ -360,6 +388,15 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeVectorEnvConfig,
     ) -> GymnasiumResult<AnyNativeContinuousVectorEnv> {
+        let span = tracing::debug_span!(
+            "gymnasium.native.construct",
+            environment_id = cfg.env_id(),
+            action_kind = "continuous",
+            execution = "vector",
+            num_envs = cfg.num_envs(),
+            auto_reset_mode = cfg.auto_reset_mode().as_str(),
+        );
+        let _entered = span.enter();
         validate_vector_config(&cfg)?;
         let spec = self.spec(cfg.env_id())?.clone();
         let seeds = cfg.seeds()?;
@@ -538,6 +575,17 @@ impl Env for AnyNativeEnv {
         }
     }
 
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        match &mut self.inner {
+            AnyNativeEnvInner::CartPole(env) => Ok(reset_return(env.reset_with(options)?)),
+            AnyNativeEnvInner::MountainCar(env) => Ok(reset_return(env.reset_with(options)?)),
+            AnyNativeEnvInner::Acrobot(env) => Ok(reset_return(env.reset_with(options)?)),
+        }
+    }
+
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
         match &mut self.inner {
             AnyNativeEnvInner::CartPole(env) => env.render(),
@@ -643,6 +691,20 @@ impl Env for AnyNativeContinuousEnv {
             AnyNativeContinuousEnvInner::Pendulum(env) => Ok(continuous_reset_return(env.reset()?)),
             AnyNativeContinuousEnvInner::MountainCarContinuous(env) => {
                 Ok(continuous_reset_return(env.reset()?))
+            }
+        }
+    }
+
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        match &mut self.inner {
+            AnyNativeContinuousEnvInner::Pendulum(env) => {
+                Ok(continuous_reset_return(env.reset_with(options)?))
+            }
+            AnyNativeContinuousEnvInner::MountainCarContinuous(env) => {
+                Ok(continuous_reset_return(env.reset_with(options)?))
             }
         }
     }

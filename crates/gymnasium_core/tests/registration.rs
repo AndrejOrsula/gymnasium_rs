@@ -1,10 +1,12 @@
 #![cfg(feature = "ndarray")]
 
 use gymnasium_core::{
-    registration, space::BoxSpace, BoxDynEnv, Env, EnvConfig, EnvSource, EnvSpec, GymnasiumResult,
-    Registry, ResetReturn, RewardSemantics, StepReturn,
+    registration, space::BoxSpace, BoxDynEnv, Env, EnvConfig, EnvFactory, EnvSource, EnvSpec,
+    GymnasiumResult, Registry, ResetReturn, RewardSemantics, StepReturn,
 };
-use std::{num::NonZeroU32, time::Duration};
+use std::{num::NonZeroU32, sync::Mutex, time::Duration};
+
+static GLOBAL_REGISTRY_TEST_LOCK: Mutex<()> = Mutex::new(());
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
 
@@ -20,6 +22,20 @@ struct CounterEnv {
     action_space: BoxSpace<f32>,
     observation_space: BoxSpace<f32>,
     steps: u64,
+}
+
+struct CounterFactory {
+    initial_steps: u64,
+}
+
+impl EnvFactory<CounterEnv> for CounterFactory {
+    fn create(&self, _config: CounterConfig) -> GymnasiumResult<CounterEnv> {
+        Ok(CounterEnv {
+            action_space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
+            observation_space: BoxSpace::new_identical_bounds(vec![1], -100.0, 100.0)?,
+            steps: self.initial_steps,
+        })
+    }
 }
 
 impl CounterEnv {
@@ -198,6 +214,40 @@ fn owned_registry_registers_specs_resolves_aliases_and_rejects_duplicates() {
 }
 
 #[test]
+fn registry_accepts_an_explicit_environment_factory() {
+    let mut registry = Registry::new();
+    registry
+        .register_with_factory::<CounterEnv, _>(
+            rust_spec("rs/registration/factory"),
+            CounterFactory { initial_steps: 41 },
+        )
+        .unwrap();
+
+    let mut env = registry
+        .make_raw::<CounterEnv>("rs/registration/factory", CounterConfig)
+        .unwrap();
+    let step = env.step(CounterEnv::action()).unwrap();
+    assert_eq!(step.reward, 42.0);
+}
+
+#[test]
+fn global_factory_runs_after_the_registry_lock_is_released() {
+    let _serial = GLOBAL_REGISTRY_TEST_LOCK.lock().unwrap();
+    const ENV_ID: &str = "rs/registration/global_factory_reentrant";
+    registration::register_with_factory::<CounterEnv, _>(rust_spec(ENV_ID), |config| {
+        let write_guard = registration::global_registry()
+            .try_write()
+            .expect("global factory must run without a retained registry read lock");
+        drop(write_guard);
+        CounterEnv::new(config)
+    })
+    .unwrap();
+
+    let mut env = registration::make_raw::<CounterEnv>(ENV_ID, CounterConfig).unwrap();
+    assert_eq!(env.step(CounterEnv::action()).unwrap().reward, 1.0);
+}
+
+#[test]
 fn registry_reports_unknown_ids_and_wrong_config_types() {
     let mut registry = Registry::new();
     registry
@@ -264,6 +314,7 @@ fn registry_make_dyn_uses_wrapped_env_boundary() {
 
 #[test]
 fn owned_and_global_registries_are_isolated() {
+    let _serial = GLOBAL_REGISTRY_TEST_LOCK.lock().unwrap();
     let mut owned = Registry::new();
     owned
         .register::<CounterEnv>(rust_spec("rs/registration/owned_only"))

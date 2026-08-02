@@ -13,20 +13,38 @@ use super::space_extract::{
     extract_multidiscrete_space, extract_python_env_space,
 };
 use super::transition::{
-    call_reset, close_env, expect_step_output, extract_reset_info, extract_step_metadata,
-    from_py_env as bind_py_env, make_env, python_render_fps, validate_python_action,
+    call_reset, close_env, close_on_build_error, expect_step_output, extract_reset_info,
+    extract_step_metadata, from_py_env as bind_py_env, make_env, python_render_fps,
+    validate_python_action,
 };
 use crate::{
     backend::TensorLike,
     space::{DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace},
-    DynSpaceSampleUniform, Env, EnvConfig, GymnasiumError, RenderMode, RenderOutput, ResetOptions,
-    ResetReturn, Result, StepReturn,
+    DynSpaceSampleUniform, Env, EnvConfig, EnvironmentOperation, GymnasiumError, InfoValue,
+    MutationDisposition, RenderMode, RenderOutput, ResetOptions, ResetReturn, Result, StepReturn,
 };
 use pyo3::types::PyAnyMethods;
+use std::collections::BTreeMap;
 
 type ObsDynSpace<T> = DynSpaceSampleUniform<T, ObsTensor<T>>;
 type PythonResetOutput<T> = (ObsTensor<T>, pyo3::Py<pyo3::types::PyDict>);
 type PythonStepOutput<T> = (ObsTensor<T>, f32, bool, bool, pyo3::Py<pyo3::types::PyDict>);
+
+fn operation_error(
+    operation: EnvironmentOperation,
+    disposition: MutationDisposition,
+    source: GymnasiumError,
+) -> GymnasiumError {
+    GymnasiumError::EnvironmentOperationError {
+        operation,
+        disposition,
+        source: Box::new(source),
+    }
+}
+
+fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {
+    operation_error(operation, MutationDisposition::ProviderUnknown, source)
+}
 
 pub struct PythonEnv<T: crate::DType + ObsElement> {
     pub cfg: PythonEnvConfig,
@@ -108,6 +126,7 @@ fn python_reset<T>(
     pending_seed: &mut Option<u64>,
     obs_space: &ObsDynSpace<T>,
     label: &str,
+    info: Option<&BTreeMap<String, InfoValue>>,
 ) -> Result<PythonResetOutput<T>>
 where
     T: Copy
@@ -120,18 +139,83 @@ where
         + 'static,
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
-    let seed = pending_seed.take();
-    pyo3::Python::attach(|py| {
+    let seed = *pending_seed;
+    python_reset_attempt(env, pending_seed, obs_space, label, seed, info)
+}
+
+fn python_reset_attempt<T>(
+    env: &pyo3::Py<pyo3::types::PyAny>,
+    pending_seed: &mut Option<u64>,
+    obs_space: &ObsDynSpace<T>,
+    label: &str,
+    seed: Option<u64>,
+    info: Option<&BTreeMap<String, InfoValue>>,
+) -> Result<PythonResetOutput<T>>
+where
+    T: Copy
+        + num_traits::FromPrimitive
+        + crate::DType
+        + ObsElement
+        + rand::distr::uniform::SampleUniform
+        + std::cmp::PartialOrd
+        + std::fmt::Debug
+        + 'static,
+    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+{
+    let result = pyo3::Python::attach(|py| {
         let env = env.bind(py);
-        let output = call_reset(env, seed)?;
+        let output = call_reset(env, seed, info)?;
 
-        let observation = extract_obs(&output, 0, &format!("{label} reset observation"))?;
-        let info = extract_reset_info(&output)?;
+        let observation = extract_obs(&output, 0, &format!("{label} reset observation"))
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+        let info = extract_reset_info(&output)
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
 
-        validate_obs(obs_space, &observation, label, "reset")?;
+        validate_obs(obs_space, &observation, label, "reset")
+            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
 
         Ok((observation, info))
-    })
+    });
+
+    let provider_was_called = !matches!(
+        &result,
+        Err(GymnasiumError::EnvironmentOperationError {
+            operation: EnvironmentOperation::Reset,
+            disposition: MutationDisposition::Unchanged,
+            ..
+        })
+    );
+    if provider_was_called {
+        *pending_seed = None;
+    }
+
+    result
+}
+
+/// Shared `Env::reset_with` path for all four Python adapters. An explicit seed
+/// takes precedence over the configured pending seed and is consumed by this
+/// reset; reset metadata is forwarded as Python's `options` dictionary.
+fn python_reset_with_options<T>(
+    env: &pyo3::Py<pyo3::types::PyAny>,
+    pending_seed: &mut Option<u64>,
+    obs_space: &ObsDynSpace<T>,
+    label: &str,
+    options: ResetOptions,
+) -> Result<PythonResetOutput<T>>
+where
+    T: Copy
+        + num_traits::FromPrimitive
+        + crate::DType
+        + ObsElement
+        + rand::distr::uniform::SampleUniform
+        + std::cmp::PartialOrd
+        + std::fmt::Debug
+        + 'static,
+    <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+{
+    let seed = options.seed().or(*pending_seed);
+    let info = (!options.info().is_empty()).then_some(options.info());
+    python_reset_attempt(env, pending_seed, obs_space, label, seed, info)
 }
 
 /// Shared tail of every adapter's `Env::step`, starting right after the
@@ -223,7 +307,7 @@ where
         pyo3::Python::initialize();
         pyo3::Python::attach(|py| {
             let env = make_env(py, &cfg.env_id, &cfg.render_mode)?;
-            Self::from_bound_env(cfg, &env)
+            close_on_build_error(&env, Self::from_bound_env(cfg, &env))
         })
     }
 
@@ -231,13 +315,22 @@ where
     where
         Self: Sized,
     {
-        validate_python_action(&self.action_space, &action, "PythonEnv")
-            .map_err(|err| wrap_action_err(err, "PythonEnv step action"))?;
+        validate_python_action(&self.action_space, &action, "PythonEnv").map_err(|err| {
+            operation_error(
+                EnvironmentOperation::Step,
+                MutationDisposition::Unchanged,
+                wrap_action_err(err, "PythonEnv step action"),
+            )
+        })?;
 
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
-            let output = env.call_method1("step", (action_to_py(&action, py),))?;
+            let output = env
+                .call_method1("step", (action_to_py(&action, py),))
+                .map_err(GymnasiumError::from)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
             python_step_tail(output, &self.observation_space, "PythonEnv")
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))
         })
         .map(Into::into)
     }
@@ -251,6 +344,7 @@ where
             &mut self.pending_seed,
             &self.observation_space,
             "PythonEnv",
+            None,
         )
         .map(Into::into)
     }
@@ -259,8 +353,14 @@ where
     where
         Self: Sized,
     {
-        self.pending_seed = options.seed().or(self.pending_seed);
-        self.reset()
+        python_reset_with_options(
+            &self.env,
+            &mut self.pending_seed,
+            &self.observation_space,
+            "PythonEnv",
+            options,
+        )
+        .map(Into::into)
     }
 
     fn render(&mut self) -> Result<RenderOutput> {
@@ -314,7 +414,7 @@ where
         pyo3::Python::initialize();
         pyo3::Python::attach(|py| {
             let env = make_env(py, &cfg.env_id, &cfg.render_mode)?;
-            Self::from_bound_env(cfg, &env)
+            close_on_build_error(&env, Self::from_bound_env(cfg, &env))
         })
     }
 
@@ -322,17 +422,28 @@ where
     where
         Self: Sized,
     {
-        validate_python_action(&self.action_space, &action, "PythonMultiBinaryActionEnv")
-            .map_err(|err| wrap_action_err(err, "PythonMultiBinaryActionEnv step action"))?;
+        validate_python_action(&self.action_space, &action, "PythonMultiBinaryActionEnv").map_err(
+            |err| {
+                operation_error(
+                    EnvironmentOperation::Step,
+                    MutationDisposition::Unchanged,
+                    wrap_action_err(err, "PythonMultiBinaryActionEnv step action"),
+                )
+            },
+        )?;
 
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
-            let output = env.call_method1("step", (action_to_py(&action, py),))?;
+            let output = env
+                .call_method1("step", (action_to_py(&action, py),))
+                .map_err(GymnasiumError::from)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
             python_step_tail(
                 output,
                 &self.observation_space,
                 "PythonMultiBinaryActionEnv",
             )
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))
         })
         .map(Into::into)
     }
@@ -346,6 +457,7 @@ where
             &mut self.pending_seed,
             &self.observation_space,
             "PythonMultiBinaryActionEnv",
+            None,
         )
         .map(Into::into)
     }
@@ -354,8 +466,14 @@ where
     where
         Self: Sized,
     {
-        self.pending_seed = options.seed().or(self.pending_seed);
-        self.reset()
+        python_reset_with_options(
+            &self.env,
+            &mut self.pending_seed,
+            &self.observation_space,
+            "PythonMultiBinaryActionEnv",
+            options,
+        )
+        .map(Into::into)
     }
 
     fn render(&mut self) -> Result<RenderOutput> {
@@ -413,7 +531,7 @@ where
         pyo3::Python::initialize();
         pyo3::Python::attach(|py| {
             let env = make_env(py, &cfg.env_id, &cfg.render_mode)?;
-            Self::from_bound_env(cfg, &env)
+            close_on_build_error(&env, Self::from_bound_env(cfg, &env))
         })
     }
 
@@ -422,24 +540,43 @@ where
         Self: Sized,
     {
         let action_context = "PythonDiscreteActionEnv step action";
-        validate_python_action(&self.action_space, &action, "PythonDiscreteActionEnv")
-            .map_err(|err| wrap_action_err(err, action_context))?;
-        let action_values = action
-            .to_vec()
-            .map_err(|err| wrap_action_err(err, action_context))?;
+        validate_python_action(&self.action_space, &action, "PythonDiscreteActionEnv").map_err(
+            |err| {
+                operation_error(
+                    EnvironmentOperation::Step,
+                    MutationDisposition::Unchanged,
+                    wrap_action_err(err, action_context),
+                )
+            },
+        )?;
+        let action_values = action.to_vec().map_err(|err| {
+            operation_error(
+                EnvironmentOperation::Step,
+                MutationDisposition::Unchanged,
+                wrap_action_err(err, action_context),
+            )
+        })?;
         let action_value = *action_values.first().ok_or_else(|| {
-            wrap_action_err(
-                GymnasiumError::ValueError(
-                    "Discrete Python action tensor must contain one value".to_string(),
+            operation_error(
+                EnvironmentOperation::Step,
+                MutationDisposition::Unchanged,
+                wrap_action_err(
+                    GymnasiumError::ValueError(
+                        "Discrete Python action tensor must contain one value".to_string(),
+                    ),
+                    action_context,
                 ),
-                action_context,
             )
         })?;
 
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
-            let output = env.call_method1("step", (action_value,))?;
+            let output = env
+                .call_method1("step", (action_value,))
+                .map_err(GymnasiumError::from)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
             python_step_tail(output, &self.observation_space, "PythonDiscreteActionEnv")
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))
         })
         .map(Into::into)
     }
@@ -453,6 +590,7 @@ where
             &mut self.pending_seed,
             &self.observation_space,
             "PythonDiscreteActionEnv",
+            None,
         )
         .map(Into::into)
     }
@@ -461,8 +599,14 @@ where
     where
         Self: Sized,
     {
-        self.pending_seed = options.seed().or(self.pending_seed);
-        self.reset()
+        python_reset_with_options(
+            &self.env,
+            &mut self.pending_seed,
+            &self.observation_space,
+            "PythonDiscreteActionEnv",
+            options,
+        )
+        .map(Into::into)
     }
 
     fn render(&mut self) -> Result<RenderOutput> {
@@ -516,7 +660,7 @@ where
         pyo3::Python::initialize();
         pyo3::Python::attach(|py| {
             let env = make_env(py, &cfg.env_id, &cfg.render_mode)?;
-            Self::from_bound_env(cfg, &env)
+            close_on_build_error(&env, Self::from_bound_env(cfg, &env))
         })
     }
 
@@ -525,16 +669,26 @@ where
         Self: Sized,
     {
         validate_python_action(&self.action_space, &action, "PythonMultiDiscreteActionEnv")
-            .map_err(|err| wrap_action_err(err, "PythonMultiDiscreteActionEnv step action"))?;
+            .map_err(|err| {
+                operation_error(
+                    EnvironmentOperation::Step,
+                    MutationDisposition::Unchanged,
+                    wrap_action_err(err, "PythonMultiDiscreteActionEnv step action"),
+                )
+            })?;
 
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
-            let output = env.call_method1("step", (action_to_py(&action, py),))?;
+            let output = env
+                .call_method1("step", (action_to_py(&action, py),))
+                .map_err(GymnasiumError::from)
+                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
             python_step_tail(
                 output,
                 &self.observation_space,
                 "PythonMultiDiscreteActionEnv",
             )
+            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))
         })
         .map(Into::into)
     }
@@ -548,6 +702,7 @@ where
             &mut self.pending_seed,
             &self.observation_space,
             "PythonMultiDiscreteActionEnv",
+            None,
         )
         .map(Into::into)
     }
@@ -556,8 +711,14 @@ where
     where
         Self: Sized,
     {
-        self.pending_seed = options.seed().or(self.pending_seed);
-        self.reset()
+        python_reset_with_options(
+            &self.env,
+            &mut self.pending_seed,
+            &self.observation_space,
+            "PythonMultiDiscreteActionEnv",
+            options,
+        )
+        .map(Into::into)
     }
 
     fn render(&mut self) -> Result<RenderOutput> {

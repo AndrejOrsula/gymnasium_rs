@@ -119,11 +119,11 @@ impl ViewerSink {
         match self.sender.try_send(event) {
             Ok(()) => PublishOutcome::Enqueued,
             Err(TrySendError::Full(_)) => {
-                increment_saturating(&self.dropped);
+                record_drop(&self.dropped, "full");
                 PublishOutcome::DroppedFull
             }
             Err(TrySendError::Disconnected(_)) => {
-                increment_saturating(&self.dropped);
+                record_drop(&self.dropped, "disconnected");
                 PublishOutcome::DroppedDisconnected
             }
         }
@@ -208,10 +208,20 @@ pub fn viewer_channel(capacity: usize) -> Result<(ViewerSink, ViewerReceiver), V
     ))
 }
 
-fn increment_saturating(counter: &AtomicU64) {
-    let _ = counter.fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
-        Some(value.saturating_add(1))
-    });
+fn record_drop(counter: &AtomicU64, reason: &'static str) {
+    let previous = counter
+        .fetch_update(Ordering::Relaxed, Ordering::Relaxed, |value| {
+            Some(value.saturating_add(1))
+        })
+        .unwrap_or_else(|value| value);
+    let dropped = previous.saturating_add(1);
+    if dropped.is_power_of_two() {
+        tracing::warn!(
+            dropped_event_count = dropped,
+            reason,
+            "viewer event channel rejected events"
+        );
+    }
 }
 
 /// Latest-wins slot returning cheap snapshots that survive later overwrites.

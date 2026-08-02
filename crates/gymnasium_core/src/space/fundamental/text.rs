@@ -1,4 +1,7 @@
-use crate::space::{checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform};
+use crate::space::{
+    checked_tensor_values, Space, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue,
+    SpaceSampleUniform, SpaceSemantics, TextAlphabet,
+};
 use crate::{
     backend::{DType, TensorLike},
     GymnasiumError, Result,
@@ -64,6 +67,38 @@ where
             .map_or(SpaceCheck::Valid, |index| {
                 SpaceCheck::Invalid(SpaceCheckIssue::InvalidValue { index })
             })
+    }
+
+    fn semantics(&self) -> SpaceSemantics<V> {
+        SpaceSemantics::Text {
+            min_len: self.min_len(),
+            max_len: self.max_len(),
+            alphabet: TextAlphabet::AsciiAlphanumeric,
+        }
+    }
+
+    fn matches_semantics(&self, other: &SpaceSemantics<V>) -> bool {
+        match other {
+            SpaceSemantics::Shape { .. } => true,
+            SpaceSemantics::Text {
+                min_len,
+                max_len,
+                alphabet,
+            } => {
+                self.min_len() == *min_len
+                    && self.max_len() == *max_len
+                    && *alphabet == TextAlphabet::AsciiAlphanumeric
+            }
+            _ => false,
+        }
+    }
+
+    fn fixed_tensor_shape(&self) -> std::result::Result<&[usize], SpaceBatchabilityIssue> {
+        Err(SpaceBatchabilityIssue::VariableLengthText {
+            min_len: self.min_len(),
+            max_len: self.max_len(),
+            alphabet: TextAlphabet::AsciiAlphanumeric,
+        })
     }
 }
 

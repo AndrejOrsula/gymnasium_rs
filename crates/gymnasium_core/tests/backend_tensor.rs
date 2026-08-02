@@ -561,6 +561,117 @@ env = Env()
 
 #[cfg(feature = "numpy")]
 #[test]
+fn python_step_errors_distinguish_preflight_from_post_provider_conversion() {
+    use gymnasium_core::{
+        Env, EnvironmentOperation, GymnasiumError, MutationDisposition, PythonEnv, PythonEnvConfig,
+        RenderMode, TensorLike,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = np.array([-1.0], dtype=np.float32)
+        self.action_space.high = np.array([1.0], dtype=np.float32)
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = np.array([-1.0], dtype=np.float32)
+        self.observation_space.high = np.array([1.0], dtype=np.float32)
+        self.step_calls = 0
+
+    def reset(self, seed=None):
+        return np.array([0.0], dtype=np.float32), {}
+
+    def step(self, action):
+        self.step_calls += 1
+        return np.array([2.0], dtype=np.float32), 0.0, False, False, {}
+
+    def close(self):
+        pass
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "provider-mutation-disposition".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        let conversion_error = env
+            .step(<PyArrayF32 as TensorLike<f32>>::from_vec(vec![0.0]).unwrap())
+            .err()
+            .expect("out-of-space provider observation must fail conversion");
+        assert!(matches!(
+            conversion_error,
+            GymnasiumError::EnvironmentOperationError {
+                operation: EnvironmentOperation::Step,
+                disposition: MutationDisposition::ProviderUnknown,
+                ..
+            }
+        ));
+        assert_eq!(
+            env.env
+                .bind(py)
+                .getattr("step_calls")
+                .unwrap()
+                .extract::<usize>()
+                .unwrap(),
+            1
+        );
+
+        let preflight_error = env
+            .step(<PyArrayF32 as TensorLike<f32>>::from_vec(vec![2.0]).unwrap())
+            .err()
+            .expect("out-of-space action must fail before provider call");
+        assert!(matches!(
+            preflight_error,
+            GymnasiumError::EnvironmentOperationError {
+                operation: EnvironmentOperation::Step,
+                disposition: MutationDisposition::Unchanged,
+                ..
+            }
+        ));
+        assert_eq!(
+            env.env
+                .bind(py)
+                .getattr("step_calls")
+                .unwrap()
+                .extract::<usize>()
+                .unwrap(),
+            1
+        );
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
 fn python_numpy_env_reports_render_fps_from_metadata() {
     use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode};
     use pyo3::{
@@ -968,11 +1079,185 @@ multidiscrete_env = SeedTrackingEnv(multidiscrete_action)
 
 #[cfg(feature = "numpy")]
 #[test]
+fn python_numpy_python_envs_forward_reset_options_to_all_adapters() {
+    use gymnasium_core::{
+        Env, InfoValue, PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig,
+        PythonMultiBinaryActionEnv, PythonMultiDiscreteActionEnv, RenderMode, ResetOptions,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+    use std::collections::BTreeMap;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Discrete = type("Discrete", (), {})
+MultiBinary = type("MultiBinary", (), {})
+MultiDiscrete = type("MultiDiscrete", (), {})
+Box = type("Box", (), {})
+
+class ResetOptionsTrackingEnv:
+    def __init__(self, action_space):
+        self.action_space = action_space
+        self.observation_space = Box()
+        self.observation_space.shape = [1]
+        self.observation_space.low = np.array([-10.0], dtype=np.float32)
+        self.observation_space.high = np.array([10.0], dtype=np.float32)
+        self.reset_calls = []
+
+    def reset(self, **kwargs):
+        self.reset_calls.append(kwargs.copy())
+        return np.array([0.0], dtype=np.float32), {}
+
+box_action = Box()
+box_action.shape = [1]
+box_action.low = np.array([-1.0], dtype=np.float32)
+box_action.high = np.array([1.0], dtype=np.float32)
+
+discrete_action = Discrete()
+discrete_action.n = 3
+discrete_action.start = 0
+
+multibinary_action = MultiBinary()
+multibinary_action.n = 2
+
+multidiscrete_action = MultiDiscrete()
+multidiscrete_action.nvec = [2, 3]
+
+continuous_env = ResetOptionsTrackingEnv(box_action)
+discrete_env = ResetOptionsTrackingEnv(discrete_action)
+multibinary_env = ResetOptionsTrackingEnv(multibinary_action)
+multidiscrete_env = ResetOptionsTrackingEnv(multidiscrete_action)
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let info = BTreeMap::from([
+            ("null".to_string(), InfoValue::Null),
+            ("bool".to_string(), InfoValue::Bool(true)),
+            ("i64".to_string(), InfoValue::I64(-7)),
+            ("u64".to_string(), InfoValue::U64(u64::MAX)),
+            ("f64".to_string(), InfoValue::F64(2.5)),
+            ("string".to_string(), InfoValue::String("hello".to_string())),
+            (
+                "list".to_string(),
+                InfoValue::List(vec![
+                    InfoValue::I64(1),
+                    InfoValue::Map(BTreeMap::from([(
+                        "deep".to_string(),
+                        InfoValue::String("value".to_string()),
+                    )])),
+                ]),
+            ),
+            (
+                "map".to_string(),
+                InfoValue::Map(BTreeMap::from([(
+                    "nested".to_string(),
+                    InfoValue::List(vec![InfoValue::Bool(false), InfoValue::Null]),
+                )])),
+            ),
+        ]);
+        let reset_options = ResetOptions::new().with_seed(29).with_info(info);
+
+        let config = |env_id: &str| PythonEnvConfig {
+            env_id: env_id.to_string(),
+            seed: Some(13),
+            render_mode: RenderMode::None,
+        };
+
+        let continuous_object = locals.get_item("continuous_env").unwrap().unwrap().unbind();
+        let mut continuous_env =
+            PythonEnv::<f32>::from_py_env(config("reset-options-continuous"), continuous_object)
+                .unwrap();
+        continuous_env.reset().unwrap();
+        continuous_env.reset_with(reset_options.clone()).unwrap();
+        continuous_env.reset().unwrap();
+
+        let discrete_object = locals.get_item("discrete_env").unwrap().unwrap().unbind();
+        let mut discrete_env = PythonDiscreteActionEnv::<f32>::from_py_env(
+            config("reset-options-discrete"),
+            discrete_object,
+        )
+        .unwrap();
+        discrete_env.reset().unwrap();
+        discrete_env.reset_with(reset_options.clone()).unwrap();
+        discrete_env.reset().unwrap();
+
+        let multibinary_object = locals
+            .get_item("multibinary_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let mut multibinary_env = PythonMultiBinaryActionEnv::<f32>::from_py_env(
+            config("reset-options-multibinary"),
+            multibinary_object,
+        )
+        .unwrap();
+        multibinary_env.reset().unwrap();
+        multibinary_env.reset_with(reset_options.clone()).unwrap();
+        multibinary_env.reset().unwrap();
+
+        let multidiscrete_object = locals
+            .get_item("multidiscrete_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let mut multidiscrete_env = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+            config("reset-options-multidiscrete"),
+            multidiscrete_object,
+        )
+        .unwrap();
+        multidiscrete_env.reset().unwrap();
+        multidiscrete_env.reset_with(reset_options).unwrap();
+        multidiscrete_env.reset().unwrap();
+
+        py.run(
+            c_str!(
+                r#"
+expected_options = {
+    "null": None,
+    "bool": True,
+    "i64": -7,
+    "u64": 18446744073709551615,
+    "f64": 2.5,
+    "string": "hello",
+    "list": [1, {"deep": "value"}],
+    "map": {"nested": [False, None]},
+}
+
+for env in (continuous_env, discrete_env, multibinary_env, multidiscrete_env):
+    assert env.reset_calls == [
+        {"seed": 13},
+        {"seed": 29, "options": expected_options},
+        {},
+    ]
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
 fn python_numpy_discrete_action_env_rejects_negative_start() {
     use gymnasium_core::{PythonDiscreteActionEnv, PythonEnvConfig, RenderMode};
     use pyo3::{
         ffi::c_str,
-        types::{PyDict, PyDictMethods},
+        types::{PyAnyMethods, PyDict, PyDictMethods},
     };
 
     pyo3::Python::initialize();
@@ -1000,6 +1285,10 @@ Env = type("Env", (), {})
 env = Env()
 env.action_space = action_space
 env.observation_space = observation_space
+env.close_attempts = 0
+def close():
+    env.close_attempts += 1
+env.close = close
 "#
             ),
             Some(&locals),
@@ -1035,6 +1324,15 @@ env.observation_space = observation_space
             message.contains("Discrete action space start must be a non-negative usize"),
             "unexpected error: {message}"
         );
+        let close_attempts: usize = locals
+            .get_item("env")
+            .unwrap()
+            .unwrap()
+            .getattr("close_attempts")
+            .unwrap()
+            .extract()
+            .unwrap();
+        assert_eq!(close_attempts, 1);
     });
 }
 
@@ -1659,10 +1957,14 @@ Box = type("Box", (), {})
 
 class BaseEnv:
     def __init__(self):
+        self.close_attempts = 0
         self.observation_space = Box()
         self.observation_space.shape = (2,)
         self.observation_space.low = np.array([-10.0, -10.0], dtype=np.float32)
         self.observation_space.high = np.array([10.0, 10.0], dtype=np.float32)
+
+    def close(self):
+        self.close_attempts += 1
 
 class DiscreteEnv(BaseEnv):
     def __init__(self):
@@ -2401,10 +2703,14 @@ MultiDiscrete = type("MultiDiscrete", (), {})
 
 class BaseEnv:
     def __init__(self):
+        self.close_attempts = 0
         self.observation_space = Box()
         self.observation_space.shape = (2,)
         self.observation_space.low = np.array([-10.0, -10.0], dtype=np.float32)
         self.observation_space.high = np.array([10.0, 10.0], dtype=np.float32)
+
+    def close(self):
+        self.close_attempts += 1
 
 class MultiBinaryEnv(BaseEnv):
     def __init__(self):
@@ -3866,6 +4172,9 @@ class BaseEnv:
         self.observation_space.low = [-10.0, -10.0]
         self.observation_space.high = [10.0, 10.0]
 
+    def close(self):
+        pass
+
 class MultiBinaryEnv(BaseEnv):
     def __init__(self):
         super().__init__()
@@ -4137,8 +4446,7 @@ bad_env = Float32ImageEnv()
 
         let render = good_env.render().unwrap();
         let image = render
-            .as_any()
-            .downcast_ref::<PyTensor<u8>>()
+            .opaque_ref::<PyTensor<u8>>()
             .expect("valid uint8 render output should convert to PyTensor<u8>");
         assert_eq!(image.to_vec().unwrap(), vec![1, 2, 3, 4, 5, 6]);
 
@@ -4634,7 +4942,7 @@ multidiscrete_start_env = MultiDiscreteStartEnv()
 fn cubecl_wgpu_buffer_metadata_and_expect_are_truthful() {
     use cubecl::prelude::*;
     use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
-    use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumError};
+    use gymnasium_core::{BackendKind, CubeClWgpuBuffer, DeviceDType, DeviceKind, GymnasiumError};
 
     let device = WgpuDevice::default();
     let client = WgpuRuntime::client(&device);
@@ -4946,7 +5254,7 @@ fn numpy_host_write_mutates_in_place_while_replace_from_vec_rebinds() {
 #[cfg(feature = "python")]
 #[test]
 fn py_tensor_has_no_borrowed_host_view() {
-    use gymnasium_core::PyTensor;
+    use gymnasium_core::{PyTensor, TensorLike};
 
     pyo3::Python::initialize();
 

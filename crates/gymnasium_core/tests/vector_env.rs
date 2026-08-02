@@ -4,17 +4,17 @@ use gymnasium_core::wrappers::{
     normalize_reward::NormalizeReward,
     record_episode_statistics::RecordEpisodeStatistics,
     vector::{VectorWrapper, WrappedVectorEnv},
-    vector_normalize_reward::VectorNormalizeReward,
+    vector_normalize_reward::{VectorNormalizeReward, VectorNormalizeRewardState},
     vector_record_episode_statistics::VectorRecordEpisodeStatistics,
 };
 use gymnasium_core::{
     batch_tensors, check_vector_env,
-    space::{BoxSpace, DiscreteSpace, Space, SpaceSampleUniform},
+    space::{BoxSpace, DiscreteSpace, Space, SpaceSampleUniform, TextSpace},
     split_batched_tensor, BatchSpace, CheckOptions, Env, EnvCheckMode, EnvConfig, GymnasiumError,
-    GymnasiumResult, Info, InfoValue, RenderOutput, ResetOptions, ResetReturn, StepReturn,
-    SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
-    VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
-    VectorWorkerStepKind, WrappedEnv, Wrapper,
+    GymnasiumResult, Info, InfoValue, MutationDisposition, RenderOutput, ResetOptions, ResetReturn,
+    StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo, VectorOperation,
+    VectorResetOptions, VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource,
+    VectorStepReturn, VectorWorkerStepKind, WrappedEnv, Wrapper,
 };
 use ndarray::{Array, IxDyn};
 use std::collections::BTreeMap;
@@ -37,6 +37,11 @@ struct CounterEnv {
     observation_space: BoxSpace<f32>,
     state: Option<usize>,
     closed: bool,
+    fail_reset: bool,
+    fail_step: bool,
+    malformed_step_observation: bool,
+    fail_close: bool,
+    close_attempts: usize,
 }
 
 impl CounterEnv {
@@ -78,6 +83,11 @@ impl Env for CounterEnv {
             observation_space: BoxSpace::new_identical_bounds(vec![1], -1_000.0, 1_000.0)?,
             state: None,
             closed: false,
+            fail_reset: false,
+            fail_step: false,
+            malformed_step_observation: false,
+            fail_close: false,
+            close_attempts: 0,
         })
     }
 
@@ -103,10 +113,22 @@ impl Env for CounterEnv {
             ));
         }
 
+        if self.fail_step {
+            *state += 1;
+            return Err(GymnasiumError::ValueError(
+                "injected step failure after provider mutation".to_string(),
+            ));
+        }
+
         *state += 1;
         let terminated = *state >= self.terminal_at;
+        let observation = if self.malformed_step_observation {
+            Array::from_shape_vec(IxDyn(&[2]), vec![*state as f32; 2])?
+        } else {
+            obs(*state)
+        };
         Ok(StepReturn {
-            observation: obs(*state),
+            observation,
             reward: *state as f32,
             terminated,
             truncated: false,
@@ -121,6 +143,12 @@ impl Env for CounterEnv {
         if self.closed {
             return Err(GymnasiumError::EnvLifecycleError(
                 "counter reset called after close".to_string(),
+            ));
+        }
+        if self.fail_reset {
+            self.state = Some(999);
+            return Err(GymnasiumError::ValueError(
+                "injected reset failure after provider mutation".to_string(),
             ));
         }
         self.state = Some(0);
@@ -164,6 +192,12 @@ impl Env for CounterEnv {
     }
 
     fn close(&mut self) -> GymnasiumResult<()> {
+        self.close_attempts += 1;
+        if self.fail_close {
+            return Err(GymnasiumError::ValueError(
+                "injected close failure".to_string(),
+            ));
+        }
         self.closed = true;
         Ok(())
     }
@@ -424,11 +458,18 @@ fn actions(values: &[usize]) -> Act {
 }
 
 fn sync_env(terminal_at: usize, auto_reset_mode: VectorAutoResetMode) -> SyncVectorEnv<CounterEnv> {
+    sync_env_n(2, terminal_at, auto_reset_mode)
+}
+
+fn sync_env_n(
+    num_envs: usize,
+    terminal_at: usize,
+    auto_reset_mode: VectorAutoResetMode,
+) -> SyncVectorEnv<CounterEnv> {
     SyncVectorEnv::from_envs(
-        vec![
-            CounterEnv::with(0, terminal_at).unwrap(),
-            CounterEnv::with(1, terminal_at).unwrap(),
-        ],
+        (0..num_envs)
+            .map(|worker_id| CounterEnv::with(worker_id, terminal_at).unwrap())
+            .collect(),
         auto_reset_mode,
     )
     .unwrap()
@@ -567,13 +608,17 @@ fn sync_vector_reset_preserves_worker_context_for_inner_errors() {
         Err(error) => error,
     };
     match error {
-        GymnasiumError::VectorWorkerError {
+        GymnasiumError::VectorOperationError {
             operation,
-            worker_index,
+            failed_worker,
+            committed_workers,
+            disposition,
             source,
         } => {
-            assert_eq!(operation, "reset");
-            assert_eq!(worker_index, 1);
+            assert_eq!(operation, VectorOperation::Reset);
+            assert_eq!(failed_worker, Some(1));
+            assert!(committed_workers.is_empty());
+            assert_eq!(disposition, MutationDisposition::ProviderUnknown);
             assert!(source
                 .to_string()
                 .contains("counter rejected requested reset options"));
@@ -587,6 +632,25 @@ fn sync_vector_reset_preserves_worker_context_for_inner_errors() {
             .collect::<Vec<_>>(),
         states_before
     );
+
+    assert!(matches!(
+        env.step(actions(&[0, 1])),
+        Err(GymnasiumError::VectorOperationError {
+            operation: VectorOperation::Step,
+            disposition: MutationDisposition::Poisoned,
+            ..
+        })
+    ));
+    assert!(matches!(
+        env.reset(VectorResetOptions::new().with_reset_mask([true, false])),
+        Err(GymnasiumError::VectorOperationError {
+            operation: VectorOperation::Reset,
+            disposition: MutationDisposition::Poisoned,
+            ..
+        })
+    ));
+    env.reset(VectorResetOptions::new()).unwrap();
+    env.step(actions(&[0, 1])).unwrap();
 }
 
 #[test]
@@ -613,6 +677,140 @@ fn sync_vector_reset_rejects_invalid_plan_before_mutating_workers() {
             .collect::<Vec<_>>(),
         states_before
     );
+}
+
+fn assert_operation_error(
+    error: GymnasiumError,
+    expected_operation: VectorOperation,
+    expected_worker: Option<usize>,
+    expected_committed: &[usize],
+    expected_disposition: MutationDisposition,
+) {
+    match error {
+        GymnasiumError::VectorOperationError {
+            operation,
+            failed_worker,
+            committed_workers,
+            disposition,
+            ..
+        } => {
+            assert_eq!(operation, expected_operation);
+            assert_eq!(failed_worker, expected_worker);
+            assert_eq!(committed_workers, expected_committed);
+            assert_eq!(disposition, expected_disposition);
+        }
+        error => panic!("expected vector operation error, got {error:?}"),
+    }
+}
+
+#[test]
+fn sync_vector_reports_first_middle_and_final_reset_failures() {
+    for failed_worker in 0..3 {
+        let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
+        env.envs_mut()[failed_worker].fail_reset = true;
+        let error = match env.reset(VectorResetOptions::new()) {
+            Ok(_) => panic!("injected reset failure unexpectedly succeeded"),
+            Err(error) => error,
+        };
+        let committed = (0..failed_worker).collect::<Vec<_>>();
+        assert_operation_error(
+            error,
+            VectorOperation::Reset,
+            Some(failed_worker),
+            &committed,
+            MutationDisposition::ProviderUnknown,
+        );
+        assert!(matches!(
+            env.step(actions(&[0, 0, 0])),
+            Err(GymnasiumError::VectorOperationError {
+                disposition: MutationDisposition::Poisoned,
+                ..
+            })
+        ));
+    }
+}
+
+#[test]
+fn sync_vector_reports_first_middle_and_final_step_failures() {
+    for failed_worker in 0..3 {
+        let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
+        env.reset(VectorResetOptions::new()).unwrap();
+        env.envs_mut()[failed_worker].fail_step = true;
+        let error = match env.step(actions(&[0, 0, 0])) {
+            Ok(_) => panic!("injected step failure unexpectedly succeeded"),
+            Err(error) => error,
+        };
+        let committed = (0..failed_worker).collect::<Vec<_>>();
+        assert_operation_error(
+            error,
+            VectorOperation::Step,
+            Some(failed_worker),
+            &committed,
+            MutationDisposition::ProviderUnknown,
+        );
+        assert_eq!(env.envs()[failed_worker].state, Some(1));
+    }
+}
+
+#[test]
+fn sync_vector_poisoned_after_post_mutation_batching_failure() {
+    let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
+    env.reset(VectorResetOptions::new()).unwrap();
+    env.envs_mut()[1].malformed_step_observation = true;
+
+    let error = match env.step(actions(&[0, 0, 0])) {
+        Ok(_) => panic!("malformed worker observation unexpectedly batched"),
+        Err(error) => error,
+    };
+    assert_operation_error(
+        error,
+        VectorOperation::Step,
+        None,
+        &[0, 1, 2],
+        MutationDisposition::Poisoned,
+    );
+    assert!(env.envs().iter().all(|worker| worker.state == Some(1)));
+    assert!(matches!(
+        env.step(actions(&[0, 0, 0])),
+        Err(GymnasiumError::VectorOperationError {
+            disposition: MutationDisposition::Poisoned,
+            ..
+        })
+    ));
+
+    env.envs_mut()[1].malformed_step_observation = false;
+    env.reset(VectorResetOptions::new()).unwrap();
+    env.step(actions(&[0, 0, 0])).unwrap();
+}
+
+#[test]
+fn sync_vector_close_attempts_each_worker_at_most_once_and_reports_failures() {
+    for failed_worker in 0..3 {
+        let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
+        env.envs_mut()[failed_worker].fail_close = true;
+        let error = env.close().unwrap_err();
+        let committed = (0..3)
+            .filter(|worker| *worker != failed_worker)
+            .collect::<Vec<_>>();
+        assert_operation_error(
+            error,
+            VectorOperation::Close,
+            Some(failed_worker),
+            &committed,
+            MutationDisposition::ProviderUnknown,
+        );
+        assert!(env.envs().iter().all(|worker| worker.close_attempts == 1));
+
+        let second = env.close().unwrap_err();
+        assert_operation_error(
+            second,
+            VectorOperation::Close,
+            None,
+            &[],
+            MutationDisposition::Closed,
+        );
+        assert!(env.envs().iter().all(|worker| worker.close_attempts == 1));
+    }
 }
 
 #[test]
@@ -722,6 +920,53 @@ fn worker_step_semantics_classify_next_step_reset_placeholder() {
 }
 
 #[test]
+fn vector_return_validator_rejects_malformed_lengths_payloads_and_shapes() {
+    let mut env = sync_env(10, VectorAutoResetMode::Disabled);
+    let mut reset = env.reset(VectorResetOptions::new()).unwrap();
+    reset.reset_mask = vec![false, false];
+    assert!(reset.validate_for(&env).is_err());
+
+    let mut step = env.step(actions(&[0, 1])).unwrap();
+    step.rewards.pop();
+    assert!(step.validate_for(&env).is_err());
+
+    let mut step = env.step(actions(&[0, 1])).unwrap();
+    step.final_observations = Some(step.observations.clone());
+    assert!(step.validate_for(&env).is_err());
+
+    let mut step = env.step(actions(&[0, 1])).unwrap();
+    step.observations = Array::from_shape_vec(IxDyn(&[1, 2]), vec![0.0, 0.0]).unwrap();
+    assert!(step.validate_for(&env).is_err());
+
+    let mut same_step = sync_env(1, VectorAutoResetMode::SameStep);
+    same_step.reset(VectorResetOptions::new()).unwrap();
+    let mut terminal = same_step.step(actions(&[0, 1])).unwrap();
+    terminal.final_observations = None;
+    assert!(terminal.validate_for(&same_step).is_err());
+}
+
+#[test]
+fn vector_return_validator_enforces_each_autoreset_mode() {
+    let mut disabled = sync_env(10, VectorAutoResetMode::Disabled);
+    disabled.reset(VectorResetOptions::new()).unwrap();
+    let mut disabled_step = disabled.step(actions(&[0, 1])).unwrap();
+    disabled_step.auto_reset_mask[0] = true;
+    assert!(disabled_step.validate_for(&disabled).is_err());
+
+    let mut next_step = sync_env(1, VectorAutoResetMode::NextStep);
+    next_step.reset(VectorResetOptions::new()).unwrap();
+    let mut next_terminal = next_step.step(actions(&[0, 1])).unwrap();
+    next_terminal.auto_reset_mask[0] = true;
+    assert!(next_terminal.validate_for(&next_step).is_err());
+
+    let mut same_step = sync_env(1, VectorAutoResetMode::SameStep);
+    same_step.reset(VectorResetOptions::new()).unwrap();
+    let mut same_terminal = same_step.step(actions(&[0, 1])).unwrap();
+    same_terminal.auto_reset_mask[0] = false;
+    assert!(same_terminal.validate_for(&same_step).is_err());
+}
+
+#[test]
 fn disabled_autoreset_requires_reset_masks_after_worker_done() {
     let mut env = sync_env(1, VectorAutoResetMode::Disabled);
     env.reset(VectorResetOptions::new()).unwrap();
@@ -780,6 +1025,68 @@ fn batched_space_samples_and_rejects_wrong_worker_values() {
 
     let invalid = actions(&[0, 7]);
     assert!(batched.check(&invalid).is_invalid());
+}
+
+#[test]
+fn zero_element_tensors_split_and_validate_in_batch_space() {
+    let batched: Obs = Array::from_shape_vec(IxDyn(&[3, 0, 2]), Vec::new()).unwrap();
+    let workers = split_batched_tensor::<f32, Obs>(&batched, 3, &[0, 2]).unwrap();
+
+    assert_eq!(workers.len(), 3);
+    for worker in &workers {
+        assert_eq!(worker.shape(), &[0, 2]);
+        assert!(worker.as_slice().unwrap().is_empty());
+    }
+
+    let space = BoxSpace::new_identical_bounds(vec![0, 2], -1.0, 1.0).unwrap();
+    let batched_space = BatchSpace::new::<f32, Obs>(space, 3).unwrap();
+    assert!(batched_space.check(&batched).is_valid());
+
+    let text = TextSpace::<u8>::new(3).unwrap();
+    let error = match BatchSpace::new::<u8, Array<u8, IxDyn>>(text, 2) {
+        Ok(_) => panic!("variable-length text must not be batchable"),
+        Err(error) => error,
+    };
+    assert!(matches!(
+        error,
+        GymnasiumError::SpaceError(message)
+            if message.contains("BatchSpace") && message.contains("variable length")
+    ));
+}
+
+#[test]
+fn sync_vector_rejects_equal_shaped_incompatible_box_and_discrete_spaces() {
+    let mut discrete_mismatch = CounterEnv::with(1, 10).unwrap();
+    discrete_mismatch.action_space = DiscreteSpace::new_at(1, 2).unwrap();
+    let action_error = match SyncVectorEnv::from_envs(
+        vec![CounterEnv::with(0, 10).unwrap(), discrete_mismatch],
+        VectorAutoResetMode::Disabled,
+    ) {
+        Ok(_) => panic!("equal-shaped incompatible discrete spaces must be rejected"),
+        Err(error) => error,
+    };
+    assert!(matches!(
+        action_error,
+        GymnasiumError::InvalidConfigError(message)
+            if message.contains("Worker 1 action space")
+                && message.contains("semantically incompatible")
+    ));
+
+    let mut box_mismatch = CounterEnv::with(1, 10).unwrap();
+    box_mismatch.observation_space = BoxSpace::new_identical_bounds(vec![1], -2.0, 1.0).unwrap();
+    let observation_error = match SyncVectorEnv::from_envs(
+        vec![CounterEnv::with(0, 10).unwrap(), box_mismatch],
+        VectorAutoResetMode::Disabled,
+    ) {
+        Ok(_) => panic!("equal-shaped incompatible box spaces must be rejected"),
+        Err(error) => error,
+    };
+    assert!(matches!(
+        observation_error,
+        GymnasiumError::InvalidConfigError(message)
+            if message.contains("Worker 1 observation space")
+                && message.contains("semantically incompatible")
+    ));
 }
 
 #[test]
@@ -1395,6 +1702,34 @@ fn vector_normalize_reward_zeroes_only_the_lanes_a_partial_reset_touched() {
 }
 
 #[test]
+fn vector_normalize_reward_reset_rejects_invalid_configuration_before_wrapper_mutation() {
+    for mut wrapper in [
+        VectorNormalizeReward::new().with_gamma(f64::NAN),
+        VectorNormalizeReward::new().with_epsilon(0.0),
+    ] {
+        wrapper
+            .set_state(VectorNormalizeRewardState {
+                discounted_returns: vec![2.5, 3.5],
+                mean: 1.0,
+                m2: 0.5,
+                count: 2,
+            })
+            .unwrap();
+        let mut vector =
+            WrappedVectorEnv::new(split_env(10, 10, VectorAutoResetMode::Disabled), wrapper);
+        let before = vector.wrapper.state();
+
+        let error = match vector.reset(VectorResetOptions::new()) {
+            Ok(_) => panic!("invalid configuration must reject reset"),
+            Err(error) => error,
+        };
+
+        assert!(error.to_string().contains("must be"), "{error}");
+        assert_eq!(vector.wrapper.state(), before);
+    }
+}
+
+#[test]
 fn vector_normalize_reward_state_round_trip_reproduces_bit_identical_normalization() {
     let mut original = WrappedVectorEnv::new(
         split_env(10, 10, VectorAutoResetMode::Disabled),
@@ -1874,6 +2209,46 @@ fn vector_normalize_reward_rejects_a_step_return_whose_lane_count_changed() {
         0,
         "a rejected step return must not advance the shared statistics"
     );
+}
+
+#[test]
+fn vector_normalize_reward_rejects_non_finite_rewards_before_mutation() {
+    let mut vector = WrappedVectorEnv::new(
+        split_env(10, 10, VectorAutoResetMode::Disabled),
+        VectorNormalizeReward::new(),
+    );
+    vector.reset(VectorResetOptions::new()).unwrap();
+    let state_before = vector.wrapper.state();
+
+    let mut step = vector.env.step(actions(&[0, 0])).unwrap();
+    step.rewards[1] = f32::NAN;
+    let error = VectorWrapper::wrap_step_return(&mut vector.wrapper, &vector.env, &mut step)
+        .expect_err("a non-finite reward must be rejected");
+
+    assert!(matches!(error, GymnasiumError::ValueError(_)));
+    assert!(step.rewards[0].is_finite());
+    assert!(step.rewards[1].is_nan());
+    assert_eq!(vector.wrapper.state(), state_before);
+}
+
+#[test]
+fn vector_normalize_reward_rejects_non_finite_restored_state_before_mutation() {
+    let mut vector = WrappedVectorEnv::new(
+        split_env(10, 10, VectorAutoResetMode::Disabled),
+        VectorNormalizeReward::new(),
+    );
+    vector.reset(VectorResetOptions::new()).unwrap();
+    let before = vector.wrapper.state();
+    let mut invalid = before.clone();
+    invalid.mean = f64::NAN;
+
+    let error = vector
+        .wrapper
+        .set_state(invalid)
+        .expect_err("non-finite restored statistics must be rejected");
+
+    assert!(matches!(error, GymnasiumError::ValueError(_)));
+    assert_eq!(vector.wrapper.state(), before);
 }
 
 // ---------------------------------------------------------------------------

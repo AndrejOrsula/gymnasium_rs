@@ -10,24 +10,22 @@ pub mod space;
 pub mod utils;
 pub mod wrappers;
 
-// /// Prelude module for the gymnasium crate that re-exports the most commonly used items.
-// pub mod prelude {
-//     pub use crate::{Env, GymnasiumError, GymnasiumResult, Space};
-// }
-
 #[cfg(feature = "burn")]
 pub use backend::burn::{burn_tensor_from_shape_vec_on, BurnTensor};
 pub use backend::{BackendKind, DType, DeviceKind, TensorLike, TensorMetadata};
 #[cfg(feature = "cubecl-wgpu")]
 pub use backend::{CubeClWgpuBuffer, DeviceDType};
 #[cfg(all(feature = "dataset", feature = "arrow"))]
-pub use dataset::{summarize_arrow_ipc, ArrowColumnSummary, ArrowIpcSummary};
+pub use dataset::{
+    summarize_arrow_ipc, ArrowColumnSummary, ArrowIpcSummary, ArrowIpcTrajectoryWriter,
+};
 #[cfg(feature = "dataset")]
 pub use dataset::{
     AutoResetMode, DatasetMetadata, Episode, EpisodeView, InfoFilter, InfoValueKind,
     JsonlTrajectoryReader, JsonlTrajectoryWriter, RecorderOptions, ResetRecord,
-    ScalarTrajectoryRecorder, StepRecordRef, TensorRecord, TrajectoryBatch, Transition,
-    TransitionView, TransitionViewIter, VectorTrajectoryRecorder, DATASET_SCHEMA_VERSION,
+    ScalarTrajectoryRecorder, StepRecordRef, TensorRecord, TrajectoryBatch, TrajectoryWriter,
+    Transition, TransitionView, TransitionViewIter, VectorTrajectoryRecorder,
+    DATASET_SCHEMA_VERSION,
 };
 pub use env::{
     batch_tensors, check_env, check_vector_env, split_batched_tensor, BatchSpace, BoxDynEnv,
@@ -40,15 +38,18 @@ pub use env::{
 };
 pub use pacing::Pacer;
 pub use registration::{
-    global_registry, make, make_dyn, make_raw, register, register_with_spec, spec,
-    validate_rust_env_id, EnvSource, EnvSpec, Registry, RewardRange, RewardSemantics,
+    global_registry, make, make_dyn, make_raw, register, register_with_factory, register_with_spec,
+    spec, validate_rust_env_id, EnvFactory, EnvSource, EnvSpec, Registry, RewardRange,
+    RewardSemantics,
 };
 pub use space::{
     DictSpace, DynSpaceSampleUniform, MultiBinarySpace, MultiDiscreteSpace, Space, SpaceCheck,
     SpaceCheckIssue, TextSpace, TupleSpace,
 };
 pub use utils::{
-    error::{GymnasiumError, PythonSpaceKind},
+    error::{
+        EnvironmentOperation, GymnasiumError, MutationDisposition, PythonSpaceKind, VectorOperation,
+    },
     result::GymnasiumResult,
 };
 pub use wrappers::{

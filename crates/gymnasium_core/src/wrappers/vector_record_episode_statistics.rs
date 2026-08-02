@@ -136,11 +136,11 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
     fn wrap_step_return(&mut self, _env: &V, step_return: &mut VectorStepReturn<V>) -> Result<()> {
         let num_envs = step_return.rewards.len();
         self.ensure_sized(num_envs)?;
+        let workers = step_return.worker_steps(num_envs)?;
 
-        for index in 0..num_envs {
-            // `worker_step` validates every per-worker vector length in one place and classifies
-            // the entry, so this loop never indexes a short mask.
-            let worker = step_return.worker_step(index)?;
+        for (index, worker) in workers.into_iter().enumerate() {
+            // The whole return is validated once before this loop, so no lane can index a short
+            // mask and validation cost does not grow quadratically with vector width.
             if !worker.records_transition() {
                 // `NextStepAutoReset`: a synthetic reset entry for a worker that ended on an
                 // earlier step. A scalar wrapper never sees such a transition, so the placeholder

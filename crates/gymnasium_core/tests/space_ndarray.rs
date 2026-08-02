@@ -3,10 +3,11 @@
 use gymnasium_core::{
     space::{
         AlphanumericSpace, BoxBounds, BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform,
-        MultiBinarySpace, MultiDiscreteSpace, SpaceCheckIssue, SpaceSampleUniform, TextSpace,
+        MultiBinarySpace, MultiDiscreteSpace, SpaceBatchabilityIssue, SpaceCheckIssue,
+        SpaceCompatibility, SpaceSampleUniform, SpaceSemantics, TextAlphabet, TextSpace,
         TupleSpace,
     },
-    Space,
+    DType, Space, TensorLike,
 };
 use rand::SeedableRng;
 
@@ -24,6 +25,179 @@ fn array_u8(shape: &[usize], data: Vec<u8>) -> ArrayU8 {
 
 fn array_usize(shape: &[usize], data: Vec<usize>) -> ArrayUsize {
     ndarray::Array::from_shape_vec(ndarray::IxDyn(shape), data).expect("valid usize test array")
+}
+
+#[derive(Clone)]
+struct DefaultSpace {
+    shape: Vec<usize>,
+}
+
+impl Space<f32, ArrayF32> for DefaultSpace {
+    fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+
+    fn contains(&self, value: &ArrayF32) -> bool {
+        value.shape() == self.shape.as_slice()
+    }
+}
+
+fn semantics_of<A, T, S>(space: &S) -> SpaceSemantics<A>
+where
+    A: DType,
+    T: TensorLike<A>,
+    S: Space<A, T>,
+{
+    space.semantics()
+}
+
+fn compatibility_of<A, T, S, U>(left: &S, right: &U) -> SpaceCompatibility<A>
+where
+    A: DType + PartialEq,
+    T: TensorLike<A>,
+    S: Space<A, T>,
+    U: Space<A, T>,
+{
+    left.compatibility(right)
+}
+
+fn fixed_tensor_shape_of<A, T, S>(space: &S) -> Result<&[usize], SpaceBatchabilityIssue>
+where
+    A: DType,
+    T: TensorLike<A>,
+    S: Space<A, T>,
+{
+    space.fixed_tensor_shape()
+}
+
+#[test]
+fn space_interface_defaults_preserve_external_implementations() {
+    let left = DefaultSpace { shape: vec![2, 0] };
+    let right = DefaultSpace { shape: vec![2, 0] };
+
+    assert_eq!(
+        semantics_of::<f32, ArrayF32, _>(&left),
+        SpaceSemantics::Shape { shape: vec![2, 0] }
+    );
+    assert!(compatibility_of::<f32, ArrayF32, _, _>(&left, &right).is_compatible());
+    assert_eq!(
+        fixed_tensor_shape_of::<f32, ArrayF32, _>(&left).unwrap(),
+        &[2, 0]
+    );
+}
+
+#[test]
+fn space_interface_reports_typed_semantic_mismatches() {
+    let box_left = BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap();
+    let box_right = BoxSpace::new_identical_bounds(vec![2], -2.0, 1.0).unwrap();
+    assert!(matches!(
+        compatibility_of::<f32, ArrayF32, _, _>(&box_left, &box_right),
+        SpaceCompatibility::Incompatible { .. }
+    ));
+
+    let discrete_left = DiscreteSpace::new_at(3, 4).unwrap();
+    let discrete_right = DiscreteSpace::new_at(4, 4).unwrap();
+    assert!(
+        compatibility_of::<usize, ArrayUsize, _, _>(&discrete_left, &discrete_right)
+            .is_incompatible()
+    );
+
+    let multi_binary_flat = MultiBinarySpace::flat(4).unwrap();
+    let multi_binary_matrix = MultiBinarySpace::new(vec![2, 2]).unwrap();
+    assert_eq!(
+        semantics_of::<u8, ArrayU8, _>(&multi_binary_flat),
+        SpaceSemantics::MultiBinary {
+            count: 4,
+            shape: vec![4],
+        }
+    );
+    assert!(
+        compatibility_of::<u8, ArrayU8, _, _>(&multi_binary_flat, &multi_binary_matrix)
+            .is_incompatible()
+    );
+
+    let multi_discrete_left =
+        MultiDiscreteSpace::new_at_with_shape(vec![2], vec![3_usize, 2], vec![1, 5]).unwrap();
+    let multi_discrete_right =
+        MultiDiscreteSpace::new_at_with_shape(vec![2], vec![3_usize, 2], vec![1, 6]).unwrap();
+    assert!(compatibility_of::<usize, ArrayUsize, _, _>(
+        &multi_discrete_left,
+        &multi_discrete_right
+    )
+    .is_incompatible());
+
+    let text_left = TextSpace::<u8>::new_at(2, 3).unwrap();
+    let text_right = TextSpace::<u8>::new_at(1, 4).unwrap();
+    assert_eq!(
+        semantics_of::<u8, ArrayU8, _>(&text_left),
+        SpaceSemantics::Text {
+            min_len: 2,
+            max_len: 4,
+            alphabet: TextAlphabet::AsciiAlphanumeric,
+        }
+    );
+    assert!(compatibility_of::<u8, ArrayU8, _, _>(&text_left, &text_right).is_incompatible());
+}
+
+#[test]
+fn composite_space_interface_preserves_nested_semantics() {
+    let left = TupleSpace::<f32, ArrayF32>::new(vec![DynSpaceSampleUniform::new(
+        BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0).unwrap(),
+    )])
+    .unwrap();
+    let right = TupleSpace::<f32, ArrayF32>::new(vec![DynSpaceSampleUniform::new(
+        BoxSpace::new_identical_bounds(vec![1], -2.0, 1.0).unwrap(),
+    )])
+    .unwrap();
+
+    assert!(compatibility_of::<f32, ArrayF32, _, _>(&left, &right).is_incompatible());
+
+    let left = DictSpace::<f32, ArrayF32>::new(vec![(
+        "position".to_string(),
+        DynSpaceSampleUniform::new(BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0).unwrap()),
+    )])
+    .unwrap();
+    let right = DictSpace::<f32, ArrayF32>::new(vec![(
+        "position".to_string(),
+        DynSpaceSampleUniform::new(BoxSpace::new_identical_bounds(vec![1], -2.0, 1.0).unwrap()),
+    )])
+    .unwrap();
+    assert!(compatibility_of::<f32, ArrayF32, _, _>(&left, &right).is_incompatible());
+}
+
+#[test]
+fn fixed_tensor_batchability_is_explicit_and_preserves_empty_box_shapes() {
+    let empty_box = BoxSpace::new_identical_bounds(vec![0, 3], -1.0, 1.0).unwrap();
+    assert_eq!(
+        fixed_tensor_shape_of::<f32, ArrayF32, _>(&empty_box).unwrap(),
+        &[0, 3]
+    );
+
+    let text = TextSpace::<u8>::new_at(2, 3).unwrap();
+    assert_eq!(
+        fixed_tensor_shape_of::<u8, ArrayU8, _>(&text).unwrap_err(),
+        SpaceBatchabilityIssue::VariableLengthText {
+            min_len: 2,
+            max_len: 4,
+            alphabet: TextAlphabet::AsciiAlphanumeric,
+        }
+    );
+
+    let tuple = TupleSpace::<u8, ArrayU8>::new(vec![DynSpaceSampleUniform::new(
+        TextSpace::<u8>::new(3).unwrap(),
+    )])
+    .unwrap();
+    assert_eq!(
+        fixed_tensor_shape_of::<u8, ArrayU8, _>(&tuple).unwrap_err(),
+        SpaceBatchabilityIssue::Nested {
+            path: "[0]".to_string(),
+            issue: Box::new(SpaceBatchabilityIssue::VariableLengthText {
+                min_len: 1,
+                max_len: 3,
+                alphabet: TextAlphabet::AsciiAlphanumeric,
+            }),
+        }
+    );
 }
 
 #[test]

@@ -285,7 +285,7 @@ impl Env for CartPoleEnv {
     where
         Self: Sized,
     {
-        if let Some(seed) = options.seed() {
+        if let Some(seed) = options.native_scalar_seed()? {
             self.rng = seeded_rng(Some(seed));
         }
         self.reset_core()

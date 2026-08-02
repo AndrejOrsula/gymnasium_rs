@@ -5,7 +5,10 @@ use core::marker::PhantomData;
 use num_traits::{Float, ToPrimitive};
 
 use crate::{
-    backend::TensorLike, env::Env, wrappers::stats::RunningMeanStd, wrappers::Wrapper,
+    backend::TensorLike,
+    env::Env,
+    wrappers::stats::{validate_epsilon, RunningMeanStd},
+    wrappers::Wrapper,
     GymnasiumError, Result,
 };
 
@@ -23,7 +26,8 @@ use crate::{
 /// [`TensorLike::with_host_write`] when the backend offers a borrowed host view, and otherwise
 /// move through the owned [`TensorLike::to_vec`] / [`TensorLike::replace_from_vec`] round-trip, so
 /// backends retain responsibility for safe synchronization, copying, repacking, and
-/// device-preserving replacement.
+/// device-preserving replacement. Non-finite observation samples are rejected before either the
+/// observation or running statistics are changed.
 pub struct NormalizeObservation<E: Env> {
     mean: Vec<f64>,
     m2: Vec<f64>,
@@ -63,10 +67,22 @@ impl<E: Env> NormalizeObservation<E> {
     }
 
     /// Set the numerical-stability epsilon added to the variance before the square root.
+    ///
+    /// This legacy fluent builder retains source compatibility. Use
+    /// [`NormalizeObservation::try_with_epsilon`] when invalid configuration should be rejected
+    /// at construction time; an invalid value supplied here is rejected by the next fallible
+    /// wrapper operation.
     #[must_use]
     pub fn with_epsilon(mut self, epsilon: f64) -> Self {
         self.epsilon = epsilon;
         self
+    }
+
+    /// Set epsilon while rejecting non-finite or non-positive values immediately.
+    pub fn try_with_epsilon(mut self, epsilon: f64) -> Result<Self> {
+        validate_epsilon(epsilon)?;
+        self.epsilon = epsilon;
+        Ok(self)
     }
 
     /// Number of observations folded into the running statistics so far.
@@ -98,25 +114,18 @@ impl<E: Env> NormalizeObservation<E> {
     /// checkpoint) has no established dimensionality yet, so it accepts any internally consistent
     /// state and adopts its dimensionality.
     pub fn set_state(&mut self, state: NormalizeObservationState) -> Result<()> {
-        if state.mean.len() != state.m2.len() {
-            return Err(GymnasiumError::ValueError(format!(
-                "NormalizeObservationState is internally inconsistent: mean has {} element(s) \
-                 but m2 has {}",
-                state.mean.len(),
-                state.m2.len()
-            )));
-        }
-        if !self.mean.is_empty() && self.mean.len() != state.mean.len() {
+        let staged = RunningMeanStd::from_parts(state.mean, state.m2, state.count)?;
+        if !self.mean.is_empty() && self.mean.len() != staged.mean().len() {
             return Err(GymnasiumError::ValueError(format!(
                 "NormalizeObservationState dimensionality mismatch: wrapper expects {} \
                  element(s), state has {}",
                 self.mean.len(),
-                state.mean.len()
+                staged.mean().len()
             )));
         }
-        self.mean = state.mean;
-        self.m2 = state.m2;
-        self.count = state.count;
+        self.mean = staged.mean().to_vec();
+        self.m2 = staged.m2().to_vec();
+        self.count = staged.count();
         Ok(())
     }
 }
@@ -138,23 +147,46 @@ where
     /// once the normalized values have actually reached the backend, so an export/import error
     /// cannot advance wrapper state without changing the observation.
     fn stage_and_normalize(&self, values: &mut [E::DType]) -> Result<RunningMeanStd> {
-        let mut sample: Vec<f64> = values.iter().map(|v| v.to_f64().unwrap_or(0.0)).collect();
+        let mut sample = Vec::with_capacity(values.len());
+        for (index, value) in values.iter().enumerate() {
+            if !value.is_finite() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "NormalizeObservation sample value at index {index} must be finite"
+                )));
+            }
+            let converted = value.to_f64().ok_or_else(|| {
+                GymnasiumError::TypeError(format!(
+                    "NormalizeObservation sample value at index {index} cannot be converted to f64"
+                ))
+            })?;
+            if !converted.is_finite() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "NormalizeObservation sample value at index {index} must be finite"
+                )));
+            }
+            sample.push(converted);
+        }
 
         let mut staged =
             RunningMeanStd::from_parts(self.mean.clone(), self.m2.clone(), self.count)?;
         staged.update(&sample)?;
-        staged.normalize_in_place(&mut sample, self.epsilon);
+        staged.normalize_in_place(&mut sample, self.epsilon)?;
 
-        for (value, normalized) in values.iter_mut().zip(sample.iter()) {
-            if normalized.is_nan() {
-                // NaN elements pass through `RunningMeanStd::normalize_in_place` untouched;
-                // leave the already-NaN value as-is rather than trying to "fix" upstream NaN.
-                continue;
+        let mut converted_values = Vec::with_capacity(sample.len());
+        for (index, normalized) in sample.iter().enumerate() {
+            let converted = num_traits::cast::<f64, E::DType>(*normalized).ok_or_else(|| {
+                GymnasiumError::TypeError(format!(
+                    "NormalizeObservation normalized value at index {index} cannot be represented by the observation dtype"
+                ))
+            })?;
+            if !converted.is_finite() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "NormalizeObservation normalized value at index {index} became non-finite"
+                )));
             }
-            if let Some(converted) = num_traits::cast(*normalized) {
-                *value = converted;
-            }
+            converted_values.push(converted);
         }
+        values.clone_from_slice(&converted_values);
 
         Ok(staged)
     }
@@ -172,6 +204,7 @@ where
     E::DType: Float,
 {
     fn wrap_observation(&mut self, _env: &E, observation: &mut E::TensorLike) -> Result<()> {
+        validate_epsilon(self.epsilon)?;
         // Borrowed-host fast path: normalize in place without an owned round-trip. The write has
         // already landed by the time the closure returns, so the staged statistics are committed
         // straight after (an error inside the closure leaves both the values and the statistics
@@ -393,7 +426,7 @@ mod tests {
 
     #[cfg(feature = "ndarray")]
     #[test]
-    fn nan_observation_does_not_poison_running_statistics() {
+    fn non_finite_observation_is_rejected_before_mutation() {
         let env = TestEnv::<ArrayF32>::new(TestEnvConfig).expect("env construction");
         let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
 
@@ -405,34 +438,25 @@ mod tests {
             .wrap_observation(&env, &mut array(vec![2.0]))
             .expect("normal observation must normalize successfully");
 
-        // A NaN observation must be skipped rather than folded into the Welford estimator.
+        let state_before = wrapper.state();
         let mut nan_observation = array(vec![f32::NAN]);
-        wrapper
+        let error = wrapper
             .wrap_observation(&env, &mut nan_observation)
-            .expect("a NaN element must not cause an error");
-        assert!(nan_observation[0].is_nan(), "NaN value is left as-is");
+            .expect_err("a NaN observation must be rejected");
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert!(
+            nan_observation[0].is_nan(),
+            "the rejected value is unchanged"
+        );
+        assert_eq!(wrapper.state(), state_before);
 
-        assert!(
-            wrapper.mean[0].is_finite(),
-            "mean must remain finite after a NaN observation, got {}",
-            wrapper.mean[0]
-        );
-        assert!(
-            wrapper.m2[0].is_finite(),
-            "m2 must remain finite after a NaN observation, got {}",
-            wrapper.m2[0]
-        );
-
-        // Normalizing a subsequent, ordinary observation must still produce a finite value —
-        // if the NaN had poisoned `mean`/`m2`, this would now be NaN forever.
-        let mut next_observation = array(vec![1.5]);
-        wrapper
-            .wrap_observation(&env, &mut next_observation)
-            .expect("normal observation must normalize successfully");
-        assert!(
-            next_observation[0].is_finite(),
-            "subsequent normalization must not be poisoned by the earlier NaN"
-        );
+        let mut infinite_observation = array(vec![f32::INFINITY]);
+        let error = wrapper
+            .wrap_observation(&env, &mut infinite_observation)
+            .expect_err("an infinite observation must be rejected");
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert!(infinite_observation[0].is_infinite());
+        assert_eq!(wrapper.state(), state_before);
     }
 
     #[cfg(feature = "ndarray")]
@@ -560,6 +584,38 @@ mod tests {
             matches!(err, GymnasiumError::ValueError(_)),
             "unexpected error variant: {err:?}"
         );
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn set_state_rejects_non_finite_statistics_without_mutation() {
+        let env = TestEnv::<ArrayF32>::new(TestEnvConfig).expect("env construction");
+        let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+        wrapper
+            .wrap_observation(&env, &mut array(vec![1.0]))
+            .expect("observation must normalize successfully");
+        let before = wrapper.state();
+
+        let error = wrapper
+            .set_state(NormalizeObservationState {
+                mean: vec![f64::NAN],
+                m2: vec![0.0],
+                count: 1,
+            })
+            .expect_err("non-finite restored statistics must be rejected");
+
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert_eq!(wrapper.state(), before);
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn try_with_epsilon_rejects_non_finite_configuration() {
+        let error = NormalizeObservation::<TestEnv<ArrayF32>>::new()
+            .try_with_epsilon(f64::NAN)
+            .err()
+            .expect("non-finite epsilon must be rejected");
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
     }
 
     #[cfg(feature = "serde")]

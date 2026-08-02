@@ -3,8 +3,9 @@
 #[cfg(feature = "dataset")]
 use gymnasium_core::VectorWorkerStepKind;
 use gymnasium_core::{
-    check_env, CheckOptions, Env, EnvExt, GymnasiumError, Registry, RenderMode, RenderOutput,
-    ResetOptions, RewardSemantics, TensorLike, VectorEnv, VectorResetOptions,
+    check_env, CheckOptions, Env, EnvExt, EnvironmentOperation, GymnasiumError, InfoValue,
+    MutationDisposition, Registry, RenderMode, RenderOutput, ResetOptions, RewardSemantics,
+    TensorLike, VectorEnv, VectorResetOptions,
 };
 use gymnasium_envs::{
     classic_control::register_all, AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig,
@@ -18,7 +19,7 @@ use gymnasium_envs::{
 };
 #[cfg(feature = "dataset")]
 use gymnasium_envs::{NativeRolloutConfig, NativeRolloutRecorder, NativeVectorRolloutConfig};
-use std::{num::NonZeroU32, time::Duration};
+use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 
 fn assert_close(actual: f64, expected: f64) {
     assert!(
@@ -37,6 +38,51 @@ fn assert_observation_close(observation: &ndarray::Array<f32, ndarray::IxDyn>, e
             (f64::from(*actual) - expected).abs() < 1.0e-6,
             "expected {expected}, got {actual}",
         );
+    }
+}
+
+fn reset_info_options() -> ResetOptions {
+    ResetOptions::new()
+        .with_seed(999)
+        .with_info(BTreeMap::from([(
+            "unsupported".to_string(),
+            InfoValue::U64(1),
+        )]))
+}
+
+fn assert_unsupported_reset_info(error: GymnasiumError) {
+    match error {
+        GymnasiumError::UnsupportedResetOptions {
+            seed_requested,
+            info_keys,
+        } => {
+            assert!(seed_requested);
+            assert_eq!(info_keys, vec!["unsupported"]);
+        }
+        GymnasiumError::EnvironmentOperationError {
+            operation: EnvironmentOperation::Reset,
+            disposition: MutationDisposition::ProviderUnknown,
+            source,
+        } => assert_unsupported_reset_info(*source),
+        error => panic!("expected unsupported reset info error, got {error:?}"),
+    }
+}
+
+fn assert_opaque_render_lifecycle_error(error: GymnasiumError) {
+    match error {
+        GymnasiumError::EnvironmentOperationError {
+            operation: EnvironmentOperation::Render,
+            disposition: MutationDisposition::ProviderUnknown,
+            source,
+        } => assert!(matches!(*source, GymnasiumError::EnvLifecycleError(_))),
+        error => panic!("expected opaque render lifecycle error, got {error:?}"),
+    }
+}
+
+fn assert_reset_info_rejected<T>(result: Result<T, GymnasiumError>) {
+    match result {
+        Ok(_) => panic!("reset unexpectedly accepted unsupported info"),
+        Err(error) => assert_unsupported_reset_info(error),
     }
 }
 
@@ -1019,6 +1065,132 @@ fn checked_envs_pass_strict_checker() {
     assert!(report.is_ok());
 }
 
+macro_rules! native_scalar_reset_policy_test {
+    ($test_name:ident, $env:ty, $config:ty) => {
+        #[test]
+        fn $test_name() {
+            let mut env = <$env>::new(<$config>::default().with_seed(7)).unwrap();
+            env.reset().unwrap();
+            let before = env.state();
+
+            assert_reset_info_rejected(env.reset_with(reset_info_options()));
+            assert_eq!(env.state(), before, "rejected reset must not mutate state");
+
+            let mut expected = <$env>::new(<$config>::default().with_seed(7)).unwrap();
+            expected.reset().unwrap();
+            expected.reset().unwrap();
+            env.reset().unwrap();
+            assert_eq!(
+                env.state(),
+                expected.state(),
+                "rejected reset must not reseed or advance the RNG"
+            );
+
+            let mut seeded = <$env>::new(<$config>::default().with_seed(42)).unwrap();
+            seeded.reset().unwrap();
+            env.reset_with(ResetOptions::new().with_seed(42)).unwrap();
+            assert_eq!(
+                env.state(),
+                seeded.state(),
+                "native scalar reset must continue to support one-shot seeds"
+            );
+        }
+    };
+}
+
+native_scalar_reset_policy_test!(
+    acrobot_reset_with_info_rejects_before_mutation_and_seed_still_works,
+    AcrobotEnv,
+    AcrobotConfig
+);
+native_scalar_reset_policy_test!(
+    cart_pole_reset_with_info_rejects_before_mutation_and_seed_still_works,
+    CartPoleEnv,
+    CartPoleConfig
+);
+native_scalar_reset_policy_test!(
+    mountain_car_reset_with_info_rejects_before_mutation_and_seed_still_works,
+    MountainCarEnv,
+    MountainCarConfig
+);
+native_scalar_reset_policy_test!(
+    mountain_car_continuous_reset_with_info_rejects_before_mutation_and_seed_still_works,
+    MountainCarContinuousEnv,
+    MountainCarContinuousConfig
+);
+native_scalar_reset_policy_test!(
+    pendulum_reset_with_info_rejects_before_mutation_and_seed_still_works,
+    PendulumEnv,
+    PendulumConfig
+);
+
+#[test]
+fn erased_discrete_reset_with_matches_concrete_variants() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let options = ResetOptions::new().with_seed(42);
+
+    for env_id in [CART_POLE_ID, MOUNTAIN_CAR_ID, ACROBOT_ID] {
+        let expected = match env_id {
+            CART_POLE_ID => {
+                let mut env = CartPoleEnv::new(CartPoleConfig::default().with_seed(7)).unwrap();
+                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                env.reset_with(options.clone()).unwrap().observation
+            }
+            MOUNTAIN_CAR_ID => {
+                let mut env =
+                    MountainCarEnv::new(MountainCarConfig::default().with_seed(7)).unwrap();
+                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                env.reset_with(options.clone()).unwrap().observation
+            }
+            ACROBOT_ID => {
+                let mut env = AcrobotEnv::new(AcrobotConfig::default().with_seed(7)).unwrap();
+                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                env.reset_with(options.clone()).unwrap().observation
+            }
+            _ => unreachable!("unexpected discrete environment {env_id}"),
+        };
+
+        let mut erased = catalog
+            .make_discrete(NativeEnvConfig::new(env_id).with_seed(7))
+            .unwrap();
+        assert_reset_info_rejected(erased.reset_with(reset_info_options()));
+        let actual = erased.reset_with(options.clone()).unwrap().observation;
+        assert_eq!(actual, expected, "reset parity failed for {env_id}");
+    }
+}
+
+#[test]
+fn erased_continuous_reset_with_matches_concrete_variants() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let options = ResetOptions::new().with_seed(42);
+
+    for env_id in [PENDULUM_ID, MOUNTAIN_CAR_CONTINUOUS_ID] {
+        let expected = match env_id {
+            PENDULUM_ID => {
+                let mut env = PendulumEnv::new(PendulumConfig::default().with_seed(7)).unwrap();
+                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                env.reset_with(options.clone()).unwrap().observation
+            }
+            MOUNTAIN_CAR_CONTINUOUS_ID => {
+                let mut env = MountainCarContinuousEnv::new(
+                    MountainCarContinuousConfig::default().with_seed(7),
+                )
+                .unwrap();
+                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                env.reset_with(options.clone()).unwrap().observation
+            }
+            _ => unreachable!("unexpected continuous environment {env_id}"),
+        };
+
+        let mut erased = catalog
+            .make_continuous(NativeEnvConfig::new(env_id).with_seed(7))
+            .unwrap();
+        assert_reset_info_rejected(erased.reset_with(reset_info_options()));
+        let actual = erased.reset_with(options.clone()).unwrap().observation;
+        assert_eq!(actual, expected, "reset parity failed for {env_id}");
+    }
+}
+
 #[test]
 fn cart_pole_reset_with_seed_reproduces_construction_time_seed_trajectory() {
     let mut baseline = CartPoleEnv::new(CartPoleConfig::default().with_seed(42)).unwrap();
@@ -1206,10 +1378,7 @@ fn native_catalog_scene_mode_is_typed_for_all_classic_control_envs() {
                     .with_render_mode(RenderMode::Scene),
             )
             .unwrap();
-        assert!(matches!(
-            env.render().unwrap_err(),
-            GymnasiumError::EnvLifecycleError(_)
-        ));
+        assert_opaque_render_lifecycle_error(env.render().unwrap_err());
         env.reset().unwrap();
         let RenderOutput::Scene(scene) = env.render().unwrap() else {
             panic!("{env_id} must return typed scene output");
@@ -1232,10 +1401,7 @@ fn native_catalog_scene_mode_is_typed_for_all_classic_control_envs() {
                     .with_render_mode(RenderMode::Scene),
             )
             .unwrap();
-        assert!(matches!(
-            env.render().unwrap_err(),
-            GymnasiumError::EnvLifecycleError(_)
-        ));
+        assert_opaque_render_lifecycle_error(env.render().unwrap_err());
         env.reset().unwrap();
         let RenderOutput::Scene(scene) = env.render().unwrap() else {
             panic!("{env_id} must return typed scene output");

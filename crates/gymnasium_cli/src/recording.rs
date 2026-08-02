@@ -31,7 +31,7 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     }
 
     let catalog = crate::native_env::catalog()?;
-    let _canonical_id = crate::native_env::canonical_env_id(&catalog, request.env_id)?;
+    crate::native_env::canonical_env_id(&catalog, request.env_id)?;
     if request.num_envs > 1 {
         let rollout = catalog.record_vector_rollout(
             gymnasium::envs::NativeVectorRolloutConfig::new(
@@ -77,16 +77,7 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
         }
 
         let batch = rollout.trajectory_batch();
-        if let Some(path) = request.record_path {
-            let mut writer = gymnasium::JsonlTrajectoryWriter::create(path)?;
-            writer.write_batch(batch)?;
-            println!("recorded: {}", path.display());
-        }
-
-        if let Some(path) = request.arrow_path {
-            write_arrow_batch(batch, path)?;
-            println!("arrow: {}", path.display());
-        }
+        publish_outputs(batch, request.record_path, request.arrow_path)?;
 
         return Ok(());
     }
@@ -123,16 +114,7 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     }
 
     let batch = rollout.trajectory_batch();
-    if let Some(path) = request.record_path {
-        let mut writer = gymnasium::JsonlTrajectoryWriter::create(path)?;
-        writer.write_batch(batch)?;
-        println!("recorded: {}", path.display());
-    }
-
-    if let Some(path) = request.arrow_path {
-        write_arrow_batch(batch, path)?;
-        println!("arrow: {}", path.display());
-    }
+    publish_outputs(batch, request.record_path, request.arrow_path)?;
 
     Ok(())
 }
@@ -166,29 +148,59 @@ fn arrow_unavailable(env_id: &str, path: Option<&PathBuf>) -> CliError {
 }
 
 #[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
-fn write_arrow_batch<O, A, R>(
+fn publish_outputs<O, A, R>(
     batch: &gymnasium::TrajectoryBatch<O, A, R>,
-    path: &PathBuf,
+    record_path: Option<&PathBuf>,
+    arrow_path: Option<&PathBuf>,
 ) -> CliResult<()>
 where
     O: gymnasium::DType + serde::Serialize,
     A: gymnasium::DType + serde::Serialize,
-    R: Copy + Into<f64>,
+    R: Copy + Into<f64> + serde::Serialize,
 {
-    Ok(batch.write_arrow_ipc(path)?)
+    batch.write_jsonl_and_arrow(
+        record_path.map(PathBuf::as_path),
+        arrow_path.map(PathBuf::as_path),
+    )?;
+    if let Some(path) = record_path {
+        println!("recorded: {}", path.display());
+    }
+    if let Some(path) = arrow_path {
+        println!("arrow: {}", path.display());
+    }
+    Ok(())
 }
 
 #[cfg(all(feature = "envs", feature = "dataset", not(feature = "arrow")))]
-fn write_arrow_batch<O, A, R>(
-    _batch: &gymnasium::TrajectoryBatch<O, A, R>,
-    path: &PathBuf,
+fn publish_outputs<O, A, R>(
+    batch: &gymnasium::TrajectoryBatch<O, A, R>,
+    record_path: Option<&PathBuf>,
+    _arrow_path: Option<&PathBuf>,
 ) -> CliResult<()>
 where
-    O: gymnasium::DType + serde::Serialize,
-    A: gymnasium::DType + serde::Serialize,
-    R: Copy + Into<f64>,
+    O: serde::Serialize,
+    A: serde::Serialize,
+    R: serde::Serialize,
 {
-    Err(arrow_unavailable("<native>", Some(path)))
+    if let Some(path) = record_path {
+        let mut writer = gymnasium::JsonlTrajectoryWriter::create(path)?;
+        write_trajectory_batch(&mut writer, batch)?;
+        println!("recorded: {}", path.display());
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "envs", feature = "dataset", not(feature = "arrow")))]
+fn write_trajectory_batch<W, O, A, R>(
+    writer: &mut W,
+    batch: &gymnasium::TrajectoryBatch<O, A, R>,
+) -> CliResult<()>
+where
+    W: gymnasium::TrajectoryWriter<O, A, R>,
+{
+    writer.write_batch(batch)?;
+    writer.finish()?;
+    Ok(())
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]

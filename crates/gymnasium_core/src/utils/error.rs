@@ -1,4 +1,69 @@
+#[cfg(feature = "dataset")]
+use std::path::PathBuf;
 use thiserror::Error;
+
+/// Observable mutation disposition after a failed operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum MutationDisposition {
+    Unchanged,
+    PartiallyCommitted,
+    Poisoned,
+    Closed,
+    ProviderUnknown,
+}
+
+/// Mutating operation performed through an opaque scalar environment boundary.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum EnvironmentOperation {
+    Reset,
+    Step,
+    Render,
+    Close,
+}
+
+impl std::fmt::Display for EnvironmentOperation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Reset => "reset",
+            Self::Step => "step",
+            Self::Render => "render",
+            Self::Close => "close",
+        })
+    }
+}
+
+impl std::fmt::Display for MutationDisposition {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Unchanged => "unchanged",
+            Self::PartiallyCommitted => "partially committed",
+            Self::Poisoned => "poisoned",
+            Self::Closed => "closed",
+            Self::ProviderUnknown => "provider state unknown",
+        })
+    }
+}
+
+/// Mutating operation performed by a synchronous vector environment.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum VectorOperation {
+    Reset,
+    Step,
+    Close,
+}
+
+impl std::fmt::Display for VectorOperation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Reset => "reset",
+            Self::Step => "step",
+            Self::Close => "close",
+        })
+    }
+}
 
 /// Python Gymnasium space families recognized by the Rust adapters.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -81,6 +146,39 @@ pub enum GymnasiumError {
     VectorWorkerError {
         operation: &'static str,
         worker_index: usize,
+        #[source]
+        source: Box<GymnasiumError>,
+    },
+    #[error(
+        "Vector {operation} failed at worker {failed_worker:?} after committed workers {committed_workers:?}; mutation disposition: {disposition}: {source}"
+    )]
+    VectorOperationError {
+        operation: VectorOperation,
+        failed_worker: Option<usize>,
+        committed_workers: Vec<usize>,
+        disposition: MutationDisposition,
+        #[source]
+        source: Box<GymnasiumError>,
+    },
+    #[error("Environment {operation} failed; mutation disposition: {disposition}: {source}")]
+    EnvironmentOperationError {
+        operation: EnvironmentOperation,
+        disposition: MutationDisposition,
+        #[source]
+        source: Box<GymnasiumError>,
+    },
+    #[error("Operation failed: {primary}; cleanup also failed: {cleanup}")]
+    PrimaryAndCleanupError {
+        primary: Box<GymnasiumError>,
+        cleanup: Box<GymnasiumError>,
+    },
+    #[cfg(feature = "dataset")]
+    #[error(
+        "Dataset publication failed at {failed_path:?}; published paths: {published_paths:?}: {source}"
+    )]
+    DatasetPublicationError {
+        published_paths: Vec<PathBuf>,
+        failed_path: Option<PathBuf>,
         #[source]
         source: Box<GymnasiumError>,
     },
