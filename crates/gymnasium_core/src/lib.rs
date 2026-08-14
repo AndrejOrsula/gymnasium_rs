@@ -7,6 +7,7 @@ pub mod env;
 pub mod pacing;
 pub mod registration;
 pub mod space;
+pub mod telemetry;
 pub mod utils;
 pub mod wrappers;
 

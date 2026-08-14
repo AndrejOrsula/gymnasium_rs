@@ -1256,11 +1256,15 @@ where
     A: TerminalApp,
     W: Write,
 {
+    // Lifecycle span per the `gymnasium_core::telemetry` contract: one fresh
+    // run ID correlates every event of this terminal session.
     let span = tracing::info_span!(
         "gymnasium.tui.session",
         output = target.as_str(),
         mode = app.mode().as_str(),
         tile_count = app.tile_count(),
+        run_id = %gymnasium::telemetry::RunId::generate(),
+        telemetry_schema = gymnasium::telemetry::TELEMETRY_SCHEMA_VERSION,
     );
     let _entered = span.enter();
     tracing::debug!("starting terminal session");
@@ -3097,5 +3101,128 @@ mod tests {
             Some("original panic")
         );
         assert_eq!(app.closes, 1);
+    }
+
+    /// Captured span list: one `(span name, fields)` entry per created span.
+    type CapturedSpans = Vec<(String, BTreeMap<String, String>)>;
+
+    /// Telemetry schema test: minimal capturing subscriber recording every
+    /// span's name and fields exactly as emitted.
+    #[derive(Clone, Default)]
+    struct SpanRecorder {
+        state: Arc<Mutex<CapturedSpans>>,
+    }
+
+    struct SpanFieldMap<'a>(&'a mut BTreeMap<String, String>);
+
+    impl tracing::field::Visit for SpanFieldMap<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+            self.0
+                .insert(field.name().to_string(), format!("{value:?}"));
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.insert(field.name().to_string(), value.to_string());
+        }
+
+        fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+            self.0.insert(field.name().to_string(), value.to_string());
+        }
+
+        fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+            self.0.insert(field.name().to_string(), value.to_string());
+        }
+    }
+
+    impl tracing::Subscriber for SpanRecorder {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            let mut state = lock_recover(&self.state);
+            let mut fields = BTreeMap::new();
+            span.record(&mut SpanFieldMap(&mut fields));
+            state.push((span.metadata().name().to_string(), fields));
+            tracing::span::Id::from_u64(state.len() as u64)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, _event: &tracing::Event<'_>) {}
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn session_lifecycle_span_records_run_correlation_and_schema_version() {
+        let recorder = SpanRecorder::default();
+        let state = Arc::clone(&recorder.state);
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock, Duration::from_millis(10));
+
+        // A non-terminal stdio matrix fails the terminal contract before any
+        // terminal mutation; the lifecycle span is still entered, and the
+        // mandatory error stays on the Result path independent of telemetry.
+        let result = tracing::subscriber::with_default(recorder, || {
+            run_entry(
+                &mut app,
+                RunnerConfig::default(),
+                OutputTarget::Stdout,
+                false,
+                false,
+                BufWriter::new(Vec::new()),
+            )
+        });
+        let error = result.unwrap_err();
+        assert!(
+            error
+                .primary_message()
+                .contains("requires stdin and stdout to be terminals"),
+            "mandatory error must be returned, not only traced: {error}"
+        );
+        assert_eq!(app.closes, 1);
+
+        let spans = lock_recover(&state);
+        let (_, fields) = spans
+            .iter()
+            .find(|(name, _)| name == "gymnasium.tui.session")
+            .expect("terminal session must open its lifecycle span");
+        let run_id = fields
+            .get(gymnasium::telemetry::RUN_ID_FIELD)
+            .unwrap_or_else(|| panic!("session span must record a run ID; got {fields:?}"));
+        assert_eq!(run_id.len(), 32, "run ID must be 32 hex digits: {run_id}");
+        assert!(
+            run_id
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "run ID must be lowercase hex: {run_id}"
+        );
+        assert_eq!(
+            fields.get(gymnasium::telemetry::TELEMETRY_SCHEMA_FIELD),
+            Some(&gymnasium::telemetry::TELEMETRY_SCHEMA_VERSION.to_string()),
+            "session span must record the schema version; got {fields:?}"
+        );
+        for (field, expected) in [
+            ("output", "stdout"),
+            ("mode", "scalar"),
+            ("tile_count", "2"),
+        ] {
+            assert_eq!(
+                fields.get(field).map(String::as_str),
+                Some(expected),
+                "required session field '{field}' on {fields:?}"
+            );
+        }
+        for forbidden in gymnasium::telemetry::FORBIDDEN_TELEMETRY_FIELDS {
+            assert!(
+                !fields.contains_key(*forbidden),
+                "transition payload field '{forbidden}' must never appear on the session span"
+            );
+        }
     }
 }

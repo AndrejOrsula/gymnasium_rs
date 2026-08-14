@@ -103,6 +103,50 @@ fn tracing_is_opt_in_and_never_changes_stdout_protocol() {
         telemetry.contains("initialized native environment catalog"),
         "stderr: {telemetry}"
     );
+
+    // Telemetry schema: the command lifecycle span carries one run ID for the
+    // whole invocation plus the telemetry schema version, on stderr only.
+    let run_ids: Vec<&str> = cli_run_ids(&telemetry);
+    assert!(
+        !run_ids.is_empty(),
+        "traced stderr must carry run_id= on the command span: {telemetry}"
+    );
+    for run_id in &run_ids {
+        assert_eq!(run_id.len(), 32, "run ID must be 32 hex digits: {run_id}");
+        assert!(
+            run_id
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "run ID must be lowercase hex: {run_id}"
+        );
+        assert_eq!(
+            *run_id, run_ids[0],
+            "one CLI invocation must reuse one run ID: {telemetry}"
+        );
+    }
+    assert!(
+        telemetry.contains("telemetry_schema=1"),
+        "traced stderr must carry the schema version: {telemetry}"
+    );
+    assert!(
+        !stdout(&traced).contains("run_id"),
+        "run correlation must never leak into the stdout protocol"
+    );
+}
+
+/// Extracts every `run_id=<token>` value from formatted stderr telemetry.
+#[cfg(feature = "envs")]
+fn cli_run_ids(telemetry: &str) -> Vec<&str> {
+    telemetry
+        .match_indices("run_id=")
+        .map(|(start, key)| {
+            let value = &telemetry[start + key.len()..];
+            let end = value
+                .find(|c: char| !c.is_ascii_hexdigit())
+                .unwrap_or(value.len());
+            &value[..end]
+        })
+        .collect()
 }
 
 #[test]

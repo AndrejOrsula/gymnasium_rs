@@ -1,10 +1,11 @@
 //! Rollout capture for Rust-native environments.
 
 use gymnasium_core::{
-    space::SpaceSampleUniform, AutoResetMode, DatasetMetadata, Env, EnvSpec, Episode,
-    GymnasiumError, GymnasiumResult, Info, RecorderOptions, ScalarTrajectoryRecorder, TensorRecord,
-    TrajectoryBatch, TrajectoryWriter, VectorAutoResetMode, VectorEnv, VectorResetOptions,
-    VectorTrajectoryRecorder, VectorWorkerStep,
+    space::SpaceSampleUniform,
+    telemetry::{RunId, TELEMETRY_SCHEMA_VERSION},
+    AutoResetMode, DatasetMetadata, Env, EnvSpec, Episode, GymnasiumError, GymnasiumResult, Info,
+    RecorderOptions, ScalarTrajectoryRecorder, TensorRecord, TrajectoryBatch, TrajectoryWriter,
+    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorTrajectoryRecorder, VectorWorkerStep,
 };
 use rand::SeedableRng;
 
@@ -704,12 +705,16 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         &self,
         cfg: NativeRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedRollout> {
+        // Lifecycle span per the `gymnasium_core::telemetry` contract: each
+        // recorded-rollout operation is one lifecycle unit with its own run ID.
         let span = tracing::info_span!(
             "gymnasium.rollout.record",
             environment_id = cfg.env_id(),
             execution = "scalar",
             requested_steps = cfg.steps(),
             seed = cfg.seed(),
+            run_id = %RunId::generate(),
+            telemetry_schema = TELEMETRY_SCHEMA_VERSION,
         );
         let _entered = span.enter();
         let spec = self.catalog.spec(cfg.env_id())?.clone();
@@ -815,6 +820,8 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             num_envs = cfg.num_envs(),
             seed = cfg.seed(),
             auto_reset_mode = cfg.auto_reset_mode().as_str(),
+            run_id = %RunId::generate(),
+            telemetry_schema = TELEMETRY_SCHEMA_VERSION,
         );
         let _entered = span.enter();
         let spec = self.catalog.spec(cfg.env_id())?.clone();
@@ -951,6 +958,8 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             requested_steps = cfg.steps(),
             seed = cfg.seed(),
             episodes_per_chunk = chunking.completed_episodes_per_chunk(),
+            run_id = %RunId::generate(),
+            telemetry_schema = TELEMETRY_SCHEMA_VERSION,
         );
         let _entered = span.enter();
         let mut progress = StreamProgress::new(chunking.completed_episodes_per_chunk(), 1);
@@ -1054,6 +1063,8 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             seed = cfg.seed(),
             auto_reset_mode = cfg.auto_reset_mode().as_str(),
             episodes_per_chunk = chunking.completed_episodes_per_chunk(),
+            run_id = %RunId::generate(),
+            telemetry_schema = TELEMETRY_SCHEMA_VERSION,
         );
         let _entered = span.enter();
         let mut progress =

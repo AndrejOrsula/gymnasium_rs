@@ -31,7 +31,15 @@ fn main() -> ExitCode {
 
     let args = Args::parse();
     let command = args.command.name();
-    let span = tracing::info_span!("gymnasium.cli.command", command);
+    // Lifecycle span per the `gymnasium_core::telemetry` contract: one fresh
+    // run ID correlates every event of this CLI invocation; the schema version
+    // makes captured streams self-describing. Telemetry stays on stderr.
+    let span = tracing::info_span!(
+        "gymnasium.cli.command",
+        command,
+        run_id = %gymnasium::telemetry::RunId::generate(),
+        telemetry_schema = gymnasium::telemetry::TELEMETRY_SCHEMA_VERSION,
+    );
     let _entered = span.enter();
     tracing::debug!("dispatching command");
 
