@@ -42,6 +42,12 @@ const EPISODE_CAPACITY: usize = 64;
 const PRODUCER_WAIT: Duration = Duration::from_millis(5);
 const REDRAW_INTERVAL: Duration = Duration::from_millis(100);
 const WORKER: usize = 0;
+/// Producer join policy owned by the app that spawned the thread: after the
+/// stop signal (plus unpark), joins wait at most this long before detaching a
+/// producer stalled inside third-party environment work. A cooperative
+/// producer observes the stop signal within one step plus one park wait.
+const PRODUCER_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+const PRODUCER_JOIN_POLL: Duration = Duration::from_millis(1);
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 struct DashboardError {
@@ -377,8 +383,31 @@ struct DashboardApp {
     environment_created: Arc<AtomicBool>,
     environment_closed: Arc<AtomicBool>,
     worker: Option<JoinHandle<Result<(), DashboardError>>>,
+    join_timeout: Duration,
     closed: bool,
     close_error: Option<DashboardError>,
+}
+
+/// Result of waiting on a thread within a bounded policy window.
+enum JoinOutcome<T> {
+    Finished(std::thread::Result<T>),
+    TimedOut,
+}
+
+/// Joins `handle` if the thread exits within `timeout`; otherwise detaches it.
+///
+/// A thread stalled inside third-party work cannot be cancelled from outside,
+/// so dropping the handle (detaching) is the only way to keep shutdown finite.
+fn join_bounded<T>(handle: JoinHandle<T>, timeout: Duration) -> JoinOutcome<T> {
+    let deadline = Instant::now() + timeout;
+    while !handle.is_finished() {
+        if Instant::now() >= deadline {
+            drop(handle);
+            return JoinOutcome::TimedOut;
+        }
+        thread::sleep(PRODUCER_JOIN_POLL);
+    }
+    JoinOutcome::Finished(handle.join())
 }
 
 impl DashboardApp {
@@ -462,12 +491,22 @@ impl DashboardApp {
             environment_created,
             environment_closed,
             worker: Some(worker),
+            join_timeout: PRODUCER_JOIN_TIMEOUT,
             closed: false,
             close_error: None,
         })
     }
 
-    fn service_telemetry(&mut self) -> bool {
+    /// Drains telemetry and reaps a finished producer.
+    ///
+    /// A producer that has already exited cannot make further progress, so
+    /// its result is retrieved here (never blocking: the thread is finished)
+    /// and a failure is returned immediately instead of being delayed to
+    /// shutdown. A surfaced failure already carries its full cleanup
+    /// disposition (including the environment-close verification) and the
+    /// worker is joined, so the app marks itself closed and the later
+    /// [`Self::shutdown`] reports `Ok` rather than duplicating the failure.
+    fn service_telemetry(&mut self) -> Result<bool, DashboardError> {
         let mut pending = Vec::with_capacity(SERVICE_LIMIT);
         let report = self
             .receiver
@@ -499,13 +538,58 @@ impl DashboardApp {
             self.dropped = dropped;
             changed = true;
         }
-        if self.worker.as_ref().is_some_and(JoinHandle::is_finished)
-            && self.producer_status != "producer finished"
-        {
-            self.producer_status = "producer finished".to_string();
-            changed = true;
+        if self.worker.as_ref().is_some_and(JoinHandle::is_finished) {
+            match self.reap_finished_producer() {
+                Ok(()) => {
+                    if self.producer_status != "producer finished" {
+                        self.producer_status = "producer finished".to_string();
+                        changed = true;
+                    }
+                }
+                Err(error) => {
+                    self.closed = true;
+                    self.close_error = None;
+                    return Err(error);
+                }
+            }
         }
-        changed
+        Ok(changed)
+    }
+
+    /// Joins a producer whose thread has already finished and verifies the
+    /// environment-close disposition. Callers must have observed
+    /// `JoinHandle::is_finished`, so the join returns without waiting.
+    fn reap_finished_producer(&mut self) -> Result<(), DashboardError> {
+        let result = self
+            .worker
+            .take()
+            .map_or(Ok(()), |worker| match worker.join() {
+                Ok(result) => result,
+                Err(payload) => Err(DashboardError::new(format!(
+                    "producer thread panicked: {}",
+                    panic_message(payload.as_ref())
+                ))),
+            });
+        self.verify_environment_close(result)
+    }
+
+    /// Appends the unverified-environment-close disposition to `result`.
+    fn verify_environment_close(
+        &self,
+        result: Result<(), DashboardError>,
+    ) -> Result<(), DashboardError> {
+        if self.environment_created.load(Ordering::Acquire)
+            && !self.environment_closed.load(Ordering::Acquire)
+        {
+            match result {
+                Ok(()) => Err(DashboardError::new(
+                    "producer did not verify environment close",
+                )),
+                Err(error) => Err(error.with_cleanup("producer did not verify environment close")),
+            }
+        } else {
+            result
+        }
     }
 
     fn apply_event(&mut self, event: ViewerEvent) {
@@ -552,6 +636,15 @@ impl DashboardApp {
         }
     }
 
+    /// Stops the producer and joins it within `join_timeout`.
+    ///
+    /// The app owns the producer thread and therefore its join policy: the
+    /// stop signal plus unpark releases a cooperative producer within one
+    /// step plus one park wait, while a provider stalled inside third-party
+    /// work cannot be cancelled from outside. After `join_timeout` the thread
+    /// is detached and the returned error states what was cleaned up (the
+    /// stop signal was delivered) and what was not (the thread was not
+    /// joined; the environment close was not verified).
     fn shutdown(&mut self) -> Result<(), DashboardError> {
         if self.closed {
             return self.close_error.clone().map_or(Ok(()), Err);
@@ -561,26 +654,21 @@ impl DashboardApp {
 
         let result = self.worker.take().map_or(Ok(()), |worker| {
             worker.thread().unpark();
-            match worker.join() {
-                Ok(result) => result,
-                Err(payload) => Err(DashboardError::new(format!(
+            match join_bounded(worker, self.join_timeout) {
+                JoinOutcome::Finished(Ok(result)) => result,
+                JoinOutcome::Finished(Err(payload)) => Err(DashboardError::new(format!(
                     "producer thread panicked: {}",
                     panic_message(payload.as_ref())
                 ))),
+                JoinOutcome::TimedOut => Err(DashboardError::new(format!(
+                    "producer was not joined within {:?} after the stop signal was delivered; \
+                     the producer thread was detached and may still be running third-party \
+                     environment work",
+                    self.join_timeout
+                ))),
             }
         });
-        let result = if self.environment_created.load(Ordering::Acquire)
-            && !self.environment_closed.load(Ordering::Acquire)
-        {
-            match result {
-                Ok(()) => Err(DashboardError::new(
-                    "producer did not verify environment close",
-                )),
-                Err(error) => Err(error.with_cleanup("producer did not verify environment close")),
-            }
-        } else {
-            result
-        };
+        let result = self.verify_environment_close(result);
         self.close_error = result.as_ref().err().cloned();
         result
     }
@@ -673,7 +761,7 @@ impl TerminalApp for DashboardApp {
     }
 
     fn service(&mut self) -> Result<bool, Self::Error> {
-        Ok(self.service_telemetry())
+        self.service_telemetry()
     }
 
     fn step(&mut self) -> Result<(), Self::Error> {
@@ -746,7 +834,7 @@ pub(crate) fn run_pty_fixture() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
 mod tests {
-    use std::sync::{atomic::AtomicUsize, Barrier};
+    use std::sync::{atomic::AtomicUsize, mpsc, Barrier};
 
     use gymnasium_tui::{buffer_to_string, PublishOutcome, RunnerAction};
 
@@ -877,6 +965,7 @@ mod tests {
             environment_created: Arc::new(AtomicBool::new(false)),
             environment_closed: Arc::new(AtomicBool::new(false)),
             worker: None,
+            join_timeout: PRODUCER_JOIN_TIMEOUT,
             closed: false,
             close_error: None,
         };
@@ -970,7 +1059,7 @@ mod tests {
             PublishOutcome::DroppedFull
         );
 
-        assert!(app.service_telemetry());
+        assert!(app.service_telemetry().expect("service telemetry"));
         assert_eq!(app.dropped, 1);
         assert_eq!(app.series.len(), 1);
         assert_eq!(app.episodes.len(), 1);
@@ -997,7 +1086,7 @@ mod tests {
             }),
             PublishOutcome::DroppedFull
         );
-        assert!(app.service_telemetry());
+        assert!(app.service_telemetry().expect("service telemetry"));
 
         let buffer = render(&app, 40, 8);
         assert!(buffer_to_string(&buffer).contains("telemetry dropped=1"));
@@ -1041,7 +1130,7 @@ mod tests {
             PublishOutcome::DroppedFull
         );
 
-        assert!(app.service_telemetry());
+        assert!(app.service_telemetry().expect("service telemetry"));
         assert_eq!(
             app.frame.as_ref().map(|frame| frame.status),
             Some(expected_status)
@@ -1063,11 +1152,11 @@ mod tests {
             );
         }
 
-        assert!(app.service_telemetry());
+        assert!(app.service_telemetry().expect("service telemetry"));
         assert_eq!(app.processed_events, SERVICE_LIMIT as u64);
-        assert!(app.service_telemetry());
+        assert!(app.service_telemetry().expect("service telemetry"));
         assert_eq!(app.processed_events, (SERVICE_LIMIT + 2) as u64);
-        assert!(!app.service_telemetry());
+        assert!(!app.service_telemetry().expect("service telemetry"));
     }
 
     #[test]
@@ -1089,7 +1178,7 @@ mod tests {
                 PublishOutcome::Enqueued
             );
         }
-        assert!(app.service_telemetry());
+        assert!(app.service_telemetry().expect("service telemetry"));
 
         assert_eq!(app.series.len(), 2);
         assert_eq!(app.series[0].key(), &SeriesKey::from(["a", "loss"]));
@@ -1141,6 +1230,109 @@ mod tests {
         );
     }
 
+    /// A provider stalled inside third-party work: it ignores the stop signal
+    /// and blocks until the test releases it (or its long timeout elapses).
+    struct StalledEnvironment {
+        state: Arc<MockState>,
+        release: mpsc::Receiver<()>,
+    }
+
+    impl ProducerEnvironment for StalledEnvironment {
+        fn reset(&mut self) -> Result<Scene, String> {
+            self.state.resets.fetch_add(1, Ordering::AcqRel);
+            Ok(fixture_scene(0.0))
+        }
+
+        fn random_step(&mut self, _rng: &mut StdRng) -> Result<ProducedStep, String> {
+            self.state.steps.fetch_add(1, Ordering::AcqRel);
+            let _ = self.release.recv_timeout(Duration::from_secs(3600));
+            Err("stalled provider released".to_string())
+        }
+
+        fn close(&mut self) -> Result<(), String> {
+            self.state.close_calls.fetch_add(1, Ordering::AcqRel);
+            self.state.closed.store(true, Ordering::Release);
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn producer_failure_surfaces_through_service_while_dashboard_runs() {
+        let state = Arc::new(MockState::default());
+        let mut app = DashboardApp::new_with_factory(
+            8,
+            config(1, Duration::ZERO),
+            mock_factory(Arc::clone(&state), StepMode::Error, CloseMode::Success),
+            false,
+        )
+        .expect("spawn failing producer");
+        wait_for_worker(&app);
+
+        let error = TerminalApp::service(&mut app)
+            .expect_err("a finished producer's failure must surface through service, not shutdown");
+        assert_eq!(error.primary, "mock step error");
+        assert!(
+            state.closed.load(Ordering::Acquire),
+            "the producer itself closed the environment before exiting"
+        );
+
+        // The failure was already surfaced with its full cleanup disposition;
+        // the worker is joined, so the later close has nothing left to clean.
+        app.shutdown()
+            .expect("service already surfaced the producer failure");
+    }
+
+    #[test]
+    fn stalled_producer_shutdown_detaches_within_policy_with_a_typed_error() {
+        let state = Arc::new(MockState::default());
+        let (release, stall) = mpsc::channel::<()>();
+        let factory_state = Arc::clone(&state);
+        let mut app = DashboardApp::new_with_factory(
+            8,
+            config(u64::MAX, Duration::ZERO),
+            Box::new(move || {
+                Ok(Box::new(StalledEnvironment {
+                    state: factory_state,
+                    release: stall,
+                }) as Box<dyn ProducerEnvironment>)
+            }),
+            false,
+        )
+        .expect("spawn stalled producer");
+        app.join_timeout = Duration::from_millis(100);
+        wait_until(
+            || state.steps.load(Ordering::Acquire) >= 1,
+            "first stalled producer step",
+        );
+
+        let started = Instant::now();
+        let error = app
+            .shutdown()
+            .expect_err("a stalled producer must be reported, never joined forever");
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "shutdown must stay within the join policy, took {elapsed:?}"
+        );
+        assert!(
+            error.primary.contains("was not joined") && error.primary.contains("detached"),
+            "the error must state the thread was not joined and was detached: {error}"
+        );
+        assert!(
+            error
+                .cleanup
+                .iter()
+                .any(|message| message == "producer did not verify environment close"),
+            "the error must state the environment close was not verified: {error}"
+        );
+        assert!(
+            !state.closed.load(Ordering::Acquire),
+            "the stalled provider never reached close"
+        );
+        drop(release);
+    }
+
     #[test]
     fn producer_success_publishes_exact_episode_and_closes_once() {
         let state = Arc::new(MockState::default());
@@ -1159,7 +1351,7 @@ mod tests {
         )
         .expect("spawn producer");
         wait_for_worker(&app);
-        assert!(app.service_telemetry());
+        assert!(app.service_telemetry().expect("service telemetry"));
 
         assert_eq!(app.progress.map(|window| window.latest.completed), Some(3));
         let episode = app.episodes.entries().next().expect("completed episode");
@@ -1309,15 +1501,16 @@ mod tests {
         )
         .expect("spawn panicking factory");
         wait_for_worker(&factory_app);
-        assert!(factory_app.service_telemetry());
-        assert_eq!(factory_app.producer_status, "producer finished");
         let factory_error = factory_app
-            .shutdown()
-            .expect_err("factory panic must surface");
+            .service_telemetry()
+            .expect_err("factory panic must surface through service");
         assert!(factory_error
             .primary
             .contains("producer factory panicked: mock factory panic"));
         assert!(!factory_app.environment_created.load(Ordering::Acquire));
+        factory_app
+            .shutdown()
+            .expect("service already surfaced the factory failure");
     }
 
     #[test]
@@ -1381,7 +1574,7 @@ mod tests {
         )
         .expect("spawn prefilled producer");
         wait_for_worker(&app);
-        assert!(app.service_telemetry());
+        assert!(app.service_telemetry().expect("service telemetry"));
         assert_eq!(app.dropped, 1);
         assert!(buffer_to_string(&render(&app, 40, 8)).contains("telemetry dropped=1"));
         app.shutdown().expect("close prefilled producer");
@@ -1412,13 +1605,13 @@ mod tests {
         .expect("spawn gated producer");
 
         assert!(
-            app.service_telemetry(),
+            app.service_telemetry().expect("service telemetry"),
             "startup overflow state should be observable before producer release"
         );
         assert!(app.dropped > 0, "startup overflow must remain visible");
         producer_gate.wait();
         wait_for_worker(&app);
-        assert!(app.service_telemetry());
+        assert!(app.service_telemetry().expect("service telemetry"));
 
         assert!(
             app.series.iter().any(|series| !series.is_empty()),
@@ -1456,10 +1649,10 @@ mod tests {
         )
         .expect("spawn gated producer");
 
-        assert!(app.service_telemetry());
+        assert!(app.service_telemetry().expect("service telemetry"));
         producer_gate.wait();
         wait_for_worker(&app);
-        assert!(app.service_telemetry());
+        assert!(app.service_telemetry().expect("service telemetry"));
 
         assert!(app.dropped > 0, "the fixture must exercise overflow");
         assert!(

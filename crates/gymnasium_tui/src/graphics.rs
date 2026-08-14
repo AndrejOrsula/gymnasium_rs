@@ -3,6 +3,18 @@
 //! The public types in this module intentionally hide `ratatui-image` types.
 //! A runner owns one session and protocol picker; applications receive a weak
 //! [`GraphicsContext`] and create one [`GraphicsFrameState`] per displayed tile.
+//!
+//! # Shutdown ownership and join policy
+//!
+//! The runner session owns worker shutdown. Dropping the session (or the last
+//! frame-state handle) closes a worker's request/response channels, which
+//! releases an idle or currently sending worker immediately; native
+//! resize/encode work is small and bounded. A worker stalled inside
+//! third-party resize/encode work cannot be cancelled from outside, so every
+//! join waits at most `WORKER_JOIN_TIMEOUT` per worker and then detaches the
+//! thread. A detachment is recorded on the frame state's `last_error` (when
+//! the state survives shutdown) and as a `tracing` warning, in both cases
+//! stating what was cleaned up and what was not.
 
 use std::{
     fmt,
@@ -12,6 +24,7 @@ use std::{
         Arc, Mutex, MutexGuard, Weak,
     },
     thread::{self, JoinHandle},
+    time::{Duration, Instant},
 };
 
 use gymnasium::RenderFrame;
@@ -30,6 +43,14 @@ use ratatui_image::{
 use thiserror::Error;
 
 use crate::{FrameWidget, FrameWidgetError};
+
+/// Per-worker shutdown join policy: after a worker's channels are closed,
+/// joins wait at most this long before detaching the thread. Channel teardown
+/// releases every worker that is not stalled inside third-party resize/encode
+/// work, so this bound is generous for healthy workers and exists only to
+/// keep shutdown finite when a provider stalls.
+const WORKER_JOIN_TIMEOUT: Duration = Duration::from_secs(5);
+const WORKER_JOIN_POLL: Duration = Duration::from_millis(1);
 
 /// A session-scoped handle used to create terminal graphics frame states.
 ///
@@ -75,6 +96,7 @@ impl GraphicsContext {
                 in_flight: false,
                 pending: None,
                 last_error: None,
+                join_timeout: WORKER_JOIN_TIMEOUT,
             }),
         });
         lock_recover(&session.states).push(Arc::downgrade(&shared));
@@ -88,8 +110,15 @@ impl GraphicsContext {
 /// terminal runner's immutable render callback. Resize and terminal-protocol
 /// encoding is sent to a dedicated worker rather than performed by that
 /// callback. Protocol rendering requires an area wholly contained by the
-/// target buffer. A partially out-of-bounds area is a no-op because supported
-/// terminal protocols do not share portable cropping semantics.
+/// target buffer. A partially out-of-bounds area is a no-op because terminal
+/// image protocols do not share portable cropping semantics.
+///
+/// While the first encode is still in flight — and permanently after the
+/// worker has stopped — the tile draws nothing. [`Self::is_active`] and
+/// [`Self::last_error`] expose that state as soon as it is observed (the
+/// runner drains worker responses every loop iteration), so applications can
+/// surface the failure or fall back to portable rendering such as
+/// [`FrameWidget`] instead of showing a silently blank tile.
 #[derive(Clone)]
 pub struct GraphicsFrameState {
     shared: Arc<GraphicsFrameShared>,
@@ -267,6 +296,7 @@ struct GraphicsFrameInner {
     in_flight: bool,
     pending: Option<StatefulProtocol>,
     last_error: Option<String>,
+    join_timeout: Duration,
 }
 
 impl GraphicsFrameInner {
@@ -371,10 +401,13 @@ impl GraphicsFrameInner {
         self.pending.take();
         self.responses.take();
         self.in_flight = false;
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        let mut message = error.to_string();
+        if let Some(detached) = self.join_worker_bounded() {
+            message.push_str("; ");
+            message.push_str(&detached);
         }
-        self.last_error = Some(error.to_string());
+        tracing::warn!(error = %message, "terminal graphics worker stopped");
+        self.last_error = Some(message);
     }
 
     fn shutdown(&mut self) {
@@ -384,9 +417,40 @@ impl GraphicsFrameInner {
         // Dropping the bounded receiver unblocks a worker currently sending.
         self.responses.take();
         self.in_flight = false;
-        if let Some(worker) = self.worker.take() {
-            let _ = worker.join();
+        if let Some(detached) = self.join_worker_bounded() {
+            self.last_error = Some(detached);
         }
+    }
+
+    /// Joins the worker within the module's shutdown join policy.
+    ///
+    /// The caller has already dropped the worker's channels, which releases
+    /// any worker not stalled inside third-party resize/encode work. A thread
+    /// still running after `join_timeout` cannot be cancelled from outside;
+    /// it is detached, and the returned message states what was cleaned up
+    /// (protocol state and channels) and what was not (the thread itself).
+    fn join_worker_bounded(&mut self) -> Option<String> {
+        let worker = self.worker.take()?;
+        let deadline = Instant::now() + self.join_timeout;
+        while !worker.is_finished() {
+            if Instant::now() >= deadline {
+                tracing::warn!(
+                    timeout = ?self.join_timeout,
+                    "terminal graphics worker stalled; thread detached after the join policy \
+                     window"
+                );
+                drop(worker);
+                return Some(format!(
+                    "terminal graphics worker was not joined within {:?}: its protocol state \
+                     and channels were released, but the worker thread was detached and may \
+                     still be running third-party resize/encode work",
+                    self.join_timeout
+                ));
+            }
+            thread::sleep(WORKER_JOIN_POLL);
+        }
+        let _ = worker.join();
+        None
     }
 }
 
@@ -593,6 +657,7 @@ mod tests {
                 in_flight: false,
                 pending: None,
                 last_error: None,
+                join_timeout: WORKER_JOIN_TIMEOUT,
             }),
         });
         lock_recover(&session.inner.states).push(Arc::downgrade(&shared));
@@ -604,6 +669,69 @@ mod tests {
                 exited,
             },
         )
+    }
+
+    /// Builds a frame state whose worker is stalled inside simulated
+    /// third-party work: it ignores channel teardown until released.
+    fn stalled_state(
+        session: &GraphicsSession,
+        frame: &RenderFrame,
+    ) -> (GraphicsFrameState, mpsc::Sender<()>) {
+        let image = dynamic_image(frame).unwrap();
+        let (request_tx, request_rx) = mpsc::channel::<ResizeRequest>();
+        let (response_tx, response_rx) = mpsc::sync_channel::<WorkerResponse>(1);
+        let (release_tx, release_rx) = mpsc::channel::<()>();
+        let worker = thread::Builder::new()
+            .name("gymnasium-tui-image-stalled".to_string())
+            .spawn(move || {
+                let _requests = request_rx;
+                let _responses = response_tx;
+                let _ = release_rx.recv_timeout(Duration::from_secs(3600));
+            })
+            .unwrap();
+        let protocol = ThreadProtocol::new(
+            request_tx,
+            Some(session.inner.picker.new_resize_protocol(image)),
+        );
+        let shared = Arc::new(GraphicsFrameShared {
+            session: Arc::downgrade(&session.inner),
+            inner: Mutex::new(GraphicsFrameInner {
+                protocol: Some(protocol),
+                responses: Some(response_rx),
+                worker: Some(worker),
+                in_flight: false,
+                pending: None,
+                last_error: None,
+                join_timeout: Duration::from_millis(100),
+            }),
+        });
+        lock_recover(&session.inner.states).push(Arc::downgrade(&shared));
+        (GraphicsFrameState { shared }, release_tx)
+    }
+
+    #[test]
+    fn stalled_worker_shutdown_detaches_within_policy_and_reports_the_unjoined_thread() {
+        let session = GraphicsSession::new(Picker::halfblocks());
+        let (state, release) = stalled_state(&session, &frame([1, 2, 3]));
+
+        let started = Instant::now();
+        drop(session);
+        let elapsed = started.elapsed();
+
+        assert!(
+            elapsed < Duration::from_secs(2),
+            "dropping the session must stay within the join policy with a stalled worker, \
+             took {elapsed:?}"
+        );
+        assert!(!state.is_active());
+        let error = state
+            .last_error()
+            .expect("a detached worker must be reported");
+        assert!(
+            error.contains("was not joined") && error.contains("detached"),
+            "the error must state the thread was not joined and was detached: {error}"
+        );
+        drop(release);
     }
 
     fn wait_for_redraw(session: &GraphicsSession) {

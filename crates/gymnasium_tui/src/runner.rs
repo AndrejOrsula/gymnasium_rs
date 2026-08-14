@@ -70,7 +70,6 @@ pub enum RunnerAction {
     Faster,
     Slower,
     ToggleHelp,
-    NextPanel,
     Resize,
 }
 
@@ -122,7 +121,6 @@ pub struct RunnerState {
     zoomed: bool,
     speed_index: usize,
     help_visible: bool,
-    panel: usize,
     diagnostic: Option<String>,
 }
 
@@ -143,7 +141,6 @@ impl RunnerState {
             zoomed: false,
             speed_index: Self::DEFAULT_SPEED_INDEX,
             help_visible: false,
-            panel: 0,
             diagnostic: None,
         }
     }
@@ -166,11 +163,6 @@ impl RunnerState {
     #[must_use]
     pub const fn is_help_visible(&self) -> bool {
         self.help_visible
-    }
-
-    #[must_use]
-    pub const fn panel(&self) -> usize {
-        self.panel
     }
 
     #[must_use]
@@ -292,7 +284,6 @@ impl RunnerState {
                 self.speed_index = next_speed_index;
             }
             RunnerAction::ToggleHelp => self.help_visible = !self.help_visible,
-            RunnerAction::NextPanel => self.panel = self.panel.saturating_add(1),
             RunnerAction::Resize => {}
         }
         effect
@@ -386,7 +377,6 @@ pub fn action_for_key(key: KeyEvent) -> Option<RunnerAction> {
         KeyCode::Char('[') => Some(RunnerAction::Slower),
         KeyCode::Char(']') => Some(RunnerAction::Faster),
         KeyCode::Char('?') => Some(RunnerAction::ToggleHelp),
-        KeyCode::Char('m') => Some(RunnerAction::NextPanel),
         _ => None,
     }
 }
@@ -447,7 +437,7 @@ pub fn render_app<A: TerminalApp>(app: &A, state: &RunnerState, area: Rect, buf:
         Paragraph::new(
             "q/Esc quit\nSpace pause/resume\n. paused single-step\n\
              arrows/hjkl/Tab focus\nEnter zoom\n+/- scalar env count\n\
-             [/] speed\nm next metric panel  ? close help",
+             [/] speed\n? close help",
         )
         .block(Block::default().title("keys").borders(Borders::ALL))
         .render(help, buf);
@@ -1897,12 +1887,21 @@ mod tests {
             (KeyCode::Char('['), RunnerAction::Slower),
             (KeyCode::Char(']'), RunnerAction::Faster),
             (KeyCode::Char('?'), RunnerAction::ToggleHelp),
-            (KeyCode::Char('m'), RunnerAction::NextPanel),
         ];
         for (code, action) in bindings {
             let press = KeyEvent::new(code, ratatui::crossterm::event::KeyModifiers::NONE);
             assert_eq!(action_for_key(press), Some(action), "key {code:?}");
         }
+        // The `m` panel action was removed deliberately: no visible panel ever
+        // consumed the state it mutated. The key must stay unbound until a
+        // panel owner exists.
+        assert_eq!(
+            action_for_key(KeyEvent::new(
+                KeyCode::Char('m'),
+                ratatui::crossterm::event::KeyModifiers::NONE,
+            )),
+            None
+        );
         assert_eq!(
             action_for_event(Event::Resize(80, 24)),
             Some(RunnerAction::Resize)
@@ -2059,8 +2058,6 @@ mod tests {
         assert!(state.is_zoomed());
         apply_action(&mut app, &mut state, RunnerAction::ToggleHelp).unwrap();
         assert!(state.is_help_visible());
-        apply_action(&mut app, &mut state, RunnerAction::NextPanel).unwrap();
-        assert_eq!(state.panel(), 1);
 
         apply_action(&mut app, &mut state, RunnerAction::IncreaseCount).unwrap();
         assert_eq!((app.tile_count, app.adds), (3, 1));

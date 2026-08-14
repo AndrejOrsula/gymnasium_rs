@@ -357,7 +357,6 @@ where
             | RunnerAction::Faster
             | RunnerAction::Slower
             | RunnerAction::ToggleHelp
-            | RunnerAction::NextPanel
             | RunnerAction::Resize => return Ok(()),
         }
         self.prepare_current()
