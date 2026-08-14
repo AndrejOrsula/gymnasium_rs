@@ -50,8 +50,8 @@ pub use preview::{NativeTextFrame, NativeTextPreview, NativeTextPreviewConfig};
 #[cfg(all(feature = "ndarray", feature = "dataset"))]
 pub use rollout::{
     NativeRecordedRollout, NativeRecordedStep, NativeRecordedVectorRollout,
-    NativeRecordedVectorStep, NativeRolloutConfig, NativeRolloutRecorder,
-    NativeVectorRolloutConfig,
+    NativeRecordedVectorStep, NativeRolloutChunking, NativeRolloutConfig, NativeRolloutRecorder,
+    NativeStreamedRolloutReport, NativeVectorRolloutConfig,
 };
 
 #[cfg(feature = "ndarray")]

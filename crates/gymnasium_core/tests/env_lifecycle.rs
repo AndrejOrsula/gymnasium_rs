@@ -5,7 +5,8 @@ use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, rc::Rc};
 use gymnasium_core::{
     space::{BoxBounds, BoxSpace},
     ActionClipping, Env, EnvConfig, GymnasiumError, GymnasiumResult, RenderFrame, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, StepReturn, TensorLike, WrappedEnv, Wrapper,
+    RenderOutput, ResetOptions, ResetReturn, StepReturn, TensorLike, TimeLimit, WrappedEnv,
+    Wrapper,
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -416,6 +417,60 @@ fn action_clipping_uses_safe_tensor_replacement() {
     wrapper.wrap_action(&env, &mut action).unwrap();
 
     assert_eq!(action.to_vec().unwrap(), vec![-0.5, 0.25, 0.5]);
+}
+
+#[test]
+fn action_clipping_rejects_invalid_bounds_before_mutating_the_action() {
+    let env = TestEnv::new_with_failures(false, false, false, false);
+
+    for wrapper in [
+        ActionClipping::new(1.0_f32, -1.0),
+        ActionClipping::new(f32::NAN, 1.0),
+        ActionClipping::new(-1.0, f32::NAN),
+    ] {
+        let mut action = array(vec![-2.0, 0.25, 3.0]);
+        let error = wrapper
+            .wrap_action(&env, &mut action)
+            .expect_err("invalid clipping bounds must be rejected");
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert_eq!(
+            action.to_vec().unwrap(),
+            vec![-2.0, 0.25, 3.0],
+            "a rejected wrap_action must leave the action unchanged"
+        );
+    }
+
+    assert!(ActionClipping::try_new(1.0_f32, -1.0).is_err());
+    assert!(ActionClipping::try_new(f32::NAN, 1.0).is_err());
+    assert!(ActionClipping::try_new(-1.0_f32, f32::NAN).is_err());
+
+    // One-sided clipping against an infinite bound stays a valid configuration.
+    let one_sided = ActionClipping::try_new(0.0_f32, f32::INFINITY).unwrap();
+    let mut action = array(vec![-2.0, 0.25, 3.0]);
+    one_sided.wrap_action(&env, &mut action).unwrap();
+    assert_eq!(action.to_vec().unwrap(), vec![0.0, 0.25, 3.0]);
+}
+
+#[test]
+fn time_limit_rejects_a_zero_step_budget_before_counting() {
+    assert!(TimeLimit::try_new(0).is_err());
+    assert!(TimeLimit::try_new(1).is_ok());
+
+    let env = TestEnv::new_with_failures(false, false, false, false);
+    let mut wrapper = TimeLimit::new(0);
+
+    let error = wrapper
+        .post_step(&env)
+        .expect_err("a zero step budget must be rejected before the counter advances");
+    assert!(matches!(error, GymnasiumError::ValueError(_)));
+    assert!(
+        wrapper.post_reset(&env).is_err(),
+        "post_reset validates the same configuration before touching the counter"
+    );
+
+    let mut valid = TimeLimit::try_new(1).unwrap();
+    valid.post_reset(&env).unwrap();
+    valid.post_step(&env).unwrap();
 }
 
 #[test]

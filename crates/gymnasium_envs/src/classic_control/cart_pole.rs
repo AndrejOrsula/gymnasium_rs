@@ -8,7 +8,8 @@ use std::time::Duration;
 
 use super::{
     discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
-    render_frame, seeded_rng, DiscreteAction, Observation,
+    render_frame, seeded_rng, validate_finite_config, validate_reset_range, validate_state_field,
+    DiscreteAction, Observation,
 };
 
 pub const CART_POLE_ID: &str = "rs/classic_control/cart_pole";
@@ -73,6 +74,13 @@ impl Default for CartPoleConfig {
 }
 
 impl CartPoleConfig {
+    /// Set the `[low, high)` range every reset draws all four state fields from.
+    ///
+    /// Validated at construction ([`Env::new`]): the bounds must be finite,
+    /// ordered (`low < high`), and stay within the tightest per-field state
+    /// domain the observation space declares (the pole angle's
+    /// `[-2 * THETA_THRESHOLD, 2 * THETA_THRESHOLD]`), because one range feeds
+    /// every field.
     #[must_use]
     pub fn with_reset_bounds(mut self, low: f64, high: f64) -> Self {
         self.reset_low = low;
@@ -113,7 +121,10 @@ impl CartPoleEnv {
             .with_alias("rs/classic_control/cartpole")?
             .with_max_episode_steps(CART_POLE_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(20))?
-            .with_reward_range(Some(0.0), Some(1.0))
+            // The declared range must bound every accepted configuration: the
+            // default regime emits 0.0/1.0 while `sutton_barto_reward` emits
+            // -1.0/0.0, so the metadata covers their union.
+            .with_reward_range(Some(-1.0), Some(1.0))
             .map(finish_spec)
     }
 
@@ -182,11 +193,22 @@ impl Env for CartPoleEnv {
     where
         Self: Sized,
     {
-        if cfg.reset_low >= cfg.reset_high {
-            return Err(GymnasiumError::InvalidConfigError(format!(
-                "CartPole reset_low must be smaller than reset_high ({} >= {})",
-                cfg.reset_low, cfg.reset_high,
-            )));
+        // One reset range feeds all four state fields, so it must fit the
+        // tightest per-field domain (the pole angle's); the positions' wider
+        // `[-2 * X_THRESHOLD, 2 * X_THRESHOLD]` domain then holds a fortiori.
+        let x_domain = -(X_THRESHOLD * 2.0)..=(X_THRESHOLD * 2.0);
+        let theta_domain = -(THETA_THRESHOLD_RADIANS * 2.0)..=(THETA_THRESHOLD_RADIANS * 2.0);
+        validate_reset_range(
+            "CartPole",
+            cfg.reset_low,
+            cfg.reset_high,
+            theta_domain.clone(),
+        )?;
+        if let Some(state) = cfg.initial_state {
+            validate_state_field("CartPole", "x", state.x, x_domain)?;
+            validate_finite_config("CartPole", "initial_state x_dot", state.x_dot)?;
+            validate_state_field("CartPole", "theta", state.theta, theta_domain)?;
+            validate_finite_config("CartPole", "initial_state theta_dot", state.theta_dot)?;
         }
 
         let high = [

@@ -3,28 +3,53 @@
 //! This module is intentionally a data boundary, not a replay buffer or trainer. It records
 //! reset observations and transitions into owned episode batches so downstream crates can decide
 //! how to sample, prioritize, shard, or train on them.
+//!
+//! # Private seam map
+//!
+//! The dataset domain's cross-cutting concerns each have ONE private owner:
+//!
+//! - `validation` — the single structural-ingress rule set (tensor element
+//!   counts, the final-observation pairing rule, cross-transition
+//!   [`validation::EpisodeContinuity`]) consumed by serde deserialization via
+//!   the wire-type `TryFrom` conversions here, the JSONL reader, the Arrow row
+//!   scan, and recorder staging.
+//! - `recorder` — the scalar/vector recorder facades and the per-worker
+//!   stage-then-commit episode state machine; staging funds every check
+//!   through `validation` before episode state mutates.
+//! - `writer` — atomic file publication shared by the JSONL and Arrow writers.
+//! - `jsonl`/`arrow` — the two interchange formats over the same validated
+//!   domain records.
+//!
+//! This module keeps the public domain records (metadata, tensors, episodes,
+//! batches, views) and their serde wire types.
 
 use crate::{
     backend::{DType, TensorLike},
-    split_batched_tensor, Env, GymnasiumError, GymnasiumResult, Info, InfoValue, VectorEnv,
-    VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
+    GymnasiumError, GymnasiumResult, Info, InfoValue,
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
-    marker::PhantomData,
     time::{SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(feature = "arrow")]
 mod arrow;
 mod jsonl;
+mod recorder;
+mod validation;
 mod writer;
 
 #[cfg(feature = "arrow")]
 pub use arrow::{
     summarize_arrow_ipc, ArrowColumnSummary, ArrowIpcSummary, ArrowIpcTrajectoryWriter,
 };
-pub use jsonl::{JsonlTrajectoryReader, JsonlTrajectoryWriter};
+pub use jsonl::{
+    JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord, JsonlTrajectoryWriter,
+};
+pub use recorder::{ScalarTrajectoryRecorder, VectorTrajectoryRecorder};
+pub(crate) use validation::validate_tensor_element_count;
+#[cfg(feature = "arrow")]
+pub(crate) use validation::{validate_final_observation_rule, EpisodeContinuity};
 pub use writer::TrajectoryWriter;
 
 pub const DATASET_SCHEMA_VERSION: u32 = 1;
@@ -324,9 +349,42 @@ impl From<&InfoValue> for InfoValueKind {
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(try_from = "TensorRecordWire<T>")]
 pub struct TensorRecord<T> {
     shape: Vec<usize>,
     values: Vec<T>,
+}
+
+#[derive(serde::Deserialize)]
+struct TensorRecordWire<T> {
+    shape: Vec<usize>,
+    values: Vec<T>,
+}
+
+impl<T> TryFrom<TensorRecordWire<T>> for TensorRecord<T> {
+    type Error = GymnasiumError;
+
+    fn try_from(wire: TensorRecordWire<T>) -> GymnasiumResult<Self> {
+        Self::new(wire.shape, wire.values)
+    }
+}
+
+impl<T> TensorRecord<T> {
+    /// Validated constructor: the shape's element product must equal `values.len()`.
+    pub fn new(shape: Vec<usize>, values: Vec<T>) -> GymnasiumResult<Self> {
+        validate_tensor_element_count(&shape, values.len())?;
+        Ok(Self { shape, values })
+    }
+
+    #[must_use]
+    pub fn shape(&self) -> &[usize] {
+        &self.shape
+    }
+
+    #[must_use]
+    pub fn values(&self) -> &[T] {
+        &self.values
+    }
 }
 
 impl<T> TensorRecord<T>
@@ -342,22 +400,12 @@ where
                 "Cannot record non-contiguous tensor; call ensure_contiguous first".to_string(),
             ));
         }
-        Ok(Self {
-            shape: tensor.shape().into_owned(),
-            values: tensor.to_vec().map_err(|err| {
+        Self::new(
+            tensor.shape().into_owned(),
+            tensor.to_vec().map_err(|err| {
                 GymnasiumError::ValueError(format!("Cannot record tensor values: {err}"))
             })?,
-        })
-    }
-
-    #[must_use]
-    pub fn shape(&self) -> &[usize] {
-        &self.shape
-    }
-
-    #[must_use]
-    pub fn values(&self) -> &[T] {
-        &self.values
+        )
     }
 
     pub fn into_tensor<A>(self) -> GymnasiumResult<A>
@@ -387,6 +435,7 @@ impl<O> ResetRecord<O> {
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(try_from = "TransitionWire<O, A, R>")]
 pub struct Transition<O, A, R> {
     action: TensorRecord<A>,
     observation: TensorRecord<O>,
@@ -395,6 +444,35 @@ pub struct Transition<O, A, R> {
     truncated: bool,
     final_observation: Option<TensorRecord<O>>,
     info: Info,
+}
+
+#[derive(serde::Deserialize)]
+struct TransitionWire<O, A, R> {
+    action: TensorRecord<A>,
+    observation: TensorRecord<O>,
+    reward: R,
+    terminated: bool,
+    truncated: bool,
+    final_observation: Option<TensorRecord<O>>,
+    info: Info,
+}
+
+impl<O, A, R> TryFrom<TransitionWire<O, A, R>> for Transition<O, A, R> {
+    type Error = GymnasiumError;
+
+    fn try_from(wire: TransitionWire<O, A, R>) -> GymnasiumResult<Self> {
+        let transition = Self {
+            action: wire.action,
+            observation: wire.observation,
+            reward: wire.reward,
+            terminated: wire.terminated,
+            truncated: wire.truncated,
+            final_observation: wire.final_observation,
+            info: wire.info,
+        };
+        transition.validate_structure()?;
+        Ok(transition)
+    }
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -531,11 +609,35 @@ impl<'a, O, A, R> TransitionView<'a, O, A, R> {
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(try_from = "EpisodeWire<O, A, R>")]
 pub struct Episode<O, A, R> {
     worker_index: Option<usize>,
     auto_reset_mode: AutoResetMode,
     reset: ResetRecord<O>,
     transitions: Vec<Transition<O, A, R>>,
+}
+
+#[derive(serde::Deserialize)]
+struct EpisodeWire<O, A, R> {
+    worker_index: Option<usize>,
+    auto_reset_mode: AutoResetMode,
+    reset: ResetRecord<O>,
+    transitions: Vec<Transition<O, A, R>>,
+}
+
+impl<O, A, R> TryFrom<EpisodeWire<O, A, R>> for Episode<O, A, R> {
+    type Error = GymnasiumError;
+
+    fn try_from(wire: EpisodeWire<O, A, R>) -> GymnasiumResult<Self> {
+        let episode = Self {
+            worker_index: wire.worker_index,
+            auto_reset_mode: wire.auto_reset_mode,
+            reset: wire.reset,
+            transitions: wire.transitions,
+        };
+        episode.validate_structure()?;
+        Ok(episode)
+    }
 }
 
 impl<O, A, R> Episode<O, A, R> {
@@ -723,501 +825,5 @@ impl<'a, O, A, R> IntoIterator for &'a TrajectoryBatch<O, A, R> {
 
     fn into_iter(self) -> Self::IntoIter {
         self.episodes.iter()
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct ScalarTrajectoryRecorder<E>
-where
-    E: Env,
-{
-    inner: WorkerTrajectoryRecorder<E::DType, E::ActionDType, E::RewardType>,
-    _env: PhantomData<E>,
-}
-
-impl<E> Default for ScalarTrajectoryRecorder<E>
-where
-    E: Env<InfoType = Info>,
-{
-    fn default() -> Self {
-        Self::new(RecorderOptions::default())
-    }
-}
-
-impl<E> ScalarTrajectoryRecorder<E>
-where
-    E: Env<InfoType = Info>,
-{
-    #[must_use]
-    pub fn new(options: RecorderOptions) -> Self {
-        Self {
-            inner: WorkerTrajectoryRecorder::new(None, options),
-            _env: PhantomData,
-        }
-    }
-
-    pub fn record_reset(
-        &mut self,
-        observation: &E::TensorLike,
-        info: &Info,
-    ) -> GymnasiumResult<()> {
-        self.inner.record_reset(observation, info)
-    }
-
-    pub fn record_step(
-        &mut self,
-        action: &E::ActionTensorLike,
-        observation: &E::TensorLike,
-        reward: E::RewardType,
-        terminated: bool,
-        truncated: bool,
-        info: &Info,
-    ) -> GymnasiumResult<()> {
-        self.inner
-            .record_step(action, observation, reward, terminated, truncated, info)
-    }
-
-    #[must_use]
-    pub fn completed_episodes(&self) -> &[Episode<E::DType, E::ActionDType, E::RewardType>] {
-        self.inner.completed_episodes()
-    }
-
-    pub fn take_completed(&mut self) -> Vec<Episode<E::DType, E::ActionDType, E::RewardType>> {
-        self.inner.take_completed()
-    }
-
-    #[must_use]
-    pub fn into_trajectory_batch(
-        self,
-        metadata: DatasetMetadata,
-    ) -> TrajectoryBatch<E::DType, E::ActionDType, E::RewardType> {
-        self.inner.into_trajectory_batch(metadata)
-    }
-}
-
-#[derive(Clone, Debug)]
-pub struct VectorTrajectoryRecorder<O, A, R> {
-    workers: Vec<WorkerTrajectoryRecorder<O, A, R>>,
-}
-
-impl<O, A, R> VectorTrajectoryRecorder<O, A, R>
-where
-    O: DType,
-    A: DType,
-    R: Copy,
-{
-    #[must_use]
-    pub fn new(num_workers: usize, options: RecorderOptions) -> Self {
-        Self {
-            workers: (0..num_workers)
-                .map(|worker_index| {
-                    WorkerTrajectoryRecorder::new(Some(worker_index), options.clone())
-                })
-                .collect(),
-        }
-    }
-
-    pub fn record_reset<V>(&mut self, env: &V, reset: &VectorResetReturn<V>) -> GymnasiumResult<()>
-    where
-        V: VectorEnv<DType = O>,
-    {
-        let num_workers = self.workers.len();
-        if env.num_envs() != num_workers {
-            return Err(GymnasiumError::ValueError(format!(
-                "Vector recorder owns {num_workers} worker(s), but the producer owns {}",
-                env.num_envs()
-            )));
-        }
-        reset.validate_for(env)?;
-
-        let observations = split_recorder_batched_tensor::<O, V::BatchedTensorLike>(
-            "reset observations",
-            &reset.observations,
-            num_workers,
-        )?;
-        let infos = reset.infos.to_infos();
-
-        let prepared_resets = (0..num_workers)
-            .filter(|&worker_index| reset.reset_mask[worker_index])
-            .map(|worker_index| {
-                self.workers[worker_index]
-                    .stage_reset(&observations[worker_index], &infos[worker_index])
-                    .map(|reset| (worker_index, reset))
-            })
-            .collect::<GymnasiumResult<Vec<_>>>()?;
-
-        for (worker_index, reset) in prepared_resets {
-            self.workers[worker_index].commit_reset(reset);
-        }
-
-        Ok(())
-    }
-
-    pub fn record_worker_reset<T>(
-        &mut self,
-        worker_index: usize,
-        observation: &T,
-        info: &Info,
-    ) -> GymnasiumResult<()>
-    where
-        T: TensorLike<O>,
-    {
-        let worker = self.worker_mut(worker_index)?;
-        let reset = worker.stage_reset(observation, info)?;
-        worker.commit_reset(reset);
-        Ok(())
-    }
-
-    pub fn record_step<V>(
-        &mut self,
-        env: &V,
-        actions: &V::BatchedActionTensorLike,
-        step: &VectorStepReturn<V>,
-    ) -> GymnasiumResult<()>
-    where
-        V: VectorEnv<DType = O, ActionDType = A, RewardType = R>,
-    {
-        let num_workers = self.workers.len();
-        if env.num_envs() != num_workers {
-            return Err(GymnasiumError::ValueError(format!(
-                "Vector recorder owns {num_workers} worker(s), but the producer owns {}",
-                env.num_envs()
-            )));
-        }
-        let worker_steps = step.worker_steps_for(env)?;
-
-        let actions = split_recorder_batched_tensor::<A, V::BatchedActionTensorLike>(
-            "actions",
-            actions,
-            num_workers,
-        )?;
-        let observations = split_recorder_batched_tensor::<O, V::BatchedTensorLike>(
-            "step observations",
-            &step.observations,
-            num_workers,
-        )?;
-        let final_observations = if step.final_observation_mask.iter().any(|value| *value) {
-            let final_observations = step.final_observations.as_ref().ok_or_else(|| {
-                GymnasiumError::ValueError(
-                    "final_observation_mask contains true but final_observations is missing"
-                        .to_string(),
-                )
-            })?;
-            Some(split_recorder_batched_tensor::<O, V::BatchedTensorLike>(
-                "final observations",
-                final_observations,
-                num_workers,
-            )?)
-        } else {
-            None
-        };
-        let infos = step.infos.to_infos();
-        let final_infos = step.final_infos.to_infos();
-        let mut prepared_operations = Vec::with_capacity(num_workers);
-
-        for (worker_index, worker_step) in worker_steps.into_iter().enumerate() {
-            let mut worker_operations = Vec::with_capacity(2);
-
-            if worker_step.records_transition() {
-                let observation_source =
-                    worker_step.transition_observation_source().ok_or_else(|| {
-                        GymnasiumError::ValueError(format!(
-                            "worker {worker_index} has no transition observation source"
-                        ))
-                    })?;
-                let observation = match observation_source {
-                    VectorStepObservationSource::Observations => &observations[worker_index],
-                    VectorStepObservationSource::FinalObservations => final_observations
-                        .as_ref()
-                        .and_then(|observations| observations.get(worker_index))
-                        .ok_or_else(|| {
-                            GymnasiumError::ValueError(format!(
-                                "worker {worker_index} needs a final observation"
-                            ))
-                        })?,
-                };
-                let info_source = worker_step.transition_info_source().ok_or_else(|| {
-                    GymnasiumError::ValueError(format!(
-                        "worker {worker_index} has no transition info source"
-                    ))
-                })?;
-                let info = match info_source {
-                    VectorStepInfoSource::Infos => &infos[worker_index],
-                    VectorStepInfoSource::FinalInfos => &final_infos[worker_index],
-                };
-
-                let transition = self.workers[worker_index].stage_step(StepRecordRef::new(
-                    &actions[worker_index],
-                    observation,
-                    step.rewards[worker_index],
-                    worker_step.terminated(),
-                    worker_step.truncated(),
-                    info,
-                ))?;
-                worker_operations.push(PreparedWorkerOperation::Step(transition));
-            }
-
-            if worker_step.records_reset() {
-                let observation = observations.get(worker_index).ok_or_else(|| {
-                    GymnasiumError::ValueError(format!(
-                        "worker {worker_index} has no reset observation"
-                    ))
-                })?;
-                let info = infos.get(worker_index).ok_or_else(|| {
-                    GymnasiumError::ValueError(format!("worker {worker_index} has no reset info"))
-                })?;
-                let reset = self.workers[worker_index].stage_reset(observation, info)?;
-                worker_operations.push(PreparedWorkerOperation::Reset(reset));
-            }
-
-            prepared_operations.push((worker_index, worker_operations));
-        }
-
-        for (worker_index, operations) in prepared_operations {
-            let worker = &mut self.workers[worker_index];
-            for operation in operations {
-                worker.commit(operation);
-            }
-        }
-
-        Ok(())
-    }
-
-    pub fn record_worker_step<OT, AT>(
-        &mut self,
-        worker_index: usize,
-        step: StepRecordRef<'_, OT, AT, R>,
-    ) -> GymnasiumResult<()>
-    where
-        OT: TensorLike<O>,
-        AT: TensorLike<A>,
-    {
-        let worker = self.worker_mut(worker_index)?;
-        let transition = worker.stage_step(step)?;
-        worker.commit(PreparedWorkerOperation::Step(transition));
-        Ok(())
-    }
-
-    pub fn completed_episodes(&self) -> impl Iterator<Item = &Episode<O, A, R>> {
-        self.workers
-            .iter()
-            .flat_map(WorkerTrajectoryRecorder::completed_episodes)
-    }
-
-    pub fn take_completed(&mut self) -> Vec<Episode<O, A, R>> {
-        self.workers
-            .iter_mut()
-            .flat_map(WorkerTrajectoryRecorder::take_completed)
-            .collect()
-    }
-
-    #[must_use]
-    pub fn into_trajectory_batch(self, metadata: DatasetMetadata) -> TrajectoryBatch<O, A, R> {
-        TrajectoryBatch::new(
-            metadata,
-            self.workers
-                .into_iter()
-                .flat_map(WorkerTrajectoryRecorder::into_completed_episodes)
-                .collect(),
-        )
-    }
-
-    fn worker_mut(
-        &mut self,
-        worker_index: usize,
-    ) -> GymnasiumResult<&mut WorkerTrajectoryRecorder<O, A, R>> {
-        let worker_count = self.workers.len();
-        self.workers.get_mut(worker_index).ok_or_else(|| {
-            GymnasiumError::ValueError(format!(
-                "Worker index {worker_index} is outside the vector recorder with {} workers",
-                worker_count
-            ))
-        })
-    }
-}
-
-fn split_recorder_batched_tensor<A, T>(
-    field: &str,
-    tensor: &T,
-    num_workers: usize,
-) -> GymnasiumResult<Vec<T>>
-where
-    A: DType,
-    T: TensorLike<A>,
-{
-    let shape = tensor.shape();
-    let Some((&leading_dim, single_shape)) = shape.as_ref().split_first() else {
-        return Err(GymnasiumError::ValueError(format!(
-            "{field} must have a leading worker dimension"
-        )));
-    };
-    if leading_dim != num_workers {
-        return Err(GymnasiumError::ValueError(format!(
-            "{field} must have leading worker dimension {num_workers}, got {leading_dim}"
-        )));
-    }
-    split_batched_tensor::<A, T>(tensor, num_workers, single_shape)
-}
-
-enum PreparedWorkerOperation<O, A, R> {
-    Reset(ResetRecord<O>),
-    Step(Transition<O, A, R>),
-}
-
-#[derive(Clone, Debug)]
-struct WorkerTrajectoryRecorder<O, A, R> {
-    worker_index: Option<usize>,
-    options: RecorderOptions,
-    current: Option<Episode<O, A, R>>,
-    completed: Vec<Episode<O, A, R>>,
-}
-
-impl<O, A, R> WorkerTrajectoryRecorder<O, A, R>
-where
-    O: DType,
-    A: DType,
-    R: Copy,
-{
-    fn new(worker_index: Option<usize>, options: RecorderOptions) -> Self {
-        Self {
-            worker_index,
-            options,
-            current: None,
-            completed: Vec::new(),
-        }
-    }
-
-    fn record_reset<T>(&mut self, observation: &T, info: &Info) -> GymnasiumResult<()>
-    where
-        T: TensorLike<O>,
-    {
-        let reset = self.stage_reset(observation, info)?;
-        self.commit_reset(reset);
-        Ok(())
-    }
-
-    fn stage_reset<T>(&self, observation: &T, info: &Info) -> GymnasiumResult<ResetRecord<O>>
-    where
-        T: TensorLike<O>,
-    {
-        Ok(ResetRecord {
-            observation: TensorRecord::from_tensor(observation)?,
-            info: self.options.info_filter.filter(info),
-        })
-    }
-
-    fn commit_reset(&mut self, reset: ResetRecord<O>) {
-        if let Some(episode) = self.current.take() {
-            self.completed.push(episode);
-        }
-
-        self.current = Some(Episode {
-            worker_index: self.worker_index,
-            auto_reset_mode: self.options.auto_reset_mode,
-            reset,
-            transitions: Vec::new(),
-        });
-    }
-
-    fn record_step<OT, AT>(
-        &mut self,
-        action: &AT,
-        observation: &OT,
-        reward: R,
-        terminated: bool,
-        truncated: bool,
-        info: &Info,
-    ) -> GymnasiumResult<()>
-    where
-        OT: TensorLike<O>,
-        AT: TensorLike<A>,
-    {
-        let transition = self.stage_step(StepRecordRef::new(
-            action,
-            observation,
-            reward,
-            terminated,
-            truncated,
-            info,
-        ))?;
-        self.commit(PreparedWorkerOperation::Step(transition));
-        Ok(())
-    }
-
-    fn stage_step<OT, AT>(
-        &self,
-        step: StepRecordRef<'_, OT, AT, R>,
-    ) -> GymnasiumResult<Transition<O, A, R>>
-    where
-        OT: TensorLike<O>,
-        AT: TensorLike<A>,
-    {
-        let observation = TensorRecord::from_tensor(step.observation)?;
-        let final_observation =
-            if self.options.store_final_observation && (step.terminated || step.truncated) {
-                Some(observation.clone())
-            } else {
-                None
-            };
-        let transition = Transition {
-            action: TensorRecord::from_tensor(step.action)?,
-            observation,
-            reward: step.reward,
-            terminated: step.terminated,
-            truncated: step.truncated,
-            final_observation,
-            info: self.options.info_filter.filter(step.info),
-        };
-
-        if self.current.is_none() {
-            return Err(GymnasiumError::EnvLifecycleError(
-                "Cannot record a transition before recording a reset observation".to_string(),
-            ));
-        }
-
-        Ok(transition)
-    }
-
-    fn commit(&mut self, operation: PreparedWorkerOperation<O, A, R>) {
-        match operation {
-            PreparedWorkerOperation::Reset(reset) => self.commit_reset(reset),
-            PreparedWorkerOperation::Step(transition) => self.commit_step(transition),
-        }
-    }
-
-    fn commit_step(&mut self, transition: Transition<O, A, R>) {
-        let done = transition.terminated || transition.truncated;
-        self.current
-            .as_mut()
-            .expect("staged transition requires an active episode")
-            .transitions
-            .push(transition);
-
-        if done {
-            let episode = self
-                .current
-                .take()
-                .expect("staged transition left an active episode");
-            self.completed.push(episode);
-        }
-    }
-
-    fn completed_episodes(&self) -> &[Episode<O, A, R>] {
-        &self.completed
-    }
-
-    fn take_completed(&mut self) -> Vec<Episode<O, A, R>> {
-        std::mem::take(&mut self.completed)
-    }
-
-    fn into_completed_episodes(mut self) -> Vec<Episode<O, A, R>> {
-        if let Some(episode) = self.current.take() {
-            self.completed.push(episode);
-        }
-        self.completed
-    }
-
-    fn into_trajectory_batch(self, metadata: DatasetMetadata) -> TrajectoryBatch<O, A, R> {
-        TrajectoryBatch::new(metadata, self.into_completed_episodes())
     }
 }

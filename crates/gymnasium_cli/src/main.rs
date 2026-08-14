@@ -373,7 +373,7 @@ fn list_envs(_aliases: bool) -> CliResult<()> {
 }
 
 fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> {
-    if is_native_env_id(env_id) {
+    if routes_to_native(env_id)? {
         return check_native_env(env_id, seed, strict);
     }
 
@@ -401,7 +401,7 @@ fn check_python_env(env_id: &str, _seed: u64, _strict: bool) -> CliResult<()> {
 }
 
 fn rollout(env_id: &str, steps: u64, seed: u64, render_mode: RenderMode) -> CliResult<()> {
-    if is_native_env_id(env_id) {
+    if routes_to_native(env_id)? {
         return rollout_native(env_id, steps, seed, render_mode);
     }
 
@@ -466,16 +466,22 @@ fn view(request: ViewRequest<'_>) -> CliResult<()> {
     )))
 }
 
-fn is_native_env_id(env_id: &str) -> bool {
-    #[cfg(feature = "envs")]
-    {
-        native_env::is_native_env_id(env_id)
-    }
+/// Route an environment ID between the native catalog and the Python provider.
+///
+/// The native registration owner decides: an ID it resolves or that claims its
+/// `rs/` namespace is native.
+#[cfg(feature = "envs")]
+fn routes_to_native(env_id: &str) -> CliResult<bool> {
+    Ok(native_env::catalog()?.owns_env_id(env_id))
+}
 
-    #[cfg(not(feature = "envs"))]
-    {
-        env_id.starts_with("rs/")
-    }
+/// Without the `envs` feature the native registration owner is not compiled,
+/// so only the CLI's feature policy remains: IDs in the native `rs/` namespace
+/// (reserved by `EnvSpec::new_rs`) report the missing feature instead of being
+/// routed to the Python provider.
+#[cfg(not(feature = "envs"))]
+fn routes_to_native(env_id: &str) -> CliResult<bool> {
+    Ok(env_id.starts_with("rs/"))
 }
 
 #[cfg(test)]

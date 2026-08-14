@@ -7,8 +7,19 @@
 //!
 //! Pendulum never self-terminates, so a lane resets at a fixed step cap (200) via the same
 //! `done`-driven NextStep autoreset the CartPole uses; fresh init states are drawn on-device
-//! (in-kernel murmur3). The state `theta` is kept in `[-π, π]` by a single conditional wrap each
-//! step (the per-step change `|θ̇·dt| ≤ 0.4`, so at most one 2π wrap is ever needed — no `floor`).
+//! (in-kernel murmur3).
+//!
+//! ANGLE SEMANTICS (the CPU/GPU crossing contract): this resident env keeps `theta` WRAPPED in
+//! `[-π, π]` by a single conditional ±2π wrap each step (valid because the per-step change
+//! `|θ̇·dt| ≤ 0.4 < π` — at most one wrap is ever needed, no `floor`), and computes the cost on
+//! that stored, already-normalized angle. The CPU [`super::pendulum::PendulumEnv`] instead keeps
+//! `theta` UNWRAPPED (accumulating, like the Python Gymnasium reference) and normalizes only
+//! inside the reward. The two representations describe the SAME environment because every
+//! consumer of the angle is representation-invariant: the observation trig-encodes it
+//! (`cos`/`sin`), the dynamics consume only `sin θ`, and the reward squares the normalized angle
+//! (even at the ±π seam, where the CPU's half-open `[-π, π)` and this env's closed `[-π, π]`
+//! wrap ranges may land on opposite signs of the boundary). Crossing parity is pinned by
+//! `cpu_and_gpu_pendulum_agree_across_pi_boundary_crossings` below.
 //!
 //! f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Constants are baked
 //! into the kernels; `num_envs` is unbounded (kernels tile across a `CubeCount` grid + length-guard).
@@ -352,5 +363,173 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
                 gymnasium_core::DeviceDType::F32,
             ))
         })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::classic_control::pendulum::{PendulumConfig, PendulumEnv, PendulumState};
+    use gymnasium_core::{DeviceDType, Env};
+    use std::f64::consts::{PI, TAU};
+
+    /// Read a `[len]`/`[N, D]` f32 device lease back to the host.
+    fn read_f32(
+        client: &ComputeClient<WgpuRuntime>,
+        lease: GymnasiumResult<CubeClWgpuBuffer>,
+    ) -> Vec<f32> {
+        f32::from_bytes(
+            &client.read_one_unchecked(lease.expect("typed resident lease").into_handle()),
+        )
+        .to_vec()
+    }
+
+    /// One resident step through the public typed door, from a host torque.
+    fn gpu_step(env: &mut WgpuResidentPendulum, torque: f32) -> DeviceStep {
+        let client = env.core.client();
+        let handle = client.create_from_slice(f32::as_bytes(&[torque]));
+        // SAFETY: the handle was just allocated by this env's own client, whose selector is
+        // `env.core.device()`.
+        let action = unsafe {
+            CubeClWgpuBuffer::try_from_handle(
+                handle,
+                vec![1, WgpuResidentPendulum::ACT_DIM],
+                DeviceDType::F32,
+                env.core.device().clone(),
+            )
+        }
+        .expect("typed torque lease");
+        env.step_device(action).expect("typed resident step")
+    }
+
+    /// The signed minimal angular distance between two angles (result in `[-π, π)`).
+    fn angular_distance(a: f64, b: f64) -> f64 {
+        (a - b + PI).rem_euclid(TAU) - PI
+    }
+
+    /// CPU/GPU Pendulum ANGLE-SEMANTICS contract, pinned across ±π boundary crossings.
+    ///
+    /// The two implementations deliberately REPRESENT the angle differently:
+    /// - CPU ([`PendulumEnv`], f64): `theta` is UNWRAPPED — it accumulates across steps exactly
+    ///   like the Python Gymnasium reference; only the reward normalizes it into `[-π, π)` via
+    ///   `angle_normalize`.
+    /// - GPU ([`WgpuResidentPendulum`], f32): `theta` is kept WRAPPED in `[-π, π]` by a single
+    ///   conditional ±2π wrap each step (valid because `|θ̇·dt| ≤ 0.4 < π`), and the reward uses
+    ///   the stored (already-normalized) angle directly.
+    ///
+    /// The contract: both are the SAME environment because every consumer of the angle is
+    /// representation-invariant — the observation trig-encodes it (`cos`/`sin` are 2π-periodic),
+    /// the dynamics consume it only through `sin θ`, and the reward squares the normalized angle
+    /// (even at the ±π seam, where the CPU's half-open `[-π, π)` and the GPU's closed `[-π, π]`
+    /// wrap ranges can land on opposite signs of the same boundary angle). This test drives both
+    /// implementations from the same state through the same torque schedule ACROSS repeated ±π
+    /// crossings in both directions and asserts per-step observation, reward, and
+    /// angle-modulo-2π agreement within f32/f64 cross-precision tolerance, plus the GPU's wrapped
+    /// invariant itself. It pins current behavior — a parity regression in either implementation
+    /// (e.g. a wrap at the wrong boundary, a double wrap, or a reward on unnormalized state)
+    /// breaks it loudly.
+    #[test]
+    fn cpu_and_gpu_pendulum_agree_across_pi_boundary_crossings() {
+        // Both directions of the seam: start just below +π moving up, and just above -π moving
+        // down. 60 steps stay under the 200-step cap, so no autoreset interferes.
+        for (theta0, thetadot0) in [(3.1f32, 1.0f32), (-3.1f32, -1.0f32)] {
+            // GPU lane engineered mid-episode at the chosen state (done = 0 skips the on-device
+            // init draw; step_count is fresh-all-0 from construction).
+            let mut gpu = WgpuResidentPendulum::new(1, 9);
+            let client = gpu.core.client();
+            gpu.core.state = client.create_from_slice(f32::as_bytes(&[theta0, thetadot0]));
+            gpu.core.done = client.create_from_slice(u32::as_bytes(&[0u32]));
+
+            // CPU env pinned to the identical initial state.
+            let mut cpu = PendulumEnv::new(
+                PendulumConfig::default().with_initial_state(PendulumState::new(
+                    f64::from(theta0),
+                    f64::from(thetadot0),
+                )),
+            )
+            .expect("valid CPU Pendulum config");
+            cpu.reset().expect("CPU Pendulum reset");
+
+            // Deterministic torque schedule inside the [-2, 2] action domain, including both
+            // bounds (the GPU rejects out-of-domain device actions instead of clamping, so the
+            // clamp-parity domain is exactly [-2, 2]).
+            let torques = [0.0f32, 1.5, -2.0, 0.5, -1.0, 2.0];
+
+            let mut crossings = 0usize;
+            let mut prev_winding = ((f64::from(theta0) + PI) / TAU).floor();
+            let (mut max_obs_delta, mut max_reward_delta, mut max_angle_delta) = (0f64, 0f64, 0f64);
+            for step_index in 0..60 {
+                let torque = torques[step_index % torques.len()];
+
+                let gpu_transition = gpu_step(&mut gpu, torque);
+                let gpu_obs = read_f32(&client, gpu_transition.observation_buffer());
+                let gpu_reward = read_f32(&client, gpu_transition.reward_buffer())[0];
+                let gpu_theta = f64::from(
+                    f32::from_bytes(&client.read_one_unchecked(gpu.core.state.clone()))[0],
+                );
+
+                let cpu_transition = cpu
+                    .step(PendulumEnv::action(torque).expect("torque tensor"))
+                    .expect("CPU Pendulum step");
+                let cpu_obs = cpu_transition
+                    .observation
+                    .as_slice_memory_order()
+                    .expect("contiguous CPU observation");
+                let cpu_state = cpu.state().expect("CPU Pendulum state after step");
+
+                // The GPU's wrapped-angle invariant: a single conditional wrap must keep the
+                // stored angle inside [-π, π] (up to f32(π) rounding above π itself).
+                assert!(
+                    gpu_theta.abs() <= PI + 1e-6,
+                    "GPU theta {gpu_theta} left the wrapped [-π, π] range at step {step_index}"
+                );
+
+                // Same angle modulo 2π (the representation-invariant comparison; the CPU state is
+                // unwrapped, so compare through the minimal angular distance).
+                let angle_delta = angular_distance(cpu_state.theta, gpu_theta).abs();
+                // Identical observation encoding and reward within cross-precision tolerance.
+                let obs_delta = (0..3)
+                    .map(|d| (f64::from(cpu_obs[d]) - f64::from(gpu_obs[d])).abs())
+                    .fold(0f64, f64::max);
+                let reward_delta = (f64::from(cpu_transition.reward) - f64::from(gpu_reward)).abs();
+                max_angle_delta = max_angle_delta.max(angle_delta);
+                max_obs_delta = max_obs_delta.max(obs_delta);
+                max_reward_delta = max_reward_delta.max(reward_delta);
+
+                let winding = ((cpu_state.theta + PI) / TAU).floor();
+                if winding != prev_winding {
+                    crossings += 1;
+                    prev_winding = winding;
+                }
+            }
+
+            println!(
+                "pendulum parity from ({theta0}, {thetadot0}): {crossings} crossings, \
+                 max deltas: angle {max_angle_delta:.3e}, obs {max_obs_delta:.3e}, \
+                 reward {max_reward_delta:.3e}"
+            );
+            // The run must actually exercise the seam, in this direction, repeatedly.
+            assert!(
+                crossings >= 2,
+                "torque schedule from ({theta0}, {thetadot0}) must cross ±π at least twice, got \
+                 {crossings}"
+            );
+            // Cross-precision parity bounds: >100x above the deltas measured on the wgpu runtime
+            // (angle ≤ 8.2e-7, obs ≤ 3.3e-6, reward ≤ 5.8e-6 over 60 steps, both directions), and
+            // orders of magnitude below any real crossing defect (a wrong wrap shifts the reward
+            // by up to 2π·|θ| ≈ 39 and the angle by 2π).
+            assert!(
+                max_angle_delta < 5e-4,
+                "CPU/GPU angle (mod 2π) diverged: {max_angle_delta}"
+            );
+            assert!(
+                max_obs_delta < 5e-4,
+                "CPU/GPU observation diverged: {max_obs_delta}"
+            );
+            assert!(
+                max_reward_delta < 5e-3,
+                "CPU/GPU reward diverged: {max_reward_delta}"
+            );
+        }
     }
 }

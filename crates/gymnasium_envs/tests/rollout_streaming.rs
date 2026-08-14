@@ -1,0 +1,414 @@
+//! Streamed rollout recording and complete step summaries.
+
+#![cfg(all(feature = "ndarray", feature = "dataset"))]
+
+use gymnasium_core::{
+    EnvironmentOperation, Episode, GymnasiumError, GymnasiumResult, MutationDisposition,
+    RenderMode, TrajectoryBatch, TrajectoryWriter, VectorAutoResetMode,
+};
+use gymnasium_envs::{
+    NativeEnvCatalog, NativeRolloutChunking, NativeRolloutConfig, NativeRolloutRecorder,
+    NativeVectorRolloutConfig, CART_POLE_ID,
+};
+
+/// Test seam capturing every chunk handed to the writer, with optional
+/// injected failure. Chunk counts and per-chunk episode counts are the
+/// deterministic peak-memory proxies for the streamed operation.
+#[derive(Default)]
+struct RecordingWriter {
+    batches: Vec<TrajectoryBatch<f32, usize, f32>>,
+    finished: bool,
+    fail_on_batch: Option<usize>,
+    failure: Option<GymnasiumError>,
+}
+
+impl TrajectoryWriter<f32, usize, f32> for RecordingWriter {
+    fn write_batch(&mut self, batch: &TrajectoryBatch<f32, usize, f32>) -> GymnasiumResult<()> {
+        if self.fail_on_batch == Some(self.batches.len()) {
+            return Err(self.failure.take().unwrap_or_else(|| {
+                GymnasiumError::ValueError("injected writer failure".to_string())
+            }));
+        }
+        self.batches.push(batch.clone());
+        Ok(())
+    }
+
+    fn finish(&mut self) -> GymnasiumResult<()> {
+        self.finished = true;
+        Ok(())
+    }
+}
+
+fn streamed_episodes(writer: &RecordingWriter) -> Vec<Episode<f32, usize, f32>> {
+    writer
+        .batches
+        .iter()
+        .flat_map(|batch| batch.episodes().iter().cloned())
+        .collect()
+}
+
+#[test]
+fn streamed_rollout_chunking_rejects_zero_episode_chunks_at_construction() {
+    let error = NativeRolloutChunking::new(0).unwrap_err();
+    assert!(
+        error.to_string().contains("at least one completed episode"),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("no chunking policy was constructed"),
+        "{error}"
+    );
+
+    let chunking = NativeRolloutChunking::new(3).unwrap();
+    assert_eq!(chunking.completed_episodes_per_chunk(), 3);
+}
+
+#[test]
+fn streamed_scalar_rollout_matches_materialized_output_and_reports_bounds() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let cfg = || {
+        NativeRolloutConfig::new(CART_POLE_ID, 500)
+            .with_seed(11)
+            .with_metadata_name("stream_equivalence")
+    };
+
+    let materialized = recorder.record_rollout(cfg()).unwrap();
+    let mut writer = RecordingWriter::default();
+    let report = recorder
+        .record_rollout_to(cfg(), NativeRolloutChunking::new(8).unwrap(), &mut writer)
+        .unwrap();
+
+    assert!(
+        !writer.finished,
+        "record_to must leave TrajectoryWriter::finish to the caller"
+    );
+    assert_eq!(report.spec().id(), CART_POLE_ID);
+    assert_eq!(report.chunks_written(), writer.batches.len());
+    assert_eq!(report.episodes_written(), 1);
+    assert_eq!(report.max_live_episodes(), 1);
+    assert_eq!(
+        u64::try_from(materialized.steps().len()).unwrap(),
+        report.recorded_steps()
+    );
+
+    assert_eq!(
+        streamed_episodes(&writer),
+        materialized.trajectory_batch().episodes().to_vec()
+    );
+    let metadata = writer.batches[0].metadata();
+    assert_eq!(metadata.name(), "stream_equivalence");
+    assert_eq!(
+        metadata.env_id(),
+        materialized.trajectory_batch().metadata().env_id()
+    );
+}
+
+#[test]
+fn streamed_vector_rollout_matches_materialized_episodes_for_a_single_chunk() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let cfg = || NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 30).with_seed(5);
+
+    let materialized = recorder.record_vector_rollout(cfg()).unwrap();
+    let mut writer = RecordingWriter::default();
+    let report = recorder
+        .record_vector_rollout_to(
+            cfg(),
+            NativeRolloutChunking::new(1_000).unwrap(),
+            &mut writer,
+        )
+        .unwrap();
+
+    assert_eq!(writer.batches.len(), 1);
+    assert_eq!(report.chunks_written(), 1);
+    assert_eq!(
+        writer.batches[0].episodes(),
+        materialized.trajectory_batch().episodes()
+    );
+    assert_eq!(
+        report.episodes_written(),
+        materialized.trajectory_batch().len()
+    );
+}
+
+#[test]
+fn streamed_vector_rollout_bounds_buffered_episodes_across_chunks() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let num_envs = 4_usize;
+    let chunk = 2_usize;
+    let cfg = || NativeVectorRolloutConfig::new(CART_POLE_ID, num_envs, 300).with_seed(3);
+
+    let mut writer = RecordingWriter::default();
+    let report = recorder
+        .record_vector_rollout_to(
+            cfg(),
+            NativeRolloutChunking::new(chunk).unwrap(),
+            &mut writer,
+        )
+        .unwrap();
+
+    assert!(
+        report.chunks_written() >= 3,
+        "large rollout must stream through multiple chunks, got {}",
+        report.chunks_written()
+    );
+    assert_eq!(report.max_live_episodes(), num_envs);
+    assert!(
+        report.peak_buffered_completed_episodes() < chunk + num_envs,
+        "peak buffered completed episodes {} must stay under chunk {} + workers {}",
+        report.peak_buffered_completed_episodes(),
+        chunk,
+        num_envs
+    );
+    assert_eq!(
+        report.episodes_written(),
+        writer
+            .batches
+            .iter()
+            .map(TrajectoryBatch::len)
+            .sum::<usize>()
+    );
+    for batch in &writer.batches[..writer.batches.len() - 1] {
+        assert!(
+            batch.len() >= chunk && batch.len() < chunk + num_envs,
+            "intermediate chunk holds {} episodes",
+            batch.len()
+        );
+    }
+
+    let materialized = recorder.record_vector_rollout(cfg()).unwrap();
+    let streamed = streamed_episodes(&writer);
+    assert_eq!(streamed.len(), materialized.trajectory_batch().len());
+    for worker in 0..num_envs {
+        let streamed_worker = streamed
+            .iter()
+            .filter(|episode| episode.worker_index() == Some(worker))
+            .cloned()
+            .collect::<Vec<_>>();
+        let materialized_worker = materialized
+            .trajectory_batch()
+            .episodes()
+            .iter()
+            .filter(|episode| episode.worker_index() == Some(worker))
+            .cloned()
+            .collect::<Vec<_>>();
+        assert_eq!(
+            streamed_worker, materialized_worker,
+            "worker {worker} facts must match between streamed and materialized outputs"
+        );
+    }
+}
+
+#[test]
+fn streamed_rollout_reports_writer_failure_with_publication_state() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let mut writer = RecordingWriter {
+        fail_on_batch: Some(0),
+        ..RecordingWriter::default()
+    };
+
+    let error = recorder
+        .record_vector_rollout_to(
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 60).with_seed(3),
+            NativeRolloutChunking::new(1).unwrap(),
+            &mut writer,
+        )
+        .unwrap_err();
+
+    assert!(
+        error.to_string().contains("injected writer failure"),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("0 successfully completed chunk write(s)"),
+        "{error}"
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("writer finalization was not attempted"),
+        "{error}"
+    );
+    assert!(error
+        .to_string()
+        .contains("destination publication is writer-defined/unknown"));
+    assert!(!error.to_string().contains("no destination was published"));
+    assert!(matches!(
+        error,
+        GymnasiumError::StreamedRolloutError {
+            chunks_written: 0,
+            source,
+        } if matches!(source.as_ref(), GymnasiumError::ValueError(message) if message == "injected writer failure")
+    ));
+    assert!(!writer.finished);
+}
+
+#[test]
+fn streamed_rollout_preflight_errors_report_zero_writes_and_publication_state() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+
+    let mut scalar_writer = RecordingWriter::default();
+    let scalar_error = recorder
+        .record_rollout_to(
+            NativeRolloutConfig::new("rs/DefinitelyMissing-v0", 1),
+            NativeRolloutChunking::new(1).unwrap(),
+            &mut scalar_writer,
+        )
+        .unwrap_err();
+    assert_preflight_error(scalar_error, &scalar_writer);
+
+    let mut vector_writer = RecordingWriter::default();
+    let vector_error = recorder
+        .record_vector_rollout_to(
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 1).with_render_mode(RenderMode::Image),
+            NativeRolloutChunking::new(1).unwrap(),
+            &mut vector_writer,
+        )
+        .unwrap_err();
+    assert_preflight_error(vector_error, &vector_writer);
+}
+
+fn assert_preflight_error(error: GymnasiumError, writer: &RecordingWriter) {
+    assert!(matches!(
+        error,
+        GymnasiumError::StreamedRolloutError {
+            chunks_written: 0,
+            ..
+        }
+    ));
+    assert!(error
+        .to_string()
+        .contains("writer finalization was not attempted"));
+    assert!(error
+        .to_string()
+        .contains("destination publication is writer-defined/unknown"));
+    assert!(writer.batches.is_empty());
+    assert!(!writer.finished);
+}
+
+#[test]
+fn streamed_rollout_preserves_structured_writer_source_and_disposition() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let source = GymnasiumError::EnvironmentOperationError {
+        operation: EnvironmentOperation::Step,
+        disposition: MutationDisposition::PartiallyCommitted,
+        source: Box::new(GymnasiumError::ValueError(
+            "injected provider failure".to_string(),
+        )),
+    };
+    let mut writer = RecordingWriter {
+        fail_on_batch: Some(1),
+        failure: Some(source),
+        ..RecordingWriter::default()
+    };
+
+    let error = recorder
+        .record_vector_rollout_to(
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 4, 300).with_seed(3),
+            NativeRolloutChunking::new(2).unwrap(),
+            &mut writer,
+        )
+        .unwrap_err();
+
+    match &error {
+        GymnasiumError::StreamedRolloutError {
+            chunks_written,
+            source,
+        } => {
+            assert_eq!(*chunks_written, 1);
+            assert!(matches!(
+                source.as_ref(),
+                GymnasiumError::EnvironmentOperationError {
+                    operation: EnvironmentOperation::Step,
+                    disposition: MutationDisposition::PartiallyCommitted,
+                    ..
+                }
+            ));
+        }
+        other => panic!("expected structured streamed writer error, got {other:?}"),
+    }
+    let chained_source = std::error::Error::source(&error).expect("source must be chained");
+    assert!(chained_source
+        .to_string()
+        .contains("mutation disposition: partially committed"));
+    assert!(error
+        .to_string()
+        .contains("destination publication is writer-defined/unknown"));
+    assert!(!error.to_string().contains("no destination was published"));
+    assert_eq!(writer.batches.len(), 1);
+    assert!(!writer.finished);
+}
+
+#[test]
+fn vector_rollout_step_summaries_retain_primary_and_final_transition_payloads() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+
+    let rollout = recorder
+        .record_vector_rollout(
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 200)
+                .with_seed(9)
+                .with_auto_reset_mode(VectorAutoResetMode::SameStep),
+        )
+        .unwrap();
+
+    assert!(rollout
+        .steps()
+        .iter()
+        .all(|step| step.infos().len() == 2 && step.final_infos().len() == 2));
+
+    let step = rollout
+        .steps()
+        .iter()
+        .find(|step| step.final_observation_mask().iter().any(|masked| *masked))
+        .expect("a 200-step random CartPole rollout must terminate at least one worker");
+    let final_observations = step
+        .final_observations()
+        .expect("a set final observation mask implies recorded final observations");
+    assert_eq!(final_observations.shape(), &[2, 4]);
+
+    let worker = step
+        .final_observation_mask()
+        .iter()
+        .position(|masked| *masked)
+        .unwrap();
+    let lane = &final_observations.values()[worker * 4..(worker + 1) * 4];
+    let recorded_in_batch = rollout
+        .trajectory_batch()
+        .episodes()
+        .iter()
+        .filter(|episode| episode.worker_index() == Some(worker))
+        .flat_map(|episode| episode.transitions())
+        .filter_map(|transition| transition.final_observation())
+        .any(|final_observation| final_observation.values() == lane);
+    assert!(
+        recorded_in_batch,
+        "the summary's final observation must appear among the trajectory batch's final observations"
+    );
+}
+
+#[test]
+fn scalar_rollout_step_summaries_expose_transition_info() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+
+    let rollout = recorder
+        .record_rollout(NativeRolloutConfig::new(CART_POLE_ID, 3).with_seed(2))
+        .unwrap();
+
+    for step in rollout.steps() {
+        assert!(
+            step.info().is_empty(),
+            "native classic-control transitions currently emit empty info"
+        );
+    }
+}

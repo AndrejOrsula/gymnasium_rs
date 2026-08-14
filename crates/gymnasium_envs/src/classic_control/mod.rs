@@ -15,12 +15,15 @@ pub mod mountain_car_continuous_cubecl;
 pub mod pendulum;
 #[cfg(feature = "cubecl-wgpu")]
 pub mod pendulum_cubecl;
-/// Shared surface for the GPU-resident wedge envs (the [`resident::ResidentPixelEnv`] and
-/// [`resident::ResidentContinuousEnv`] traits, plus the `hash_draw`/`cube_grid` kernel helpers and
-/// the `fresh_u32_flag_buffer` host helper shared by `cart_pole_cubecl`/`pendulum_cubecl`/
-/// `mountain_car_continuous_cubecl`/`flappy_cubecl`). `pub` under `cubecl-wgpu` (unchanged public
-/// surface); under `cubecl-cpu` alone it is a private module that exists only so
-/// `cart_pole_cubecl`'s `cubecl-cpu` physics backend can reach `resident::cube_grid`.
+/// Shared surface for the GPU-resident wedge envs: the [`resident::ResidentPixelEnv`] and
+/// [`resident::ResidentContinuousEnv`] traits plus [`resident::DeviceStep`], with the resident
+/// area's cross-cutting concerns (runtime acquisition, device-lease validation, simulation
+/// policy, host summaries) isolated as PRIVATE per-concern submodules shared by
+/// `cart_pole_cubecl`/`pendulum_cubecl`/`mountain_car_continuous_cubecl`/`flappy_cubecl` (see the
+/// seam map in `resident`'s module doc). `pub` under `cubecl-wgpu` (unchanged public surface);
+/// under `cubecl-cpu` alone it is a private module that exists only so `cart_pole_cubecl`'s
+/// `cubecl-cpu` physics backend can reach the shared `launch_dims`/`validate_launch_elements`
+/// grid/extent owners.
 #[cfg(feature = "cubecl-wgpu")]
 pub mod resident;
 #[cfg(all(feature = "cubecl-cpu", not(feature = "cubecl-wgpu")))]
@@ -94,6 +97,12 @@ macro_rules! impl_classic_config {
                 self
             }
 
+            /// Pin every reset to this exact initial state instead of drawing one.
+            ///
+            /// The state is validated at construction ([`gymnasium_core::Env::new`]):
+            /// every field must be finite and inside the per-field state domain the
+            /// env's declared observation space bounds, so accepted configurations
+            /// always reset in-space.
             #[must_use]
             pub fn with_initial_state(mut self, state: $state) -> Self {
                 self.initial_state = Some(state);
@@ -138,6 +147,73 @@ pub fn register_all(
     Ok(())
 }
 
+/// Validate one finite configuration scalar at the env's owning interface
+/// ([`gymnasium_core::Env::new`]), so junk values fail before any state exists.
+pub(crate) fn validate_finite_config(
+    env_name: &str,
+    field: &str,
+    value: f64,
+) -> gymnasium_core::GymnasiumResult<()> {
+    if !value.is_finite() {
+        return Err(gymnasium_core::GymnasiumError::InvalidConfigError(format!(
+            "{env_name} {field} must be finite, got {value}",
+        )));
+    }
+    Ok(())
+}
+
+/// Validate a `[low, high)` reset-draw range at the env's owning interface:
+/// finite, non-empty, and inside the inclusive state `domain` that the env's
+/// declared observation space bounds.
+///
+/// The domain check goes beyond upstream Python Gymnasium (which forwards any
+/// ordered bounds to its RNG): every configuration this crate accepts must
+/// reset to observations inside the declared observation space, so ranges that
+/// could draw an out-of-space state are rejected here instead of producing
+/// metadata-inconsistent episodes later.
+pub(crate) fn validate_reset_range(
+    env_name: &str,
+    low: f64,
+    high: f64,
+    domain: std::ops::RangeInclusive<f64>,
+) -> gymnasium_core::GymnasiumResult<()> {
+    validate_finite_config(env_name, "reset_low", low)?;
+    validate_finite_config(env_name, "reset_high", high)?;
+    if low >= high {
+        return Err(gymnasium_core::GymnasiumError::InvalidConfigError(format!(
+            "{env_name} reset_low must be smaller than reset_high ({low} >= {high})",
+        )));
+    }
+    if low < *domain.start() || high > *domain.end() {
+        return Err(gymnasium_core::GymnasiumError::InvalidConfigError(format!(
+            "{env_name} reset bounds [{low}, {high}) must stay within the state domain \
+                [{}, {}] declared by the observation space",
+            domain.start(),
+            domain.end(),
+        )));
+    }
+    Ok(())
+}
+
+/// Validate one initial-state field at the env's owning interface: finite and
+/// inside its inclusive per-field state domain, so a configured initial state
+/// always resets to an observation inside the declared observation space.
+pub(crate) fn validate_state_field(
+    env_name: &str,
+    field: &str,
+    value: f64,
+    domain: std::ops::RangeInclusive<f64>,
+) -> gymnasium_core::GymnasiumResult<()> {
+    if !value.is_finite() || !domain.contains(&value) {
+        return Err(gymnasium_core::GymnasiumError::InvalidConfigError(format!(
+            "{env_name} initial_state {field} must be a finite value within [{}, {}], got {value}",
+            domain.start(),
+            domain.end(),
+        )));
+    }
+    Ok(())
+}
+
 /// Construct the per-env RNG: a seeded `StdRng` when a seed is given, else one
 /// seeded from OS entropy. Shared so the seeding policy lives in one place.
 ///
@@ -161,6 +237,21 @@ pub(crate) fn finish_spec(spec: gymnasium_core::EnvSpec) -> gymnasium_core::EnvS
             gymnasium_core::RenderMode::Human,
             gymnasium_core::RenderMode::Scene,
         ])
+}
+
+/// Whether [`render_frame`] produces a text frame under this requested render
+/// mode. Kept adjacent to the dispatch so the two cannot drift (the unit test
+/// below ties them together); consumers such as the rollout recorder use this
+/// to decide whether requesting a text conversion is meaningful, instead of
+/// coercing typed non-text output to empty strings.
+#[cfg(any(feature = "dataset", test))]
+pub(crate) fn render_mode_produces_text(render_mode: &gymnasium_core::RenderMode) -> bool {
+    use gymnasium_core::RenderMode;
+    match render_mode {
+        RenderMode::Text | RenderMode::Human => true,
+        RenderMode::Other(mode) => mode == "ansi",
+        _ => false,
+    }
 }
 
 /// Shared render dispatch for the classic-control envs: a textual frame for
@@ -278,4 +369,38 @@ pub(crate) fn extract_continuous_action(
         )));
     }
     Ok(value)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{observation, render_frame, render_mode_produces_text};
+    use gymnasium_core::{RenderMode, RenderOutput};
+
+    #[test]
+    fn render_mode_produces_text_matches_the_render_frame_dispatch() {
+        for mode in [
+            RenderMode::None,
+            RenderMode::Text,
+            RenderMode::Human,
+            RenderMode::Image,
+            RenderMode::Scene,
+            RenderMode::Other("ansi".to_string()),
+            RenderMode::Other("holographic".to_string()),
+        ] {
+            let produced_text = matches!(
+                render_frame(
+                    &mode,
+                    "PredicateProbe",
+                    || "frame".to_string(),
+                    || observation([0.0]),
+                ),
+                Ok(RenderOutput::Text(_))
+            );
+            assert_eq!(
+                render_mode_produces_text(&mode),
+                produced_text,
+                "predicate drifted from render_frame for mode '{mode}'",
+            );
+        }
+    }
 }

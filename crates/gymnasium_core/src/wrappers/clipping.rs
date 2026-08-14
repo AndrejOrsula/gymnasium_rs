@@ -1,6 +1,6 @@
 use crate::{
     backend::{DType, TensorLike},
-    Env, Result, Wrapper,
+    Env, GymnasiumError, Result, Wrapper,
 };
 
 /// Wrapper that clips actions to a fixed range.
@@ -14,6 +14,12 @@ pub struct ActionClipping<T: PartialOrd + Copy> {
 impl<T: PartialOrd + Copy> ActionClipping<T> {
     /// Creates a new [`ActionClipping`] instance.
     ///
+    /// This legacy constructor retains source compatibility and does not
+    /// validate the bounds. Use [`ActionClipping::try_new`] when an invalid
+    /// range should be rejected at construction time; an invalid range supplied
+    /// here is rejected by [`Wrapper::wrap_action`] before the action is
+    /// touched.
+    ///
     /// # Arguments
     ///
     /// * `min` - The minimum value for each action.
@@ -24,6 +30,36 @@ impl<T: PartialOrd + Copy> ActionClipping<T> {
     /// * The newly created [`ActionClipping`] instance.
     pub fn new(min: T, max: T) -> Self {
         Self { min, max }
+    }
+
+    /// Creates a new [`ActionClipping`] instance, rejecting an invalid range
+    /// immediately.
+    ///
+    /// The bounds must form an ordered range: `min <= max` and both comparable
+    /// (a NaN float bound compares as unordered and is rejected). Infinite
+    /// float bounds remain valid so one-sided clipping (e.g. `[0, +inf)`) stays
+    /// expressible.
+    pub fn try_new(min: T, max: T) -> Result<Self> {
+        let clipping = Self { min, max };
+        clipping.validate_bounds()?;
+        Ok(clipping)
+    }
+
+    /// Validate the configured range without touching any action. The
+    /// [`Wrapper::wrap_action`] implementation calls this before mutating, so a
+    /// misconfigured wrapper fails instead of silently mis-clipping.
+    fn validate_bounds(&self) -> Result<()> {
+        match self.min.partial_cmp(&self.max) {
+            Some(std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => Ok(()),
+            Some(std::cmp::Ordering::Greater) => Err(GymnasiumError::ValueError(
+                "ActionClipping bounds are inverted (min > max); the action was not modified"
+                    .to_string(),
+            )),
+            None => Err(GymnasiumError::ValueError(
+                "ActionClipping bounds are unordered (NaN); the action was not modified"
+                    .to_string(),
+            )),
+        }
     }
 }
 
@@ -42,6 +78,10 @@ impl<T: PartialOrd + Copy> ActionClipping<T> {
 
 impl<E: Env<ActionDType = T>, T: PartialOrd + Copy + DType> Wrapper<E> for ActionClipping<T> {
     fn wrap_action(&self, _env: &E, action: &mut <E as Env>::ActionTensorLike) -> Result<()> {
+        // An invalid range (inverted or NaN) is rejected before the action is
+        // read or written, so the caller's action tensor is untouched on error.
+        self.validate_bounds()?;
+
         // Borrowed-host fast path: clamp in place without an owned round-trip.
         // `Ok(None)` means the backend has no sound borrowed path, so fall back
         // to the owned export/import; an `Err` is a detected aliasing conflict

@@ -10,7 +10,13 @@ targets = [
 # https://embarkstudios.github.io/cargo-deny/checks/advisories/cfg.html
 [advisories]
 unmaintained = "all"
-ignore = []
+ignore = [
+    # Author-accepted 2026-08-14: `paste` is an unmaintained compile-time
+    # proc-macro reached only transitively through
+    # `burn-ndarray`/`macerator`; no safe upgrade exists and upstream `burn`
+    # owns the migration. Revisit when `burn` moves.
+    { id = "RUSTSEC-2024-0436", reason = "unmaintained compile-time proc-macro via burn-ndarray/macerator; no safe upgrade; upstream-owned migration" },
+]
 
 # Considered when running `cargo deny check licenses`
 # https://embarkstudios.github.io/cargo-deny/checks/licenses/cfg.html

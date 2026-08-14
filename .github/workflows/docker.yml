@@ -23,6 +23,10 @@ jobs:
     steps:
       - uses: actions/checkout@v7
 
+      ## Image-resolution policy truth table for the .docker helper scripts
+      - name: Test image resolution truth table
+        run: bash .docker/test_image_resolution.bash
+
       ## Login to Docker Hub and/or GitHub container registry
       - name: Login to GitHub container registry
         if: ${{ github.event_name == 'release' }}

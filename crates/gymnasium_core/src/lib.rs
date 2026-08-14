@@ -22,10 +22,10 @@ pub use dataset::{
 #[cfg(feature = "dataset")]
 pub use dataset::{
     AutoResetMode, DatasetMetadata, Episode, EpisodeView, InfoFilter, InfoValueKind,
-    JsonlTrajectoryReader, JsonlTrajectoryWriter, RecorderOptions, ResetRecord,
-    ScalarTrajectoryRecorder, StepRecordRef, TensorRecord, TrajectoryBatch, TrajectoryWriter,
-    Transition, TransitionView, TransitionViewIter, VectorTrajectoryRecorder,
-    DATASET_SCHEMA_VERSION,
+    JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord, JsonlTrajectoryWriter,
+    RecorderOptions, ResetRecord, ScalarTrajectoryRecorder, StepRecordRef, TensorRecord,
+    TrajectoryBatch, TrajectoryWriter, Transition, TransitionView, TransitionViewIter,
+    VectorTrajectoryRecorder, DATASET_SCHEMA_VERSION,
 };
 pub use env::{
     batch_tensors, check_env, check_vector_env, split_batched_tensor, BatchSpace, BoxDynEnv,

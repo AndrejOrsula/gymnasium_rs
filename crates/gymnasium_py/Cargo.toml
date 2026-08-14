@@ -16,12 +16,18 @@ gymnasium = { workspace = true, default-features = false }
 
 pyo3 = { workspace = true, optional = true }
 
+# Declared feature matrix: `python` owns all extension code (the crate source
+# is `#![cfg(feature = "python")]`), so every named feature that advertises
+# Python-facing capability must imply it; a named feature must not compile an
+# empty cdylib. `tests/feature_matrix.rs` pins the implications and CI runs
+# both the standalone `envs` profile and the full `python,envs` profile
+# (runtime-required; see .github/workflows/rust.yml).
 [features]
 default = []
 python = ["dep:pyo3", "gymnasium/python"]
 numpy = ["python", "gymnasium/numpy"]
 ndarray = ["gymnasium/ndarray"]
-envs = ["ndarray", "gymnasium/envs"]
+envs = ["python", "ndarray", "gymnasium/envs"]
 
 [lib]
 name = "gymnasium_rs"

@@ -61,7 +61,6 @@ pub(super) enum AnyNativeContinuousVectorEnvInner {
 
 pub(super) struct NativeEnvAdapter {
     kind: NativeEnvKind,
-    id: &'static str,
     make: fn(&Registry, &NativeEnvConfig) -> GymnasiumResult<AnyNativeEnvInner>,
     make_vector: fn(
         &Registry,
@@ -71,7 +70,6 @@ pub(super) struct NativeEnvAdapter {
 }
 
 pub(super) struct NativeContinuousEnvAdapter {
-    id: &'static str,
     make: fn(&Registry, &NativeEnvConfig) -> GymnasiumResult<AnyNativeContinuousEnvInner>,
     make_vector: fn(
         &Registry,
@@ -80,10 +78,48 @@ pub(super) struct NativeContinuousEnvAdapter {
     ) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner>,
 }
 
-struct NativeEnvRegistration {
+/// The single action-family construction owner of one registration entry.
+pub(super) enum NativeFamilyAdapter {
+    Discrete(NativeEnvAdapter),
+    Continuous(NativeContinuousEnvAdapter),
+}
+
+impl NativeFamilyAdapter {
+    pub(super) const fn action_kind(&self) -> NativeActionKind {
+        match self {
+            Self::Discrete(_) => NativeActionKind::Discrete,
+            Self::Continuous(_) => NativeActionKind::Continuous,
+        }
+    }
+
+    const fn discrete(&self) -> Option<&NativeEnvAdapter> {
+        match self {
+            Self::Discrete(adapter) => Some(adapter),
+            Self::Continuous(_) => None,
+        }
+    }
+
+    const fn continuous(&self) -> Option<&NativeContinuousEnvAdapter> {
+        match self {
+            Self::Continuous(adapter) => Some(adapter),
+            Self::Discrete(_) => None,
+        }
+    }
+}
+
+/// One native environment's complete catalog registration.
+///
+/// Each entry owns everything a catalog addition needs: the canonical ID, the
+/// spec registration (identity, aliases, episode limits, and the declared
+/// typed render support consumed by the catalog's construction preflight), and
+/// the single action-family construction adapter. Adding a native environment
+/// means adding exactly one entry here; [`super::NativeEnvCatalog::new`]
+/// verifies that the registered registry contents and this table stay a
+/// one-to-one match.
+pub(super) struct NativeEnvRegistration {
     id: &'static str,
-    action_kind: NativeActionKind,
     register: fn(&mut Registry) -> GymnasiumResult<()>,
+    adapter: NativeFamilyAdapter,
 }
 
 impl NativeContinuousEnvAdapter {
@@ -128,88 +164,82 @@ impl NativeEnvAdapter {
     }
 }
 
-/// Register every environment that has a typed catalog adapter.
+/// Register every environment owned by the registration table.
 pub(super) fn register_catalog_envs(registry: &mut Registry) -> GymnasiumResult<()> {
-    for environment in &ENVIRONMENTS {
-        (environment.register)(registry)?;
+    for registration in &REGISTRATIONS {
+        (registration.register)(registry)?;
     }
     Ok(())
 }
 
-pub(super) fn action_kind_for_id(id: &str) -> Option<NativeActionKind> {
-    ENVIRONMENTS
+/// Canonical IDs owned by the registration table, in registration order.
+pub(super) fn registration_ids() -> impl Iterator<Item = &'static str> {
+    REGISTRATIONS.iter().map(|registration| registration.id)
+}
+
+fn registration_for_id(id: &str) -> Option<&'static NativeEnvRegistration> {
+    REGISTRATIONS
         .iter()
-        .find(|environment| environment.id == id)
-        .map(|environment| environment.action_kind)
+        .find(|registration| registration.id == id)
+}
+
+pub(super) fn action_kind_for_id(id: &str) -> Option<NativeActionKind> {
+    registration_for_id(id).map(|registration| registration.adapter.action_kind())
 }
 
 pub(super) fn adapter_for_id(id: &str) -> Option<&'static NativeEnvAdapter> {
-    ADAPTERS.iter().find(|adapter| adapter.id == id)
+    registration_for_id(id).and_then(|registration| registration.adapter.discrete())
 }
 
 pub(super) fn continuous_adapter_for_id(id: &str) -> Option<&'static NativeContinuousEnvAdapter> {
-    CONTINUOUS_ADAPTERS.iter().find(|adapter| adapter.id == id)
+    registration_for_id(id).and_then(|registration| registration.adapter.continuous())
 }
 
-const ENVIRONMENTS: [NativeEnvRegistration; 5] = [
+/// The one registration table: spec registration, action family, and
+/// scalar/vector construction for every native environment.
+const REGISTRATIONS: [NativeEnvRegistration; 5] = [
     NativeEnvRegistration {
         id: CART_POLE_ID,
-        action_kind: NativeActionKind::Discrete,
         register: register_cart_pole,
+        adapter: NativeFamilyAdapter::Discrete(NativeEnvAdapter {
+            kind: NativeEnvKind::CartPole,
+            make: make_cart_pole,
+            make_vector: make_cart_pole_vector,
+        }),
     },
     NativeEnvRegistration {
         id: MOUNTAIN_CAR_ID,
-        action_kind: NativeActionKind::Discrete,
         register: register_mountain_car,
+        adapter: NativeFamilyAdapter::Discrete(NativeEnvAdapter {
+            kind: NativeEnvKind::MountainCar,
+            make: make_mountain_car,
+            make_vector: make_mountain_car_vector,
+        }),
     },
     NativeEnvRegistration {
         id: ACROBOT_ID,
-        action_kind: NativeActionKind::Discrete,
         register: register_acrobot,
+        adapter: NativeFamilyAdapter::Discrete(NativeEnvAdapter {
+            kind: NativeEnvKind::Acrobot,
+            make: make_acrobot,
+            make_vector: make_acrobot_vector,
+        }),
     },
     NativeEnvRegistration {
         id: PENDULUM_ID,
-        action_kind: NativeActionKind::Continuous,
         register: register_pendulum,
+        adapter: NativeFamilyAdapter::Continuous(NativeContinuousEnvAdapter {
+            make: make_pendulum,
+            make_vector: make_pendulum_vector,
+        }),
     },
     NativeEnvRegistration {
         id: MOUNTAIN_CAR_CONTINUOUS_ID,
-        action_kind: NativeActionKind::Continuous,
         register: register_mountain_car_continuous,
-    },
-];
-
-const ADAPTERS: [NativeEnvAdapter; 3] = [
-    NativeEnvAdapter {
-        kind: NativeEnvKind::CartPole,
-        id: CART_POLE_ID,
-        make: make_cart_pole,
-        make_vector: make_cart_pole_vector,
-    },
-    NativeEnvAdapter {
-        kind: NativeEnvKind::MountainCar,
-        id: MOUNTAIN_CAR_ID,
-        make: make_mountain_car,
-        make_vector: make_mountain_car_vector,
-    },
-    NativeEnvAdapter {
-        kind: NativeEnvKind::Acrobot,
-        id: ACROBOT_ID,
-        make: make_acrobot,
-        make_vector: make_acrobot_vector,
-    },
-];
-
-const CONTINUOUS_ADAPTERS: [NativeContinuousEnvAdapter; 2] = [
-    NativeContinuousEnvAdapter {
-        id: PENDULUM_ID,
-        make: make_pendulum,
-        make_vector: make_pendulum_vector,
-    },
-    NativeContinuousEnvAdapter {
-        id: MOUNTAIN_CAR_CONTINUOUS_ID,
-        make: make_mountain_car_continuous,
-        make_vector: make_mountain_car_continuous_vector,
+        adapter: NativeFamilyAdapter::Continuous(NativeContinuousEnvAdapter {
+            make: make_mountain_car_continuous,
+            make_vector: make_mountain_car_continuous_vector,
+        }),
     },
 ];
 

@@ -91,6 +91,10 @@ impl<E: Env> NormalizeObservation<E> {
         self.count
     }
 
+    fn validate_configuration(&self) -> Result<()> {
+        validate_epsilon(self.epsilon)
+    }
+
     /// Snapshot the running mean/variance statistics for checkpointing.
     #[must_use]
     pub fn state(&self) -> NormalizeObservationState {
@@ -203,8 +207,12 @@ impl<E: Env> Wrapper<E> for NormalizeObservation<E>
 where
     E::DType: Float,
 {
+    fn pre_step(&mut self, _env: &E) -> Result<()> {
+        self.validate_configuration()
+    }
+
     fn wrap_observation(&mut self, _env: &E, observation: &mut E::TensorLike) -> Result<()> {
-        validate_epsilon(self.epsilon)?;
+        self.validate_configuration()?;
         // Borrowed-host fast path: normalize in place without an owned round-trip. The write has
         // already landed by the time the closure returns, so the staged statistics are committed
         // straight after (an error inside the closure leaves both the values and the statistics
@@ -237,6 +245,10 @@ where
         observation.replace_from_vec(values)?;
         self.commit(&staged);
         Ok(())
+    }
+
+    fn pre_reset(&mut self, _env: &E) -> Result<()> {
+        self.validate_configuration()
     }
 }
 

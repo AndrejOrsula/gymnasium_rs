@@ -9,7 +9,8 @@ use rand::{rngs::StdRng, RngExt};
 
 use super::{
     discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
-    render_frame, seeded_rng, DiscreteAction, Observation,
+    render_frame, seeded_rng, validate_finite_config, validate_state_field, DiscreteAction,
+    Observation,
 };
 
 pub const ACROBOT_ID: &str = "rs/classic_control/acrobot";
@@ -169,6 +170,16 @@ impl Env for AcrobotEnv {
     where
         Self: Sized,
     {
+        if let Some(state) = cfg.initial_state {
+            // The joint angles are trig-encoded into the observation, so any
+            // finite angle observes in-space; the angular velocities have
+            // declared observation-space domains.
+            validate_finite_config("Acrobot", "initial_state theta1", state.theta1)?;
+            validate_finite_config("Acrobot", "initial_state theta2", state.theta2)?;
+            validate_state_field("Acrobot", "dtheta1", state.dtheta1, -MAX_VEL_1..=MAX_VEL_1)?;
+            validate_state_field("Acrobot", "dtheta2", state.dtheta2, -MAX_VEL_2..=MAX_VEL_2)?;
+        }
+
         Ok(Self {
             rng: seeded_rng(cfg.seed),
             cfg,

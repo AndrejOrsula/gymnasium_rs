@@ -182,6 +182,15 @@ pub enum GymnasiumError {
         #[source]
         source: Box<GymnasiumError>,
     },
+    #[cfg(feature = "dataset")]
+    #[error(
+        "Streamed rollout failed after {chunks_written} successfully completed chunk write(s); writer finalization was not attempted; destination publication is writer-defined/unknown: {source}"
+    )]
+    StreamedRolloutError {
+        chunks_written: usize,
+        #[source]
+        source: Box<GymnasiumError>,
+    },
     #[error("Environment registry {operation} lock is poisoned")]
     RegistryLockPoisoned { operation: &'static str },
     #[error("Failed to register environment: {0}")]

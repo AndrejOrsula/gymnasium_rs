@@ -1,0 +1,330 @@
+//! Private validation owner of the vector runtime (see the seam map in
+//! [`super`]): reset-plan resolution, vector return coherence rules,
+//! per-worker step classification, and the vector worker/operation error
+//! constructors. Every vector implementation proves its reset/step returns
+//! through this one rule set.
+
+use crate::env::ResetOptions;
+use crate::{
+    backend::{DType, TensorLike},
+    space::SpaceCheck,
+    GymnasiumError, MutationDisposition, Result, Space, VectorOperation,
+};
+
+use super::{
+    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetPlan, VectorResetReturn,
+    VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
+};
+
+impl VectorResetOptions {
+    /// Validate worker counts, mask semantics, and inactive-worker options.
+    pub fn resolve(self, num_envs: usize) -> Result<VectorResetPlan> {
+        let reset_mask = normalize_reset_mask(num_envs, self.reset_mask.as_deref())?;
+        let worker_options = match self.worker_options {
+            Some(worker_options) => {
+                if worker_options.len() != num_envs {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "Vector worker reset options must have length {num_envs}, got {}",
+                        worker_options.len()
+                    )));
+                }
+                worker_options
+            }
+            None => vec![ResetOptions::new(); num_envs],
+        };
+
+        for (worker_index, (should_reset, options)) in reset_mask
+            .iter()
+            .copied()
+            .zip(worker_options.iter())
+            .enumerate()
+        {
+            if !should_reset && !options.is_empty() {
+                return Err(vector_worker_error(
+                    "reset option validation",
+                    worker_index,
+                    GymnasiumError::ValueError(
+                        "non-empty reset options were supplied for a worker excluded by reset_mask"
+                            .to_string(),
+                    ),
+                ));
+            }
+        }
+
+        Ok(VectorResetPlan {
+            reset_mask,
+            worker_options,
+        })
+    }
+}
+
+impl VectorResetPlan {
+    /// Reject non-empty worker options for a vector implementation that does
+    /// not support per-worker seed or info reset controls.
+    pub fn require_empty_worker_options(&self) -> Result<()> {
+        for (worker_index, options) in self.worker_options.iter().enumerate() {
+            if !options.is_empty() {
+                return Err(vector_worker_error(
+                    "reset",
+                    worker_index,
+                    GymnasiumError::UnsupportedResetOptions {
+                        seed_requested: options.seed().is_some(),
+                        info_keys: options.info().keys().cloned().collect(),
+                    },
+                ));
+            }
+        }
+        Ok(())
+    }
+}
+
+impl<V> VectorResetReturn<V>
+where
+    V: VectorEnv,
+{
+    /// Validate reset fields that do not require the producer's observation space.
+    pub fn validate_structure(&self, expected: usize) -> Result<()> {
+        validate_vector_step_len("reset_mask", self.reset_mask.len(), expected)?;
+        validate_vector_step_len("infos", self.infos.num_envs(), expected)?;
+        if !self.reset_mask.iter().any(|reset| *reset) {
+            return Err(GymnasiumError::ValueError(
+                "vector reset result must reset at least one worker".to_string(),
+            ));
+        }
+        Ok(())
+    }
+
+    /// Validate one complete reset result against its producing environment.
+    pub fn validate_for(&self, env: &V) -> Result<()> {
+        let expected = env.num_envs();
+        self.validate_structure(expected)?;
+        validate_vector_observations(
+            "reset observations",
+            env.batched_observation_space(),
+            &self.observations,
+        )
+    }
+}
+
+impl<V> VectorStepReturn<V>
+where
+    V: VectorEnv,
+{
+    /// Validate shape-independent vector-return structure.
+    pub fn validate_structure(&self, expected: usize) -> Result<()> {
+        self.validate_worker_lengths(expected)?;
+
+        let has_any_final = self.final_observation_mask.iter().any(|value| *value);
+        match (has_any_final, self.final_observations.is_some()) {
+            (true, false) => {
+                return Err(GymnasiumError::ValueError(
+                    "final_observation_mask contains true but final_observations is absent"
+                        .to_string(),
+                ));
+            }
+            (false, true) => {
+                return Err(GymnasiumError::ValueError(
+                    "final_observations is present but final_observation_mask contains no true entries"
+                        .to_string(),
+                ));
+            }
+            _ => {}
+        }
+
+        for worker_index in 0..expected {
+            self.worker_step_unchecked(worker_index)?;
+        }
+        Ok(())
+    }
+
+    /// Validate one complete step result against its producing environment and autoreset mode.
+    pub fn validate_for(&self, env: &V) -> Result<()> {
+        let expected = env.num_envs();
+        self.validate_structure(expected)?;
+        validate_vector_observations(
+            "step observations",
+            env.batched_observation_space(),
+            &self.observations,
+        )?;
+        if let Some(final_observations) = &self.final_observations {
+            validate_vector_observations(
+                "final observations",
+                env.batched_observation_space(),
+                final_observations,
+            )?;
+        }
+
+        for worker_index in 0..expected {
+            let worker = self.worker_step_unchecked(worker_index)?;
+            let legal = match env.auto_reset_mode() {
+                VectorAutoResetMode::Disabled => worker.kind() == VectorWorkerStepKind::Transition,
+                VectorAutoResetMode::NextStep => {
+                    worker.kind() != VectorWorkerStepKind::SameStepAutoReset
+                }
+                VectorAutoResetMode::SameStep => {
+                    worker.kind() != VectorWorkerStepKind::NextStepAutoReset
+                        && worker.done() == self.auto_reset_mask[worker_index]
+                }
+            };
+            if !legal {
+                return Err(GymnasiumError::ValueError(format!(
+                    "worker {worker_index} returned '{}' under '{}' autoreset mode",
+                    worker.kind().as_str(),
+                    env.auto_reset_mode().as_str(),
+                )));
+            }
+        }
+        Ok(())
+    }
+
+    pub fn validate_worker_lengths(&self, expected: usize) -> Result<()> {
+        validate_vector_step_len("rewards", self.rewards.len(), expected)?;
+        validate_vector_step_len("terminations", self.terminations.len(), expected)?;
+        validate_vector_step_len("truncations", self.truncations.len(), expected)?;
+        validate_vector_step_len("infos", self.infos.num_envs(), expected)?;
+        validate_vector_step_len("auto_reset_mask", self.auto_reset_mask.len(), expected)?;
+        validate_vector_step_len(
+            "final_observation_mask",
+            self.final_observation_mask.len(),
+            expected,
+        )?;
+        validate_vector_step_len("final_infos", self.final_infos.num_envs(), expected)?;
+        Ok(())
+    }
+
+    pub fn worker_step(&self, worker_index: usize) -> Result<VectorWorkerStep> {
+        let num_workers = self.rewards.len();
+        self.validate_structure(num_workers)?;
+        if worker_index >= num_workers {
+            return Err(GymnasiumError::ValueError(format!(
+                "Worker index {worker_index} is outside vector step return with {num_workers} workers"
+            )));
+        }
+
+        self.worker_step_unchecked(worker_index)
+    }
+
+    /// Classify every worker after one whole-return validation pass.
+    pub fn worker_steps(&self, expected: usize) -> Result<Vec<VectorWorkerStep>> {
+        self.validate_structure(expected)?;
+        (0..expected)
+            .map(|worker_index| self.worker_step_unchecked(worker_index))
+            .collect()
+    }
+
+    /// Validate this return against its producer and classify every worker in one pass.
+    #[cfg(feature = "dataset")]
+    pub(crate) fn worker_steps_for(&self, env: &V) -> Result<Vec<VectorWorkerStep>> {
+        self.validate_for(env)?;
+        (0..env.num_envs())
+            .map(|worker_index| self.worker_step_unchecked(worker_index))
+            .collect()
+    }
+
+    fn worker_step_unchecked(&self, worker_index: usize) -> Result<VectorWorkerStep> {
+        let terminated = self.terminations[worker_index];
+        let truncated = self.truncations[worker_index];
+        let done = terminated || truncated;
+        let auto_reset = self.auto_reset_mask[worker_index];
+        let has_final_observation = self.final_observation_mask[worker_index];
+
+        if has_final_observation && !done {
+            return Err(GymnasiumError::ValueError(format!(
+                "final_observation_mask is true for worker {worker_index}, but the worker is not \
+                 terminated or truncated"
+            )));
+        }
+        if auto_reset && done && !has_final_observation {
+            return Err(GymnasiumError::ValueError(format!(
+                "same-step autoreset worker {worker_index} is missing a final observation"
+            )));
+        }
+
+        let kind = match (auto_reset, done) {
+            (true, false) => VectorWorkerStepKind::NextStepAutoReset,
+            (true, true) => VectorWorkerStepKind::SameStepAutoReset,
+            (false, _) => VectorWorkerStepKind::Transition,
+        };
+
+        Ok(VectorWorkerStep {
+            worker_index,
+            kind,
+            terminated,
+            truncated,
+            has_final_observation,
+        })
+    }
+}
+
+fn normalize_reset_mask(num_envs: usize, mask: Option<&[bool]>) -> Result<Vec<bool>> {
+    let mask = match mask {
+        Some(mask) => {
+            if mask.len() != num_envs {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Reset mask must have length {num_envs}, got {}",
+                    mask.len()
+                )));
+            }
+            if !mask.iter().any(|value| *value) {
+                return Err(GymnasiumError::ValueError(
+                    "Reset mask must reset at least one worker".to_string(),
+                ));
+            }
+            mask.to_vec()
+        }
+        None => vec![true; num_envs],
+    };
+    Ok(mask)
+}
+
+pub(super) fn vector_worker_error(
+    operation: &'static str,
+    worker_index: usize,
+    source: GymnasiumError,
+) -> GymnasiumError {
+    GymnasiumError::VectorWorkerError {
+        operation,
+        worker_index,
+        source: Box::new(source),
+    }
+}
+
+pub(super) fn vector_operation_error(
+    operation: VectorOperation,
+    failed_worker: Option<usize>,
+    committed_workers: Vec<usize>,
+    disposition: MutationDisposition,
+    source: GymnasiumError,
+) -> GymnasiumError {
+    GymnasiumError::VectorOperationError {
+        operation,
+        failed_worker,
+        committed_workers,
+        disposition,
+        source: Box::new(source),
+    }
+}
+
+fn validate_vector_step_len(field: &str, actual: usize, expected: usize) -> Result<()> {
+    if actual == expected {
+        Ok(())
+    } else {
+        Err(GymnasiumError::ValueError(format!(
+            "{field} must have {expected} worker entries, got {actual}"
+        )))
+    }
+}
+
+fn validate_vector_observations<A, T, S>(label: &str, space: &S, value: &T) -> Result<()>
+where
+    A: DType,
+    T: TensorLike<A>,
+    S: Space<A, T>,
+{
+    match space.check(value) {
+        SpaceCheck::Valid => Ok(()),
+        SpaceCheck::Invalid(issue) => Err(GymnasiumError::ValueError(format!(
+            "{label} are invalid for batched_observation_space: {issue}"
+        ))),
+    }
+}

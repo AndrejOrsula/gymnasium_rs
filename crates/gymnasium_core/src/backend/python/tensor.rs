@@ -65,6 +65,10 @@ impl<T: DType> PyTensor<T> {
                 values.len()
             )));
         }
+        // A `shape` attribute is caller-provided metadata; require the realized
+        // structure to agree with it (element count alone cannot detect e.g. a
+        // claimed [2, 2] realized as [1, 4]).
+        validate_realized_shape::<T>(&converted, &shape)?;
 
         Ok(Self {
             object: object.clone().unbind(),
@@ -143,6 +147,12 @@ where
     fn to_vec(&self) -> Result<Vec<T>> {
         Python::attach(|py| {
             let object = self.object.bind(py);
+            // Reject externally mutated shape metadata before invoking an
+            // arbitrary Python conversion protocol. Besides producing the
+            // owning shape error, this avoids allocation or side effects from
+            // `tolist()` for an object that can no longer satisfy this tensor's
+            // recorded contract.
+            validate_live_shape_metadata(object, &self.shape)?;
             let converted = if object.hasattr("tolist").map_err(|err| {
                 GymnasiumError::TypeError(format!(
                     "Python tensor tolist availability check failed: {err}"
@@ -154,6 +164,10 @@ where
             } else {
                 object.clone()
             };
+            // `tolist()` itself is arbitrary Python code and may mutate a
+            // shape-bearing object, so retain the post-conversion check as
+            // well as the pre-conversion guard above.
+            validate_live_shape_metadata(object, &self.shape)?;
             let mut values = Vec::new();
             flatten_values::<T>(&converted, &mut values)?;
             let expected = element_count(&self.shape)?;
@@ -164,6 +178,10 @@ where
                     values.len()
                 )));
             }
+            // The live Python object stays externally mutable behind the shape
+            // metadata recorded at construction; re-validate the realized
+            // structure so a same-count reshape cannot silently flatten wrong.
+            validate_realized_shape::<T>(&converted, &self.shape)?;
             Ok(values)
         })
     }
@@ -203,6 +221,62 @@ where
         .map(|_| build_nested_object(py, &shape[1..], data, offset))
         .collect::<Result<Vec<_>>>()?;
     Ok(PyList::new(py, children)?.into_any().unbind())
+}
+
+fn validate_live_shape_metadata(object: &Bound<'_, PyAny>, recorded: &[usize]) -> Result<()> {
+    if !object.hasattr("shape").map_err(|err| {
+        GymnasiumError::TypeError(format!(
+            "Python tensor shape availability check failed: {err}"
+        ))
+    })? {
+        return Ok(());
+    }
+
+    let live = object
+        .getattr("shape")
+        .map_err(|err| {
+            GymnasiumError::TypeError(format!("Python tensor shape access failed: {err}"))
+        })?
+        .extract::<Vec<usize>>()
+        .map_err(|err| {
+            GymnasiumError::TypeError(format!("Python tensor shape is invalid: {err}"))
+        })?;
+    if live != recorded {
+        return Err(GymnasiumError::TypeError(format!(
+            "Python tensor live shape metadata {live:?} disagrees with recorded shape metadata \
+             {recorded:?}; the tensor was not modified"
+        )));
+    }
+    Ok(())
+}
+
+/// Validate the realized (live) structure of a converted Python value against the
+/// recorded shape metadata.
+///
+/// The underlying Python object stays externally mutable after construction, so
+/// recorded shape metadata can go stale in ways a bare element count cannot detect
+/// (e.g. a `[2, 2]` list mutated into `[1, 4]`). The observable structure of a
+/// nested list representation ends at the first zero-sized dimension (an empty
+/// list carries no deeper nesting), so the inferred shape is compared against the
+/// recorded shape truncated just after its first zero; zero-element tensors thus
+/// remain fully supported. This is a read-side check: on error the tensor was not
+/// modified.
+fn validate_realized_shape<'py, T>(converted: &Bound<'py, PyAny>, recorded: &[usize]) -> Result<()>
+where
+    T: for<'a> FromPyObject<'a, 'py>,
+{
+    let observed = infer_shape::<T>(converted)?;
+    let observable = match recorded.iter().position(|&dim| dim == 0) {
+        Some(index) => &recorded[..=index],
+        None => recorded,
+    };
+    if observed != observable {
+        return Err(GymnasiumError::TypeError(format!(
+            "Python tensor realized shape {observed:?} disagrees with recorded shape metadata \
+             {recorded:?}; the tensor was not modified"
+        )));
+    }
+    Ok(())
 }
 
 fn infer_shape<'py, T>(object: &Bound<'py, PyAny>) -> Result<Vec<usize>>

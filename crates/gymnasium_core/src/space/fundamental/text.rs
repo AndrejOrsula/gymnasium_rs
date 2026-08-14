@@ -7,6 +7,13 @@ use crate::{
     GymnasiumError, Result,
 };
 
+/// A scalar, variable-length space of ASCII-alphanumeric character tensors.
+///
+/// Samples are rank-1 tensors whose length varies within `min_len..=max_len`;
+/// the space deliberately has no fixed sample shape. [`Space::shape`] reports
+/// the `[max_len]` capacity bound only, and [`Space::fixed_tensor_shape`]
+/// rejects this space so fixed-tensor vector batching cannot silently pad or
+/// truncate text values.
 #[derive(Clone)]
 pub struct AlphanumericSpace<V>
 where
@@ -27,6 +34,14 @@ where
     T: TensorLike<V>,
     V: DType + rand::distr::uniform::SampleUniform + Into<u8> + Copy,
 {
+    /// The maximum sample capacity `[max_len]` — NOT a realized sample shape.
+    ///
+    /// This space is scalar and variable-length: realized samples are rank-1
+    /// tensors whose length varies within `min_len..=max_len`, so no fixed
+    /// tensor shape exists. Fixed-tensor batching must consult
+    /// [`Space::fixed_tensor_shape`], which rejects this space with
+    /// [`SpaceBatchabilityIssue::VariableLengthText`] instead of padding to or
+    /// reporting `[max_len]` as if every sample realized it.
     fn shape(&self) -> &[usize] {
         &self.shape
     }
@@ -211,6 +226,11 @@ where
         *self.len_range.end()
     }
 
+    /// The maximum sample capacity `[max_len]` — NOT a realized sample shape.
+    ///
+    /// Realized samples are rank-1 tensors of variable length within
+    /// `min_len..=max_len`; see the [`Space::shape`] implementation on this
+    /// type for the full contract.
     #[must_use]
     pub fn shape(&self) -> &[usize] {
         &self.shape

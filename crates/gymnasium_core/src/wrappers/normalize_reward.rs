@@ -83,7 +83,7 @@ impl<E: Env> NormalizeReward<E> {
         self
     }
 
-    /// Set gamma while rejecting non-finite values immediately.
+    /// Set gamma while rejecting values outside the `[0, 1)` discount interval immediately.
     pub fn try_with_gamma(mut self, gamma: f64) -> Result<Self> {
         validate_gamma(gamma)?;
         self.gamma = gamma;
@@ -111,6 +111,11 @@ impl<E: Env> NormalizeReward<E> {
     #[must_use]
     pub fn count(&self) -> u64 {
         self.count
+    }
+
+    fn validate_configuration(&self) -> Result<()> {
+        validate_gamma(self.gamma)?;
+        validate_epsilon(self.epsilon)
     }
 
     /// Snapshot the running statistics (including the in-flight per-episode discounted-return
@@ -159,9 +164,12 @@ impl<E: Env> Default for NormalizeReward<E> {
 }
 
 impl<E: Env> Wrapper<E> for NormalizeReward<E> {
+    fn pre_step(&mut self, _env: &E) -> Result<()> {
+        self.validate_configuration()
+    }
+
     fn wrap_reward(&mut self, _env: &E, reward: &mut E::RewardType) -> Result<()> {
-        validate_gamma(self.gamma)?;
-        validate_epsilon(self.epsilon)?;
+        self.validate_configuration()?;
         if !reward.is_finite() {
             return Err(GymnasiumError::ValueError(
                 "NormalizeReward reward must be finite".to_string(),
@@ -208,10 +216,13 @@ impl<E: Env> Wrapper<E> for NormalizeReward<E> {
     }
 
     fn post_reset(&mut self, _env: &E) -> Result<()> {
-        validate_gamma(self.gamma)?;
-        validate_epsilon(self.epsilon)?;
+        self.validate_configuration()?;
         self.discounted_return = 0.0;
         Ok(())
+    }
+
+    fn pre_reset(&mut self, _env: &E) -> Result<()> {
+        self.validate_configuration()
     }
 }
 
@@ -481,6 +492,39 @@ mod tests {
             NormalizeReward::<TestEnv>::new().try_with_epsilon(f64::NAN),
             Err(GymnasiumError::ValueError(_))
         ));
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn gamma_outside_the_unit_interval_is_rejected_before_mutation() {
+        // A discount factor is only meaningful within [0, 1): gamma >= 1 makes the
+        // running discounted return diverge and a negative gamma flips its sign.
+        for gamma in [1.0, 1.5, -0.1] {
+            assert!(
+                matches!(
+                    NormalizeReward::<TestEnv>::new().try_with_gamma(gamma),
+                    Err(GymnasiumError::ValueError(_))
+                ),
+                "gamma {gamma} must be rejected by try_with_gamma"
+            );
+        }
+        assert!(NormalizeReward::<TestEnv>::new()
+            .try_with_gamma(0.0)
+            .is_ok());
+        assert!(NormalizeReward::<TestEnv>::new()
+            .try_with_gamma(0.99)
+            .is_ok());
+
+        let env = TestEnv::new(TestEnvConfig).expect("env construction");
+        let mut wrapper = NormalizeReward::<TestEnv>::new().with_gamma(1.0);
+        let before = wrapper.state();
+        let mut reward = 1.0_f32;
+        let error = wrapper
+            .wrap_reward(&env, &mut reward)
+            .expect_err("gamma = 1.0 must be rejected before any mutation");
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert_eq!(reward, 1.0, "the rejected reward is unchanged");
+        assert_eq!(wrapper.state(), before, "wrapper state is unchanged");
     }
 
     #[cfg(feature = "serde")]

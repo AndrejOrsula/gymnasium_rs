@@ -1,4 +1,5 @@
 import re
+import warnings
 
 import gymnasium as gym
 import numpy as np
@@ -114,18 +115,21 @@ def test_rust_pendulum_env_exposes_continuous_gymnasium_contract():
         observation, info = env.reset(seed=11)
         assert observation.shape == (3,)
         assert info == {}
-        observation, reward, terminated, truncated, info = env.step(
-            np.array([0.25], dtype=np.float32)
-        )
-        assert observation.shape == (3,)
-        assert isinstance(float(reward), float)
-        assert not terminated
-        assert not truncated
-        assert info == {}
-        with pytest.raises(TypeError, match="not booleans"):
-            env.step(True)
-        with pytest.raises(ValueError, match="must be finite"):
-            env.step(np.array([np.nan], dtype=np.float32))
+        with warnings.catch_warnings(record=True) as action_warnings:
+            warnings.simplefilter("always", DeprecationWarning)
+            observation, reward, terminated, truncated, info = env.step(
+                np.array([0.25], dtype=np.float32)
+            )
+            assert observation.shape == (3,)
+            assert isinstance(float(reward), float)
+            assert not terminated
+            assert not truncated
+            assert info == {}
+            with pytest.raises(TypeError, match="not booleans"):
+                env.step(True)
+            with pytest.raises(ValueError, match="must be finite"):
+                env.step(np.array([np.nan], dtype=np.float32))
+        assert not action_warnings, action_warnings
     finally:
         env.close()
 

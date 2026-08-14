@@ -48,14 +48,13 @@ use gymnasium_core::{
 use rand::{rngs::StdRng, RngExt};
 
 use super::cart_pole::{CartPoleConfig, CartPoleState};
-use super::resident::cube_grid;
 #[cfg(feature = "cubecl-wgpu")]
 use super::resident::{
-    catch_provider_panic, hash_draw, launch_dims, read_device_values, resident_lease,
+    catch_provider_panic, hash_draw, read_device_values, resident_lease, runtime_client,
     validate_buffer_bytes, validate_device_discrete_action_buffer,
-    validate_host_discrete_action_row, validate_host_discrete_action_rows,
-    validate_launch_elements, ResidentCore,
+    validate_host_discrete_action_row, validate_host_discrete_action_rows, ResidentCore,
 };
+use super::resident::{launch_dims, validate_launch_elements};
 use super::{observation, seeded_rng, DiscreteAction, Observation};
 
 // MUST mirror super::cart_pole exactly (the parity test is the drift guard).
@@ -323,6 +322,14 @@ fn render_pixels(in_state: &Array<f32>, out: &mut Array<f32>) {
 ///   (host f64 <-> device f32 at the boundary); GPU-resident, within-tolerance parity.
 pub trait CartPolePhysics {
     fn new() -> Self;
+    /// Advance every lane one Euler step.
+    ///
+    /// # Panics
+    ///
+    /// Panics — before any launch, with host state untouched — when the lane count exceeds
+    /// CubeCL's `u32` kernel-index limit. [`CartPoleCubeVectorEnv::new`] validates `num_envs`
+    /// through the shared `validate_launch_elements` owner at construction, so env-driven
+    /// launches can never reach this; only a direct caller passing oversized slices can.
     fn step(
         &self,
         in_x: &[f64],
@@ -331,6 +338,15 @@ pub trait CartPolePhysics {
         in_theta_dot: &[f64],
         in_action: &[u32],
     ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>);
+}
+
+/// Narrow a live-lane count to CubeCL's `u32` launch index for the host-state physics backends.
+/// The owning [`CartPoleCubeVectorEnv::new`] validates `num_envs` via the shared
+/// `validate_launch_elements` owner, so this cannot fail for env-driven launches; a direct
+/// [`CartPolePhysics::step`] caller exceeding the limit gets a loud panic (before any launch or
+/// state mutation) instead of a silently truncated launch.
+fn checked_physics_lanes(n: usize) -> u32 {
+    u32::try_from(n).expect("CartPole physics lane count exceeds the u32 kernel-index limit")
 }
 
 /// f64 CartPole physics on the cubecl-cpu (MLIR) runtime.
@@ -353,6 +369,8 @@ impl CartPolePhysics for CpuPhysics {
         in_action: &[u32],
     ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
         let n = in_x.len();
+        // The cubecl-cpu MLIR backend's single runtime-acquisition point (the WGPU paths route
+        // through the resident area's private `runtime_client`; this is its cpu counterpart).
         let client = CpuRuntime::client(&Default::default());
 
         let h_x = client.create_from_slice(f64::as_bytes(in_x));
@@ -367,13 +385,12 @@ impl CartPolePhysics for CpuPhysics {
         let o_theta = client.empty(bytes);
         let o_theta_dot = client.empty(bytes);
 
-        let block = (n as u32).clamp(1, CARTPOLE_CUBE_BLOCK);
-        let num_cubes = (n as u32).div_ceil(block);
+        let (cubes, dim) = launch_dims(checked_physics_lanes(n), CARTPOLE_CUBE_BLOCK);
         unsafe {
             cartpole_step_kernel::launch::<CpuRuntime>(
                 &client,
-                cube_grid(num_cubes),
-                CubeDim::new_1d(block),
+                cubes,
+                dim,
                 ArrayArg::from_raw_parts(h_x, n),
                 ArrayArg::from_raw_parts(h_x_dot, n),
                 ArrayArg::from_raw_parts(h_theta, n),
@@ -416,7 +433,8 @@ impl CartPolePhysics for WgpuPhysics {
         in_action: &[u32],
     ) -> (Vec<f64>, Vec<f64>, Vec<f64>, Vec<f64>) {
         let n = in_x.len();
-        let client = WgpuRuntime::client(&Default::default());
+        // Acquired through the resident area's one private WGPU acquisition point.
+        let client = runtime_client(&Default::default());
 
         let narrow = |v: &[f64]| -> Vec<f32> { v.iter().map(|&x| x as f32).collect() };
         let fx = narrow(in_x);
@@ -436,13 +454,12 @@ impl CartPolePhysics for WgpuPhysics {
         let o_theta = client.empty(bytes);
         let o_theta_dot = client.empty(bytes);
 
-        let block = (n as u32).clamp(1, CARTPOLE_CUBE_BLOCK);
-        let num_cubes = (n as u32).div_ceil(block);
+        let (cubes, dim) = launch_dims(checked_physics_lanes(n), CARTPOLE_CUBE_BLOCK);
         unsafe {
             cartpole_step_kernel_f32::launch::<WgpuRuntime>(
                 &client,
-                cube_grid(num_cubes),
-                CubeDim::new_1d(block),
+                cubes,
+                dim,
                 ArrayArg::from_raw_parts(h_x, n),
                 ArrayArg::from_raw_parts(h_x_dot, n),
                 ArrayArg::from_raw_parts(h_theta, n),
@@ -510,6 +527,10 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
                 "CubeCartPoleVectorEnv requires num_envs >= 1".to_string(),
             ));
         }
+        // The one launch-size-narrowing owner: rejecting oversized lane counts here, before any
+        // state exists, keeps every later `CartPolePhysics::step` u32 narrowing an invariant
+        // instead of an inline unchecked conversion.
+        validate_launch_elements(num_envs, 1, "CartPole cube physics lanes")?;
         if cfg.reset_low >= cfg.reset_high {
             return Err(GymnasiumError::InvalidConfigError(format!(
                 "CartPole reset_low must be smaller than reset_high ({} >= {})",

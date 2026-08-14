@@ -2,7 +2,7 @@
 
 use gymnasium_core::{
     registration, space::BoxSpace, BoxDynEnv, Env, EnvConfig, EnvFactory, EnvSource, EnvSpec,
-    GymnasiumResult, Registry, ResetReturn, RewardSemantics, StepReturn,
+    GymnasiumResult, Registry, ResetReturn, RewardRange, RewardSemantics, StepReturn,
 };
 use std::{num::NonZeroU32, sync::Mutex, time::Duration};
 
@@ -163,6 +163,24 @@ fn env_spec_timing_and_reward_semantics_are_explicit_and_validated() {
         rust_spec("rs/registration/zero_interval").with_decision_interval(Duration::ZERO),
     );
     assert!(error.contains("decision_interval must be greater than zero"));
+}
+
+#[test]
+fn reward_range_rejects_nan_bounds_but_keeps_unbounded_ranges() {
+    assert!(RewardRange::new(Some(f64::NAN), Some(1.0)).is_err());
+    assert!(RewardRange::new(Some(0.0), Some(f64::NAN)).is_err());
+    assert!(RewardRange::new(Some(f64::NAN), None).is_err());
+    assert!(RewardRange::new(None, Some(f64::NAN)).is_err());
+
+    let error = error_string(
+        rust_spec("rs/registration/nan_reward").with_reward_range(Some(f64::NAN), None),
+    );
+    assert!(error.contains("NaN"), "{error}");
+
+    // Unbounded (infinite) reward ranges stay representable; only NaN is meaningless.
+    assert!(RewardRange::new(Some(f64::NEG_INFINITY), Some(f64::INFINITY)).is_ok());
+    assert!(RewardRange::new(None, None).is_ok());
+    assert!(RewardRange::new(Some(-1.0), Some(1.0)).is_ok());
 }
 
 #[test]

@@ -4,7 +4,7 @@
 use gymnasium_core::VectorWorkerStepKind;
 use gymnasium_core::{
     check_env, CheckOptions, Env, EnvExt, EnvironmentOperation, GymnasiumError, InfoValue,
-    MutationDisposition, Registry, RenderMode, RenderOutput, ResetOptions, RewardSemantics,
+    MutationDisposition, Registry, RenderMode, RenderOutput, ResetOptions, RewardSemantics, Space,
     TensorLike, VectorEnv, VectorResetOptions,
 };
 use gymnasium_envs::{
@@ -927,6 +927,139 @@ fn continuous_envs_reject_nonfinite_actions_without_mutating_state() {
 }
 
 #[test]
+fn native_config_validation_rejects_invalid_values_before_construction() {
+    // Non-finite reset bounds previously survived construction and panicked inside
+    // reset()'s random_range; they must fail at the owning interface, Env::new.
+    assert!(CartPoleEnv::new(CartPoleConfig::default().with_reset_bounds(f64::NAN, 0.05)).is_err());
+    assert!(
+        CartPoleEnv::new(CartPoleConfig::default().with_reset_bounds(-0.05, f64::INFINITY))
+            .is_err()
+    );
+    assert!(MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default().with_reset_bounds(f64::NAN, -0.4)
+    )
+    .is_err());
+
+    // The reset draw feeds state fields directly, so the range must stay inside the
+    // state domain that the declared observation space bounds.
+    assert!(CartPoleEnv::new(CartPoleConfig::default().with_reset_bounds(-1.0, 1.0)).is_err());
+    assert!(
+        MountainCarEnv::new(MountainCarConfig::default().with_reset_bounds(-2.0, -1.9)).is_err()
+    );
+
+    // Non-finite scalar parameters are rejected.
+    assert!(
+        MountainCarEnv::new(MountainCarConfig::default().with_goal_velocity(f64::NAN)).is_err()
+    );
+    assert!(MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default().with_goal_velocity(f64::INFINITY)
+    )
+    .is_err());
+    assert!(PendulumEnv::new(PendulumConfig::default().with_gravity(f64::NAN)).is_err());
+    assert!(PendulumEnv::new(PendulumConfig::default().with_gravity(f64::INFINITY)).is_err());
+
+    // Initial states must be finite and inside the state domain the observation
+    // space declares, so that every accepted configuration resets in-space.
+    assert!(CartPoleEnv::new(
+        CartPoleConfig::default().with_initial_state(CartPoleState::new(f64::NAN, 0.0, 0.0, 0.0))
+    )
+    .is_err());
+    assert!(CartPoleEnv::new(
+        CartPoleConfig::default().with_initial_state(CartPoleState::new(10.0, 0.0, 0.0, 0.0))
+    )
+    .is_err());
+    assert!(MountainCarEnv::new(
+        MountainCarConfig::default().with_initial_state(MountainCarState::new(2.0, 0.0))
+    )
+    .is_err());
+    assert!(MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default()
+            .with_initial_state(MountainCarContinuousState::new(-0.5, 1.0))
+    )
+    .is_err());
+    assert!(PendulumEnv::new(
+        PendulumConfig::default().with_initial_state(PendulumState::new(0.0, 100.0))
+    )
+    .is_err());
+    assert!(AcrobotEnv::new(
+        AcrobotConfig::default().with_initial_state(AcrobotState::new(0.0, 0.0, 100.0, 0.0))
+    )
+    .is_err());
+    assert!(AcrobotEnv::new(
+        AcrobotConfig::default().with_initial_state(AcrobotState::new(
+            f64::INFINITY,
+            0.0,
+            0.0,
+            0.0
+        ))
+    )
+    .is_err());
+}
+
+#[test]
+fn accepted_configs_reset_inside_the_declared_observation_space() {
+    // Wide-but-in-domain reset bounds stay accepted and reset in-space.
+    let mut mountain_car = MountainCarEnv::new(
+        MountainCarConfig::default()
+            .with_seed(3)
+            .with_reset_bounds(-1.2, 0.6),
+    )
+    .unwrap();
+    let reset = mountain_car.reset().unwrap();
+    assert!(mountain_car
+        .observation_space()
+        .contains(&reset.observation));
+
+    // Edge-of-domain initial states stay accepted and reset in-space.
+    let mut cart_pole = CartPoleEnv::new(
+        CartPoleConfig::default().with_initial_state(CartPoleState::new(4.7, 12.0, 0.0, 0.0)),
+    )
+    .unwrap();
+    let reset = cart_pole.reset().unwrap();
+    assert!(cart_pole.observation_space().contains(&reset.observation));
+
+    // Pendulum's angle deliberately stays unbounded (the observation trig-encodes
+    // it), so a large finite theta remains a valid initial state.
+    let mut pendulum = PendulumEnv::new(
+        PendulumConfig::default().with_initial_state(PendulumState::new(123.0, -8.0)),
+    )
+    .unwrap();
+    let reset = pendulum.reset().unwrap();
+    assert!(pendulum.observation_space().contains(&reset.observation));
+}
+
+#[test]
+fn cart_pole_reward_range_covers_both_reward_configurations() {
+    let spec = CartPoleEnv::spec().unwrap();
+    let range = spec.reward_range().unwrap();
+    let (min, max) = (range.min.unwrap(), range.max.unwrap());
+
+    // The default regime emits 0.0/1.0 while the Sutton–Barto regime emits
+    // -1.0/0.0; the declared metadata range must bound every accepted
+    // configuration, not only the default one.
+    for sutton_barto in [false, true] {
+        let mut env = CartPoleEnv::new(
+            CartPoleConfig::default()
+                .with_sutton_barto_reward(sutton_barto)
+                .with_initial_state(CartPoleState::new(2.39, 10.0, 0.0, 0.0)),
+        )
+        .unwrap();
+        env.reset().unwrap();
+        let step = env.step(CartPoleEnv::action(1).unwrap()).unwrap();
+        assert!(
+            step.terminated,
+            "the crafted initial state terminates in one step"
+        );
+        let reward = f64::from(step.reward);
+        assert!(
+            reward >= min && reward <= max,
+            "reward {reward} (sutton_barto = {sutton_barto}) must lie inside the declared \
+             range ({min}, {max})"
+        );
+    }
+}
+
+#[test]
 fn registry_specs_register_aliases_and_time_limits() {
     let mut registry = Registry::new();
     register_all(&mut registry).unwrap();
@@ -1459,6 +1592,244 @@ fn native_catalog_vector_scene_mode_returns_one_typed_scene_per_worker() {
 }
 
 #[test]
+fn render_text_is_a_capability_error_for_non_text_output_without_mutating_state() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    // Scalar discrete env constructed without any render output.
+    let mut env = catalog
+        .make(NativeEnvConfig::new(CART_POLE_ID).with_seed(7))
+        .unwrap();
+    env.reset().unwrap();
+    let error = env.render_text().unwrap_err();
+    match &error {
+        GymnasiumError::UnsupportedEnvironmentCapability {
+            environment_id,
+            capability,
+        } => {
+            assert_eq!(environment_id, CART_POLE_ID);
+            assert!(capability.contains("'none'"), "{capability}");
+            assert!(
+                capability.contains("no environment state was mutated"),
+                "{capability}"
+            );
+        }
+        other => panic!("expected a capability error, got {other:?}"),
+    }
+    // The failed conversion must not have touched environment state.
+    let step = env.step(env.discrete_action(0).unwrap()).unwrap();
+    assert_eq!(step.observation.shape(), &[4]);
+    env.close().unwrap();
+
+    // Scalar discrete env holding a typed scene: the scene must not be
+    // silently flattened into empty text.
+    let mut env = catalog
+        .make(
+            NativeEnvConfig::new(CART_POLE_ID)
+                .with_seed(7)
+                .with_render_mode(RenderMode::Scene),
+        )
+        .unwrap();
+    env.reset().unwrap();
+    let error = env.render_text().unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            GymnasiumError::UnsupportedEnvironmentCapability { capability, .. }
+                if capability.contains("'scene'")
+        ),
+        "{error:?}"
+    );
+    assert!(matches!(env.render().unwrap(), RenderOutput::Scene(_)));
+    env.close().unwrap();
+
+    // Scalar continuous env without render output.
+    let mut env = catalog
+        .make_continuous(NativeEnvConfig::new(PENDULUM_ID).with_seed(7))
+        .unwrap();
+    env.reset().unwrap();
+    let error = env.render_text().unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            GymnasiumError::UnsupportedEnvironmentCapability { environment_id, .. }
+                if environment_id == PENDULUM_ID
+        ),
+        "{error:?}"
+    );
+    env.close().unwrap();
+
+    // Vector env without render output: per-worker conversion fails the same way.
+    let mut env = catalog
+        .make_vector(NativeVectorEnvConfig::new(CART_POLE_ID, 2).with_seed(7))
+        .unwrap();
+    env.reset(VectorResetOptions::new()).unwrap();
+    let error = env.render_texts().unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            GymnasiumError::UnsupportedEnvironmentCapability { environment_id, .. }
+                if environment_id == CART_POLE_ID
+        ),
+        "{error:?}"
+    );
+    env.close().unwrap();
+}
+
+#[test]
+fn undeclared_render_modes_are_rejected_before_construction_with_exact_diagnostics() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    let Err(error) =
+        catalog.make(NativeEnvConfig::new(CART_POLE_ID).with_render_mode(RenderMode::Image))
+    else {
+        panic!("undeclared scalar render mode must fail before construction");
+    };
+    match &error {
+        GymnasiumError::InvalidConfigError(message) => {
+            assert!(message.contains(CART_POLE_ID), "{message}");
+            assert!(
+                message.contains("does not support render mode 'rgb_array'"),
+                "{message}"
+            );
+            assert!(
+                message.contains("supported render modes: none, ansi, human, scene"),
+                "{message}"
+            );
+            assert!(
+                message.contains("no environment was constructed"),
+                "{message}"
+            );
+        }
+        other => panic!("expected a pre-construction config error, got {other:?}"),
+    }
+
+    let Err(error) = catalog.make_continuous(
+        NativeEnvConfig::new(PENDULUM_ID)
+            .with_render_mode(RenderMode::Other("holographic".to_string())),
+    ) else {
+        panic!("undeclared continuous render mode must fail before construction");
+    };
+    assert!(
+        matches!(
+            &error,
+            GymnasiumError::InvalidConfigError(message)
+                if message.contains("'holographic'") && message.contains(PENDULUM_ID)
+        ),
+        "{error:?}"
+    );
+
+    let Err(error) = catalog.make_vector(
+        NativeVectorEnvConfig::new(CART_POLE_ID, 2).with_render_mode(RenderMode::Image),
+    ) else {
+        panic!("undeclared vector render mode must fail before construction");
+    };
+    assert!(matches!(error, GymnasiumError::InvalidConfigError(_)));
+    let Err(error) = catalog.make_continuous_vector(
+        NativeVectorEnvConfig::new(PENDULUM_ID, 2).with_render_mode(RenderMode::Image),
+    ) else {
+        panic!("undeclared continuous vector render mode must fail before construction");
+    };
+    assert!(matches!(error, GymnasiumError::InvalidConfigError(_)));
+
+    // The Python-parity 'ansi' alias of the declared text mode keeps working.
+    let mut env = catalog
+        .make(
+            NativeEnvConfig::new(CART_POLE_ID)
+                .with_seed(7)
+                .with_render_mode(RenderMode::Other("ansi".to_string())),
+        )
+        .unwrap();
+    env.reset().unwrap();
+    let text = env.render_text().unwrap();
+    assert!(text.contains("CartPole x="), "{text}");
+    env.close().unwrap();
+}
+
+#[test]
+fn declared_render_modes_construct_for_every_catalog_environment_family() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    for descriptor in catalog.descriptors().unwrap() {
+        let env_id = descriptor.id().to_string();
+        let declared = descriptor.spec().render_modes().to_vec();
+        assert!(!declared.is_empty(), "{env_id}");
+
+        for mode in &declared {
+            let scalar_cfg = NativeEnvConfig::new(&env_id)
+                .with_seed(3)
+                .with_render_mode(mode.clone());
+            let vector_cfg = NativeVectorEnvConfig::new(&env_id, 1)
+                .with_seed(3)
+                .with_render_mode(mode.clone());
+            match descriptor.action_kind() {
+                NativeActionKind::Discrete => {
+                    let mut env = catalog.make(scalar_cfg).unwrap_or_else(|error| {
+                        panic!("{env_id} declared mode '{mode}' must construct: {error}")
+                    });
+                    env.close().unwrap();
+                    let mut env = catalog.make_vector(vector_cfg).unwrap_or_else(|error| {
+                        panic!("{env_id} declared mode '{mode}' must construct a vector: {error}")
+                    });
+                    env.close().unwrap();
+                }
+                NativeActionKind::Continuous => {
+                    let mut env = catalog.make_continuous(scalar_cfg).unwrap_or_else(|error| {
+                        panic!("{env_id} declared mode '{mode}' must construct: {error}")
+                    });
+                    env.close().unwrap();
+                    let mut env =
+                        catalog
+                            .make_continuous_vector(vector_cfg)
+                            .unwrap_or_else(|error| {
+                                panic!(
+                                    "{env_id} declared mode '{mode}' must construct a vector: \
+                                     {error}"
+                                )
+                            });
+                    env.close().unwrap();
+                }
+                other => panic!("unexpected action family {other:?}"),
+            }
+        }
+
+        // The undeclared image mode is rejected before construction for every
+        // environment, through the family the descriptor names.
+        let image_cfg = NativeEnvConfig::new(&env_id).with_render_mode(RenderMode::Image);
+        let error = match descriptor.action_kind() {
+            NativeActionKind::Discrete => catalog.make(image_cfg).err(),
+            NativeActionKind::Continuous => catalog.make_continuous(image_cfg).err(),
+            other => panic!("unexpected action family {other:?}"),
+        };
+        assert!(
+            matches!(error, Some(GymnasiumError::InvalidConfigError(_))),
+            "{env_id}"
+        );
+    }
+}
+
+#[test]
+fn catalog_owns_native_namespace_ids_and_every_resolved_alias() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    assert_eq!(NativeEnvCatalog::ID_NAMESPACE, "rs/");
+    for id in catalog.ids() {
+        assert!(catalog.owns_env_id(id), "{id}");
+    }
+    for (alias, _) in catalog.aliases() {
+        assert!(catalog.owns_env_id(alias), "{alias}");
+    }
+
+    // Unresolved IDs in the native namespace stay native-owned so their
+    // diagnostics name the native registry.
+    assert!(catalog.owns_env_id("rs/never_registered"));
+    assert!(catalog.spec("rs/never_registered").is_err());
+
+    // Foreign provider IDs are not claimed.
+    assert!(!catalog.owns_env_id("CartPole-v1"));
+    assert!(!catalog.owns_env_id(""));
+}
+
+#[test]
 fn native_catalog_descriptors_cover_every_registered_action_family() {
     let catalog = NativeEnvCatalog::new().unwrap();
     let descriptors = catalog.descriptors().unwrap();
@@ -1770,4 +2141,94 @@ fn native_catalog_records_vector_rollouts_without_callers_matching_env_ids() {
         .episodes()
         .iter()
         .all(|episode| episode.transitions().len() == 3),);
+}
+
+#[test]
+#[cfg(feature = "dataset")]
+fn rollout_summaries_capture_render_text_only_under_text_producing_modes() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+
+    let scalar_for = |render_mode: RenderMode| {
+        recorder
+            .record_rollout(
+                NativeRolloutConfig::new(CART_POLE_ID, 2)
+                    .with_seed(4)
+                    .with_render_mode(render_mode),
+            )
+            .unwrap()
+    };
+
+    // Text-producing modes capture per-step frames.
+    for mode in [RenderMode::Text, RenderMode::Human] {
+        let rollout = scalar_for(mode.clone());
+        assert!(
+            rollout.reset_render_text().contains("CartPole x="),
+            "mode {mode}: {:?}",
+            rollout.reset_render_text()
+        );
+        assert!(
+            rollout
+                .steps()
+                .iter()
+                .all(|step| step.render_text().contains("CartPole x=")),
+            "mode {mode}"
+        );
+    }
+
+    // Non-text modes record no frames instead of failing or flattening typed
+    // output, and the recorded trajectory is byte-identical across modes.
+    let text = scalar_for(RenderMode::Text);
+    for mode in [RenderMode::None, RenderMode::Scene] {
+        let rollout = scalar_for(mode.clone());
+        assert!(rollout.reset_render_text().is_empty(), "mode {mode}");
+        assert!(
+            rollout
+                .steps()
+                .iter()
+                .all(|step| step.render_text().is_empty()),
+            "mode {mode}"
+        );
+        assert_eq!(
+            rollout.trajectory_batch(),
+            text.trajectory_batch(),
+            "mode {mode}"
+        );
+    }
+
+    let vector_for = |render_mode: RenderMode| {
+        recorder
+            .record_vector_rollout(
+                NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 2)
+                    .with_seed(8)
+                    .with_render_mode(render_mode),
+            )
+            .unwrap()
+    };
+
+    let text = vector_for(RenderMode::Text);
+    assert!(text
+        .reset_render_texts()
+        .iter()
+        .all(|frame| frame.contains("CartPole x=")));
+    for mode in [RenderMode::None, RenderMode::Scene] {
+        let rollout = vector_for(mode.clone());
+        // Per-worker shape is preserved even when no frame is captured.
+        assert_eq!(rollout.reset_render_texts().len(), 2, "mode {mode}");
+        assert!(
+            rollout.reset_render_texts().iter().all(String::is_empty),
+            "mode {mode}"
+        );
+        assert!(
+            rollout.steps().iter().all(|step| {
+                step.render_texts().len() == 2 && step.render_texts().iter().all(String::is_empty)
+            }),
+            "mode {mode}"
+        );
+        assert_eq!(
+            rollout.trajectory_batch(),
+            text.trajectory_batch(),
+            "mode {mode}"
+        );
+    }
 }

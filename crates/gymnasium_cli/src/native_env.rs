@@ -185,11 +185,7 @@ pub(super) fn canonical_env_id(
 ) -> CliResult<String> {
     match catalog.spec(env_id) {
         Ok(spec) => Ok(spec.id().to_string()),
-        Err(_) if !is_native_env_id(env_id) => Err(python_envs_unavailable(env_id)),
+        Err(_) if !catalog.owns_env_id(env_id) => Err(python_envs_unavailable(env_id)),
         Err(err) => Err(err.into()),
     }
-}
-
-pub(super) fn is_native_env_id(env_id: &str) -> bool {
-    env_id.starts_with("rs/")
 }

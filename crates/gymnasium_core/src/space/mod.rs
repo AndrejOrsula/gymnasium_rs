@@ -191,9 +191,18 @@ impl std::fmt::Display for SpaceBatchabilityIssue {
 pub trait Space<A: DType, T: TensorLike<A>> {
     /// Get the shape of the space.
     ///
+    /// Each element is the MAXIMUM extent of the corresponding dimension. For every built-in
+    /// space except [`TextSpace`] this is also the exact shape of every sample; a
+    /// variable-length space such as [`TextSpace`] reports its capacity here (e.g.
+    /// `[max_len]`) while realized samples vary within it. Callers that need a guaranteed
+    /// realized sample shape (fixed-tensor batching) must use
+    /// [`Space::fixed_tensor_shape`], which variable-length spaces reject with a typed
+    /// issue instead of overstating this capacity.
+    ///
     /// # Returns
     ///
-    /// The shape of the space where each element represents the size of the corresponding dimension.
+    /// The shape of the space where each element represents the maximum size of the
+    /// corresponding dimension.
     fn shape(&self) -> &[usize];
 
     /// Check if a value is valid for the space.

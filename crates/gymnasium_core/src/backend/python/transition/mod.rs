@@ -1,13 +1,39 @@
+//! Shared provider-protocol layer of the Python backend: constructing,
+//! version-gating, closing, and rendering a Python Gymnasium environment, and
+//! converting its reset/step transitions into typed Rust values.
+//!
+//! # Private seam map
+//!
+//! The reset/step/info conversion each have ONE private owner:
+//!
+//! - `reset` — the reset call protocol: kwargs assembly (seed/options), the
+//!   2-tuple output-shape rule, and reset-info extraction.
+//! - `step` — the step output protocol: the 5-tuple output-shape rule and
+//!   reward/terminated/truncated/info metadata extraction.
+//! - `info` — info-dict conversion in both directions: Rust
+//!   [`InfoValue`](crate::InfoValue) trees to Python dictionaries and
+//!   provider info-dict extraction shared by the reset and step owners.
+//!
+//! This module keeps the session-level concerns every adapter shares:
+//! construction ([`make_env`]/[`from_py_env`]) with its major-version gate,
+//! build-failure cleanup, close, render dispatch, render-fps metadata, and
+//! action validation.
+
 use crate::{
-    backend::TensorLike, DType, EnvironmentOperation, GymnasiumError, InfoValue,
-    MutationDisposition, RenderMode, RenderOutput, Result, Space,
+    backend::TensorLike, DType, EnvironmentOperation, GymnasiumError, MutationDisposition,
+    RenderMode, RenderOutput, Result, Space,
 };
 use pyo3::{
-    types::{IntoPyDict, PyAnyMethods, PyDict, PyDictMethods, PyList, PyTuple},
-    Bound, IntoPyObject, Py, PyAny, Python,
+    types::{IntoPyDict, PyAnyMethods},
+    Bound, Py, PyAny, Python,
 };
-use std::collections::BTreeMap;
-use std::convert::Infallible;
+
+mod info;
+mod reset;
+mod step;
+
+pub(crate) use reset::{call_reset, extract_reset_info};
+pub(crate) use step::{expect_step_output, extract_step_metadata};
 
 fn operation_error(
     operation: EnvironmentOperation,
@@ -103,7 +129,7 @@ pub(crate) fn check_gymnasium_version(py: Python<'_>) -> Result<()> {
             "installed Python Gymnasium package version '{installed_version}' has a different \
              major version than the '{pinned_version}' the gymnasium_sys bindings were \
              generated against; install a matching `gymnasium` release or regenerate \
-gymnasium_sys (see crates/gymnasium_sys/generated/README.md)"
+gymnasium_sys (see crates/gymnasium_sys/README.md)"
         )));
     }
 
@@ -122,126 +148,6 @@ pub(crate) fn gymnasium_major_version_mismatch(installed: &str, pinned: &str) ->
 
 fn leading_version_component(version: &str) -> &str {
     version.split('.').next().unwrap_or(version)
-}
-
-pub(crate) fn call_reset<'py>(
-    env: &Bound<'py, PyAny>,
-    seed: Option<u64>,
-    info: Option<&BTreeMap<String, InfoValue>>,
-) -> Result<Bound<'py, PyTuple>> {
-    tracing::trace!(
-        seeded = seed.is_some(),
-        options = info.is_some(),
-        "calling Python Gymnasium reset"
-    );
-
-    // Convert the complete Rust-side options tree before calling the provider. This keeps
-    // conversion failures out of the provider call and gives every adapter the same kwargs.
-    let options = info
-        .map(|info| reset_info_to_py(env.py(), info))
-        .transpose()
-        .map_err(|err| {
-            operation_error(
-                EnvironmentOperation::Reset,
-                MutationDisposition::Unchanged,
-                err,
-            )
-        })?;
-    let output = if seed.is_none() && options.is_none() {
-        env.call_method0("reset")
-    } else {
-        let py = env.py();
-        let kwargs = PyDict::new(py);
-        if let Some(seed) = seed {
-            kwargs
-                .set_item("seed", seed)
-                .map_err(GymnasiumError::from)
-                .map_err(|err| {
-                    operation_error(
-                        EnvironmentOperation::Reset,
-                        MutationDisposition::Unchanged,
-                        err,
-                    )
-                })?;
-        }
-        if let Some(options) = options {
-            kwargs
-                .set_item("options", options)
-                .map_err(GymnasiumError::from)
-                .map_err(|err| {
-                    operation_error(
-                        EnvironmentOperation::Reset,
-                        MutationDisposition::Unchanged,
-                        err,
-                    )
-                })?;
-        }
-        env.call_method("reset", (), Some(&kwargs))
-    }
-    .map_err(GymnasiumError::from)
-    .map_err(|err| {
-        operation_error(
-            EnvironmentOperation::Reset,
-            MutationDisposition::ProviderUnknown,
-            err,
-        )
-    })?;
-
-    expect_reset_output(output).map_err(|err| {
-        operation_error(
-            EnvironmentOperation::Reset,
-            MutationDisposition::ProviderUnknown,
-            err,
-        )
-    })
-}
-
-fn reset_info_to_py<'py>(
-    py: Python<'py>,
-    info: &BTreeMap<String, InfoValue>,
-) -> Result<Bound<'py, PyDict>> {
-    let dict = PyDict::new(py);
-    for (key, value) in info {
-        dict.set_item(key, info_value_to_py(py, value)?)?;
-    }
-    Ok(dict)
-}
-
-fn info_value_to_py<'py>(py: Python<'py>, value: &InfoValue) -> Result<Py<PyAny>> {
-    match value {
-        InfoValue::Null => Ok(py.None()),
-        InfoValue::Bool(value) => Ok(infallible((*value).into_pyobject(py))
-            .to_owned()
-            .into_any()
-            .unbind()),
-        InfoValue::I64(value) => Ok(infallible((*value).into_pyobject(py)).into_any().unbind()),
-        InfoValue::U64(value) => Ok(infallible((*value).into_pyobject(py)).into_any().unbind()),
-        InfoValue::F64(value) => Ok(infallible((*value).into_pyobject(py)).into_any().unbind()),
-        InfoValue::String(value) => Ok(infallible(value.clone().into_pyobject(py))
-            .into_any()
-            .unbind()),
-        InfoValue::List(values) => {
-            let values = values
-                .iter()
-                .map(|value| info_value_to_py(py, value))
-                .collect::<Result<Vec<_>>>()?;
-            Ok(PyList::new(py, values)?.into_any().unbind())
-        }
-        InfoValue::Map(values) => {
-            let dict = PyDict::new(py);
-            for (key, value) in values {
-                dict.set_item(key, info_value_to_py(py, value)?)?;
-            }
-            Ok(dict.into_any().unbind())
-        }
-    }
-}
-
-fn infallible<T>(result: std::result::Result<T, Infallible>) -> T {
-    match result {
-        Ok(value) => value,
-        Err(never) => match never {},
-    }
 }
 
 pub(crate) fn close_env(env: &Py<PyAny>) -> Result<()> {
@@ -379,67 +285,6 @@ where
     }
 
     Ok(())
-}
-
-pub(crate) fn expect_step_output(output: Bound<'_, PyAny>) -> Result<Bound<'_, PyTuple>> {
-    let output = output.cast_into::<PyTuple>().map_err(|err| {
-        GymnasiumError::TypeError(format!(
-            "Python Gymnasium env.step did not return a tuple: {err}"
-        ))
-    })?;
-
-    let output_len = output.len()?;
-    if output_len != 5 {
-        return Err(GymnasiumError::ValueError(format!(
-            "Python Gymnasium env.step must return 5 values, got {}",
-            output_len
-        )));
-    }
-
-    Ok(output)
-}
-
-pub(crate) fn expect_reset_output(output: Bound<'_, PyAny>) -> Result<Bound<'_, PyTuple>> {
-    let output = output.cast_into::<PyTuple>().map_err(|err| {
-        GymnasiumError::TypeError(format!(
-            "Python Gymnasium env.reset did not return a tuple: {err}"
-        ))
-    })?;
-
-    let output_len = output.len()?;
-    if output_len != 2 {
-        return Err(GymnasiumError::ValueError(format!(
-            "Python Gymnasium env.reset must return 2 values, got {}",
-            output_len
-        )));
-    }
-
-    Ok(output)
-}
-
-pub(crate) fn extract_step_metadata(
-    output: &Bound<'_, PyTuple>,
-) -> Result<(f32, bool, bool, Py<PyDict>)> {
-    let reward = output.get_item(1)?.extract()?;
-    let terminated = output.get_item(2)?.extract()?;
-    let truncated = output.get_item(3)?.extract()?;
-    let info = extract_info(output, 4, "step")?;
-
-    Ok((reward, terminated, truncated, info))
-}
-
-pub(crate) fn extract_reset_info(output: &Bound<'_, PyTuple>) -> Result<Py<PyDict>> {
-    extract_info(output, 1, "reset")
-}
-
-fn extract_info(output: &Bound<'_, PyTuple>, index: usize, method: &str) -> Result<Py<PyDict>> {
-    let info: Bound<PyDict> = output.get_item(index)?.cast_into().map_err(|err| {
-        GymnasiumError::TypeError(format!(
-            "Python Gymnasium {method} info is not a dict: {err}"
-        ))
-    })?;
-
-    Ok(info.unbind())
 }
 
 #[cfg(test)]

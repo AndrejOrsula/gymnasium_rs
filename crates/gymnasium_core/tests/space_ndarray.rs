@@ -12,6 +12,7 @@ use gymnasium_core::{
 use rand::SeedableRng;
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
+type ArrayChar = ndarray::Array<char, ndarray::IxDyn>;
 type ArrayU8 = ndarray::Array<u8, ndarray::IxDyn>;
 type ArrayUsize = ndarray::Array<usize, ndarray::IxDyn>;
 
@@ -529,4 +530,98 @@ fn composite_spaces_sample_flattened_values() {
 
     assert_eq!(sample.shape(), &[2]);
     assert!(space.contains(&sample));
+}
+
+#[test]
+fn equal_bound_box_spaces_sample_their_single_member_deterministically() {
+    // Identical singleton bounds: every element is the one member value.
+    let space = BoxSpace::new_identical_bounds(vec![3], 1.5_f32, 1.5).unwrap();
+    let sample: ArrayF32 = space.sample_seeded(0).unwrap();
+    assert_eq!(sample.to_vec().unwrap(), vec![1.5, 1.5, 1.5]);
+    assert!(space.contains(&sample));
+
+    // Mixed independent bounds: singleton elements are deterministic while ranged
+    // elements keep sampling uniformly.
+    let space =
+        BoxSpace::new_independent_bounds(vec![2], vec![(2.0_f32, 2.0), (-1.0, 1.0)]).unwrap();
+    for seed in 0..8 {
+        let sample: ArrayF32 = space.sample_seeded(seed).unwrap();
+        let values = sample.to_vec().unwrap();
+        assert_eq!(values[0], 2.0, "singleton element must be deterministic");
+        assert!((-1.0..1.0).contains(&values[1]));
+        assert!(space.contains(&sample));
+    }
+
+    // Integer singleton bounds sample their single member as well.
+    let space = BoxSpace::new_identical_bounds(vec![2], 7_usize, 7).unwrap();
+    let sample: ArrayUsize = space.sample_seeded(0).unwrap();
+    assert_eq!(sample.to_vec().unwrap(), vec![7, 7]);
+    assert!(space.contains(&sample));
+}
+
+#[test]
+fn integer_box_sampling_reaches_the_inclusive_upper_bound() {
+    // Membership is inclusive of the upper bound...
+    let space = BoxSpace::new_identical_bounds(vec![1], 0_u8, 1).unwrap();
+    assert!(space.contains(&array_u8(&[1], vec![1])));
+
+    // ...so sampling must be able to produce it.
+    let mut rng = rand::rngs::StdRng::seed_from_u64(0);
+    let mut seen = [false; 2];
+    for _ in 0..64 {
+        let sample: ArrayU8 = space.sample(&mut rng).unwrap();
+        let value = sample.to_vec().unwrap()[0];
+        assert!(space.contains(&sample));
+        seen[usize::from(value)] = true;
+    }
+    assert!(seen[0], "the lower bound must be sampled");
+    assert!(seen[1], "the inclusive integer upper bound must be sampled");
+}
+
+#[test]
+fn non_integer_box_dtypes_keep_the_legacy_half_open_uniform_stream() {
+    use rand::distr::Distribution;
+
+    let space = BoxSpace::new_identical_bounds(vec![1], 'a', 'd').unwrap();
+    let expected_distribution = rand::distr::Uniform::new('a', 'd').unwrap();
+    let mut actual_rng = rand::rngs::StdRng::seed_from_u64(17);
+    let mut expected_rng = rand::rngs::StdRng::seed_from_u64(17);
+
+    for _ in 0..32 {
+        let sample: ArrayChar = space.sample(&mut actual_rng).unwrap();
+        assert_eq!(
+            sample.to_vec().unwrap(),
+            vec![expected_distribution.sample(&mut expected_rng)]
+        );
+    }
+}
+
+#[test]
+fn text_space_shape_is_a_capacity_bound_not_a_realized_sample_shape() {
+    let space = TextSpace::<u8>::new_at(1, 3).unwrap();
+
+    // The reported shape is the maximum sample capacity `[max_len]`...
+    assert_eq!(space.shape(), &[3]);
+
+    // ...while realized samples are rank-1 tensors of variable length within
+    // `min_len..=max_len`, so the capacity is not a realized sample shape.
+    let mut lengths = std::collections::BTreeSet::new();
+    for seed in 0..16 {
+        let sample: ArrayU8 = space.sample_seeded(seed).unwrap();
+        let len = sample.to_vec().unwrap().len();
+        assert!((1..=3).contains(&len), "length {len} outside 1..=3");
+        assert!(space.contains(&sample));
+        lengths.insert(len);
+    }
+    assert!(
+        lengths.len() > 1,
+        "sample lengths vary, so the capacity shape is not a realized sample shape"
+    );
+
+    // Fixed-tensor batching stays owned by the batchability seam and keeps
+    // rejecting variable-length text.
+    assert!(matches!(
+        fixed_tensor_shape_of::<u8, ArrayU8, _>(&space),
+        Err(SpaceBatchabilityIssue::VariableLengthText { .. })
+    ));
 }

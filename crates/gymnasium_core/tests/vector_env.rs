@@ -1110,6 +1110,57 @@ fn checker_reports_lifecycle_issues_in_warning_mode() {
 use gymnasium_core::wrappers::normalize::NormalizeObservation as ScalarNormalizeObservation;
 use gymnasium_core::wrappers::vector_normalize::VectorNormalizeObservation;
 
+#[test]
+fn vector_normalize_observation_reset_rejects_invalid_config_before_worker_mutation() {
+    let env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    let provider_before = env.envs().iter().map(|env| env.state).collect::<Vec<_>>();
+    let wrapper = VectorNormalizeObservation::new().with_epsilon(0.0);
+    let mut vector = WrappedVectorEnv::new(env, wrapper);
+
+    let error = vector
+        .reset(VectorResetOptions::new())
+        .err()
+        .expect("invalid configuration must reject reset");
+
+    assert!(error.to_string().contains("epsilon"), "{error}");
+    assert_eq!(
+        vector
+            .env
+            .envs()
+            .iter()
+            .map(|env| env.state)
+            .collect::<Vec<_>>(),
+        provider_before,
+        "invalid wrapper configuration must fail before resetting workers"
+    );
+}
+
+#[test]
+fn vector_normalize_observation_step_rejects_invalid_config_before_worker_mutation() {
+    let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    env.reset(VectorResetOptions::new()).unwrap();
+    let provider_before = env.envs().iter().map(|env| env.state).collect::<Vec<_>>();
+    let wrapper = VectorNormalizeObservation::new().with_epsilon(0.0);
+    let mut vector = WrappedVectorEnv::new(env, wrapper);
+
+    let error = vector
+        .step(actions(&[0, 0]))
+        .err()
+        .expect("invalid configuration must reject step");
+
+    assert!(error.to_string().contains("epsilon"), "{error}");
+    assert_eq!(
+        vector
+            .env
+            .envs()
+            .iter()
+            .map(|env| env.state)
+            .collect::<Vec<_>>(),
+        provider_before,
+        "invalid wrapper configuration must fail before stepping workers"
+    );
+}
+
 /// Single-worker action for the scalar arm of the equivalence test (the batched
 /// [`actions`] helper produces the `[num_envs, 1]` shape instead).
 fn vector_normalize_observation_scalar_action(value: usize) -> Act {
@@ -1718,6 +1769,12 @@ fn vector_normalize_reward_reset_rejects_invalid_configuration_before_wrapper_mu
         let mut vector =
             WrappedVectorEnv::new(split_env(10, 10, VectorAutoResetMode::Disabled), wrapper);
         let before = vector.wrapper.state();
+        let provider_before = vector
+            .env
+            .envs()
+            .iter()
+            .map(|env| env.state)
+            .collect::<Vec<_>>();
 
         let error = match vector.reset(VectorResetOptions::new()) {
             Ok(_) => panic!("invalid configuration must reject reset"),
@@ -1726,7 +1783,76 @@ fn vector_normalize_reward_reset_rejects_invalid_configuration_before_wrapper_mu
 
         assert!(error.to_string().contains("must be"), "{error}");
         assert_eq!(vector.wrapper.state(), before);
+        assert_eq!(
+            vector
+                .env
+                .envs()
+                .iter()
+                .map(|env| env.state)
+                .collect::<Vec<_>>(),
+            provider_before,
+            "invalid wrapper configuration must fail before resetting workers"
+        );
     }
+}
+
+#[test]
+fn vector_normalize_reward_step_rejects_invalid_configuration_before_worker_mutation() {
+    for wrapper in [
+        VectorNormalizeReward::new().with_gamma(1.0),
+        VectorNormalizeReward::new().with_epsilon(0.0),
+    ] {
+        let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+        env.reset(VectorResetOptions::new()).unwrap();
+        let provider_before = env.envs().iter().map(|env| env.state).collect::<Vec<_>>();
+        let mut vector = WrappedVectorEnv::new(env, wrapper);
+        let wrapper_before = vector.wrapper.state();
+
+        let error = vector
+            .step(actions(&[0, 0]))
+            .err()
+            .expect("invalid configuration must reject step");
+
+        assert!(error.to_string().contains("must be"), "{error}");
+        assert_eq!(vector.wrapper.state(), wrapper_before);
+        assert_eq!(
+            vector
+                .env
+                .envs()
+                .iter()
+                .map(|env| env.state)
+                .collect::<Vec<_>>(),
+            provider_before,
+            "invalid wrapper configuration must fail before stepping workers"
+        );
+    }
+}
+
+#[test]
+fn vector_normalize_reward_rejects_gamma_outside_the_unit_interval() {
+    type Wrapper = VectorNormalizeReward<SyncVectorEnv<CounterEnv>>;
+    for gamma in [1.0, 1.5, -0.1] {
+        assert!(
+            Wrapper::new().try_with_gamma(gamma).is_err(),
+            "gamma {gamma} must be rejected by try_with_gamma"
+        );
+    }
+    assert!(Wrapper::new().try_with_gamma(0.0).is_ok());
+    assert!(Wrapper::new().try_with_gamma(0.99).is_ok());
+
+    // A lenient builder value outside [0, 1) is rejected by the next wrapper
+    // operation before any wrapper state changes.
+    let mut vector = WrappedVectorEnv::new(
+        split_env(10, 10, VectorAutoResetMode::Disabled),
+        VectorNormalizeReward::new().with_gamma(1.0),
+    );
+    let before = vector.wrapper.state();
+    let error = match vector.reset(VectorResetOptions::new()) {
+        Ok(_) => panic!("gamma = 1.0 must reject the wrapped reset"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("gamma"), "{error}");
+    assert_eq!(vector.wrapper.state(), before);
 }
 
 #[test]
@@ -1787,6 +1913,53 @@ fn vector_normalize_reward_set_state_rejects_a_vector_width_mismatch() {
     assert!(
         message.contains("3 discounted return(s)") && message.contains("2 vector worker(s)"),
         "unexpected error message: {message}"
+    );
+}
+
+#[test]
+fn vector_normalize_reward_rejects_established_width_drift_before_provider_step() {
+    let mut vector = WrappedVectorEnv::new(
+        NativeCounterVectorEnv::new(2, 10, VectorAutoResetMode::Disabled).unwrap(),
+        VectorNormalizeReward::new(),
+    );
+    vector.reset(VectorResetOptions::new()).unwrap();
+
+    vector.env.states.pop();
+    vector.env.done.pop();
+    let provider_before = vector.env.states.clone();
+
+    let message = error_string(vector.step(actions(&[0])));
+    assert!(
+        message.contains("established for 2 vector worker(s)") && message.contains("got 1"),
+        "unexpected error message: {message}"
+    );
+    assert_eq!(
+        vector.env.states, provider_before,
+        "established wrapper width must be rejected before the provider step mutates a lane"
+    );
+}
+
+#[test]
+fn vector_normalize_reward_rejects_established_width_drift_before_provider_reset() {
+    let mut vector = WrappedVectorEnv::new(
+        NativeCounterVectorEnv::new(2, 10, VectorAutoResetMode::Disabled).unwrap(),
+        VectorNormalizeReward::new(),
+    );
+    vector.reset(VectorResetOptions::new()).unwrap();
+    vector.step(actions(&[0, 0])).unwrap();
+
+    vector.env.states.pop();
+    vector.env.done.pop();
+    let provider_before = vector.env.states.clone();
+
+    let message = error_string(vector.reset(VectorResetOptions::new()));
+    assert!(
+        message.contains("established for 2 vector worker(s)") && message.contains("got 1"),
+        "unexpected error message: {message}"
+    );
+    assert_eq!(
+        vector.env.states, provider_before,
+        "established wrapper width must be rejected before the provider reset mutates a lane"
     );
 }
 
@@ -2004,6 +2177,53 @@ fn vector_record_episode_statistics_rejects_a_vector_width_change() {
     assert!(
         message.contains("established for 1 vector worker(s)") && message.contains("got 2"),
         "unexpected error message: {message}"
+    );
+}
+
+#[test]
+fn vector_record_episode_statistics_rejects_width_drift_before_provider_step() {
+    let mut vector = WrappedVectorEnv::new(
+        NativeCounterVectorEnv::new(2, 10, VectorAutoResetMode::Disabled).unwrap(),
+        VectorRecordEpisodeStatistics::new(),
+    );
+    vector.reset(VectorResetOptions::new()).unwrap();
+
+    vector.env.states.pop();
+    vector.env.done.pop();
+    let provider_before = vector.env.states.clone();
+
+    let message = error_string(vector.step(actions(&[0])));
+    assert!(
+        message.contains("established for 2 vector worker(s)") && message.contains("got 1"),
+        "unexpected error message: {message}"
+    );
+    assert_eq!(
+        vector.env.states, provider_before,
+        "established counter width must be rejected before the provider step mutates a lane"
+    );
+}
+
+#[test]
+fn vector_record_episode_statistics_rejects_width_drift_before_provider_reset() {
+    let mut vector = WrappedVectorEnv::new(
+        NativeCounterVectorEnv::new(2, 10, VectorAutoResetMode::Disabled).unwrap(),
+        VectorRecordEpisodeStatistics::new(),
+    );
+    vector.reset(VectorResetOptions::new()).unwrap();
+    vector.step(actions(&[0, 0])).unwrap();
+
+    vector.env.states.pop();
+    vector.env.done.pop();
+    let provider_before = vector.env.states.clone();
+
+    let message = error_string(vector.reset(VectorResetOptions::new()));
+    assert!(
+        message.contains("established for 2 vector worker(s)") && message.contains("got 1"),
+        "unexpected error message: {message}"
+    );
+    assert_eq!(
+        vector.env.states, provider_before,
+        "established counter width must be rejected before the provider reset mutates a lane"
     );
 }
 

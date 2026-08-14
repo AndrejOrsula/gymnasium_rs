@@ -1,12 +1,14 @@
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{BufRead, BufReader, Read},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom},
     path::Path,
     time::Duration,
 };
 
-use gymnasium::{JsonlTrajectoryReader, Scene, TensorRecord};
+use gymnasium::{
+    Episode, JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord, Scene, TensorRecord,
+};
 use gymnasium_tui::{
     rendering::{Buffer, Rect, Widget},
     runner::{
@@ -22,144 +24,330 @@ use crate::{CliError, CliResult, WatchFormat, WatchRequest};
 const FORMAT_GUIDANCE: &str = "use --format trajectory|metrics|arrow to select it explicitly";
 const REPLAY_INTERVAL: Duration = Duration::from_millis(250);
 const METRIC_REDRAW_INTERVAL: Duration = Duration::from_secs(1);
-
-type JsonTrajectoryReader<B> = JsonlTrajectoryReader<B>;
+/// Upper bound on distinct metric series (phase/name/value-key triples) the
+/// metrics watch will materialize before rejecting the input.
+const METRIC_SERIES_LIMIT: usize = 256;
+/// Upper bound on one physical JSONL row read by automatic detection or the
+/// metrics parser. Cardinality alone cannot bound memory when labels are
+/// attacker-controlled strings.
+const WATCH_JSONL_ROW_BYTE_LIMIT: usize = 1024 * 1024;
 
 #[derive(Debug, serde::Deserialize)]
 struct OniroMetricRow {
     step: u64,
     phase: String,
     name: String,
-    values: BTreeMap<String, f64>,
+    values: BoundedMetricValues,
 }
 
-struct TrajectoryFrame {
+#[derive(Debug)]
+struct BoundedMetricValues(BTreeMap<String, f64>);
+
+impl<'de> serde::Deserialize<'de> for BoundedMetricValues {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct MetricValuesVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for MetricValuesVisitor {
+            type Value = BoundedMetricValues;
+
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a bounded map of scalar metric values")
+            }
+
+            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
+            where
+                A: serde::de::MapAccess<'de>,
+            {
+                let mut values = BTreeMap::new();
+                while let Some((key, value)) = map.next_entry::<String, f64>()? {
+                    if !values.contains_key(&key) && values.len() >= METRIC_SERIES_LIMIT {
+                        return Err(serde::de::Error::custom(format!(
+                            "metrics values map exceeds the {METRIC_SERIES_LIMIT}-entry allocation limit"
+                        )));
+                    }
+                    values.insert(key, value);
+                }
+                Ok(BoundedMetricValues(values))
+            }
+        }
+
+        deserializer.deserialize_map(MetricValuesVisitor)
+    }
+}
+
+/// Index entry for one episode record: physical location plus the summary
+/// scalars needed for cursor math and charts. No tensor payloads are retained.
+#[derive(Clone, Copy)]
+struct EpisodeIndexEntry {
     batch_index: usize,
-    episode_index: usize,
+    env_id_index: usize,
+    location: JsonlRecordLocation,
+    transition_count: usize,
+    frame_start: usize,
+}
+
+/// The one currently prepared frame (scene plus header facts).
+struct CurrentFrame {
+    episode_slot: usize,
+    batch_index: usize,
+    env_id_index: usize,
     transition_index: Option<usize>,
     transition_count: usize,
-    env_id: String,
     scene: Scene,
     episode_return: f64,
 }
 
-struct TrajectoryWatch {
-    frames: Vec<TrajectoryFrame>,
+/// Lazily-indexed trajectory replay.
+///
+/// Construction streams the input once through the record-level JSONL reader:
+/// every record is validated at ingress (dataset-domain rules plus scene
+/// reconstructability and finite returns), but only a per-episode index and
+/// the per-episode return series are retained. Frames are decoded on demand
+/// from the recorded byte locations, holding at most one decoded episode.
+struct TrajectoryWatch<S> {
+    source: S,
+    env_ids: Vec<String>,
+    episodes: Vec<EpisodeIndexEntry>,
+    total_frames: usize,
     episode_returns: ScalarSeries,
     episode_count: usize,
     cursor: usize,
+    /// At most one decoded episode, keyed by its episode slot.
+    decoded: Option<(usize, Episode<Value, Value, f64>)>,
+    /// Deterministic memory proxy: number of on-demand episode decodes.
+    episode_loads: usize,
+    current: Option<CurrentFrame>,
 }
 
-impl TrajectoryWatch {
-    fn from_reader<B>(reader: B) -> CliResult<Self>
-    where
-        B: BufRead,
-    {
-        let mut reader = JsonTrajectoryReader::new(reader);
-        let mut frames = Vec::new();
+impl<S> TrajectoryWatch<S>
+where
+    S: BufRead + Seek,
+{
+    fn from_reader(source: S) -> CliResult<Self> {
+        let mut reader = JsonlTrajectoryReader::new(source);
+        let mut env_ids: Vec<String> = Vec::new();
+        let mut episodes: Vec<EpisodeIndexEntry> = Vec::new();
         let mut episode_returns = ScalarSeries::new(
             SeriesKey::from_parts(["trajectory", "episode_return"]),
             "episode return",
         );
-        let mut episode_count = 0_usize;
-        let mut batch_index = 0_usize;
+        let mut total_frames = 0_usize;
 
-        while let Some(batch) = reader.next_batch::<Value, Value, f64>().map_err(|error| {
-            CliError::unsupported(format!("failed to read trajectory JSONL: {error}"))
-        })? {
-            let env_id = batch.metadata().env_id();
-            for episode in batch.episodes() {
-                let episode_index = episode_count;
-                episode_count = episode_count.saturating_add(1);
-                let transition_count = episode.transitions().len();
-                frames.push(TrajectoryFrame {
-                    batch_index,
-                    episode_index,
-                    transition_index: None,
-                    transition_count,
-                    env_id: env_id.to_string(),
-                    scene: scene_from_record(
+        loop {
+            let record = reader.next_record::<Value, Value, f64>().map_err(|error| {
+                CliError::unsupported(format!("failed to read trajectory JSONL: {error}"))
+            })?;
+            let Some((location, record)) = record else {
+                break;
+            };
+            match record {
+                JsonlTrajectoryRecord::Metadata(metadata) => {
+                    env_ids.push(metadata.env_id().to_string());
+                }
+                JsonlTrajectoryRecord::Episode(episode) => {
+                    let env_id_index = env_ids.len().checked_sub(1).ok_or_else(|| {
+                        CliError::unsupported(
+                            "trajectory episode appeared before metadata".to_string(),
+                        )
+                    })?;
+                    let batch_index = env_id_index;
+                    let env_id = &env_ids[env_id_index];
+                    let episode_index = episodes.len();
+
+                    scene_from_record(
                         env_id,
                         episode.reset().observation(),
                         batch_index,
                         episode_index,
                         None,
-                    )?,
-                    episode_return: 0.0,
-                });
-
-                let mut episode_return = 0.0_f64;
-                for (transition_index, transition) in episode.transitions().iter().enumerate() {
-                    episode_return += *transition.reward();
-                    if !episode_return.is_finite() {
-                        return Err(CliError::unsupported(format!(
-                            "trajectory batch {batch_index} episode {episode_index} has a non-finite cumulative return at transition {transition_index}"
-                        )));
-                    }
-                    let observation = transition
-                        .final_observation()
-                        .unwrap_or_else(|| transition.observation());
-                    frames.push(TrajectoryFrame {
-                        batch_index,
-                        episode_index,
-                        transition_index: Some(transition_index),
-                        transition_count,
-                        env_id: env_id.to_string(),
-                        scene: scene_from_record(
+                    )?;
+                    let mut episode_return = 0.0_f64;
+                    for (transition_index, transition) in episode.transitions().iter().enumerate() {
+                        episode_return += *transition.reward();
+                        if !episode_return.is_finite() {
+                            return Err(CliError::unsupported(format!(
+                                "trajectory batch {batch_index} episode {episode_index} has a non-finite cumulative return at transition {transition_index}"
+                            )));
+                        }
+                        let observation = transition
+                            .final_observation()
+                            .unwrap_or_else(|| transition.observation());
+                        scene_from_record(
                             env_id,
                             observation,
                             batch_index,
                             episode_index,
                             Some(transition_index),
-                        )?,
-                        episode_return,
-                    });
-                }
+                        )?;
+                    }
 
-                let x = u64::try_from(episode_index).map_err(|_| {
-                    CliError::unsupported(format!(
-                        "trajectory episode index {episode_index} does not fit in u64"
-                    ))
-                })?;
-                if episode_returns.push(x, episode_return) != PushOutcome::Accepted {
-                    return Err(CliError::unsupported(format!(
-                        "trajectory episode {episode_index} has an invalid return sample"
-                    )));
+                    let x = u64::try_from(episode_index).map_err(|_| {
+                        CliError::unsupported(format!(
+                            "trajectory episode index {episode_index} does not fit in u64"
+                        ))
+                    })?;
+                    if episode_returns.push(x, episode_return) != PushOutcome::Accepted {
+                        return Err(CliError::unsupported(format!(
+                            "trajectory episode {episode_index} has an invalid return sample"
+                        )));
+                    }
+
+                    let transition_count = episode.transitions().len();
+                    episodes.push(EpisodeIndexEntry {
+                        batch_index,
+                        env_id_index,
+                        location,
+                        transition_count,
+                        frame_start: total_frames,
+                    });
+                    total_frames += 1 + transition_count;
                 }
             }
-            batch_index = batch_index.saturating_add(1);
         }
 
-        if frames.is_empty() {
+        if episodes.is_empty() {
             return Err(CliError::unsupported(
                 "trajectory contains no episodes to browse",
             ));
         }
 
-        Ok(Self {
-            frames,
+        let episode_count = episodes.len();
+        let mut watch = Self {
+            source: reader.into_inner(),
+            env_ids,
+            episodes,
+            total_frames,
             episode_returns,
             episode_count,
             cursor: 0,
-        })
+            decoded: None,
+            episode_loads: 0,
+            current: None,
+        };
+        watch.prepare_current()?;
+        Ok(watch)
     }
 
-    fn advance(&mut self) {
-        self.cursor = (self.cursor + 1) % self.frames.len();
+    /// Maps a frame index to its episode slot and transition offset.
+    fn frame_parts(&self, frame_index: usize) -> (usize, Option<usize>) {
+        let slot = match self
+            .episodes
+            .binary_search_by(|entry| entry.frame_start.cmp(&frame_index))
+        {
+            Ok(slot) => slot,
+            Err(insertion) => insertion.saturating_sub(1),
+        };
+        let offset = frame_index - self.episodes[slot].frame_start;
+        (slot, offset.checked_sub(1))
     }
 
-    fn on_action(&mut self, action: RunnerAction) {
+    /// Decodes the episode at `slot` from its byte location unless it is
+    /// already the cached episode.
+    fn load_episode(&mut self, slot: usize) -> CliResult<()> {
+        if self
+            .decoded
+            .as_ref()
+            .is_some_and(|(cached_slot, _)| *cached_slot == slot)
+        {
+            return Ok(());
+        }
+
+        let location = self.episodes[slot].location;
+        self.source
+            .seek(SeekFrom::Start(location.byte_offset()))
+            .map_err(|error| {
+                CliError::unsupported(format!(
+                    "failed to seek to trajectory episode {slot}: {error}"
+                ))
+            })?;
+        let mut line = String::with_capacity(location.byte_len());
+        (&mut self.source)
+            .take(location.byte_len() as u64)
+            .read_to_string(&mut line)
+            .map_err(|error| {
+                CliError::unsupported(format!(
+                    "failed to re-read trajectory episode {slot}: {error}"
+                ))
+            })?;
+        let record =
+            JsonlTrajectoryRecord::<Value, Value, f64>::parse_line(&line).map_err(|error| {
+                CliError::unsupported(format!(
+                    "failed to re-read trajectory episode {slot}: {error}"
+                ))
+            })?;
+        let JsonlTrajectoryRecord::Episode(episode) = record else {
+            return Err(CliError::unsupported(format!(
+                "trajectory record for episode {slot} changed type on re-read"
+            )));
+        };
+        self.episode_loads = self.episode_loads.saturating_add(1);
+        self.decoded = Some((slot, episode));
+        Ok(())
+    }
+
+    /// Prepares the frame under the cursor by lazily decoding its episode.
+    fn prepare_current(&mut self) -> CliResult<()> {
+        let (slot, transition_index) = self.frame_parts(self.cursor);
+        let entry = self.episodes[slot];
+        self.load_episode(slot)?;
+        let episode = &self
+            .decoded
+            .as_ref()
+            .expect("load_episode caches the decoded episode")
+            .1;
+
+        let mut episode_return = 0.0_f64;
+        let mut scene_source = episode.reset().observation();
+        if let Some(target) = transition_index {
+            for (index, transition) in episode.transitions().iter().take(target + 1).enumerate() {
+                episode_return += *transition.reward();
+                if index == target {
+                    scene_source = transition
+                        .final_observation()
+                        .unwrap_or_else(|| transition.observation());
+                }
+            }
+        }
+
+        let scene = scene_from_record(
+            &self.env_ids[entry.env_id_index],
+            scene_source,
+            entry.batch_index,
+            slot,
+            transition_index,
+        )?;
+        self.current = Some(CurrentFrame {
+            episode_slot: slot,
+            batch_index: entry.batch_index,
+            env_id_index: entry.env_id_index,
+            transition_index,
+            transition_count: entry.transition_count,
+            scene,
+            episode_return,
+        });
+        Ok(())
+    }
+
+    fn advance(&mut self) -> CliResult<()> {
+        self.cursor = (self.cursor + 1) % self.total_frames;
+        self.prepare_current()
+    }
+
+    fn on_action(&mut self, action: RunnerAction) -> CliResult<()> {
         match action {
-            RunnerAction::FocusNext => self.advance(),
+            RunnerAction::FocusNext => return self.advance(),
             RunnerAction::FocusPrevious => {
                 self.cursor = if self.cursor == 0 {
-                    self.frames.len() - 1
+                    self.total_frames - 1
                 } else {
                     self.cursor - 1
                 };
             }
             RunnerAction::FocusFirst => self.cursor = 0,
-            RunnerAction::FocusLast => self.cursor = self.frames.len() - 1,
+            RunnerAction::FocusLast => self.cursor = self.total_frames - 1,
             RunnerAction::Quit
             | RunnerAction::TogglePause
             | RunnerAction::StepOnce
@@ -170,8 +358,9 @@ impl TrajectoryWatch {
             | RunnerAction::Slower
             | RunnerAction::ToggleHelp
             | RunnerAction::NextPanel
-            | RunnerAction::Resize => {}
+            | RunnerAction::Resize => return Ok(()),
         }
+        self.prepare_current()
     }
 
     fn render(&self, state: &RunnerState, area: Rect, buffer: &mut Buffer) {
@@ -179,9 +368,10 @@ impl TrajectoryWatch {
         if area.is_empty() {
             return;
         }
+        let Some(frame) = self.current.as_ref() else {
+            return;
+        };
 
-        let frame_index = self.cursor;
-        let frame = &self.frames[frame_index];
         let position = frame.transition_index.map_or_else(
             || "reset".to_string(),
             |index| format!("transition {}/{}", index + 1, frame.transition_count),
@@ -193,10 +383,10 @@ impl TrajectoryWatch {
             &format!(
                 "trajectory {} frame {}/{} batch={} episode={}/{} {position}",
                 if state.is_paused() { "scrub" } else { "replay" },
-                frame_index + 1,
-                self.frames.len(),
+                self.cursor + 1,
+                self.total_frames,
                 frame.batch_index,
-                frame.episode_index + 1,
+                frame.episode_slot + 1,
                 self.episode_count,
             ),
         );
@@ -207,7 +397,7 @@ impl TrajectoryWatch {
                 1,
                 &format!(
                     "env_id={} episode_return={:.6}",
-                    frame.env_id, frame.episode_return
+                    self.env_ids[frame.env_id_index], frame.episode_return
                 ),
             );
         }
@@ -242,35 +432,84 @@ struct MetricsWatch {
     series: Vec<ScalarSeries>,
 }
 
+enum BoundedLineRead {
+    Eof,
+    Complete,
+    TooLong,
+}
+
+fn read_bounded_line<B: BufRead>(
+    reader: &mut B,
+    line: &mut Vec<u8>,
+    limit: usize,
+) -> std::io::Result<BoundedLineRead> {
+    line.clear();
+    loop {
+        let available = reader.fill_buf()?;
+        if available.is_empty() {
+            return Ok(if line.is_empty() {
+                BoundedLineRead::Eof
+            } else {
+                BoundedLineRead::Complete
+            });
+        }
+
+        let newline = available.iter().position(|byte| *byte == b'\n');
+        let content_len = newline.unwrap_or(available.len());
+        if content_len > limit.saturating_sub(line.len()) {
+            return Ok(BoundedLineRead::TooLong);
+        }
+        line.extend_from_slice(&available[..content_len]);
+        reader.consume(content_len + usize::from(newline.is_some()));
+        if newline.is_some() {
+            return Ok(BoundedLineRead::Complete);
+        }
+    }
+}
+
 impl MetricsWatch {
     fn from_reader<B>(mut reader: B) -> CliResult<Self>
     where
         B: BufRead,
     {
         let mut series = BTreeMap::<SeriesKey, ScalarSeries>::new();
-        let mut line = String::new();
+        let mut line = Vec::new();
         let mut line_number = 0_usize;
         let mut rows = 0_usize;
 
         loop {
-            line.clear();
-            if reader.read_line(&mut line)? == 0 {
-                break;
+            match read_bounded_line(&mut reader, &mut line, WATCH_JSONL_ROW_BYTE_LIMIT)? {
+                BoundedLineRead::Eof => break,
+                BoundedLineRead::Complete => {
+                    line_number = line_number.saturating_add(1);
+                }
+                BoundedLineRead::TooLong => {
+                    line_number = line_number.saturating_add(1);
+                    return Err(CliError::unsupported(format!(
+                        "metrics JSONL row at line {line_number} exceeds the \
+                         {WATCH_JSONL_ROW_BYTE_LIMIT}-byte ingress limit; nothing was plotted"
+                    )));
+                }
             }
-            line_number = line_number.saturating_add(1);
-            if line.trim().is_empty() {
+            if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
-            let row: OniroMetricRow = serde_json::from_str(&line).map_err(|error| {
+            let row: OniroMetricRow = serde_json::from_slice(&line).map_err(|error| {
                 CliError::unsupported(format!(
                     "failed to deserialize metrics record at line {line_number}: {error}"
                 ))
             })?;
             rows = rows.saturating_add(1);
 
-            for (value_key, value) in row.values {
+            for (value_key, value) in row.values.0 {
                 let key =
                     SeriesKey::from_parts([row.phase.clone(), row.name.clone(), value_key.clone()]);
+                if !series.contains_key(&key) && series.len() >= METRIC_SERIES_LIMIT {
+                    return Err(CliError::unsupported(format!(
+                        "metrics JSONL exceeds the {METRIC_SERIES_LIMIT}-series cardinality limit at line {line_number} (new series {}/{}/{}); nothing was plotted",
+                        row.phase, row.name, value_key
+                    )));
+                }
                 let label = format!("{}/{}/{}", row.phase, row.name, value_key);
                 let scalar = series
                     .entry(key.clone())
@@ -326,12 +565,15 @@ impl MetricsWatch {
     }
 }
 
-enum WatchApp {
-    Trajectory(TrajectoryWatch),
+enum WatchApp<S> {
+    Trajectory(Box<TrajectoryWatch<S>>),
     Metrics(MetricsWatch),
 }
 
-impl TerminalApp for WatchApp {
+impl<S> TerminalApp for WatchApp<S>
+where
+    S: BufRead + Seek,
+{
     type Error = CliError;
 
     fn mode(&self) -> RunnerMode {
@@ -340,7 +582,7 @@ impl TerminalApp for WatchApp {
 
     fn tile_count(&self) -> usize {
         match self {
-            Self::Trajectory(trajectory) => trajectory.frames.len(),
+            Self::Trajectory(trajectory) => trajectory.total_frames,
             Self::Metrics(metrics) => metrics.series.len(),
         }
     }
@@ -361,14 +603,14 @@ impl TerminalApp for WatchApp {
 
     fn step(&mut self) -> Result<(), Self::Error> {
         if let Self::Trajectory(trajectory) = self {
-            trajectory.advance();
+            trajectory.advance()?;
         }
         Ok(())
     }
 
     fn on_action(&mut self, action: RunnerAction, _state: &RunnerState) -> Result<(), Self::Error> {
         if let Self::Trajectory(trajectory) = self {
-            trajectory.on_action(action);
+            trajectory.on_action(action)?;
         }
         Ok(())
     }
@@ -399,7 +641,9 @@ pub(super) fn watch(request: WatchRequest<'_>) -> CliResult<()> {
     let file = File::open(request.path)?;
     let reader = BufReader::new(file);
     let mut app = match format {
-        WatchFormat::Trajectory => WatchApp::Trajectory(TrajectoryWatch::from_reader(reader)?),
+        WatchFormat::Trajectory => {
+            WatchApp::Trajectory(Box::new(TrajectoryWatch::from_reader(reader)?))
+        }
         WatchFormat::Metrics => WatchApp::Metrics(MetricsWatch::from_reader(reader)?),
         WatchFormat::Arrow => unreachable!("Arrow returns before constructing a replay app"),
     };
@@ -433,18 +677,34 @@ fn detect_format(path: &Path) -> CliResult<WatchFormat> {
 
     let file = File::open(path)?;
     let mut reader = BufReader::new(file);
-    let mut line = String::new();
+    let mut line = Vec::new();
     let mut line_number = 0_usize;
     loop {
-        line.clear();
-        if reader.read_line(&mut line)? == 0 {
-            return Err(CliError::unsupported(format!(
-                "cannot detect watch format at line 1 (EOF): input contains no nonblank record; {FORMAT_GUIDANCE}"
-            )));
+        match read_bounded_line(&mut reader, &mut line, WATCH_JSONL_ROW_BYTE_LIMIT)? {
+            BoundedLineRead::Eof => {
+                return Err(CliError::unsupported(format!(
+                    "cannot detect watch format at line 1 (EOF): input contains no nonblank record; {FORMAT_GUIDANCE}"
+                )));
+            }
+            BoundedLineRead::Complete => {
+                line_number = line_number.saturating_add(1);
+            }
+            BoundedLineRead::TooLong => {
+                line_number = line_number.saturating_add(1);
+                return Err(CliError::unsupported(format!(
+                    "cannot detect watch format at line {line_number}: record exceeds the \
+                     {WATCH_JSONL_ROW_BYTE_LIMIT}-byte automatic-detection limit; {FORMAT_GUIDANCE}"
+                )));
+            }
         }
-        line_number = line_number.saturating_add(1);
+        let line = std::str::from_utf8(&line).map_err(|error| {
+            CliError::unsupported(format!(
+                "cannot detect watch format at line {line_number}: record is not UTF-8: \
+                 {error}; {FORMAT_GUIDANCE}"
+            ))
+        })?;
         if !line.trim().is_empty() {
-            return classify_json_record(&line, line_number);
+            return classify_json_record(line, line_number);
         }
     }
 }
@@ -586,6 +846,8 @@ mod tests {
     const UNKNOWN_ENV_FIXTURE: &str = include_str!("../tests/fixtures/watch_unknown_env.jsonl");
     const WRONG_OBSERVATION_SHAPE_FIXTURE: &str =
         include_str!("../tests/fixtures/watch_wrong_observation_shape.jsonl");
+    const NON_NUMERIC_OBSERVATION_FIXTURE: &str =
+        include_str!("../tests/fixtures/watch_non_numeric_observation.jsonl");
 
     #[test]
     fn watch_detection_classifies_complete_records_and_reports_exact_lines() {
@@ -636,6 +898,23 @@ mod tests {
     }
 
     #[test]
+    fn watch_detection_rejects_an_oversized_first_record_before_classification() {
+        let path = temp_path("watch-oversized-detection", "jsonl");
+        let oversized_name = "x".repeat(WATCH_JSONL_ROW_BYTE_LIMIT);
+        let input = format!(
+            "{{\"step\":1,\"phase\":\"train\",\"name\":\"{oversized_name}\",\"values\":{{\"v\":1.0}}}}\n"
+        );
+        std::fs::write(&path, input).unwrap();
+
+        let result = detect_format(&path);
+        std::fs::remove_file(path).unwrap();
+        let error = result.expect_err("automatic detection must bound its first-record buffer");
+        assert!(error.to_string().contains("line 1"), "{error}");
+        assert!(error.to_string().contains("1048576-byte"), "{error}");
+        assert!(error.to_string().contains(FORMAT_GUIDANCE), "{error}");
+    }
+
+    #[test]
     fn watch_metrics_fixture_maps_every_value_to_structural_series_keys() {
         let metrics = MetricsWatch::from_reader(Cursor::new(METRICS_FIXTURE)).unwrap();
         assert_eq!(metrics.rows, 3);
@@ -676,25 +955,78 @@ mod tests {
     fn watch_trajectory_fixture_browses_appended_scenes_and_replays_frames() {
         let mut trajectory = TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE)).unwrap();
         assert_eq!(trajectory.episode_count, 2);
-        assert_eq!(trajectory.frames.len(), 4);
-        assert_eq!(trajectory.frames[0].env_id, "rs/classic_control/cart_pole");
+        assert_eq!(trajectory.total_frames, 4);
         assert_eq!(
-            trajectory.frames[2].env_id,
-            "rs/classic_control/mountain_car"
+            trajectory.env_ids,
+            vec![
+                "rs/classic_control/cart_pole".to_string(),
+                "rs/classic_control/mountain_car".to_string()
+            ]
         );
-        assert_eq!(trajectory.frames[3].transition_index, Some(0));
-        assert_eq!(trajectory.frames[3].episode_return, -1.0);
+        assert_eq!(trajectory.episodes[1].env_id_index, 1);
 
         assert_eq!(trajectory.cursor, 0);
-        trajectory.advance();
+        let frame = trajectory.current.as_ref().unwrap();
+        assert_eq!(frame.transition_index, None);
+        assert_eq!(frame.batch_index, 0);
+
+        trajectory.advance().unwrap();
         assert_eq!(trajectory.cursor, 1);
+        trajectory.advance().unwrap();
+        trajectory.advance().unwrap();
+        let frame = trajectory.current.as_ref().unwrap();
+        assert_eq!(frame.episode_slot, 1);
+        assert_eq!(frame.transition_index, Some(0));
+        assert_eq!(frame.episode_return, -1.0);
+    }
+
+    #[test]
+    fn watch_trajectory_indexes_lazily_and_caches_one_decoded_episode() {
+        let mut trajectory = TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE)).unwrap();
+
+        assert_eq!(
+            trajectory.episode_loads, 1,
+            "construction decodes only the first frame's episode"
+        );
+        assert!(trajectory
+            .decoded
+            .as_ref()
+            .is_some_and(|(slot, _)| *slot == 0));
+
+        trajectory.advance().unwrap();
+        assert_eq!(
+            trajectory.episode_loads, 1,
+            "frames within the cached episode must not re-decode"
+        );
+
+        trajectory.advance().unwrap();
+        assert_eq!(
+            trajectory.episode_loads, 2,
+            "crossing episodes decodes once"
+        );
+        assert!(
+            trajectory
+                .decoded
+                .as_ref()
+                .is_some_and(|(slot, _)| *slot == 1),
+            "at most one decoded episode stays cached"
+        );
+
+        trajectory.advance().unwrap();
+        assert_eq!(trajectory.episode_loads, 2);
+
+        trajectory.advance().unwrap();
+        assert_eq!(
+            trajectory.episode_loads, 3,
+            "wrapping back to the first episode re-decodes it"
+        );
     }
 
     #[test]
     fn watch_trajectory_cursor_owns_timed_replay_and_focus_actions_with_wrap() {
-        let mut app = WatchApp::Trajectory(
+        let mut app = WatchApp::Trajectory(Box::new(
             TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE)).unwrap(),
-        );
+        ));
         let mut state = RunnerState::new(app.tile_count(), 0);
 
         app.step().unwrap();
@@ -741,10 +1073,30 @@ mod tests {
     }
 
     #[test]
-    fn watch_trajectory_rejects_wrong_shape_with_transition_context() {
+    fn watch_trajectory_rejects_shape_discontinuity_at_ingress_with_line_context() {
         let error = match TrajectoryWatch::from_reader(Cursor::new(WRONG_OBSERVATION_SHAPE_FIXTURE))
         {
             Ok(_) => panic!("wrong observation shape must be rejected"),
+            Err(error) => error,
+        };
+        let error = error.to_string();
+
+        assert!(
+            error.contains("failed to read trajectory JSONL"),
+            "must fail at format ingress: {error}"
+        );
+        assert!(error.contains("line 2"), "missing line context: {error}");
+        assert!(
+            error.contains("observation shape"),
+            "missing shape diagnosis: {error}"
+        );
+    }
+
+    #[test]
+    fn watch_trajectory_rejects_non_numeric_values_with_transition_context() {
+        let error = match TrajectoryWatch::from_reader(Cursor::new(NON_NUMERIC_OBSERVATION_FIXTURE))
+        {
+            Ok(_) => panic!("non-numeric observation values must be rejected"),
             Err(error) => error,
         };
         let error = error.to_string();
@@ -754,24 +1106,16 @@ mod tests {
             "missing transition context: {error}"
         );
         assert!(
-            error.contains("env ID 'rs/classic_control/cart_pole'"),
-            "missing environment ID: {error}"
-        );
-        assert!(
-            error.contains("observation shape [2]"),
-            "missing observation shape: {error}"
-        );
-        assert!(
-            error.contains("cannot reconstruct a supported scene"),
-            "missing reconstruction error: {error}"
+            error.contains("observation value 2 is not numeric"),
+            "missing value diagnosis: {error}"
         );
     }
 
     #[test]
     fn watch_rendering_clips_tiny_areas_and_clears_reused_buffers() {
-        let mut app = WatchApp::Trajectory(
+        let mut app = WatchApp::Trajectory(Box::new(
             TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE)).unwrap(),
-        );
+        ));
         let state = RunnerState::new(app.tile_count(), 0);
 
         let tiny_area = Rect::new(0, 0, 1, 1);
@@ -788,6 +1132,67 @@ mod tests {
         let rendered = buffer_to_string(&buffer);
         assert!(rendered.contains("transition 1/1"), "{rendered}");
         assert!(rendered.contains("episode_return=1.000000"), "{rendered}");
+    }
+
+    #[test]
+    fn watch_metrics_rejects_series_cardinality_above_the_limit_before_allocation() {
+        let mut at_limit = String::new();
+        for index in 0..METRIC_SERIES_LIMIT {
+            at_limit.push_str(&format!(
+                "{{\"step\":1,\"phase\":\"train\",\"name\":\"metric{index}\",\"values\":{{\"v\":1.0}}}}\n"
+            ));
+        }
+        let metrics = MetricsWatch::from_reader(Cursor::new(at_limit.clone())).unwrap();
+        assert_eq!(metrics.series.len(), METRIC_SERIES_LIMIT);
+
+        let mut above_limit = at_limit;
+        above_limit.push_str(
+            "{\"step\":1,\"phase\":\"train\",\"name\":\"overflow\",\"values\":{\"v\":1.0}}\n",
+        );
+        let error = MetricsWatch::from_reader(Cursor::new(above_limit)).unwrap_err();
+        assert!(error.to_string().contains("cardinality limit"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains(&format!("line {}", METRIC_SERIES_LIMIT + 1)),
+            "{error}"
+        );
+        assert!(error.to_string().contains("train/overflow/v"), "{error}");
+    }
+
+    #[test]
+    fn watch_metrics_rejects_rows_above_the_one_mibibyte_ingress_limit() {
+        let oversized_name = "x".repeat(1024 * 1024);
+        let input = format!(
+            "{{\"step\":1,\"phase\":\"train\",\"name\":\"{oversized_name}\",\"values\":{{\"v\":1.0}}}}\n"
+        );
+
+        let error = MetricsWatch::from_reader(Cursor::new(input)).unwrap_err();
+        assert!(error.to_string().contains("line 1"), "{error}");
+        assert!(error.to_string().contains("1048576-byte"), "{error}");
+    }
+
+    #[test]
+    fn watch_metrics_rejects_one_oversized_values_map_before_materializing_it() {
+        let mut values = String::new();
+        for index in 0..=METRIC_SERIES_LIMIT {
+            if index != 0 {
+                values.push(',');
+            }
+            values.push_str(&format!("\"v{index}\":1.0"));
+        }
+        let input = format!(
+            "{{\"step\":1,\"phase\":\"train\",\"name\":\"loss\",\"values\":{{{values}}}}}\n"
+        );
+
+        let error = MetricsWatch::from_reader(Cursor::new(input)).unwrap_err();
+        assert!(error.to_string().contains("line 1"), "{error}");
+        assert!(
+            error
+                .to_string()
+                .contains("values map exceeds the 256-entry allocation limit"),
+            "{error}"
+        );
     }
 
     #[test]
@@ -812,7 +1217,7 @@ mod tests {
         ))
     }
 
-    fn trajectory_cursor(app: &WatchApp) -> usize {
+    fn trajectory_cursor<S>(app: &WatchApp<S>) -> usize {
         match app {
             WatchApp::Trajectory(trajectory) => trajectory.cursor,
             WatchApp::Metrics(_) => panic!("expected trajectory watch app"),

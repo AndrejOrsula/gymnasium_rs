@@ -537,3 +537,117 @@ fn readme_documents_python_backend_selection() {
         );
     }
 }
+
+#[test]
+fn generated_gymnasium_pin_matches_ci_and_docker_inputs() {
+    let root = workspace_root();
+    let pin = std::fs::read_to_string(
+        root.join("crates/gymnasium_sys/generated/gymnasium_package_version.txt"),
+    )
+    .expect("the committed Gymnasium generation pin should exist")
+    .trim()
+    .to_string();
+    assert!(
+        !pin.is_empty(),
+        "the committed Gymnasium generation pin should not be empty"
+    );
+
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let dockerfile = std::fs::read_to_string(root.join("Dockerfile")).unwrap();
+    assert_eq!(
+        quoted_value(&workflow, "GYMNASIUM_VERSION"),
+        pin,
+        "CI must install exactly the committed Gymnasium generation pin (generation-time \
+         provenance is exact-pin; the pyproject.toml range is a separate runtime claim)"
+    );
+    assert_eq!(
+        docker_arg(&dockerfile, "GYMNASIUM_VERSION"),
+        pin,
+        "the Docker image must install exactly the committed Gymnasium generation pin"
+    );
+}
+
+#[test]
+fn generated_sys_directory_contains_only_generator_owned_artifacts() {
+    let root = workspace_root();
+    let generated = root.join("crates/gymnasium_sys/generated");
+    let mut actual = std::fs::read_dir(&generated)
+        .expect("gymnasium_sys generated directory should exist")
+        .map(|entry| {
+            entry
+                .expect("generated directory entry should be readable")
+                .file_name()
+                .to_string_lossy()
+                .into_owned()
+        })
+        .collect::<Vec<_>>();
+    actual.sort();
+
+    assert_eq!(
+        actual,
+        vec![
+            "gymnasium_envs_registration.report.json",
+            "gymnasium_envs_registration.rs",
+            "gymnasium_package_version.txt",
+            "pyo3_bindgen_commit.txt",
+        ],
+        "hand-maintained documentation belongs outside the generated artifact directory"
+    );
+    assert!(
+        root.join("crates/gymnasium_sys/README.md").is_file(),
+        "gymnasium_sys generation documentation should remain crate-local"
+    );
+}
+
+#[test]
+fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+
+    for required in [
+        "crates/gymnasium_sys/generated/pyo3_bindgen_commit.txt",
+        "repository: AndrejOrsula/pyo3_bindgen",
+        "ref: ${{ steps.generator_pin.outputs.revision }}",
+        "PYO3_BINDGEN_MANIFEST_DIR: ${{ github.workspace }}/pyo3_bindgen_pinned/Cargo.toml",
+        "GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test -p ${{ env.SYS_LIB_PACKAGE_NAME }} --features python",
+        "--example generate_registration --features python -- --check",
+    ] {
+        assert!(
+            workflow.contains(required),
+            "rust CI must provision the pinned pyo3_bindgen generator and run the unified \
+             provenance gate against it (missing inputs fail, nothing skips): {required}"
+        );
+    }
+}
+
+#[test]
+fn rust_ci_runs_the_declared_gymnasium_py_feature_profiles() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    for required in [
+        "cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --features python --all-targets",
+        "cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features envs --all-targets",
+    ] {
+        assert!(
+            workflow.contains(required),
+            "rust CI must run the declared gymnasium_py feature profiles, including the \
+             standalone `envs` implication proof: {required}"
+        );
+    }
+}
+
+#[test]
+fn docker_ci_runs_the_image_resolution_truth_table() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/docker.yml")).unwrap();
+    assert!(
+        workflow.contains("bash .docker/test_image_resolution.bash"),
+        "Docker CI must exercise the local-or-remote image-resolution truth table"
+    );
+    let run_script = std::fs::read_to_string(root.join(".docker/run.bash")).unwrap();
+    assert!(
+        run_script.contains("source \"${SCRIPT_DIR}/image_resolution.bash\"")
+            && run_script.contains("resolve_image_name"),
+        ".docker/run.bash must resolve images through the tested policy function"
+    );
+}

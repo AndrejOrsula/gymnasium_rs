@@ -285,10 +285,15 @@ pub(crate) fn validate_epsilon(epsilon: f64) -> Result<()> {
 }
 
 /// Validate a reward discount factor before it can participate in state updates.
+///
+/// A discount factor is only meaningful within `[0, 1)`: `gamma >= 1` makes the running
+/// discounted return diverge instead of discounting, and a negative gamma alternates its
+/// sign. Non-finite values are covered by the same interval check plus an explicit NaN
+/// rejection.
 pub(crate) fn validate_gamma(gamma: f64) -> Result<()> {
-    if !gamma.is_finite() {
+    if !gamma.is_finite() || !(0.0..1.0).contains(&gamma) {
         return Err(GymnasiumError::ValueError(format!(
-            "normalizer gamma must be finite, got {gamma}"
+            "normalizer gamma must be within [0, 1), got {gamma}"
         )));
     }
     Ok(())

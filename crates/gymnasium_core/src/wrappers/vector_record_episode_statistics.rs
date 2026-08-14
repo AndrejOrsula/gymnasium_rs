@@ -98,18 +98,27 @@ impl<V: VectorEnv> VectorRecordEpisodeStatistics<V> {
         &self.episode_lengths
     }
 
+    /// Reject a provider whose declared worker count drifted after this wrapper established
+    /// per-lane counters. Pre-operation hooks call this before the provider can mutate.
+    fn validate_num_envs(&self, num_envs: usize) -> Result<()> {
+        if !self.episode_returns.is_empty() && self.episode_returns.len() != num_envs {
+            return Err(GymnasiumError::ValueError(format!(
+                "VectorRecordEpisodeStatistics is established for {} vector worker(s), got {}",
+                self.episode_returns.len(),
+                num_envs
+            )));
+        }
+        Ok(())
+    }
+
     /// Lazily size the per-lane counters to `num_envs` on first use, rejecting a later width change
     /// instead of silently reinterpreting which counter belongs to which worker.
     fn ensure_sized(&mut self, num_envs: usize) -> Result<()> {
         if self.episode_returns.is_empty() && num_envs > 0 {
             self.episode_returns = vec![0.0; num_envs];
             self.episode_lengths = vec![0; num_envs];
-        } else if self.episode_returns.len() != num_envs {
-            return Err(GymnasiumError::ValueError(format!(
-                "VectorRecordEpisodeStatistics is established for {} vector worker(s), got {}",
-                self.episode_returns.len(),
-                num_envs
-            )));
+        } else {
+            self.validate_num_envs(num_envs)?;
         }
         Ok(())
     }
@@ -128,6 +137,10 @@ impl<V: VectorEnv> Default for VectorRecordEpisodeStatistics<V> {
 }
 
 impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
+    fn pre_step(&mut self, env: &V) -> Result<()> {
+        self.validate_num_envs(env.num_envs())
+    }
+
     /// Hooks the whole step return rather than
     /// [`VectorWrapper::wrap_rewards`]/[`VectorWrapper::wrap_infos`] because recording needs the
     /// rewards, `terminations`/`truncations`/`auto_reset_mask` *and* the info map in one place: the
@@ -194,5 +207,9 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
         }
 
         Ok(())
+    }
+
+    fn pre_reset(&mut self, env: &V) -> Result<()> {
+        self.validate_num_envs(env.num_envs())
     }
 }

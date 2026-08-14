@@ -92,27 +92,35 @@ where
 {
     fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
         match &self.dist {
-            BoxDistribution::Identical(dist) => {
-                let dist = dist.as_ref().map_err(|err| {
-                    GymnasiumError::SpaceError(format!("Box space cannot be sampled: {err}"))
-                })?;
-                let data = rand::distr::Distribution::sample_iter(dist, rng)
-                    .take(num_elements(&self.shape)?)
-                    .collect::<Vec<V>>();
+            BoxDistribution::Identical(sampler) => {
+                let data = match sampler {
+                    BoundSampler::Singleton(value) => {
+                        vec![value.clone(); num_elements(&self.shape)?]
+                    }
+                    BoundSampler::Uniform(dist) => {
+                        rand::distr::Distribution::sample_iter(dist, rng)
+                            .take(num_elements(&self.shape)?)
+                            .collect::<Vec<V>>()
+                    }
+                    BoundSampler::Unsampleable(err) => {
+                        return Err(GymnasiumError::SpaceError(format!(
+                            "Box space cannot be sampled: {err}"
+                        )))
+                    }
+                };
                 T::from_shape_vec(self.shape.as_slice(), data)
             }
-            BoxDistribution::Independent(dists) => {
-                let data = dists
+            BoxDistribution::Independent(samplers) => {
+                let data = samplers
                     .iter()
-                    .map(|dist| {
-                        dist.as_ref().map_or_else(
-                            |err| {
-                                Err(GymnasiumError::SpaceError(format!(
-                                    "Box space cannot be sampled: {err}"
-                                )))
-                            },
-                            |dist| Ok(rand::distr::Distribution::sample(dist, rng)),
-                        )
+                    .map(|sampler| match sampler {
+                        BoundSampler::Singleton(value) => Ok(value.clone()),
+                        BoundSampler::Uniform(dist) => {
+                            Ok(rand::distr::Distribution::sample(dist, rng))
+                        }
+                        BoundSampler::Unsampleable(err) => Err(GymnasiumError::SpaceError(
+                            format!("Box space cannot be sampled: {err}"),
+                        )),
                     })
                     .collect::<Result<Vec<V>>>()?;
                 T::from_shape_vec(self.shape.as_slice(), data)
@@ -126,13 +134,29 @@ where
     V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug + Copy,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
+    /// Create a Box space from validated bounds.
+    ///
+    /// Sampling semantics per bound pair, chosen to match membership
+    /// ([`Space::contains`] accepts `low <= v <= high`):
+    ///
+    /// - `low == high` (finite): a singleton domain. Sampling deterministically
+    ///   returns the single member value without consuming the RNG.
+    /// - `low < high`, primitive integer dtype: a uniform draw over the
+    ///   inclusive `[low, high]`, so the upper bound that membership accepts is
+    ///   actually sampled.
+    /// - `low < high`, float or externally implemented `SampleUniform` dtype:
+    ///   the legacy half-open `[low, high)` draw. For floats this also mirrors
+    ///   Python Gymnasium's bounded `Box` sampling.
+    /// - non-finite float bounds: valid for construction and membership
+    ///   (mirroring Python Gymnasium's unbounded `Box`), but uniform sampling is
+    ///   rejected with a typed error.
     pub fn new(shape: Vec<usize>, bounds: BoxBounds<V>) -> Result<Self> {
         bounds.validate()?;
         let num_elements = num_elements(&shape)?;
 
         let dist = match &bounds {
             BoxBounds::Identical((low, high)) => {
-                BoxDistribution::Identical(make_uniform(*low, *high))
+                BoxDistribution::Identical(make_bound_sampler(*low, *high))
             }
             BoxBounds::Independent(bounds) => {
                 if bounds.len() != num_elements {
@@ -146,7 +170,7 @@ where
                 BoxDistribution::Independent(
                     bounds
                         .iter()
-                        .map(|(low, high)| make_uniform(*low, *high))
+                        .map(|(low, high)| make_bound_sampler(*low, *high))
                         .collect(),
                 )
             }
@@ -177,15 +201,61 @@ where
     }
 }
 
-fn make_uniform<V>(low: V, high: V) -> UniformResult<V>
+/// Build the per-bound sampler described on [`BoxSpace::new`].
+///
+/// Bound-pair validity (`low <= high`, no NaN) is owned by [`BoxBounds::validate`]
+/// and has already been checked when this runs; this function only decides HOW a
+/// valid pair samples. Every non-primitive-integer `low < high` pair keeps the
+/// exact half-open `Uniform::new(low, high)` draw so external sampling streams
+/// stay byte-identical.
+fn make_bound_sampler<V>(low: V, high: V) -> BoundSampler<V>
 where
-    V: DType + rand::distr::uniform::SampleUniform + std::fmt::Debug,
+    V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd + std::fmt::Debug,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     if has_non_finite_float_bound(&low, &high) {
-        return Err(format!("bounds {low:?}..{high:?} are not finite"));
+        return BoundSampler::Unsampleable(format!("bounds {low:?}..{high:?} are not finite"));
     }
 
-    rand::distr::Uniform::new(low, high).map_err(|err| err.to_string())
+    if low == high {
+        return BoundSampler::Singleton(low);
+    }
+
+    let uniform = if is_primitive_integer_value(&low) {
+        rand::distr::Uniform::new_inclusive(low, high)
+    } else {
+        // Preserve the earlier half-open stream for floats and every
+        // externally implementable `SampleUniform` dtype. Only the primitive
+        // integer families have an unambiguous inclusive membership contract here.
+        rand::distr::Uniform::new(low, high)
+    };
+    match uniform {
+        Ok(dist) => BoundSampler::Uniform(dist),
+        Err(err) => BoundSampler::Unsampleable(err.to_string()),
+    }
+}
+
+/// Whether the dtype behind `value` is one of Rust's primitive integer types.
+///
+/// `DType` and `SampleUniform` are externally implementable, so treating every
+/// non-float as an integer would silently change custom sampling streams.
+fn is_primitive_integer_value<V>(value: &V) -> bool
+where
+    V: DType,
+{
+    let value = value as &dyn Any;
+    value.is::<u8>()
+        || value.is::<u16>()
+        || value.is::<u32>()
+        || value.is::<u64>()
+        || value.is::<u128>()
+        || value.is::<usize>()
+        || value.is::<i8>()
+        || value.is::<i16>()
+        || value.is::<i32>()
+        || value.is::<i64>()
+        || value.is::<i128>()
+        || value.is::<isize>()
 }
 
 fn has_non_finite_float_bound<V>(low: &V, high: &V) -> bool
@@ -209,8 +279,9 @@ where
 /// Unlike [`has_non_finite_float_bound`], infinite bounds are intentionally
 /// accepted here: unbounded Box spaces (e.g. `-inf..inf`) are valid for
 /// construction/containment (mirrors Python Gymnasium's `Box`), they merely
-/// cannot be uniformly sampled from, which `make_uniform` already rejects
-/// separately. Only NaN bounds make no sense at all and must be rejected.
+/// cannot be uniformly sampled from, which [`make_bound_sampler`] already
+/// rejects separately. Only NaN bounds make no sense at all and must be
+/// rejected.
 fn has_nan_float_bound<V>(low: &V, high: &V) -> bool
 where
     V: DType,
@@ -285,11 +356,26 @@ where
     V: DType + rand::distr::uniform::SampleUniform,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
-    Identical(UniformResult<V>),
-    Independent(Vec<UniformResult<V>>),
+    Identical(BoundSampler<V>),
+    Independent(Vec<BoundSampler<V>>),
 }
 
-type UniformResult<V> = std::result::Result<rand::distr::Uniform<V>, String>;
+/// How one validated bound pair samples; see [`BoxSpace::new`] for the policy.
+#[derive(Clone)]
+enum BoundSampler<V>
+where
+    V: DType + rand::distr::uniform::SampleUniform,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+{
+    /// `low == high`: the single member value, returned without consuming the RNG.
+    Singleton(V),
+    /// `low < high`: primitive integers draw over `[low, high]`; floats and
+    /// external `SampleUniform` dtypes preserve the legacy `[low, high)` stream.
+    Uniform(rand::distr::Uniform<V>),
+    /// Valid for membership but not uniformly sampleable (e.g. infinite float
+    /// bounds); sampling reports this reason as a typed error.
+    Unsampleable(String),
+}
 
 impl<V> std::fmt::Debug for BoxSpace<V>
 where

@@ -23,7 +23,90 @@ pub struct JsonlTrajectoryReader<B: BufRead> {
     reader: B,
     line: String,
     line_number: usize,
-    pending_metadata: Option<(DatasetMetadata, usize)>,
+    byte_offset: u64,
+    saw_metadata: bool,
+    pending_metadata: Option<(DatasetMetadata, JsonlRecordLocation)>,
+}
+
+/// Physical location of one record inside a trajectory JSONL stream.
+///
+/// Locations let lazily-indexing consumers re-read a single record later via
+/// [`JsonlTrajectoryRecord::parse_line`] without keeping the decoded payload
+/// in memory.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct JsonlRecordLocation {
+    line_number: usize,
+    byte_offset: u64,
+    byte_len: usize,
+}
+
+impl JsonlRecordLocation {
+    /// One-based physical line number of the record.
+    #[must_use]
+    pub const fn line_number(&self) -> usize {
+        self.line_number
+    }
+
+    /// Byte offset of the record's line start within the stream.
+    #[must_use]
+    pub const fn byte_offset(&self) -> u64 {
+        self.byte_offset
+    }
+
+    /// Length in bytes of the record's physical line, including its newline.
+    #[must_use]
+    pub const fn byte_len(&self) -> usize {
+        self.byte_len
+    }
+}
+
+/// One decoded record returned by [`JsonlTrajectoryReader::next_record`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum JsonlTrajectoryRecord<O, A, R> {
+    Metadata(DatasetMetadata),
+    Episode(Episode<O, A, R>),
+}
+
+/// A decoded record paired with its physical location.
+type LocatedJsonlRecord<O, A, R> = (JsonlRecordLocation, JsonlTrajectoryRecord<O, A, R>);
+
+/// A raw wire record paired with its physical location.
+type LocatedRawRecord<O, A, R> = (
+    JsonlRecordLocation,
+    JsonlRecord<DatasetMetadata, Episode<O, A, R>>,
+);
+
+impl<O, A, R> JsonlTrajectoryRecord<O, A, R>
+where
+    O: serde::de::DeserializeOwned,
+    A: serde::de::DeserializeOwned,
+    R: serde::de::DeserializeOwned,
+{
+    /// Parses one physical record line previously located by
+    /// [`JsonlTrajectoryReader::next_record`].
+    ///
+    /// This is the re-read seam for lazily-indexed consumers; it validates the
+    /// record payload (including metadata schema versions) but cannot enforce
+    /// stream-order rules for a single line.
+    pub fn parse_line(line: &str) -> GymnasiumResult<Self> {
+        let record = serde_json::from_str::<JsonlRecord<DatasetMetadata, Episode<O, A, R>>>(line)
+            .map_err(|err| {
+            GymnasiumError::ValueError(format!("Failed to deserialize trajectory record: {err}"))
+        })?;
+        Ok(match record {
+            JsonlRecord::Metadata(metadata) => {
+                if metadata.schema_version() != DATASET_SCHEMA_VERSION {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "Unsupported dataset schema version {}; expected {}",
+                        metadata.schema_version(),
+                        DATASET_SCHEMA_VERSION
+                    )));
+                }
+                Self::Metadata(metadata)
+            }
+            JsonlRecord::Episode(episode) => Self::Episode(episode),
+        })
+    }
 }
 
 impl JsonlTrajectoryWriter<File> {
@@ -163,7 +246,58 @@ where
             reader,
             line: String::new(),
             line_number: 0,
+            byte_offset: 0,
+            saw_metadata: false,
             pending_metadata: None,
+        }
+    }
+
+    /// Returns the underlying reader, discarding any buffered lookahead
+    /// record.
+    #[must_use]
+    pub fn into_inner(self) -> B {
+        self.reader
+    }
+
+    /// Reads the next non-blank record together with its physical location.
+    fn read_raw_record<O, A, R>(&mut self) -> GymnasiumResult<Option<LocatedRawRecord<O, A, R>>>
+    where
+        O: serde::de::DeserializeOwned,
+        A: serde::de::DeserializeOwned,
+        R: serde::de::DeserializeOwned,
+    {
+        loop {
+            self.line.clear();
+            let byte_offset = self.byte_offset;
+            let byte_len = self.reader.read_line(&mut self.line)?;
+            if byte_len == 0 {
+                return Ok(None);
+            }
+            self.byte_offset += byte_len as u64;
+            self.line_number = self.line_number.saturating_add(1);
+            if self.line.trim().is_empty() {
+                continue;
+            }
+
+            let record =
+                serde_json::from_str::<JsonlRecord<DatasetMetadata, Episode<O, A, R>>>(&self.line)
+                    .map_err(|err| {
+                        GymnasiumError::ValueError(format!(
+                            "Failed to deserialize trajectory record at line {}: {err}",
+                            self.line_number
+                        ))
+                    })?;
+            if matches!(record, JsonlRecord::Metadata(_)) {
+                self.saw_metadata = true;
+            }
+            return Ok(Some((
+                JsonlRecordLocation {
+                    line_number: self.line_number,
+                    byte_offset,
+                    byte_len,
+                },
+                record,
+            )));
         }
     }
 
@@ -178,8 +312,8 @@ where
         R: serde::de::DeserializeOwned,
     {
         let mut metadata = match self.pending_metadata.take() {
-            Some((metadata, line_number)) => {
-                validate_jsonl_metadata(&metadata, line_number)?;
+            Some((metadata, location)) => {
+                validate_jsonl_metadata(&metadata, location.line_number())?;
                 Some(metadata)
             }
             None => None,
@@ -187,48 +321,70 @@ where
         let mut episodes = Vec::new();
 
         loop {
-            self.line.clear();
-            if self.reader.read_line(&mut self.line)? == 0 {
+            let Some((location, record)) = self.read_raw_record::<O, A, R>()? else {
                 let batch = metadata.map(|metadata| TrajectoryBatch::new(metadata, episodes));
                 if let Some(batch) = batch.as_ref() {
                     log_batch_read(batch);
                 }
                 return Ok(batch);
-            }
-            self.line_number = self.line_number.saturating_add(1);
-            if self.line.trim().is_empty() {
-                continue;
-            }
-
-            let record =
-                serde_json::from_str::<JsonlRecord<DatasetMetadata, Episode<O, A, R>>>(&self.line)
-                    .map_err(|err| {
-                        GymnasiumError::ValueError(format!(
-                            "Failed to deserialize trajectory record at line {}: {err}",
-                            self.line_number
-                        ))
-                    })?;
+            };
 
             match record {
                 JsonlRecord::Metadata(next_metadata) => {
                     if let Some(current_metadata) = metadata.take() {
-                        self.pending_metadata = Some((next_metadata, self.line_number));
+                        self.pending_metadata = Some((next_metadata, location));
                         let batch = TrajectoryBatch::new(current_metadata, episodes);
                         log_batch_read(&batch);
                         return Ok(Some(batch));
                     }
-                    validate_jsonl_metadata(&next_metadata, self.line_number)?;
+                    validate_jsonl_metadata(&next_metadata, location.line_number())?;
                     metadata = Some(next_metadata);
                 }
                 JsonlRecord::Episode(episode) => {
                     if metadata.is_none() {
                         return Err(GymnasiumError::ValueError(format!(
                             "Trajectory episode at line {} appeared before metadata",
-                            self.line_number
+                            location.line_number()
                         )));
                     }
                     episodes.push(episode);
                 }
+            }
+        }
+    }
+
+    /// Streams one validated record at a time together with its physical
+    /// location.
+    ///
+    /// Episodes must follow a metadata record and metadata schema versions are
+    /// validated when the record is returned. Lazily-indexing consumers keep
+    /// the locations and later re-read individual records through
+    /// [`JsonlTrajectoryRecord::parse_line`].
+    pub fn next_record<O, A, R>(&mut self) -> GymnasiumResult<Option<LocatedJsonlRecord<O, A, R>>>
+    where
+        O: serde::de::DeserializeOwned,
+        A: serde::de::DeserializeOwned,
+        R: serde::de::DeserializeOwned,
+    {
+        if let Some((metadata, location)) = self.pending_metadata.take() {
+            validate_jsonl_metadata(&metadata, location.line_number())?;
+            return Ok(Some((location, JsonlTrajectoryRecord::Metadata(metadata))));
+        }
+
+        match self.read_raw_record()? {
+            None => Ok(None),
+            Some((location, JsonlRecord::Metadata(metadata))) => {
+                validate_jsonl_metadata(&metadata, location.line_number())?;
+                Ok(Some((location, JsonlTrajectoryRecord::Metadata(metadata))))
+            }
+            Some((location, JsonlRecord::Episode(episode))) => {
+                if !self.saw_metadata {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "Trajectory episode at line {} appeared before metadata",
+                        location.line_number()
+                    )));
+                }
+                Ok(Some((location, JsonlTrajectoryRecord::Episode(episode))))
             }
         }
     }
@@ -465,6 +621,100 @@ mod jsonl_reader_tests {
     fn jsonl_reader_accepts_blank_only_input_as_empty() {
         let mut reader = JsonlTrajectoryReader::new(Cursor::new("\n \n\t\n"));
         assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), None);
+    }
+
+    #[test]
+    fn jsonl_next_record_reports_reparseable_physical_locations() {
+        use super::{JsonlRecordLocation, JsonlTrajectoryRecord};
+
+        let first = batch("first", 1, 1.0);
+        let second = batch("second", 2, 2.0);
+        let mut bytes = Vec::new();
+        bytes.extend_from_slice(b"\n \n");
+        bytes.extend_from_slice(&write_batches(&[&first]));
+        bytes.extend_from_slice(b"\n");
+        bytes.extend_from_slice(&write_batches(&[&second]));
+
+        let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes.clone()));
+        let mut records = Vec::new();
+        while let Some(record) = reader.next_record::<i64, i64, f64>().unwrap() {
+            records.push(record);
+        }
+
+        assert_eq!(records.len(), 4);
+        assert!(matches!(records[0].1, JsonlTrajectoryRecord::Metadata(_)));
+        assert!(matches!(records[1].1, JsonlTrajectoryRecord::Episode(_)));
+        assert!(matches!(records[2].1, JsonlTrajectoryRecord::Metadata(_)));
+        assert!(matches!(records[3].1, JsonlTrajectoryRecord::Episode(_)));
+        assert_eq!(records[0].0.line_number(), 3);
+        assert_eq!(records[1].0.line_number(), 4);
+        assert_eq!(records[2].0.line_number(), 6);
+        assert_eq!(records[3].0.line_number(), 7);
+
+        for (location, record) in &records {
+            let offset = usize::try_from(location.byte_offset()).unwrap();
+            let line = std::str::from_utf8(&bytes[offset..offset + location.byte_len()]).unwrap();
+            let reparsed = JsonlTrajectoryRecord::<i64, i64, f64>::parse_line(line).unwrap();
+            assert_eq!(&reparsed, record);
+        }
+
+        let locations = records
+            .iter()
+            .map(|(location, _)| *location)
+            .collect::<Vec<JsonlRecordLocation>>();
+        assert!(locations
+            .windows(2)
+            .all(|pair| pair[0].byte_offset() < pair[1].byte_offset()));
+    }
+
+    #[test]
+    fn jsonl_next_record_enforces_order_and_schema_rules_at_the_record_seam() {
+        use super::JsonlTrajectoryRecord;
+
+        let record: JsonlRecord<DatasetMetadata, Episode<i64, i64, f64>> =
+            JsonlRecord::Episode(episode(1, 1.0));
+        let input = format!("\n{}\n", serde_json::to_string(&record).unwrap());
+        let mut reader = JsonlTrajectoryReader::new(Cursor::new(input));
+        let error = reader.next_record::<i64, i64, f64>().unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("Trajectory episode at line 2 appeared before metadata"),
+            "{error}"
+        );
+
+        let mut invalid_metadata = DatasetMetadata::new("future", "rs/test");
+        invalid_metadata.schema_version = DATASET_SCHEMA_VERSION + 1;
+        let invalid: JsonlRecord<DatasetMetadata, Episode<i64, i64, f64>> =
+            JsonlRecord::Metadata(invalid_metadata.clone());
+        let line = serde_json::to_string(&invalid).unwrap();
+        let mut reader = JsonlTrajectoryReader::new(Cursor::new(format!("{line}\n")));
+        let error = reader.next_record::<i64, i64, f64>().unwrap_err();
+        assert!(
+            error.to_string().contains(&format!(
+                "Unsupported dataset schema version {}",
+                DATASET_SCHEMA_VERSION + 1
+            )),
+            "{error}"
+        );
+
+        let error = JsonlTrajectoryRecord::<i64, i64, f64>::parse_line(&line).unwrap_err();
+        assert!(
+            error.to_string().contains(&format!(
+                "Unsupported dataset schema version {}",
+                DATASET_SCHEMA_VERSION + 1
+            )),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn jsonl_into_inner_returns_the_underlying_reader() {
+        let bytes = write_batches(&[&batch("inner", 1, 1.0)]);
+        let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes.clone()));
+        reader.next_record::<i64, i64, f64>().unwrap().unwrap();
+        let cursor = reader.into_inner();
+        assert!(cursor.position() > 0);
     }
 }
 

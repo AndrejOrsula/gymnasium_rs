@@ -7,7 +7,8 @@ use rand::{rngs::StdRng, RngExt};
 
 use super::{
     discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
-    render_frame, seeded_rng, DiscreteAction, Observation,
+    render_frame, seeded_rng, validate_finite_config, validate_reset_range, validate_state_field,
+    DiscreteAction, Observation,
 };
 
 pub const MOUNTAIN_CAR_ID: &str = "rs/classic_control/mountain_car";
@@ -61,6 +62,11 @@ impl Default for MountainCarConfig {
 }
 
 impl MountainCarConfig {
+    /// Set the `[low, high)` range every reset draws the initial position from.
+    ///
+    /// Validated at construction ([`Env::new`]): the bounds must be finite,
+    /// ordered (`low < high`), and stay within the observation space's position
+    /// domain `[MIN_POSITION, MAX_POSITION]`.
     #[must_use]
     pub fn with_reset_bounds(mut self, low: f64, high: f64) -> Self {
         self.reset_low = low;
@@ -68,6 +74,8 @@ impl MountainCarConfig {
         self
     }
 
+    /// Set the minimum velocity required (alongside the goal position) to
+    /// terminate. Must be finite; validated at construction ([`Env::new`]).
     #[must_use]
     pub fn with_goal_velocity(mut self, goal_velocity: f64) -> Self {
         self.goal_velocity = goal_velocity;
@@ -162,11 +170,26 @@ impl Env for MountainCarEnv {
     where
         Self: Sized,
     {
-        if cfg.reset_low >= cfg.reset_high {
-            return Err(GymnasiumError::InvalidConfigError(format!(
-                "MountainCar reset_low must be smaller than reset_high ({} >= {})",
-                cfg.reset_low, cfg.reset_high,
-            )));
+        validate_reset_range(
+            "MountainCar",
+            cfg.reset_low,
+            cfg.reset_high,
+            MIN_POSITION..=MAX_POSITION,
+        )?;
+        validate_finite_config("MountainCar", "goal_velocity", cfg.goal_velocity)?;
+        if let Some(state) = cfg.initial_state {
+            validate_state_field(
+                "MountainCar",
+                "position",
+                state.position,
+                MIN_POSITION..=MAX_POSITION,
+            )?;
+            validate_state_field(
+                "MountainCar",
+                "velocity",
+                state.velocity,
+                -MAX_SPEED..=MAX_SPEED,
+            )?;
         }
 
         Ok(Self {

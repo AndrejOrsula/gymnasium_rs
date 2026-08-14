@@ -245,6 +245,32 @@ fn rollout_runs_against_native_alias() {
 }
 
 #[test]
+#[cfg(feature = "envs")]
+fn rollout_rejects_undeclared_render_modes_before_construction() {
+    let output = gymnasium(&[
+        "rollout",
+        "rs/classic_control/cart_pole",
+        "--steps",
+        "1",
+        "--render-mode",
+        "rgb_array",
+    ]);
+
+    assert!(!output.status.success(), "stdout: {}", stdout(&output));
+    // Failing before construction means no rollout output was produced.
+    assert!(output.stdout.is_empty(), "stdout: {}", stdout(&output));
+    let diagnostic = stderr(&output);
+    assert!(
+        diagnostic.contains("does not support render mode 'rgb_array'"),
+        "stderr: {diagnostic}"
+    );
+    assert!(
+        diagnostic.contains("no environment was constructed"),
+        "stderr: {diagnostic}"
+    );
+}
+
+#[test]
 #[cfg(feature = "python")]
 fn check_runs_against_python_continuous_env_when_python_feature_is_enabled() {
     if !python_gymnasium_available() {
@@ -713,16 +739,25 @@ fn watch_rejects_ambiguous_and_unknown_fixtures_before_terminal_setup() {
 #[test]
 #[cfg(all(feature = "dataset", feature = "ratatui"))]
 fn watch_rejects_invalid_trajectory_scenes_before_terminal_setup() {
-    for (fixture, expected_context, expected_detail) in [
+    for (fixture, expected_fragments) in [
         (
             "watch_unknown_env.jsonl",
-            "batch 0 episode 0 reset",
-            "env ID 'rs/classic_control/not_real'",
+            &[
+                "batch 0 episode 0 reset",
+                "env ID 'rs/classic_control/not_real'",
+                "cannot reconstruct a supported scene",
+            ][..],
+        ),
+        (
+            "watch_non_numeric_observation.jsonl",
+            &[
+                "batch 0 episode 0 transition 0",
+                "observation value 2 is not numeric",
+            ][..],
         ),
         (
             "watch_wrong_observation_shape.jsonl",
-            "batch 0 episode 0 transition 0",
-            "observation shape [2]",
+            &["line 2", "observation shape"][..],
         ),
     ] {
         let output = gymnasium(&[
@@ -733,12 +768,9 @@ fn watch_rejects_invalid_trajectory_scenes_before_terminal_setup() {
         ]);
         assert!(!output.status.success(), "stdout: {}", stdout(&output));
         let error = stderr(&output);
-        assert!(error.contains(expected_context), "stderr: {error}");
-        assert!(error.contains(expected_detail), "stderr: {error}");
-        assert!(
-            error.contains("cannot reconstruct a supported scene"),
-            "stderr: {error}"
-        );
+        for expected in expected_fragments {
+            assert!(error.contains(expected), "stderr: {error}");
+        }
         assert!(
             !error.contains("interactive terminal viewing"),
             "trajectory load errors must precede terminal setup: {error}"

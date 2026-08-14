@@ -373,9 +373,13 @@ mod tests {
             if y != area.top() {
                 output.push('\n');
             }
+            let mut line = String::new();
             for x in area.left()..area.right() {
-                output.push_str(buffer[(x, y)].symbol());
+                line.push_str(buffer[(x, y)].symbol());
             }
+            // Repository hooks strip trailing whitespace from committed
+            // snapshots, so rendered lines must be compared without padding.
+            output.push_str(line.trim_end());
         }
         output
     }

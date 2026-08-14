@@ -105,6 +105,10 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
         self.stats.count()
     }
 
+    fn validate_configuration(&self) -> Result<()> {
+        validate_epsilon(self.epsilon)
+    }
+
     /// Snapshot the shared running mean/variance statistics for checkpointing.
     ///
     /// Deliberately reuses the scalar wrapper's
@@ -166,7 +170,7 @@ where
         observations: &mut V::BatchedTensorLike,
         pass: Pass<'_>,
     ) -> Result<()> {
-        validate_epsilon(self.epsilon)?;
+        self.validate_configuration()?;
         let num_envs = env.num_envs();
         let values = observations.to_vec()?;
         if let Pass::FinalOnly(mask) = &pass {
@@ -281,6 +285,14 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeObservation<V>
 where
     V::DType: Float,
 {
+    fn pre_step(&mut self, _env: &V) -> Result<()> {
+        self.validate_configuration()
+    }
+
+    fn pre_reset(&mut self, _env: &V) -> Result<()> {
+        self.validate_configuration()
+    }
+
     fn wrap_batched_observation(
         &mut self,
         env: &V,

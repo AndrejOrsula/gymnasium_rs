@@ -30,8 +30,18 @@ pub struct RewardRange {
 }
 
 impl RewardRange {
-    /// Create a reward range and reject inverted finite bounds.
+    /// Create a reward range, rejecting NaN and inverted bounds.
+    ///
+    /// Infinite bounds stay representable (an unbounded reward range is
+    /// meaningful metadata); only NaN carries no ordering information at all.
     pub fn new(min: Option<f64>, max: Option<f64>) -> Result<Self> {
+        for (name, bound) in [("minimum", min), ("maximum", max)] {
+            if bound.is_some_and(f64::is_nan) {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Invalid reward range: {name} must not be NaN",
+                )));
+            }
+        }
         if let (Some(min), Some(max)) = (min, max) {
             if min > max {
                 return Err(GymnasiumError::ValueError(format!(

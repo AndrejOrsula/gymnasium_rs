@@ -117,7 +117,7 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
         self
     }
 
-    /// Set gamma while rejecting non-finite values immediately.
+    /// Set gamma while rejecting values outside the `[0, 1)` discount interval immediately.
     pub fn try_with_gamma(mut self, gamma: f64) -> Result<Self> {
         validate_gamma(gamma)?;
         self.gamma = gamma;
@@ -147,6 +147,25 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     #[must_use]
     pub fn count(&self) -> u64 {
         self.stats.count()
+    }
+
+    fn validate_configuration(&self) -> Result<()> {
+        validate_gamma(self.gamma)?;
+        validate_epsilon(self.epsilon)
+    }
+
+    /// Reject a provider whose declared worker count drifted after this wrapper established
+    /// per-lane state. This check belongs in the pre-operation hooks so the provider cannot mutate
+    /// before the mismatch is reported.
+    fn validate_num_envs(&self, num_envs: usize) -> Result<()> {
+        if !self.discounted_returns.is_empty() && self.discounted_returns.len() != num_envs {
+            return Err(GymnasiumError::ValueError(format!(
+                "VectorNormalizeReward is established for {} vector worker(s), got {}",
+                self.discounted_returns.len(),
+                num_envs
+            )));
+        }
+        Ok(())
     }
 
     /// Per-lane in-flight discounted-return accumulators. Empty until the first step/reset
@@ -216,13 +235,8 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     fn sized_returns(&self, num_envs: usize) -> Result<Vec<f64>> {
         if self.discounted_returns.is_empty() && num_envs > 0 {
             Ok(vec![0.0; num_envs])
-        } else if self.discounted_returns.len() != num_envs {
-            Err(GymnasiumError::ValueError(format!(
-                "VectorNormalizeReward is established for {} vector worker(s), got {}",
-                self.discounted_returns.len(),
-                num_envs
-            )))
         } else {
+            self.validate_num_envs(num_envs)?;
             Ok(self.discounted_returns.clone())
         }
     }
@@ -235,13 +249,17 @@ impl<V: VectorEnv> Default for VectorNormalizeReward<V> {
 }
 
 impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
+    fn pre_step(&mut self, env: &V) -> Result<()> {
+        self.validate_configuration()?;
+        self.validate_num_envs(env.num_envs())
+    }
+
     /// Hooks the whole step return rather than
     /// [`VectorWrapper::wrap_rewards`] because normalization needs `terminations`/`truncations`/`auto_reset_mask` alongside the
     /// rewards: the reward vector alone cannot tell a real transition from a `NextStep` synthetic
     /// reset entry, nor say when a lane's accumulator must restart.
     fn wrap_step_return(&mut self, _env: &V, step_return: &mut VectorStepReturn<V>) -> Result<()> {
-        validate_gamma(self.gamma)?;
-        validate_epsilon(self.epsilon)?;
+        self.validate_configuration()?;
         let num_envs = step_return.rewards.len();
         let mut next_returns = self.sized_returns(num_envs)?;
         let workers = step_return.worker_steps(num_envs)?;
@@ -320,8 +338,7 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
         _env: &V,
         reset_return: &mut VectorResetReturn<V>,
     ) -> Result<()> {
-        validate_gamma(self.gamma)?;
-        validate_epsilon(self.epsilon)?;
+        self.validate_configuration()?;
         let num_envs = reset_return.reset_mask.len();
         let mut next_returns = self.sized_returns(num_envs)?;
 
@@ -334,6 +351,11 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
 
         self.discounted_returns = next_returns;
         Ok(())
+    }
+
+    fn pre_reset(&mut self, env: &V) -> Result<()> {
+        self.validate_configuration()?;
+        self.validate_num_envs(env.num_envs())
     }
 }
 

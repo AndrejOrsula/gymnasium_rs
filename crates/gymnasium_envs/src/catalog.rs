@@ -5,6 +5,24 @@
 //! [`NativeEnvCatalog::make_continuous`] (plus their vector counterparts).
 //! The older [`NativeEnvCatalog::make`] and [`NativeEnvCatalog::make_vector`]
 //! names remain discrete compatibility shims.
+//!
+//! # Private seam map
+//!
+//! The catalog's cross-cutting concerns each have ONE private owner:
+//!
+//! - `adapters` — the single `REGISTRATIONS` table: spec registration, action
+//!   family, and the per-environment scalar/vector factories.
+//! - `descriptors` — typed discovery over that table ([`NativeActionKind`],
+//!   [`NativeEnvDescriptor`], ID/alias/namespace queries) plus the
+//!   registration-closure rule checked at [`NativeEnvCatalog::new`].
+//! - `construction` — the construction configs
+//!   ([`NativeEnvConfig`]/[`NativeVectorEnvConfig`]), seed derivation, and the
+//!   family-typed `make_*` paths with their vector-size and declared
+//!   render-mode preflight.
+//!
+//! This module keeps the catalog handle itself, the capability-gated
+//! preview/rollout entry points, and the type-erased `AnyNative*` adapters
+//! those constructions return.
 
 #[cfg(feature = "dataset")]
 pub use crate::rollout::{
@@ -13,227 +31,26 @@ pub use crate::rollout::{
     NativeVectorRolloutConfig,
 };
 mod adapters;
+mod construction;
+mod descriptors;
 
 pub use adapters::NativeEnvKind;
+pub use construction::{NativeEnvConfig, NativeVectorEnvConfig};
+pub use descriptors::{NativeActionKind, NativeEnvDescriptor};
+
 use adapters::{
-    action_kind_for_id, adapter_for_id, continuous_adapter_for_id, AnyNativeContinuousEnvInner,
-    AnyNativeContinuousVectorEnvInner, AnyNativeEnvInner, AnyNativeVectorEnvInner,
+    AnyNativeContinuousEnvInner, AnyNativeContinuousVectorEnvInner, AnyNativeEnvInner,
+    AnyNativeVectorEnvInner,
 };
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
-    Env, EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv,
-    VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderOutput, ResetOptions,
+    ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn,
+    VectorStepReturn,
 };
 
 use crate::classic_control::{ContinuousAction, DiscreteAction, Observation};
 use crate::preview::{NativeTextPreview, NativeTextPreviewConfig};
-
-/// Action family required by a native environment.
-#[derive(Clone, Copy, Debug, Eq, PartialEq)]
-#[non_exhaustive]
-pub enum NativeActionKind {
-    Discrete,
-    Continuous,
-}
-
-impl NativeActionKind {
-    #[must_use]
-    pub const fn as_str(self) -> &'static str {
-        match self {
-            Self::Discrete => "discrete",
-            Self::Continuous => "continuous",
-        }
-    }
-}
-
-/// Borrowed discovery record for one native environment.
-#[derive(Clone, Copy, Debug, PartialEq)]
-#[non_exhaustive]
-pub struct NativeEnvDescriptor<'catalog> {
-    spec: &'catalog EnvSpec,
-    action_kind: NativeActionKind,
-}
-
-impl<'catalog> NativeEnvDescriptor<'catalog> {
-    #[must_use]
-    pub const fn spec(self) -> &'catalog EnvSpec {
-        self.spec
-    }
-
-    #[must_use]
-    pub fn id(self) -> &'catalog str {
-        self.spec.id()
-    }
-
-    #[must_use]
-    pub const fn action_kind(self) -> NativeActionKind {
-        self.action_kind
-    }
-}
-
-/// Construction config for a scalar Rust-native environment.
-#[derive(Clone, Debug)]
-pub struct NativeEnvConfig {
-    env_id: String,
-    seed: Option<u64>,
-    render_mode: RenderMode,
-}
-
-impl NativeEnvConfig {
-    #[must_use]
-    pub fn new(env_id: impl Into<String>) -> Self {
-        Self {
-            env_id: env_id.into(),
-            seed: None,
-            render_mode: RenderMode::None,
-        }
-    }
-
-    #[must_use]
-    pub fn with_seed(mut self, seed: u64) -> Self {
-        self.seed = Some(seed);
-        self
-    }
-
-    #[must_use]
-    pub fn with_optional_seed(mut self, seed: Option<u64>) -> Self {
-        self.seed = seed;
-        self
-    }
-
-    #[must_use]
-    pub fn with_render_mode(mut self, render_mode: RenderMode) -> Self {
-        self.render_mode = render_mode;
-        self
-    }
-
-    #[must_use]
-    pub fn env_id(&self) -> &str {
-        &self.env_id
-    }
-
-    #[must_use]
-    pub const fn seed(&self) -> Option<u64> {
-        self.seed
-    }
-
-    #[must_use]
-    pub const fn render_mode(&self) -> &RenderMode {
-        &self.render_mode
-    }
-}
-
-impl EnvConfig for NativeEnvConfig {
-    fn seed(&self) -> Option<u64> {
-        self.seed
-    }
-
-    fn render_mode(&self) -> RenderMode {
-        self.render_mode.clone()
-    }
-}
-
-/// Construction config for a sync vector over Rust-native environments.
-#[derive(Clone, Debug)]
-pub struct NativeVectorEnvConfig {
-    env_id: String,
-    num_envs: usize,
-    base_seed: Option<u64>,
-    worker_seeds: Option<Vec<Option<u64>>>,
-    render_mode: RenderMode,
-    auto_reset_mode: VectorAutoResetMode,
-}
-
-impl NativeVectorEnvConfig {
-    #[must_use]
-    pub fn new(env_id: impl Into<String>, num_envs: usize) -> Self {
-        Self {
-            env_id: env_id.into(),
-            num_envs,
-            base_seed: None,
-            worker_seeds: None,
-            render_mode: RenderMode::None,
-            auto_reset_mode: VectorAutoResetMode::NextStep,
-        }
-    }
-
-    #[must_use]
-    pub fn with_seed(mut self, seed: u64) -> Self {
-        self.base_seed = Some(seed);
-        self.worker_seeds = None;
-        self
-    }
-
-    #[must_use]
-    pub fn with_worker_seeds(mut self, seeds: impl Into<Vec<Option<u64>>>) -> Self {
-        self.worker_seeds = Some(seeds.into());
-        self.base_seed = None;
-        self
-    }
-
-    #[must_use]
-    pub fn with_render_mode(mut self, render_mode: RenderMode) -> Self {
-        self.render_mode = render_mode;
-        self
-    }
-
-    #[must_use]
-    pub const fn with_auto_reset_mode(mut self, auto_reset_mode: VectorAutoResetMode) -> Self {
-        self.auto_reset_mode = auto_reset_mode;
-        self
-    }
-
-    #[must_use]
-    pub fn env_id(&self) -> &str {
-        &self.env_id
-    }
-
-    #[must_use]
-    pub const fn num_envs(&self) -> usize {
-        self.num_envs
-    }
-
-    #[must_use]
-    pub const fn render_mode(&self) -> &RenderMode {
-        &self.render_mode
-    }
-
-    #[must_use]
-    pub const fn auto_reset_mode(&self) -> VectorAutoResetMode {
-        self.auto_reset_mode
-    }
-
-    fn seeds(&self) -> GymnasiumResult<Vec<Option<u64>>> {
-        if let Some(seeds) = &self.worker_seeds {
-            if seeds.len() != self.num_envs {
-                return Err(GymnasiumError::InvalidConfigError(format!(
-                    "Native vector env expected {} worker seed entries, got {}",
-                    self.num_envs,
-                    seeds.len()
-                )));
-            }
-            return Ok(seeds.clone());
-        }
-
-        if let Some(base_seed) = self.base_seed {
-            return (0..self.num_envs)
-                .map(|worker_index| {
-                    base_seed
-                        .checked_add(worker_index as u64)
-                        .map(Some)
-                        .ok_or_else(|| {
-                            GymnasiumError::InvalidConfigError(format!(
-                                "Native vector env seed overflows u64 at worker {worker_index}",
-                            ))
-                        })
-                })
-                .collect();
-        }
-
-        Ok(vec![None; self.num_envs])
-    }
-}
 
 /// Catalog of Rust-native environments and their construction adapters.
 #[derive(Clone)]
@@ -245,6 +62,7 @@ impl NativeEnvCatalog {
     pub fn new() -> GymnasiumResult<Self> {
         let mut registry = Registry::new();
         adapters::register_catalog_envs(&mut registry)?;
+        descriptors::validate_registration_closure(&registry)?;
         tracing::debug!(
             environment_count = registry.ids().len(),
             alias_count = registry.aliases().len(),
@@ -256,155 +74,6 @@ impl NativeEnvCatalog {
     #[must_use]
     pub const fn registry(&self) -> &Registry {
         &self.registry
-    }
-
-    pub fn ids(&self) -> Vec<&str> {
-        self.registry.ids()
-    }
-
-    pub fn discrete_ids(&self) -> Vec<&str> {
-        self.ids()
-            .into_iter()
-            .filter(|id| action_kind_for_id(id) == Some(NativeActionKind::Discrete))
-            .collect()
-    }
-
-    pub fn continuous_ids(&self) -> Vec<&str> {
-        self.ids()
-            .into_iter()
-            .filter(|id| action_kind_for_id(id) == Some(NativeActionKind::Continuous))
-            .collect()
-    }
-
-    pub fn aliases(&self) -> Vec<(&str, &str)> {
-        self.registry.aliases()
-    }
-
-    pub fn spec(&self, id_or_alias: &str) -> GymnasiumResult<&EnvSpec> {
-        self.registry.spec(id_or_alias)
-    }
-
-    pub fn descriptor(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvDescriptor<'_>> {
-        let spec = self.spec(id_or_alias)?;
-        let Some(action_kind) = action_kind_for_id(spec.id()) else {
-            return Err(GymnasiumError::RegistrationError(format!(
-                "Native environment '{}' is registered but has no typed catalog adapter",
-                spec.id()
-            )));
-        };
-        Ok(NativeEnvDescriptor { spec, action_kind })
-    }
-
-    pub fn descriptors(&self) -> GymnasiumResult<Vec<NativeEnvDescriptor<'_>>> {
-        self.ids()
-            .into_iter()
-            .map(|id| self.descriptor(id))
-            .collect()
-    }
-
-    pub fn canonical_id(&self, id_or_alias: &str) -> GymnasiumResult<String> {
-        Ok(self.spec(id_or_alias)?.id().to_string())
-    }
-
-    /// Return the legacy discrete catalog kind.
-    ///
-    /// Continuous descriptors intentionally have no `NativeEnvKind`; use
-    /// [`Self::descriptor`] to inspect their action family.
-    pub fn kind(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvKind> {
-        let spec = self.spec(id_or_alias)?;
-        adapter_for_id(spec.id())
-            .map(|adapter| adapter.kind())
-            .ok_or_else(|| unsupported_capability(spec.id(), "discrete-action catalog kind"))
-    }
-
-    /// Compatibility alias for [`Self::make_discrete`].
-    pub fn make(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeEnv> {
-        self.make_discrete(cfg)
-    }
-
-    pub fn make_discrete(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeEnv> {
-        let span = tracing::debug_span!(
-            "gymnasium.native.construct",
-            environment_id = cfg.env_id(),
-            action_kind = "discrete",
-            execution = "scalar",
-        );
-        let _entered = span.enter();
-        let spec = self.spec(cfg.env_id())?.clone();
-        let adapter = adapter_for_id(spec.id()).ok_or_else(|| {
-            unsupported_capability(spec.id(), "discrete-action scalar construction")
-        })?;
-        let kind = adapter.kind();
-        let inner = adapter.make(&self.registry, &cfg)?;
-        Ok(AnyNativeEnv { spec, kind, inner })
-    }
-
-    pub fn make_continuous(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeContinuousEnv> {
-        let span = tracing::debug_span!(
-            "gymnasium.native.construct",
-            environment_id = cfg.env_id(),
-            action_kind = "continuous",
-            execution = "scalar",
-        );
-        let _entered = span.enter();
-        let spec = self.spec(cfg.env_id())?.clone();
-        let adapter = continuous_adapter_for_id(spec.id()).ok_or_else(|| {
-            unsupported_capability(spec.id(), "continuous-action scalar construction")
-        })?;
-        let inner = adapter.make(&self.registry, &cfg)?;
-        Ok(AnyNativeContinuousEnv { spec, inner })
-    }
-
-    /// Compatibility alias for [`Self::make_discrete_vector`].
-    pub fn make_vector(&self, cfg: NativeVectorEnvConfig) -> GymnasiumResult<AnyNativeVectorEnv> {
-        self.make_discrete_vector(cfg)
-    }
-
-    pub fn make_discrete_vector(
-        &self,
-        cfg: NativeVectorEnvConfig,
-    ) -> GymnasiumResult<AnyNativeVectorEnv> {
-        let span = tracing::debug_span!(
-            "gymnasium.native.construct",
-            environment_id = cfg.env_id(),
-            action_kind = "discrete",
-            execution = "vector",
-            num_envs = cfg.num_envs(),
-            auto_reset_mode = cfg.auto_reset_mode().as_str(),
-        );
-        let _entered = span.enter();
-        validate_vector_config(&cfg)?;
-        let spec = self.spec(cfg.env_id())?.clone();
-        let seeds = cfg.seeds()?;
-        let adapter = adapter_for_id(spec.id()).ok_or_else(|| {
-            unsupported_capability(spec.id(), "discrete-action vector construction")
-        })?;
-        let kind = adapter.kind();
-        let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
-        Ok(AnyNativeVectorEnv { spec, kind, inner })
-    }
-
-    pub fn make_continuous_vector(
-        &self,
-        cfg: NativeVectorEnvConfig,
-    ) -> GymnasiumResult<AnyNativeContinuousVectorEnv> {
-        let span = tracing::debug_span!(
-            "gymnasium.native.construct",
-            environment_id = cfg.env_id(),
-            action_kind = "continuous",
-            execution = "vector",
-            num_envs = cfg.num_envs(),
-            auto_reset_mode = cfg.auto_reset_mode().as_str(),
-        );
-        let _entered = span.enter();
-        validate_vector_config(&cfg)?;
-        let spec = self.spec(cfg.env_id())?.clone();
-        let seeds = cfg.seeds()?;
-        let adapter = continuous_adapter_for_id(spec.id()).ok_or_else(|| {
-            unsupported_capability(spec.id(), "continuous-action vector construction")
-        })?;
-        let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
-        Ok(AnyNativeContinuousVectorEnv { spec, inner })
     }
 
     fn validate_discrete_preview(&self, id_or_alias: &str) -> GymnasiumResult<()> {
@@ -466,15 +135,6 @@ impl NativeEnvCatalog {
     }
 }
 
-fn validate_vector_config(cfg: &NativeVectorEnvConfig) -> GymnasiumResult<()> {
-    if cfg.num_envs() == 0 {
-        return Err(GymnasiumError::InvalidConfigError(
-            "Native vector env requires num_envs to be greater than zero".to_string(),
-        ));
-    }
-    Ok(())
-}
-
 fn unsupported_capability(environment_id: &str, capability: &'static str) -> GymnasiumError {
     GymnasiumError::UnsupportedEnvironmentCapability {
         environment_id: environment_id.to_string(),
@@ -511,8 +171,14 @@ impl AnyNativeEnv {
         crate::classic_control::discrete_action(action)
     }
 
+    /// Render one frame and convert it to text.
+    ///
+    /// Non-text render output (none/scene/RGB/opaque) is an
+    /// `UnsupportedEnvironmentCapability` error naming the produced kind; the
+    /// error states that no environment state was mutated.
     pub fn render_text(&mut self) -> GymnasiumResult<String> {
-        self.render().map(render_output_text)
+        let output = self.render()?;
+        text_frame(self.spec.id(), output)
     }
 }
 
@@ -632,8 +298,14 @@ impl AnyNativeContinuousEnv {
         crate::classic_control::continuous_action(action)
     }
 
+    /// Render one frame and convert it to text.
+    ///
+    /// Non-text render output (none/scene/RGB/opaque) is an
+    /// `UnsupportedEnvironmentCapability` error naming the produced kind; the
+    /// error states that no environment state was mutated.
     pub fn render_text(&mut self) -> GymnasiumResult<String> {
-        self.render().map(render_output_text)
+        let output = self.render()?;
+        text_frame(self.spec.id(), output)
     }
 }
 
@@ -754,9 +426,18 @@ impl AnyNativeVectorEnv {
         self.kind
     }
 
+    /// Render one frame per worker and convert each to text.
+    ///
+    /// Any non-text worker output (none/scene/RGB/opaque) is an
+    /// `UnsupportedEnvironmentCapability` error naming the produced kind; the
+    /// error states that no environment state was mutated.
     pub fn render_texts(&mut self) -> GymnasiumResult<Vec<String>> {
-        self.render()
-            .map(|outputs| outputs.into_iter().map(render_output_text).collect())
+        let outputs = self.render()?;
+        let environment_id = self.spec.id();
+        outputs
+            .into_iter()
+            .map(|output| text_frame(environment_id, output))
+            .collect()
     }
 
     /// Returns the natural render cadence reported by the wrapped workers.
@@ -775,14 +456,54 @@ impl AnyNativeVectorEnv {
     }
 }
 
-fn render_output_text(output: RenderOutput) -> String {
+/// Convert one typed render output into its text frame.
+///
+/// Non-text output is a capability error instead of a silent empty string:
+/// typed values such as scenes are preserved on [`Env::render`] until a caller
+/// explicitly asks for text, and a caller that asks for text from an
+/// environment whose configured render mode produces none gets an exact
+/// diagnostic. The failed conversion only discards the returned render value;
+/// it never mutates environment state.
+fn text_frame(environment_id: &str, output: RenderOutput) -> GymnasiumResult<String> {
     match output {
-        RenderOutput::Text(text) => text,
-        RenderOutput::None
-        | RenderOutput::RgbArray { .. }
-        | RenderOutput::Scene(_)
-        | RenderOutput::Opaque(_) => String::new(),
-        _ => String::new(),
+        RenderOutput::Text(text) => Ok(text),
+        other => Err(unsupported_capability(
+            environment_id,
+            text_conversion_capability(&other),
+        )),
+    }
+}
+
+/// Exact per-kind capability description for a failed text conversion. Each
+/// message names the produced render output, the fix, and that no environment
+/// state was mutated.
+const fn text_conversion_capability(output: &RenderOutput) -> &'static str {
+    match output {
+        RenderOutput::None => {
+            "text conversion of its 'none' render output; construct it with a text-producing \
+             render mode ('ansi' or 'human'). The render output was discarded and no environment \
+             state was mutated"
+        }
+        RenderOutput::RgbArray { .. } => {
+            "text conversion of its 'rgb_array' render output; construct it with a text-producing \
+             render mode ('ansi' or 'human'). The render output was discarded and no environment \
+             state was mutated"
+        }
+        RenderOutput::Scene(_) => {
+            "text conversion of its typed 'scene' render output; read the scene through render() \
+             or construct it with a text-producing render mode ('ansi' or 'human'). The render \
+             output was discarded and no environment state was mutated"
+        }
+        RenderOutput::Opaque(_) => {
+            "text conversion of its opaque provider render output; construct it with a \
+             text-producing render mode ('ansi' or 'human'). The render output was discarded and \
+             no environment state was mutated"
+        }
+        _ => {
+            "text conversion of its non-text render output; construct it with a text-producing \
+             render mode ('ansi' or 'human'). The render output was discarded and no environment \
+             state was mutated"
+        }
     }
 }
 
@@ -917,9 +638,18 @@ impl AnyNativeContinuousVectorEnv {
         self.spec.id()
     }
 
+    /// Render one frame per worker and convert each to text.
+    ///
+    /// Any non-text worker output (none/scene/RGB/opaque) is an
+    /// `UnsupportedEnvironmentCapability` error naming the produced kind; the
+    /// error states that no environment state was mutated.
     pub fn render_texts(&mut self) -> GymnasiumResult<Vec<String>> {
-        self.render()
-            .map(|outputs| outputs.into_iter().map(render_output_text).collect())
+        let outputs = self.render()?;
+        let environment_id = self.spec.id();
+        outputs
+            .into_iter()
+            .map(|output| text_frame(environment_id, output))
+            .collect()
     }
 
     #[must_use]

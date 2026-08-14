@@ -8,7 +8,8 @@ use rand::{rngs::StdRng, RngExt};
 
 use super::{
     continuous_action, extract_continuous_action, finish_spec, impl_classic_config, observation,
-    render_frame, seeded_rng, ContinuousAction, Observation,
+    render_frame, seeded_rng, validate_finite_config, validate_state_field, ContinuousAction,
+    Observation,
 };
 
 pub const PENDULUM_ID: &str = "rs/classic_control/pendulum";
@@ -30,6 +31,12 @@ const RESET_THETADOT_BOUND: f64 = 1.0;
 /// Gymnasium reference (only the reward normalizes the angle into `[-pi, pi)`).
 /// The observation trig-encodes the angle, so the state (2-dim) differs from
 /// the observation (3-dim `[cos theta, sin theta, thetadot]`).
+///
+/// The GPU-resident sibling (`pendulum_cubecl`, feature `cubecl-wgpu`) stores
+/// the SAME angle wrapped into `[-pi, pi]` instead; both representations are
+/// equivalent because observation, dynamics, and reward only consume the angle
+/// through 2π-periodic or normalized forms. That crossing contract is pinned by
+/// `cpu_and_gpu_pendulum_agree_across_pi_boundary_crossings` in the sibling.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct PendulumState {
     pub theta: f64,
@@ -68,6 +75,8 @@ impl Default for PendulumConfig {
 }
 
 impl PendulumConfig {
+    /// Set the gravitational acceleration used by the dynamics. Must be finite;
+    /// validated at construction ([`Env::new`]).
     #[must_use]
     pub fn with_gravity(mut self, gravity: f64) -> Self {
         self.gravity = gravity;
@@ -164,6 +173,20 @@ impl Env for PendulumEnv {
     where
         Self: Sized,
     {
+        validate_finite_config("Pendulum", "gravity", cfg.gravity)?;
+        if let Some(state) = cfg.initial_state {
+            // The angle deliberately stays unbounded (it accumulates across
+            // steps and the observation trig-encodes it); only the angular
+            // velocity has a declared observation-space domain.
+            validate_finite_config("Pendulum", "initial_state theta", state.theta)?;
+            validate_state_field(
+                "Pendulum",
+                "thetadot",
+                state.thetadot,
+                -MAX_SPEED..=MAX_SPEED,
+            )?;
+        }
+
         Ok(Self {
             rng: seeded_rng(cfg.seed),
             cfg,

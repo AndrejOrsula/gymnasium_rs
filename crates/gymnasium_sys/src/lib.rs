@@ -14,7 +14,7 @@ mod generated;
 pub use generated::gymnasium;
 
 /// The installed Python `gymnasium` PyPI package version at the time these
-/// bindings were generated (see `crates/gymnasium_sys/generated/README.md`), used to
+/// bindings were generated (see `crates/gymnasium_sys/README.md`), used to
 /// detect drift against whatever `gymnasium` is actually installed at runtime.
 #[cfg(feature = "python")]
 pub const GYMNASIUM_PACKAGE_VERSION: &str =

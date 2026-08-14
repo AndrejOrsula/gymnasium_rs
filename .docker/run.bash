@@ -46,10 +46,20 @@ else
 fi
 # Combine the user and repository name to form the image name
 IMAGE_NAME="${IMAGE_NAME:-"${DOCKERHUB_USER}/${REPOSITORY_NAME}"}"
-# Determine if such image exists (either locally or on Docker Hub), otherwise use the default image name
-if [[ -z "$(${WITH_SUDO} docker images -q "${IMAGE_NAME}" 2>/dev/null)" ]] || [[ -z "$(curl -fsSL "https://registry.hub.docker.com/v2/repositories/${IMAGE_NAME}" 2>/dev/null)" ]]; then
-    IMAGE_NAME="${DOCKERHUB_USER}/${DEFAULT_REPOSITORY_NAME}"
+# Keep the inferred image if it exists either locally or on Docker Hub; use the
+# default image only when it is missing from both (policy and truth-table test:
+# .docker/image_resolution.bash and .docker/test_image_resolution.bash)
+# shellcheck source=image_resolution.bash
+source "${SCRIPT_DIR}/image_resolution.bash"
+LOCAL_IMAGE_EXISTS="false"
+if [[ -n "$(${WITH_SUDO} docker images -q "${IMAGE_NAME}" 2>/dev/null)" ]]; then
+    LOCAL_IMAGE_EXISTS="true"
 fi
+REMOTE_IMAGE_EXISTS="false"
+if [[ -n "$(curl -fsSL "https://registry.hub.docker.com/v2/repositories/${IMAGE_NAME}" 2>/dev/null)" ]]; then
+    REMOTE_IMAGE_EXISTS="true"
+fi
+IMAGE_NAME="$(resolve_image_name "${IMAGE_NAME}" "${DOCKERHUB_USER}/${DEFAULT_REPOSITORY_NAME}" "${LOCAL_IMAGE_EXISTS}" "${REMOTE_IMAGE_EXISTS}")"
 
 ## Use the provided container name or generate a unique one
 if [ -z "${CONTAINER_NAME}" ]; then

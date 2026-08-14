@@ -2833,6 +2833,146 @@ fn python_object_tensor_converts_lists_and_numpy_protocol_without_numpy_feature(
 
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 #[test]
+fn python_object_tensor_rejects_shape_metadata_drift_on_read() {
+    use gymnasium_core::{PyTensor, TensorLike};
+    use pyo3::types::{PyList, PyListMethods};
+
+    pyo3::Python::initialize();
+
+    let tensor =
+        <PyTensor<f32> as TensorLike<f32>>::from_shape_vec(&[2, 2], vec![1.0, 2.0, 3.0, 4.0])
+            .unwrap();
+    assert_eq!(tensor.to_vec().unwrap(), vec![1.0, 2.0, 3.0, 4.0]);
+
+    // Mutate the live Python object behind the recorded [2, 2] metadata into
+    // [[1, 2, 3, 4]]: the element count still matches, but the realized structure
+    // no longer does, so a read must fail instead of silently flattening.
+    pyo3::Python::attach(|py| {
+        let list = tensor
+            .as_py_any(py)
+            .cast::<PyList>()
+            .expect("object tensor is list-backed");
+        let first = list.get_item(0).unwrap();
+        let first = first.cast::<PyList>().expect("nested row is a list");
+        first.append(3.0).unwrap();
+        first.append(4.0).unwrap();
+        list.del_item(1).unwrap();
+    });
+
+    let error = tensor
+        .to_vec()
+        .expect_err("a live object reshaped behind the recorded metadata must be rejected");
+    assert!(error.to_string().contains("shape"), "{error}");
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_tensor_rejects_zero_element_shape_metadata_drift_on_read() {
+    use gymnasium_core::{PyTensor, TensorLike};
+    use pyo3::types::PyAnyMethods;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+
+        let object = py
+            .eval(
+                c_str!(
+                    "type('MutableEmptyTensor', (), {'shape': (0, 2), 'tolist': lambda self: []})()"
+                ),
+                None,
+                None,
+            )
+            .unwrap();
+        let tensor = PyTensor::<f32>::from_py_any(&object).unwrap();
+        assert_eq!(tensor.shape().as_ref(), &[0, 2]);
+        assert!(tensor.to_vec().unwrap().is_empty());
+
+        object.setattr("shape", (0, 3)).unwrap();
+
+        let error = tensor
+            .to_vec()
+            .expect_err("live zero-element shape metadata drift must be rejected");
+        assert!(error.to_string().contains("shape"), "{error}");
+        assert!(error.to_string().contains("[0, 2]"), "{error}");
+        assert!(error.to_string().contains("[0, 3]"), "{error}");
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_tensor_rejects_live_shape_drift_before_conversion() {
+    use gymnasium_core::{PyTensor, TensorLike};
+    use pyo3::types::PyAnyMethods;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+
+        let object = py
+            .eval(
+                c_str!(
+                    "type('ConversionWitnessTensor', (), {\
+                        'shape': (0, 2), \
+                        'conversion_count': 0, \
+                        'tolist': lambda self: (\
+                            setattr(self, 'conversion_count', self.conversion_count + 1), \
+                            [] if self.conversion_count == 1 else \
+                            (_ for _ in ()).throw(RuntimeError('conversion ran after shape drift'))\
+                        )[1]\
+                    })()"
+                ),
+                None,
+                None,
+            )
+            .unwrap();
+        let tensor = PyTensor::<f32>::from_py_any(&object).unwrap();
+        object.setattr("shape", (0, 3)).unwrap();
+
+        let error = tensor
+            .to_vec()
+            .expect_err("live shape drift must be rejected before invoking tolist again");
+        assert!(error.to_string().contains("live shape metadata"), "{error}");
+        assert!(!error.to_string().contains("conversion ran"), "{error}");
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_tensor_construction_rejects_lying_shape_metadata() {
+    use gymnasium_core::PyTensor;
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+
+        // A `shape` attribute of (2, 2) with a realized tolist() structure of
+        // [1, 4] matches on element count alone; construction must still reject it.
+        let object = py
+            .eval(
+                c_str!(
+                    "type('FakeTensor', (), {'shape': (2, 2), 'tolist': lambda self: \
+                     [[1.0, 2.0, 3.0, 4.0]]})()"
+                ),
+                None,
+                None,
+            )
+            .unwrap();
+        let error = match PyTensor::<f32>::from_py_any(&object) {
+            Ok(_) => panic!(
+                "a shape attribute that disagrees with the realized structure must be rejected"
+            ),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("shape"), "{error}");
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
 fn python_gymnasium_env_runs_without_numpy_rust_feature() {
     use gymnasium_core::{
         space::SpaceSampleUniform, BackendKind, Env, PythonEnv, PythonEnvConfig, RenderMode, Space,

@@ -4,8 +4,7 @@
 #[cfg(feature = "envs")]
 use gymnasium::{
     space::{BoxBounds, BoxSpace, DiscreteSpace},
-    Env, GymnasiumError, Info, InfoValue, Primitive, RenderOutput, Scene,
-    VectorEnv as RustVectorEnv, VectorInfo, VectorStepReturn, VectorWorkerStepKind,
+    Env, GymnasiumError, Primitive, RenderOutput, Scene, VectorEnv as RustVectorEnv,
 };
 use gymnasium::{EnvSpec, RenderMode, VectorAutoResetMode, VectorResetOptions};
 #[cfg(feature = "envs")]
@@ -19,6 +18,12 @@ use pyo3::{
     },
 };
 use std::str::FromStr;
+
+#[cfg(feature = "envs")]
+mod convert;
+
+#[cfg(feature = "envs")]
+use convert::{reset_to_py, step_to_py, vector_reset_to_py, vector_step_to_py};
 
 #[cfg(feature = "envs")]
 type ClassicObservation = gymnasium::envs::classic_control::Observation;
@@ -529,8 +534,10 @@ fn make_native_env(
 ) -> PyResult<(NativeEnv, EnvSpec)> {
     let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
     let spec = catalog.spec(env_id).map_err(gymnasium_error_to_py)?.clone();
-    ensure_render_mode_supported(&spec, &render_mode)?;
 
+    // Render-mode support is validated by the catalog's construction owner
+    // against the registered spec; unsupported modes fail before construction
+    // and surface as Python ValueError.
     let descriptor = catalog.descriptor(env_id).map_err(gymnasium_error_to_py)?;
     let cfg = gymnasium::envs::NativeEnvConfig::new(env_id)
         .with_optional_seed(seed)
@@ -579,8 +586,10 @@ fn make_native_vector_env(
 
     let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
     let spec = catalog.spec(env_id).map_err(gymnasium_error_to_py)?.clone();
-    ensure_render_mode_supported(&spec, &render_mode)?;
 
+    // Render-mode support is validated by the catalog's construction owner
+    // against the registered spec; unsupported modes fail before construction
+    // and surface as Python ValueError.
     let seeds = seeds.unwrap_or_else(|| vec![None; num_envs]);
     if seeds.len() != num_envs {
         return Err(PyValueError::new_err(format!(
@@ -631,24 +640,6 @@ fn envs_unavailable_error() -> PyErr {
     PyRuntimeError::new_err(
         "Rust-native environments are unavailable because gymnasium_rs was built without the 'envs' feature",
     )
-}
-
-#[cfg(feature = "envs")]
-fn ensure_render_mode_supported(spec: &EnvSpec, render_mode: &RenderMode) -> PyResult<()> {
-    if matches!(render_mode, RenderMode::None) || spec.render_modes().contains(render_mode) {
-        return Ok(());
-    }
-
-    let requested = render_mode_to_python(render_mode).unwrap_or_else(|| "None".to_string());
-    let supported = spec
-        .render_modes()
-        .iter()
-        .filter_map(render_mode_to_python)
-        .collect::<Vec<_>>();
-    Err(PyValueError::new_err(format!(
-        "Render mode '{requested}' is not supported by '{}'; supported modes: {supported:?}",
-        spec.id()
-    )))
 }
 
 fn parse_render_mode(render_mode: Option<&str>) -> PyResult<RenderMode> {
@@ -833,84 +824,6 @@ fn parse_bool_sequence<'py>(
 }
 
 #[cfg(feature = "envs")]
-fn reset_to_py(
-    py: Python<'_>,
-    observation: gymnasium::envs::classic_control::Observation,
-    info: Info,
-) -> PyResult<Py<PyAny>> {
-    let observation = observation_to_py(py, observation)?;
-    let info = info_to_py(py, info)?;
-    Ok(PyTuple::new(py, [observation, info])?.into_any().unbind())
-}
-
-#[cfg(feature = "envs")]
-fn step_to_py(
-    py: Python<'_>,
-    observation: gymnasium::envs::classic_control::Observation,
-    reward: f32,
-    terminated: bool,
-    truncated: bool,
-    info: Info,
-) -> PyResult<Py<PyAny>> {
-    let observation = observation_to_py(py, observation)?;
-    let reward = reward.into_pyobject(py)?.into_any().unbind();
-    let terminated = terminated.into_pyobject(py)?.to_owned().into_any().unbind();
-    let truncated = truncated.into_pyobject(py)?.to_owned().into_any().unbind();
-    let info = info_to_py(py, info)?;
-    Ok(
-        PyTuple::new(py, [observation, reward, terminated, truncated, info])?
-            .into_any()
-            .unbind(),
-    )
-}
-
-#[cfg(feature = "envs")]
-fn vector_reset_to_py(
-    py: Python<'_>,
-    observations: gymnasium::envs::classic_control::Observation,
-    infos: VectorInfo,
-) -> PyResult<Py<PyAny>> {
-    let observations = observation_to_py(py, observations)?;
-    let infos = vector_info_to_py(py, &infos)?;
-    Ok(PyTuple::new(py, [observations, infos])?.into_any().unbind())
-}
-
-#[cfg(feature = "envs")]
-fn vector_step_to_py<V>(
-    py: Python<'_>,
-    step: VectorStepReturn<V>,
-    expected_num_envs: usize,
-) -> PyResult<Py<PyAny>>
-where
-    V: RustVectorEnv<DType = f32, BatchedTensorLike = ClassicObservation, RewardType = f32>,
-{
-    let infos = vector_step_info_to_py(py, &step, expected_num_envs)?;
-    let observations = observation_to_py(py, step.observations)?;
-    let rewards = numpy_array_f32(py, &[step.rewards.len()], step.rewards)?;
-    let terminations = numpy_array_bool(py, &[step.terminations.len()], step.terminations)?;
-    let truncations = numpy_array_bool(py, &[step.truncations.len()], step.truncations)?;
-
-    Ok(PyTuple::new(
-        py,
-        [observations, rewards, terminations, truncations, infos],
-    )?
-    .into_any()
-    .unbind())
-}
-
-#[cfg(feature = "envs")]
-fn observation_to_py(
-    py: Python<'_>,
-    observation: gymnasium::envs::classic_control::Observation,
-) -> PyResult<Py<PyAny>> {
-    use gymnasium::TensorLike;
-
-    let shape = observation.shape().to_vec();
-    let data = observation.to_vec().map_err(gymnasium_error_to_py)?;
-    numpy_array_f32(py, &shape, data)
-}
-
-#[cfg(feature = "envs")]
 fn discrete_space_to_py(py: Python<'_>, space: &DiscreteSpace) -> PyResult<Py<PyAny>> {
     let gymnasium = PyModule::import(py, "gymnasium")?;
     let spaces = gymnasium.getattr("spaces")?;
@@ -1065,192 +978,6 @@ fn numpy_array_object(py: Python<'_>, values: Vec<Py<PyAny>>) -> PyResult<Py<PyA
         .getattr("array")?
         .call((list,), Some(&kwargs))?
         .unbind())
-}
-
-#[cfg(feature = "envs")]
-fn info_to_py(py: Python<'_>, info: Info) -> PyResult<Py<PyAny>> {
-    let dict = PyDict::new(py);
-    for (key, value) in info {
-        dict.set_item(key, info_value_to_py(py, value)?)?;
-    }
-    Ok(dict.into_any().unbind())
-}
-
-#[cfg(feature = "envs")]
-fn vector_info_to_py(py: Python<'_>, infos: &VectorInfo) -> PyResult<Py<PyAny>> {
-    Ok(vector_info_dict(py, infos, "vector reset info", false)?
-        .into_any()
-        .unbind())
-}
-
-#[cfg(feature = "envs")]
-fn vector_info_dict<'py>(
-    py: Python<'py>,
-    infos: &VectorInfo,
-    context: &str,
-    reserve_terminal_keys: bool,
-) -> PyResult<Bound<'py, PyDict>> {
-    validate_vector_info_namespace(infos, context, reserve_terminal_keys)?;
-    let dict = PyDict::new(py);
-    for (key, values) in infos.values() {
-        let mut column = Vec::with_capacity(infos.num_envs());
-        let mut mask = Vec::with_capacity(infos.num_envs());
-        for value in values {
-            if let Some(value) = value.clone() {
-                column.push(info_value_to_py(py, value)?);
-                mask.push(true);
-            } else {
-                column.push(py.None());
-                mask.push(false);
-            }
-        }
-        dict.set_item(key, numpy_array_object(py, column)?)?;
-        dict.set_item(
-            format!("_{key}"),
-            numpy_array_bool(py, &[infos.num_envs()], mask)?,
-        )?;
-    }
-    Ok(dict)
-}
-
-#[cfg(feature = "envs")]
-fn validate_vector_info_namespace(
-    infos: &VectorInfo,
-    context: &str,
-    reserve_terminal_keys: bool,
-) -> PyResult<()> {
-    const TERMINAL_KEYS: [&str; 4] = ["final_obs", "_final_obs", "final_info", "_final_info"];
-
-    if reserve_terminal_keys {
-        for key in TERMINAL_KEYS {
-            if infos.values().contains_key(key) {
-                return Err(PyValueError::new_err(format!(
-                    "{context} key '{key}' is reserved for generated vector terminal info"
-                )));
-            }
-        }
-    }
-
-    for key in infos.values().keys() {
-        let mask_key = format!("_{key}");
-        if infos.values().contains_key(&mask_key) {
-            return Err(PyValueError::new_err(format!(
-                "{context} key '{mask_key}' collides with the generated presence mask for '{key}'"
-            )));
-        }
-    }
-
-    Ok(())
-}
-
-#[cfg(feature = "envs")]
-fn vector_step_info_to_py<V>(
-    py: Python<'_>,
-    step: &VectorStepReturn<V>,
-    expected_num_envs: usize,
-) -> PyResult<Py<PyAny>>
-where
-    V: RustVectorEnv<DType = f32, BatchedTensorLike = ClassicObservation>,
-{
-    let worker_steps = step
-        .worker_steps(expected_num_envs)
-        .map_err(gymnasium_error_to_py)?;
-
-    let dict = vector_info_dict(py, &step.infos, "vector step info", true)?;
-    let mut same_step_final_mask = Vec::with_capacity(expected_num_envs);
-    for worker_step in worker_steps {
-        same_step_final_mask.push(worker_step.kind() == VectorWorkerStepKind::SameStepAutoReset);
-    }
-
-    if same_step_final_mask.iter().any(|value| *value) {
-        let final_observations = step.final_observations.as_ref().ok_or_else(|| {
-            PyValueError::new_err(
-                "same-step autoreset produced final observations mask without final observations",
-            )
-        })?;
-        let worker_observations = split_batched_observations(final_observations)?;
-        let mut values = Vec::with_capacity(expected_num_envs);
-        for (worker_index, is_final) in same_step_final_mask.iter().copied().enumerate() {
-            if is_final {
-                values.push(observation_to_py(
-                    py,
-                    worker_observations[worker_index].clone(),
-                )?);
-            } else {
-                values.push(py.None());
-            }
-        }
-        dict.set_item("final_obs", numpy_array_object(py, values)?)?;
-        dict.set_item(
-            "_final_obs",
-            numpy_array_bool(py, &[expected_num_envs], same_step_final_mask.clone())?,
-        )?;
-
-        let final_worker_infos = (0..expected_num_envs)
-            .map(|worker_index| {
-                same_step_final_mask[worker_index]
-                    .then(|| step.final_infos.worker_info(worker_index))
-                    .transpose()
-            })
-            .collect::<gymnasium::GymnasiumResult<Vec<_>>>()
-            .map_err(gymnasium_error_to_py)?;
-        let final_infos = VectorInfo::from_optional_infos(expected_num_envs, final_worker_infos)
-            .map_err(gymnasium_error_to_py)?;
-        dict.set_item(
-            "final_info",
-            vector_info_dict(py, &final_infos, "vector final info", false)?,
-        )?;
-        dict.set_item(
-            "_final_info",
-            numpy_array_bool(py, &[expected_num_envs], same_step_final_mask)?,
-        )?;
-    }
-
-    Ok(dict.into_any().unbind())
-}
-
-#[cfg(feature = "envs")]
-fn split_batched_observations(
-    observations: &gymnasium::envs::classic_control::Observation,
-) -> PyResult<Vec<gymnasium::envs::classic_control::Observation>> {
-    let shape = observations.shape().to_vec();
-    let Some((&num_envs, single_shape)) = shape.split_first() else {
-        return Err(PyValueError::new_err(
-            "Batched observations must have a leading num_envs dimension",
-        ));
-    };
-    gymnasium::split_batched_tensor::<f32, gymnasium::envs::classic_control::Observation>(
-        observations,
-        num_envs,
-        single_shape,
-    )
-    .map_err(gymnasium_error_to_py)
-}
-
-#[cfg(feature = "envs")]
-fn info_value_to_py(py: Python<'_>, value: InfoValue) -> PyResult<Py<PyAny>> {
-    match value {
-        InfoValue::Null => Ok(py.None()),
-        InfoValue::Bool(value) => Ok(value.into_pyobject(py)?.to_owned().into_any().unbind()),
-        InfoValue::I64(value) => Ok(value.into_pyobject(py)?.into_any().unbind()),
-        InfoValue::U64(value) => Ok(value.into_pyobject(py)?.into_any().unbind()),
-        InfoValue::F64(value) => Ok(value.into_pyobject(py)?.into_any().unbind()),
-        InfoValue::String(value) => Ok(value.into_pyobject(py)?.into_any().unbind()),
-        InfoValue::List(values) => {
-            let values = values
-                .into_iter()
-                .map(|value| info_value_to_py(py, value))
-                .collect::<PyResult<Vec<_>>>()?;
-            Ok(PyList::new(py, values)?.into_any().unbind())
-        }
-        InfoValue::Map(values) => {
-            let dict = PyDict::new(py);
-            for (key, value) in values {
-                dict.set_item(key, info_value_to_py(py, value)?)?;
-            }
-            Ok(dict.into_any().unbind())
-        }
-    }
 }
 
 #[cfg(feature = "envs")]
@@ -1470,10 +1197,6 @@ fn continuous_action_from_py(action: &Bound<'_, PyAny>) -> PyResult<f32> {
         ));
     }
 
-    if let Ok(action) = action.extract::<f32>() {
-        return Ok(action);
-    }
-
     if let Ok(list) = action.cast::<PyList>() {
         return single_f32_from_sequence(list.len(), |index| list.get_item(index));
     }
@@ -1485,6 +1208,14 @@ fn continuous_action_from_py(action: &Bound<'_, PyAny>) -> PyResult<f32> {
     if action.hasattr("tolist")? {
         let value = action.call_method0("tolist")?;
         return continuous_action_from_py(&value);
+    }
+
+    // Array-like objects own their shape through `tolist`; use that path before
+    // scalar extraction. NumPy currently permits converting a one-dimensional,
+    // one-element array directly to a scalar but emits a deprecation warning and
+    // will reject it in a future release.
+    if let Ok(action) = action.extract::<f32>() {
+        return Ok(action);
     }
 
     if action.hasattr("item")? {
@@ -1654,60 +1385,6 @@ fn gymnasium_error_to_py(err: GymnasiumError) -> PyErr {
 mod tests {
     use super::*;
 
-    fn vector_info_with_keys(keys: &[&str]) -> VectorInfo {
-        let mut infos = VectorInfo::new(1);
-        for key in keys {
-            infos
-                .insert_column((*key).to_owned(), vec![Some(InfoValue::U64(1))])
-                .unwrap();
-        }
-        infos
-    }
-
-    #[test]
-    fn generated_vector_info_namespace_rejects_mask_and_terminal_collisions() {
-        Python::initialize();
-        let mask_collision = vector_info_with_keys(&["score", "_score"]);
-        let error =
-            validate_vector_info_namespace(&mask_collision, "vector step info", true).unwrap_err();
-        assert!(error.to_string().contains("generated presence mask"));
-        assert!(error.to_string().contains("_score"));
-
-        for reserved in ["final_obs", "_final_obs", "final_info", "_final_info"] {
-            let infos = vector_info_with_keys(&[reserved]);
-            let error =
-                validate_vector_info_namespace(&infos, "vector step info", true).unwrap_err();
-            assert!(error.to_string().contains(reserved));
-            assert!(error.to_string().contains("reserved"));
-        }
-
-        let final_collision = vector_info_with_keys(&["nested", "_nested"]);
-        let error = validate_vector_info_namespace(&final_collision, "vector final info", false)
-            .unwrap_err();
-        assert!(error.to_string().contains("vector final info"));
-    }
-
-    #[test]
-    fn generated_vector_info_namespace_accepts_nested_values_without_key_rewriting() {
-        Python::initialize();
-        let mut infos = VectorInfo::new(1);
-        infos
-            .insert_column(
-                "details",
-                vec![Some(InfoValue::Map(std::collections::BTreeMap::from([(
-                    "final_info".to_owned(),
-                    InfoValue::List(vec![InfoValue::String("kept".to_owned())]),
-                )])))],
-            )
-            .unwrap();
-
-        validate_vector_info_namespace(&infos, "vector step info", true).unwrap();
-        assert!(matches!(
-            infos.get("details").unwrap()[0],
-            Some(InfoValue::Map(_))
-        ));
-    }
-
     #[test]
     fn version_mismatch_maps_to_python_runtime_error() {
         Python::initialize();
@@ -1768,6 +1445,44 @@ mod tests {
             });
             assert!(worker.is_instance_of::<PyValueError>(py));
             assert!(worker.to_string().contains("Vector worker 1"));
+        });
+    }
+
+    #[test]
+    fn undeclared_render_modes_fail_before_construction_as_python_value_errors() {
+        Python::initialize();
+        Python::attach(|py| {
+            let Err(error) =
+                make_native_env("rs/classic_control/cart_pole", None, RenderMode::Image)
+            else {
+                panic!("undeclared render mode must fail before construction");
+            };
+            assert!(error.is_instance_of::<PyValueError>(py));
+            let message = error.to_string();
+            assert!(
+                message.contains("does not support render mode 'rgb_array'"),
+                "{message}"
+            );
+            assert!(
+                message.contains("no environment was constructed"),
+                "{message}"
+            );
+
+            let Err(error) = make_native_vector_env(
+                "rs/classic_control/pendulum",
+                2,
+                None,
+                RenderMode::Image,
+                VectorAutoResetMode::NextStep,
+            ) else {
+                panic!("undeclared vector render mode must fail before construction");
+            };
+            assert!(error.is_instance_of::<PyValueError>(py));
+            assert!(
+                error.to_string().contains("'rgb_array'"),
+                "{}",
+                error.to_string()
+            );
         });
     }
 

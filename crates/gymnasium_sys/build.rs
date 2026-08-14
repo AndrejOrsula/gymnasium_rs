@@ -17,10 +17,29 @@ fn main() {
         &manifest_dir.join(GENERATED_DIR).join(REGISTRATION_BINDINGS),
         &out_dir.join(REGISTRATION_BINDINGS),
     );
-    copy_generated_artifact(
+    stage_version_artifact(
         &manifest_dir.join(GENERATED_DIR).join(PACKAGE_VERSION),
         &out_dir.join(PACKAGE_VERSION),
     );
+}
+
+/// Stages the pinned Gymnasium version with surrounding whitespace removed.
+/// Repository hooks force a trailing newline onto the committed file, but the
+/// embedded constant must be the bare version string.
+fn stage_version_artifact(source: &Path, destination: &Path) {
+    println!("cargo:rerun-if-changed={}", source.display());
+    let text = fs::read_to_string(source).unwrap_or_else(|error| {
+        panic!(
+            "failed to read generated Gymnasium binding artifact '{}': {error}",
+            source.display()
+        )
+    });
+    fs::write(destination, text.trim()).unwrap_or_else(|error| {
+        panic!(
+            "failed to stage generated Gymnasium binding artifact '{}': {error}",
+            destination.display()
+        )
+    });
 }
 
 fn copy_generated_artifact(source: &Path, destination: &Path) {

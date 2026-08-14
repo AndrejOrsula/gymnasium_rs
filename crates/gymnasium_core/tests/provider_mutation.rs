@@ -1,5 +1,8 @@
 #![cfg(feature = "ndarray")]
 
+use gymnasium_core::wrappers::{
+    normalize::NormalizeObservation, normalize_reward::NormalizeReward, time_limit::TimeLimit,
+};
 use gymnasium_core::{space::BoxSpace, space::DiscreteSpace};
 use gymnasium_core::{
     DynEnv, Env, EnvConfig, EnvironmentOperation, GymnasiumError, GymnasiumResult, Info, IntoInfo,
@@ -170,4 +173,79 @@ fn wrapper_hook_failure_reports_provider_unknown_after_inner_step() {
 
     assert_eq!(wrapped.inner().steps, 1);
     assert_provider_unknown(error, EnvironmentOperation::Step);
+}
+
+#[test]
+fn invalid_legacy_time_limit_fails_before_inner_step_or_reset() {
+    let env = MutationEnv::new(TestConfig {
+        fail_info_conversion: false,
+    })
+    .unwrap();
+    let mut wrapped = WrappedEnv::new(env).with_wrapper(TimeLimit::new(0));
+
+    let step_error = wrapped
+        .step(arr0(0_usize).into_dyn())
+        .err()
+        .expect("invalid time limit must reject step before the provider runs");
+    assert_eq!(wrapped.inner().steps, 0);
+    assert_provider_unknown(step_error, EnvironmentOperation::Step);
+
+    let reset_error = wrapped
+        .reset()
+        .err()
+        .expect("invalid time limit must reject reset before the provider runs");
+    assert_eq!(wrapped.inner().resets, 0);
+    assert_provider_unknown(reset_error, EnvironmentOperation::Reset);
+}
+
+#[test]
+fn invalid_legacy_reward_normalization_fails_before_inner_step_or_reset() {
+    for wrapper in [
+        NormalizeReward::<MutationEnv>::new().with_gamma(1.0),
+        NormalizeReward::<MutationEnv>::new().with_epsilon(0.0),
+    ] {
+        let env = MutationEnv::new(TestConfig {
+            fail_info_conversion: false,
+        })
+        .unwrap();
+        let mut wrapped = WrappedEnv::new(env).with_wrapper(wrapper);
+
+        let step_error = wrapped
+            .step(arr0(0_usize).into_dyn())
+            .err()
+            .expect("invalid normalizer must reject step before the provider runs");
+        assert_eq!(wrapped.inner().steps, 0);
+        assert_provider_unknown(step_error, EnvironmentOperation::Step);
+
+        let reset_error = wrapped
+            .reset()
+            .err()
+            .expect("invalid normalizer must reject reset before the provider runs");
+        assert_eq!(wrapped.inner().resets, 0);
+        assert_provider_unknown(reset_error, EnvironmentOperation::Reset);
+    }
+}
+
+#[test]
+fn invalid_legacy_observation_normalization_fails_before_inner_step_or_reset() {
+    let env = MutationEnv::new(TestConfig {
+        fail_info_conversion: false,
+    })
+    .unwrap();
+    let wrapper = NormalizeObservation::<MutationEnv>::new().with_epsilon(0.0);
+    let mut wrapped = WrappedEnv::new(env).with_wrapper(wrapper);
+
+    let step_error = wrapped
+        .step(arr0(0_usize).into_dyn())
+        .err()
+        .expect("invalid normalizer must reject step before the provider runs");
+    assert_eq!(wrapped.inner().steps, 0);
+    assert_provider_unknown(step_error, EnvironmentOperation::Step);
+
+    let reset_error = wrapped
+        .reset()
+        .err()
+        .expect("invalid normalizer must reject reset before the provider runs");
+    assert_eq!(wrapped.inner().resets, 0);
+    assert_provider_unknown(reset_error, EnvironmentOperation::Reset);
 }

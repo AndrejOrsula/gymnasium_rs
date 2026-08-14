@@ -161,10 +161,35 @@ jobs:
           files: lcov.info
           fail_ci_if_error: false
 
-      ## Generated gymnasium_sys binding drift gate (see crates/gymnasium_sys/generated/README.md)
-      ## Placed last so doctest/clippy/doc/coverage above still run even if this gate fails.
+      ## Generated gymnasium_sys provenance gate (see crates/gymnasium_sys/README.md).
+      ## CI provisions a checkout of the exact pinned pyo3_bindgen revision; a
+      ## missing pin, inaccessible generator repository, or absent Gymnasium
+      ## fails these steps rather than skipping. Placed last so
+      ## doctest/clippy/doc/coverage above still run even if this gate fails.
+      - name: Resolve the pinned pyo3_bindgen generator revision
+        id: generator_pin
+        run: |
+          revision="$(tr -d '[:space:]' < crates/gymnasium_sys/generated/pyo3_bindgen_commit.txt)"
+          if ! printf '%s' "${revision}" | grep -Eq '^[0-9a-f]{40}$'; then
+            echo "::error::committed pyo3_bindgen generator pin '${revision}' is not a clean 40-hex commit; CI only provisions clean pinned revisions"
+            exit 1
+          fi
+          echo "revision=${revision}" >> "${GITHUB_OUTPUT}"
+      - name: Provision the pinned pyo3_bindgen generator
+        uses: actions/checkout@v7
+        with:
+          repository: AndrejOrsula/pyo3_bindgen
+          ref: ${{ steps.generator_pin.outputs.revision }}
+          token: ${{ secrets.PYO3_BINDGEN_CHECKOUT_TOKEN || github.token }}
+          path: pyo3_bindgen_pinned
       - name: gymnasium_sys generated bindings are current
+        env:
+          PYO3_BINDGEN_MANIFEST_DIR: ${{ github.workspace }}/pyo3_bindgen_pinned/Cargo.toml
         run: GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test -p ${{ env.SYS_LIB_PACKAGE_NAME }} --features python --verbose
+      - name: gymnasium_sys provenance command
+        env:
+          PYO3_BINDGEN_MANIFEST_DIR: ${{ github.workspace }}/pyo3_bindgen_pinned/Cargo.toml
+        run: cargo run -p ${{ env.SYS_LIB_PACKAGE_NAME }} --example generate_registration --features python -- --check
 
   gymnasium_py:
     runs-on: ubuntu-latest
@@ -191,11 +216,19 @@ jobs:
       - name: cargo test
         run: cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --features python --all-targets --verbose
 
+      ## Declared feature matrix: the standalone named `envs` feature must
+      ## imply `python` and compile/exercise real extension code.
+      - name: cargo test (standalone envs feature)
+        run: cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features envs --all-targets --verbose
+
   deny:
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
-      - uses: EmbarkStudios/cargo-deny-action@v2
+      ## Pinned so the bundled cargo-deny stays >= 0.20.2: older advisory
+      ## parsers cannot read CVSS 4.0 records (e.g. RUSTSEC-2025-0138) and
+      ## fail as a tool error instead of producing a real advisory outcome.
+      - uses: EmbarkStudios/cargo-deny-action@v2.1.1
         with:
           command: check advisories bans licenses sources
           arguments: --all-features
