@@ -1,0 +1,497 @@
+//! Private vector native-environment adapter owner: the [`NativeVecEnv`]
+//! discrete/continuous dispatch state machine behind the Python-facing
+//! `NativeVectorEnv` extension class ([`PyNativeVectorEnv`]), its
+//! `make_native_vector_env` construction seam (both the `envs` catalog-backed
+//! variant and the non-`envs` unavailable stub), and the vector
+//! reset-argument parsing policy (per-worker seed lists and reset masks).
+
+#[cfg(feature = "envs")]
+use gymnasium::VectorEnv as RustVectorEnv;
+use gymnasium::{EnvSpec, RenderMode, VectorAutoResetMode, VectorResetOptions};
+#[cfg(feature = "envs")]
+use pyo3::exceptions::PyNotImplementedError;
+use pyo3::exceptions::PyValueError;
+use pyo3::prelude::*;
+use pyo3::types::{PyAny, PyAnyMethods, PyBool, PyList, PyListMethods, PyTuple, PyTupleMethods};
+
+#[cfg(feature = "envs")]
+use crate::convert::{
+    batched_box_space_f32_to_py, batched_continuous_actions, batched_discrete_actions,
+    box_space_f32_to_py, continuous_actions_from_py, discrete_actions_from_py,
+    discrete_space_to_py, gymnasium_error_to_py, multi_discrete_space_to_py, vector_render_to_py,
+    vector_reset_to_py, vector_step_to_py,
+};
+#[cfg(not(feature = "envs"))]
+use crate::envs_unavailable_error;
+use crate::modes::{
+    metadata_to_py, parse_auto_reset_mode, parse_render_mode, render_mode_to_python,
+};
+
+#[cfg_attr(not(feature = "envs"), allow(dead_code))]
+pub(crate) enum NativeVecEnv {
+    #[cfg(feature = "envs")]
+    Discrete(gymnasium::envs::AnyNativeVectorEnv),
+    #[cfg(feature = "envs")]
+    Continuous(gymnasium::envs::AnyNativeContinuousVectorEnv),
+    #[cfg(not(feature = "envs"))]
+    Unavailable,
+}
+
+#[pyclass(name = "NativeVectorEnv", unsendable)]
+pub(crate) struct PyNativeVectorEnv {
+    env_id: String,
+    num_envs: usize,
+    render_mode: RenderMode,
+    auto_reset_mode: VectorAutoResetMode,
+    spec: EnvSpec,
+    inner: NativeVecEnv,
+}
+
+#[pymethods]
+impl PyNativeVectorEnv {
+    #[new]
+    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode="next_step"))]
+    fn new(
+        env_id: &str,
+        num_envs: usize,
+        seed: Option<&Bound<'_, PyAny>>,
+        render_mode: Option<String>,
+        auto_reset_mode: &str,
+    ) -> PyResult<Self> {
+        let render_mode = parse_render_mode(render_mode.as_deref())?;
+        let auto_reset_mode = parse_auto_reset_mode(auto_reset_mode)?;
+        let seeds = parse_vector_seed(seed, num_envs)?;
+        let (inner, spec) = make_native_vector_env(
+            env_id,
+            num_envs,
+            seeds,
+            render_mode.clone(),
+            auto_reset_mode,
+        )?;
+        Ok(Self {
+            env_id: spec.id().to_string(),
+            num_envs,
+            render_mode,
+            auto_reset_mode,
+            spec,
+            inner,
+        })
+    }
+
+    #[getter]
+    fn env_id(&self) -> &str {
+        &self.env_id
+    }
+
+    #[getter]
+    const fn num_envs(&self) -> usize {
+        self.num_envs
+    }
+
+    #[getter]
+    fn render_mode(&self) -> Option<String> {
+        render_mode_to_python(&self.render_mode)
+    }
+
+    #[getter]
+    fn auto_reset_mode(&self) -> &'static str {
+        self.auto_reset_mode.as_str()
+    }
+
+    #[getter]
+    fn metadata(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        metadata_to_py(py, &self.spec)
+    }
+
+    #[getter]
+    fn single_action_space(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.inner.single_action_space_py(py)
+    }
+
+    #[getter]
+    fn single_observation_space(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.inner.single_observation_space_py(py)
+    }
+
+    #[getter]
+    fn action_space(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.inner.action_space_py(py)
+    }
+
+    #[getter]
+    fn observation_space(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.inner.observation_space_py(py)
+    }
+
+    #[pyo3(signature = (*, seed=None, reset_mask=None))]
+    fn reset(
+        &mut self,
+        py: Python<'_>,
+        seed: Option<&Bound<'_, PyAny>>,
+        reset_mask: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let seeds = parse_vector_seed(seed, self.num_envs)?;
+        let reset_mask = parse_reset_mask(reset_mask, self.num_envs)?;
+        let mut options = VectorResetOptions::new();
+        if let Some(reset_mask) = reset_mask {
+            options = options.with_reset_mask(reset_mask);
+        }
+        if let Some(seeds) = seeds {
+            options = options.with_worker_seeds(seeds);
+        }
+        self.inner.reset_py(py, options)
+    }
+
+    fn step(&mut self, py: Python<'_>, actions: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        self.inner.step_py(py, actions)
+    }
+
+    fn render(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.inner.render_py(py)
+    }
+
+    fn close(&mut self) -> PyResult<()> {
+        self.inner.close_py()
+    }
+}
+
+impl NativeVecEnv {
+    fn single_action_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        #[cfg(not(feature = "envs"))]
+        let _ = py;
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => discrete_space_to_py(py, env.action_space()),
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => box_space_f32_to_py(py, env.action_space()),
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => Err(envs_unavailable_error()),
+        }
+    }
+
+    fn single_observation_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        #[cfg(not(feature = "envs"))]
+        let _ = py;
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => box_space_f32_to_py(py, env.observation_space()),
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => box_space_f32_to_py(py, env.observation_space()),
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => Err(envs_unavailable_error()),
+        }
+    }
+
+    fn action_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        #[cfg(not(feature = "envs"))]
+        let _ = py;
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => {
+                multi_discrete_space_to_py(py, env.action_space(), env.num_envs())
+            }
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => {
+                batched_box_space_f32_to_py(py, env.action_space(), env.num_envs())
+            }
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => Err(envs_unavailable_error()),
+        }
+    }
+
+    fn observation_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        #[cfg(not(feature = "envs"))]
+        let _ = py;
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => {
+                batched_box_space_f32_to_py(py, env.observation_space(), env.num_envs())
+            }
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => {
+                batched_box_space_f32_to_py(py, env.observation_space(), env.num_envs())
+            }
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => Err(envs_unavailable_error()),
+        }
+    }
+
+    fn reset_py(&mut self, py: Python<'_>, options: VectorResetOptions) -> PyResult<Py<PyAny>> {
+        #[cfg(not(feature = "envs"))]
+        {
+            let _ = py;
+            let _ = options;
+        }
+
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => {
+                let reset = env.reset(options).map_err(gymnasium_error_to_py)?;
+                vector_reset_to_py(py, reset.observations, reset.infos)
+            }
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => {
+                let reset = env.reset(options).map_err(gymnasium_error_to_py)?;
+                vector_reset_to_py(py, reset.observations, reset.infos)
+            }
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => Err(envs_unavailable_error()),
+        }
+    }
+
+    fn step_py(&mut self, py: Python<'_>, actions: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
+        #[cfg(not(feature = "envs"))]
+        {
+            let _ = py;
+            let _ = actions;
+        }
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => {
+                let actions = discrete_actions_from_py(actions, env.num_envs())?;
+                let actions = batched_discrete_actions(actions, env.num_envs())?;
+                let step = env.step(actions).map_err(gymnasium_error_to_py)?;
+                vector_step_to_py(py, step, env.num_envs())
+            }
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => {
+                let actions = continuous_actions_from_py(actions, env.num_envs())?;
+                let actions = batched_continuous_actions(actions, env.num_envs())?;
+                let step = env.step(actions).map_err(gymnasium_error_to_py)?;
+                vector_step_to_py(py, step, env.num_envs())
+            }
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => Err(envs_unavailable_error()),
+        }
+    }
+
+    fn render_py(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        #[cfg(not(feature = "envs"))]
+        let _ = py;
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => {
+                vector_render_to_py(py, env.render().map_err(gymnasium_error_to_py)?)
+            }
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => {
+                vector_render_to_py(py, env.render().map_err(gymnasium_error_to_py)?)
+            }
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => Err(envs_unavailable_error()),
+        }
+    }
+
+    fn close_py(&mut self) -> PyResult<()> {
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => env.close().map_err(gymnasium_error_to_py),
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => env.close().map_err(gymnasium_error_to_py),
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => Err(envs_unavailable_error()),
+        }
+    }
+}
+
+#[cfg(feature = "envs")]
+pub(crate) fn make_native_vector_env(
+    env_id: &str,
+    num_envs: usize,
+    seeds: Option<Vec<Option<u64>>>,
+    render_mode: RenderMode,
+    auto_reset_mode: VectorAutoResetMode,
+) -> PyResult<(NativeVecEnv, EnvSpec)> {
+    if num_envs == 0 {
+        return Err(PyValueError::new_err(
+            "NativeVectorEnv requires num_envs to be greater than zero",
+        ));
+    }
+
+    let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
+    let spec = catalog.spec(env_id).map_err(gymnasium_error_to_py)?.clone();
+
+    // Render-mode support is validated by the catalog's construction owner
+    // against the registered spec; unsupported modes fail before construction
+    // and surface as Python ValueError.
+    let seeds = seeds.unwrap_or_else(|| vec![None; num_envs]);
+    if seeds.len() != num_envs {
+        return Err(PyValueError::new_err(format!(
+            "Vector seed list must contain exactly {num_envs} entries, got {}",
+            seeds.len()
+        )));
+    }
+
+    let descriptor = catalog.descriptor(env_id).map_err(gymnasium_error_to_py)?;
+    let cfg = gymnasium::envs::NativeVectorEnvConfig::new(env_id, num_envs)
+        .with_worker_seeds(seeds)
+        .with_render_mode(render_mode)
+        .with_auto_reset_mode(auto_reset_mode);
+    let env = match descriptor.action_kind() {
+        gymnasium::envs::NativeActionKind::Discrete => NativeVecEnv::Discrete(
+            catalog
+                .make_discrete_vector(cfg)
+                .map_err(gymnasium_error_to_py)?,
+        ),
+        gymnasium::envs::NativeActionKind::Continuous => NativeVecEnv::Continuous(
+            catalog
+                .make_continuous_vector(cfg)
+                .map_err(gymnasium_error_to_py)?,
+        ),
+        _ => {
+            return Err(PyNotImplementedError::new_err(format!(
+                "Native action family '{}' is not supported",
+                descriptor.action_kind().as_str()
+            )));
+        }
+    };
+    Ok((env, spec))
+}
+
+#[cfg(not(feature = "envs"))]
+pub(crate) fn make_native_vector_env(
+    _env_id: &str,
+    _num_envs: usize,
+    _seeds: Option<Vec<Option<u64>>>,
+    _render_mode: RenderMode,
+    _auto_reset_mode: VectorAutoResetMode,
+) -> PyResult<(NativeVecEnv, EnvSpec)> {
+    Err(envs_unavailable_error())
+}
+
+fn parse_vector_seed(
+    seed: Option<&Bound<'_, PyAny>>,
+    num_envs: usize,
+) -> PyResult<Option<Vec<Option<u64>>>> {
+    let Some(seed) = seed else {
+        return Ok(None);
+    };
+    if seed.is_none() {
+        return Ok(None);
+    }
+
+    if seed.is_instance_of::<PyBool>() {
+        return Err(PyValueError::new_err(
+            "Vector seed must be an int, list of ints/None, or None; booleans are not seeds",
+        ));
+    }
+
+    if let Ok(base_seed) = seed.extract::<u64>() {
+        let seeds = (0..num_envs)
+            .map(|worker_index| {
+                base_seed.checked_add(worker_index as u64).ok_or_else(|| {
+                    PyValueError::new_err(format!(
+                        "Vector seed overflows u64 when adding worker index {worker_index}"
+                    ))
+                })
+            })
+            .map(|seed| seed.map(Some))
+            .collect::<PyResult<Vec<_>>>()?;
+        return Ok(Some(seeds));
+    }
+
+    if let Ok(list) = seed.cast::<PyList>() {
+        return parse_seed_sequence(list.len(), num_envs, |index| list.get_item(index)).map(Some);
+    }
+
+    if let Ok(tuple) = seed.cast::<PyTuple>() {
+        return parse_seed_sequence(tuple.len(), num_envs, |index| tuple.get_item(index)).map(Some);
+    }
+
+    Err(PyValueError::new_err(format!(
+        "Vector seed must be an int, list of ints/None, or None, got {}",
+        seed.get_type().name()?
+    )))
+}
+
+fn parse_seed_sequence<'py>(
+    len: usize,
+    num_envs: usize,
+    mut get_item: impl FnMut(usize) -> PyResult<Bound<'py, PyAny>>,
+) -> PyResult<Vec<Option<u64>>> {
+    if len != num_envs {
+        return Err(PyValueError::new_err(format!(
+            "Vector seed list must contain exactly {num_envs} entries, got {len}",
+        )));
+    }
+
+    (0..num_envs)
+        .map(|index| {
+            let item = get_item(index)?;
+            if item.is_none() {
+                return Ok(None);
+            }
+            if item.is_instance_of::<PyBool>() {
+                return Err(PyValueError::new_err(format!(
+                    "Vector seed at index {index} must be an int or None, got bool",
+                )));
+            }
+            item.extract::<u64>().map(Some).map_err(|_| {
+                PyValueError::new_err(format!(
+                    "Vector seed at index {index} must be an int or None, got {}",
+                    item.get_type()
+                        .name()
+                        .map(|name| name.to_string())
+                        .unwrap_or_else(|_| "<unknown>".to_string())
+                ))
+            })
+        })
+        .collect()
+}
+
+fn parse_reset_mask(
+    reset_mask: Option<&Bound<'_, PyAny>>,
+    num_envs: usize,
+) -> PyResult<Option<Vec<bool>>> {
+    let Some(reset_mask) = reset_mask else {
+        return Ok(None);
+    };
+    if reset_mask.is_none() {
+        return Ok(None);
+    }
+
+    if let Ok(list) = reset_mask.cast::<PyList>() {
+        return parse_bool_sequence(list.len(), num_envs, |index| list.get_item(index)).map(Some);
+    }
+
+    if let Ok(tuple) = reset_mask.cast::<PyTuple>() {
+        return parse_bool_sequence(tuple.len(), num_envs, |index| tuple.get_item(index)).map(Some);
+    }
+
+    if reset_mask.hasattr("tolist")? {
+        let value = reset_mask.call_method0("tolist")?;
+        return parse_reset_mask(Some(&value), num_envs);
+    }
+
+    Err(PyValueError::new_err(format!(
+        "reset_mask must be a boolean sequence with length {num_envs}, got {}",
+        reset_mask.get_type().name()?
+    )))
+}
+
+fn parse_bool_sequence<'py>(
+    len: usize,
+    num_envs: usize,
+    mut get_item: impl FnMut(usize) -> PyResult<Bound<'py, PyAny>>,
+) -> PyResult<Vec<bool>> {
+    if len != num_envs {
+        return Err(PyValueError::new_err(format!(
+            "reset_mask must contain exactly {num_envs} entries, got {len}",
+        )));
+    }
+
+    (0..num_envs)
+        .map(|index| {
+            let item = get_item(index)?;
+            item.extract::<bool>().map_err(|_| {
+                PyValueError::new_err(format!(
+                    "reset_mask entry {index} must be bool, got {}",
+                    item.get_type()
+                        .name()
+                        .map(|name| name.to_string())
+                        .unwrap_or_else(|_| "<unknown>".to_string())
+                ))
+            })
+        })
+        .collect()
+}

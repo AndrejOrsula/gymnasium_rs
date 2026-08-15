@@ -1,0 +1,380 @@
+//! Render-mode + render-fps policy: declared fps values, typed scene output on
+//! scalar and vector surfaces, capability errors for undeclared/non-text modes
+//! (without state mutation), and pre-construction rejection of undeclared
+//! render modes.
+
+use gymnasium_core::{
+    Env, GymnasiumError, RenderMode, RenderOutput, VectorEnv, VectorResetOptions,
+};
+use gymnasium_envs::{
+    AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig,
+    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv, NativeActionKind,
+    NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig, PendulumConfig, PendulumEnv,
+    ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_ID, PENDULUM_ID,
+};
+
+use crate::support::assert_opaque_render_lifecycle_error;
+
+#[test]
+fn cart_pole_render_fps_matches_tau() {
+    let env = CartPoleEnv::new(CartPoleConfig::default()).unwrap();
+    // TAU = 0.02s per step, so the natural playback rate is 1 / 0.02 = 50 fps.
+    assert_eq!(env.render_fps(), Some(50));
+}
+
+#[test]
+fn pendulum_render_fps_matches_dt() {
+    let env = PendulumEnv::new(PendulumConfig::default()).unwrap();
+    // DT = 0.05s per step, so the natural playback rate is 1 / 0.05 = 20 fps.
+    assert_eq!(env.render_fps(), Some(20));
+}
+
+#[test]
+fn acrobot_render_fps_matches_dt() {
+    let env = AcrobotEnv::new(AcrobotConfig::default()).unwrap();
+    // DT = 0.2s per step, so the natural playback rate is 1 / 0.2 = 5 fps.
+    assert_eq!(env.render_fps(), Some(5));
+}
+
+#[test]
+fn mountain_car_render_fps_matches_gymnasium_metadata() {
+    let env = MountainCarEnv::new(MountainCarConfig::default()).unwrap();
+    assert_eq!(env.render_fps(), Some(30));
+
+    let env = MountainCarContinuousEnv::new(MountainCarContinuousConfig::default()).unwrap();
+    assert_eq!(env.render_fps(), Some(30));
+}
+
+#[test]
+fn native_catalog_render_fps_dispatches_through_the_wrapped_env() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    for (env_id, expected) in [
+        (CART_POLE_ID, Some(50)),
+        (MOUNTAIN_CAR_ID, Some(30)),
+        (ACROBOT_ID, Some(5)),
+    ] {
+        let mut scalar = catalog.make(NativeEnvConfig::new(env_id)).unwrap();
+        assert_eq!(scalar.render_fps(), expected, "scalar {env_id}");
+        scalar.close().unwrap();
+
+        let mut vector = catalog
+            .make_vector(NativeVectorEnvConfig::new(env_id, 2))
+            .unwrap();
+        assert_eq!(vector.render_fps(), expected, "vector {env_id}");
+        vector.close().unwrap();
+    }
+}
+
+#[test]
+fn native_catalog_scene_mode_is_typed_for_all_classic_control_envs() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    for env_id in catalog.discrete_ids() {
+        assert!(catalog
+            .spec(env_id)
+            .unwrap()
+            .render_modes()
+            .contains(&RenderMode::Scene));
+        let mut env = catalog
+            .make(
+                NativeEnvConfig::new(env_id)
+                    .with_seed(7)
+                    .with_render_mode(RenderMode::Scene),
+            )
+            .unwrap();
+        assert_opaque_render_lifecycle_error(env.render().unwrap_err());
+        env.reset().unwrap();
+        let RenderOutput::Scene(scene) = env.render().unwrap() else {
+            panic!("{env_id} must return typed scene output");
+        };
+        assert!(!scene.primitives.is_empty(), "{env_id}");
+        assert!(scene.aspect_ratio.is_finite(), "{env_id}");
+        env.close().unwrap();
+    }
+
+    for env_id in catalog.continuous_ids() {
+        assert!(catalog
+            .spec(env_id)
+            .unwrap()
+            .render_modes()
+            .contains(&RenderMode::Scene));
+        let mut env = catalog
+            .make_continuous(
+                NativeEnvConfig::new(env_id)
+                    .with_seed(7)
+                    .with_render_mode(RenderMode::Scene),
+            )
+            .unwrap();
+        assert_opaque_render_lifecycle_error(env.render().unwrap_err());
+        env.reset().unwrap();
+        let RenderOutput::Scene(scene) = env.render().unwrap() else {
+            panic!("{env_id} must return typed scene output");
+        };
+        assert!(!scene.primitives.is_empty(), "{env_id}");
+        assert!(scene.aspect_ratio.is_finite(), "{env_id}");
+        env.close().unwrap();
+    }
+}
+
+#[test]
+fn native_catalog_vector_scene_mode_returns_one_typed_scene_per_worker() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let worker_count = 2;
+
+    for env_id in catalog.discrete_ids() {
+        let mut env = catalog
+            .make_vector(
+                NativeVectorEnvConfig::new(env_id, worker_count)
+                    .with_seed(7)
+                    .with_render_mode(RenderMode::Scene),
+            )
+            .unwrap();
+        env.reset(VectorResetOptions::new()).unwrap();
+        let outputs = env.render().unwrap();
+        assert_eq!(outputs.len(), worker_count, "{env_id}");
+        assert!(
+            outputs
+                .iter()
+                .all(|output| matches!(output, RenderOutput::Scene(scene) if !scene.primitives.is_empty())),
+            "{env_id}"
+        );
+        env.close().unwrap();
+    }
+
+    for env_id in catalog.continuous_ids() {
+        let mut env = catalog
+            .make_continuous_vector(
+                NativeVectorEnvConfig::new(env_id, worker_count)
+                    .with_seed(7)
+                    .with_render_mode(RenderMode::Scene),
+            )
+            .unwrap();
+        env.reset(VectorResetOptions::new()).unwrap();
+        let outputs = env.render().unwrap();
+        assert_eq!(outputs.len(), worker_count, "{env_id}");
+        assert!(
+            outputs
+                .iter()
+                .all(|output| matches!(output, RenderOutput::Scene(scene) if !scene.primitives.is_empty())),
+            "{env_id}"
+        );
+        env.close().unwrap();
+    }
+}
+
+#[test]
+fn render_text_is_a_capability_error_for_non_text_output_without_mutating_state() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    // Scalar discrete env constructed without any render output.
+    let mut env = catalog
+        .make(NativeEnvConfig::new(CART_POLE_ID).with_seed(7))
+        .unwrap();
+    env.reset().unwrap();
+    let error = env.render_text().unwrap_err();
+    match &error {
+        GymnasiumError::UnsupportedEnvironmentCapability {
+            environment_id,
+            capability,
+        } => {
+            assert_eq!(environment_id, CART_POLE_ID);
+            assert!(capability.contains("'none'"), "{capability}");
+            assert!(
+                capability.contains("no environment state was mutated"),
+                "{capability}"
+            );
+        }
+        other => panic!("expected a capability error, got {other:?}"),
+    }
+    // The failed conversion must not have touched environment state.
+    let step = env.step(env.discrete_action(0).unwrap()).unwrap();
+    assert_eq!(step.observation.shape(), &[4]);
+    env.close().unwrap();
+
+    // Scalar discrete env holding a typed scene: the scene must not be
+    // silently flattened into empty text.
+    let mut env = catalog
+        .make(
+            NativeEnvConfig::new(CART_POLE_ID)
+                .with_seed(7)
+                .with_render_mode(RenderMode::Scene),
+        )
+        .unwrap();
+    env.reset().unwrap();
+    let error = env.render_text().unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            GymnasiumError::UnsupportedEnvironmentCapability { capability, .. }
+                if capability.contains("'scene'")
+        ),
+        "{error:?}"
+    );
+    assert!(matches!(env.render().unwrap(), RenderOutput::Scene(_)));
+    env.close().unwrap();
+
+    // Scalar continuous env without render output.
+    let mut env = catalog
+        .make_continuous(NativeEnvConfig::new(PENDULUM_ID).with_seed(7))
+        .unwrap();
+    env.reset().unwrap();
+    let error = env.render_text().unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            GymnasiumError::UnsupportedEnvironmentCapability { environment_id, .. }
+                if environment_id == PENDULUM_ID
+        ),
+        "{error:?}"
+    );
+    env.close().unwrap();
+
+    // Vector env without render output: per-worker conversion fails the same way.
+    let mut env = catalog
+        .make_vector(NativeVectorEnvConfig::new(CART_POLE_ID, 2).with_seed(7))
+        .unwrap();
+    env.reset(VectorResetOptions::new()).unwrap();
+    let error = env.render_texts().unwrap_err();
+    assert!(
+        matches!(
+            &error,
+            GymnasiumError::UnsupportedEnvironmentCapability { environment_id, .. }
+                if environment_id == CART_POLE_ID
+        ),
+        "{error:?}"
+    );
+    env.close().unwrap();
+}
+
+#[test]
+fn undeclared_render_modes_are_rejected_before_construction_with_exact_diagnostics() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    let Err(error) =
+        catalog.make(NativeEnvConfig::new(CART_POLE_ID).with_render_mode(RenderMode::Image))
+    else {
+        panic!("undeclared scalar render mode must fail before construction");
+    };
+    match &error {
+        GymnasiumError::InvalidConfigError(message) => {
+            assert!(message.contains(CART_POLE_ID), "{message}");
+            assert!(
+                message.contains("does not support render mode 'rgb_array'"),
+                "{message}"
+            );
+            assert!(
+                message.contains("supported render modes: none, ansi, human, scene"),
+                "{message}"
+            );
+            assert!(
+                message.contains("no environment was constructed"),
+                "{message}"
+            );
+        }
+        other => panic!("expected a pre-construction config error, got {other:?}"),
+    }
+
+    let Err(error) = catalog.make_continuous(
+        NativeEnvConfig::new(PENDULUM_ID)
+            .with_render_mode(RenderMode::Other("holographic".to_string())),
+    ) else {
+        panic!("undeclared continuous render mode must fail before construction");
+    };
+    assert!(
+        matches!(
+            &error,
+            GymnasiumError::InvalidConfigError(message)
+                if message.contains("'holographic'") && message.contains(PENDULUM_ID)
+        ),
+        "{error:?}"
+    );
+
+    let Err(error) = catalog.make_vector(
+        NativeVectorEnvConfig::new(CART_POLE_ID, 2).with_render_mode(RenderMode::Image),
+    ) else {
+        panic!("undeclared vector render mode must fail before construction");
+    };
+    assert!(matches!(error, GymnasiumError::InvalidConfigError(_)));
+    let Err(error) = catalog.make_continuous_vector(
+        NativeVectorEnvConfig::new(PENDULUM_ID, 2).with_render_mode(RenderMode::Image),
+    ) else {
+        panic!("undeclared continuous vector render mode must fail before construction");
+    };
+    assert!(matches!(error, GymnasiumError::InvalidConfigError(_)));
+
+    // The Python-parity 'ansi' alias of the declared text mode keeps working.
+    let mut env = catalog
+        .make(
+            NativeEnvConfig::new(CART_POLE_ID)
+                .with_seed(7)
+                .with_render_mode(RenderMode::Other("ansi".to_string())),
+        )
+        .unwrap();
+    env.reset().unwrap();
+    let text = env.render_text().unwrap();
+    assert!(text.contains("CartPole x="), "{text}");
+    env.close().unwrap();
+}
+
+#[test]
+fn declared_render_modes_construct_for_every_catalog_environment_family() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    for descriptor in catalog.descriptors().unwrap() {
+        let env_id = descriptor.id().to_string();
+        let declared = descriptor.spec().render_modes().to_vec();
+        assert!(!declared.is_empty(), "{env_id}");
+
+        for mode in &declared {
+            let scalar_cfg = NativeEnvConfig::new(&env_id)
+                .with_seed(3)
+                .with_render_mode(mode.clone());
+            let vector_cfg = NativeVectorEnvConfig::new(&env_id, 1)
+                .with_seed(3)
+                .with_render_mode(mode.clone());
+            match descriptor.action_kind() {
+                NativeActionKind::Discrete => {
+                    let mut env = catalog.make(scalar_cfg).unwrap_or_else(|error| {
+                        panic!("{env_id} declared mode '{mode}' must construct: {error}")
+                    });
+                    env.close().unwrap();
+                    let mut env = catalog.make_vector(vector_cfg).unwrap_or_else(|error| {
+                        panic!("{env_id} declared mode '{mode}' must construct a vector: {error}")
+                    });
+                    env.close().unwrap();
+                }
+                NativeActionKind::Continuous => {
+                    let mut env = catalog.make_continuous(scalar_cfg).unwrap_or_else(|error| {
+                        panic!("{env_id} declared mode '{mode}' must construct: {error}")
+                    });
+                    env.close().unwrap();
+                    let mut env =
+                        catalog
+                            .make_continuous_vector(vector_cfg)
+                            .unwrap_or_else(|error| {
+                                panic!(
+                                    "{env_id} declared mode '{mode}' must construct a vector: \
+                                     {error}"
+                                )
+                            });
+                    env.close().unwrap();
+                }
+                other => panic!("unexpected action family {other:?}"),
+            }
+        }
+
+        // The undeclared image mode is rejected before construction for every
+        // environment, through the family the descriptor names.
+        let image_cfg = NativeEnvConfig::new(&env_id).with_render_mode(RenderMode::Image);
+        let error = match descriptor.action_kind() {
+            NativeActionKind::Discrete => catalog.make(image_cfg).err(),
+            NativeActionKind::Continuous => catalog.make_continuous(image_cfg).err(),
+            other => panic!("unexpected action family {other:?}"),
+        };
+        assert!(
+            matches!(error, Some(GymnasiumError::InvalidConfigError(_))),
+            "{env_id}"
+        );
+    }
+}

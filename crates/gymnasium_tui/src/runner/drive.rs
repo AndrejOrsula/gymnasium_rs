@@ -1,0 +1,1179 @@
+//! The deterministic event/draw loop (bounded input drain, service, deadline
+//! pacing) and the run entries/finishers that order setup → loop → restore →
+//! app close so the primary error always outranks cleanup errors.
+
+use std::{
+    io::{self, BufWriter, IsTerminal, Write},
+    panic::{self, AssertUnwindSafe},
+    sync::Arc,
+    time::{Duration, Instant},
+};
+
+use ratatui::{
+    backend::Backend,
+    crossterm::event::{self, Event},
+    Terminal,
+};
+#[cfg(feature = "graphics")]
+use ratatui_image::picker::Picker;
+
+#[cfg(feature = "graphics")]
+use crate::graphics::GraphicsSession;
+use crate::Pacer;
+
+use super::{
+    action_for_event, apply_action,
+    render::draw_terminal,
+    session::{
+        install_panic_hook, lock_recover, setup_terminal, validate_terminal_matrix,
+        FailureInjection, FailureStage, OutputTarget, RealTerminalOps, TerminalOps,
+        TerminalSession, SESSION_LOCK,
+    },
+    RunnerConfig, RunnerError, RunnerState, TerminalApp,
+};
+
+pub(super) trait Clock {
+    fn now(&self) -> Instant;
+}
+
+pub(super) trait EventSource {
+    fn poll(&mut self, timeout: Duration) -> Result<bool, String>;
+    fn read(&mut self) -> Result<Event, String>;
+}
+
+pub(super) fn run_loop<B, A, E, C>(
+    terminal: &mut Terminal<B>,
+    app: &mut A,
+    config: RunnerConfig,
+    events: &mut E,
+    clock: &C,
+    #[cfg(feature = "graphics")] graphics: Option<&GraphicsSession>,
+    failure: FailureInjection,
+) -> Result<(), String>
+where
+    B: Backend,
+    A: TerminalApp,
+    E: EventSource,
+    C: Clock,
+{
+    let config = config.normalized();
+    let mut state = RunnerState::new(app.tile_count(), config.focus);
+    draw_terminal(terminal, app, &state)?;
+    failure.fail(FailureStage::AfterFirstDraw)?;
+    failure.panic_if_requested(FailureStage::PanicAfterFirstDraw);
+
+    let mut pacer = Pacer::with_start(
+        Some(state.scaled_interval(app.step_interval())),
+        clock.now(),
+    );
+    let mut pending_deadline = advance_pacer(&mut pacer, clock.now());
+
+    loop {
+        let timeout = poll_timeout(
+            clock.now(),
+            pending_deadline,
+            state.is_paused(),
+            config.max_poll,
+        );
+        let ready = events
+            .poll(timeout)
+            .map_err(|error| format!("terminal input poll: {error}"))?;
+        let mut redraw = false;
+        let mut quit_requested = false;
+
+        if ready {
+            let mut processed = 0;
+            loop {
+                let event = events
+                    .read()
+                    .map_err(|error| format!("terminal input read: {error}"))?;
+                processed += 1;
+                if !quit_requested {
+                    if let Some(action) = action_for_event(event) {
+                        let effect = apply_action(app, &mut state, action)
+                            .map_err(|error| format!("application action: {error}"))?;
+                        if effect.should_reschedule() {
+                            reanchor_pacer(
+                                &mut pacer,
+                                &mut pending_deadline,
+                                app,
+                                &state,
+                                clock.now(),
+                            );
+                        }
+                        if effect.should_step() {
+                            draw_terminal(terminal, app, &state)?;
+                            redraw = false;
+                        } else if effect.should_redraw() {
+                            redraw = true;
+                        }
+                        if effect.should_quit() {
+                            quit_requested = true;
+                        }
+                    }
+                }
+
+                if processed >= config.max_immediate_events {
+                    break;
+                }
+                if !events
+                    .poll(Duration::ZERO)
+                    .map_err(|error| format!("terminal input poll: {error}"))?
+                {
+                    break;
+                }
+            }
+        }
+
+        redraw |= app
+            .service()
+            .map_err(|error| format!("application service: {error}"))?;
+        #[cfg(feature = "graphics")]
+        {
+            redraw |= graphics.is_some_and(GraphicsSession::service);
+        }
+
+        if quit_requested {
+            return Ok(());
+        }
+
+        let now = clock.now();
+        if !state.is_paused() && pending_deadline.is_some_and(|deadline| now >= deadline) {
+            app.step()
+                .map_err(|error| format!("application step: {error}"))?;
+            redraw = true;
+            pending_deadline = advance_pacer(&mut pacer, clock.now());
+        }
+
+        if redraw {
+            draw_terminal(terminal, app, &state)?;
+        }
+    }
+}
+
+fn poll_timeout(
+    now: Instant,
+    pending_deadline: Option<Instant>,
+    paused: bool,
+    max_poll: Duration,
+) -> Duration {
+    if paused {
+        max_poll
+    } else {
+        pending_deadline
+            .map(|deadline| deadline.saturating_duration_since(now))
+            .unwrap_or(max_poll)
+            .min(max_poll)
+    }
+}
+
+fn reanchor_pacer<A: TerminalApp>(
+    pacer: &mut Pacer,
+    pending_deadline: &mut Option<Instant>,
+    app: &A,
+    state: &RunnerState,
+    now: Instant,
+) {
+    if state.is_paused() {
+        pacer.set_interval(None, now);
+        *pending_deadline = None;
+    } else {
+        pacer.set_interval(Some(state.scaled_interval(app.step_interval())), now);
+        *pending_deadline = advance_pacer(pacer, now);
+    }
+}
+
+fn advance_pacer(pacer: &mut Pacer, now: Instant) -> Option<Instant> {
+    pacer.schedule(now).or_else(|| pacer.next_deadline())
+}
+
+#[cfg(feature = "graphics")]
+trait GraphicsDetector {
+    fn detect(&mut self) -> Result<Picker, String>;
+}
+
+#[cfg(feature = "graphics")]
+#[derive(Clone, Copy, Debug, Default)]
+struct StdioGraphicsDetector;
+
+#[cfg(feature = "graphics")]
+impl GraphicsDetector for StdioGraphicsDetector {
+    fn detect(&mut self) -> Result<Picker, String> {
+        Picker::from_query_stdio().map_err(|error| error.to_string())
+    }
+}
+
+#[cfg(feature = "graphics")]
+fn configure_graphics<A, D>(
+    app: &mut A,
+    target: OutputTarget,
+    detector: &mut D,
+) -> Result<Option<GraphicsSession>, String>
+where
+    A: TerminalApp,
+    D: GraphicsDetector,
+{
+    if target != OutputTarget::Stdout || !app.wants_graphics() {
+        app.configure_graphics(None)
+            .map_err(|error| format!("application graphics setup: {error}"))?;
+        return Ok(None);
+    }
+
+    let picker = match detector.detect() {
+        Ok(picker) => picker,
+        Err(error) => {
+            tracing::warn!(
+                error = %error,
+                output = target.as_str(),
+                "graphics protocol detection failed; using portable widgets"
+            );
+            app.configure_graphics(None)
+                .map_err(|error| format!("application graphics fallback: {error}"))?;
+            return Ok(None);
+        }
+    };
+    let session = GraphicsSession::new(picker);
+    app.configure_graphics(Some(session.context()))
+        .map_err(|error| format!("application graphics setup: {error}"))?;
+    Ok(Some(session))
+}
+
+#[cfg(feature = "graphics")]
+fn finish_graphics(
+    execution: Result<(), String>,
+    cleanup: Result<(), String>,
+) -> Result<(), String> {
+    match (execution, cleanup) {
+        (Ok(()), Ok(())) => Ok(()),
+        (Err(primary), Ok(())) => Err(primary),
+        (Ok(()), Err(cleanup)) => Err(cleanup),
+        (Err(primary), Err(cleanup)) => Err(format!("{primary}; {cleanup}")),
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct SystemClock;
+
+impl Clock for SystemClock {
+    fn now(&self) -> Instant {
+        Instant::now()
+    }
+}
+
+#[derive(Clone, Copy, Debug, Default)]
+struct CrosstermEvents;
+
+impl EventSource for CrosstermEvents {
+    fn poll(&mut self, timeout: Duration) -> Result<bool, String> {
+        event::poll(timeout).map_err(|error| error.to_string())
+    }
+
+    fn read(&mut self) -> Result<Event, String> {
+        event::read().map_err(|error| error.to_string())
+    }
+}
+
+/// Runs a terminal app on stdout.
+pub fn run_stdout<A: TerminalApp>(app: &mut A, config: RunnerConfig) -> Result<(), RunnerError> {
+    run_entry(
+        app,
+        config,
+        OutputTarget::Stdout,
+        io::stdin().is_terminal(),
+        io::stdout().is_terminal(),
+        BufWriter::new(io::stdout()),
+    )
+}
+
+/// Runs a terminal app on stderr while permitting redirected stdout.
+pub fn run_stderr<A: TerminalApp>(app: &mut A, config: RunnerConfig) -> Result<(), RunnerError> {
+    run_entry(
+        app,
+        config,
+        OutputTarget::Stderr,
+        io::stdin().is_terminal(),
+        io::stderr().is_terminal(),
+        BufWriter::new(io::stderr()),
+    )
+}
+
+fn run_entry<A, W>(
+    app: &mut A,
+    config: RunnerConfig,
+    target: OutputTarget,
+    stdin_is_terminal: bool,
+    output_is_terminal: bool,
+    writer: BufWriter<W>,
+) -> Result<(), RunnerError>
+where
+    A: TerminalApp,
+    W: Write,
+{
+    // Lifecycle span per the `gymnasium_core::telemetry` contract: one fresh
+    // run ID correlates every event of this terminal session.
+    let span = tracing::info_span!(
+        "gymnasium.tui.session",
+        output = target.as_str(),
+        mode = app.mode().as_str(),
+        tile_count = app.tile_count(),
+        run_id = %gymnasium::telemetry::RunId::generate(),
+        telemetry_schema = gymnasium::telemetry::TELEMETRY_SCHEMA_VERSION,
+    );
+    let _entered = span.enter();
+    tracing::debug!("starting terminal session");
+
+    let failure = match FailureInjection::from_process_environment() {
+        Ok(failure) => failure,
+        Err(primary) => {
+            tracing::warn!(error = %primary, "invalid terminal failure-injection configuration");
+            return finish_before_session(app, primary);
+        }
+    };
+    if let Err(error) =
+        validate_terminal_matrix(stdin_is_terminal, output_is_terminal, target.as_str())
+    {
+        tracing::warn!(error = %error, "terminal contract validation failed");
+        return finish_before_session(app, error.primary);
+    }
+
+    let _session_guard = lock_recover(&SESSION_LOCK);
+    install_panic_hook();
+    let ops: Arc<dyn TerminalOps> = Arc::new(RealTerminalOps);
+    let session = match TerminalSession::activate(target, ops) {
+        Ok(session) => session,
+        Err(primary) => {
+            tracing::warn!(error = %primary, "terminal session activation failed");
+            return finish_before_session(app, primary);
+        }
+    };
+    let outcome = panic::catch_unwind(AssertUnwindSafe(|| {
+        let mut terminal = setup_terminal(writer, &session.state, failure)?;
+        // ratatui-image requires stdio detection after alternate-screen setup
+        // and before the first draw or terminal-event read.
+        #[cfg(feature = "graphics")]
+        let graphics = configure_graphics(app, target, &mut StdioGraphicsDetector)?;
+        let mut events = CrosstermEvents;
+        let result = run_loop(
+            &mut terminal,
+            app,
+            config,
+            &mut events,
+            &SystemClock,
+            #[cfg(feature = "graphics")]
+            graphics.as_ref(),
+            failure,
+        );
+        #[cfg(feature = "graphics")]
+        let graphics_cleanup = app
+            .configure_graphics(None)
+            .map_err(|error| format!("application graphics cleanup: {error}"));
+        #[cfg(feature = "graphics")]
+        drop(graphics);
+        drop(terminal);
+        #[cfg(feature = "graphics")]
+        return finish_graphics(result, graphics_cleanup);
+        #[cfg(not(feature = "graphics"))]
+        result
+    }));
+
+    let restore_state = Arc::clone(&session.state);
+    let _ = session.restore();
+    drop(session);
+    let cleanup = restore_state.take_cleanup_errors();
+
+    match outcome {
+        Ok(Ok(())) => {
+            let result = finish_after_restore(app, None, cleanup);
+            record_terminal_result(&result);
+            result
+        }
+        Ok(Err(primary)) => {
+            let result = finish_after_restore(app, Some(primary), cleanup);
+            record_terminal_result(&result);
+            result
+        }
+        Err(payload) => resume_original_panic_after_close(app, cleanup, payload),
+    }
+}
+
+fn record_terminal_result(result: &Result<(), RunnerError>) {
+    match result {
+        Ok(()) => tracing::info!("terminal session completed"),
+        Err(error) => tracing::error!(
+            error = %error.primary_message(),
+            cleanup_error_count = error.cleanup_errors().len(),
+            "terminal session failed"
+        ),
+    }
+}
+
+/// The execution panic remains authoritative even if application cleanup also
+/// panics. Terminal restoration has already completed before this helper runs.
+fn resume_original_panic_after_close<A: TerminalApp>(
+    app: &mut A,
+    cleanup: Vec<String>,
+    payload: Box<dyn std::any::Any + Send>,
+) -> ! {
+    let _ = panic::catch_unwind(AssertUnwindSafe(|| {
+        let _ = finish_after_restore(app, None, cleanup);
+    }));
+    panic::resume_unwind(payload);
+}
+
+fn finish_before_session<A: TerminalApp>(
+    app: &mut A,
+    primary: impl Into<String>,
+) -> Result<(), RunnerError> {
+    finish_after_restore(app, Some(primary.into()), Vec::new())
+}
+
+fn finish_after_restore<A: TerminalApp>(
+    app: &mut A,
+    primary: Option<String>,
+    mut cleanup: Vec<String>,
+) -> Result<(), RunnerError> {
+    if let Err(error) = app.close() {
+        tracing::warn!(error = %error, "terminal application close failed");
+        cleanup.push(format!("application close: {error}"));
+    }
+    finish_result(primary, cleanup)
+}
+
+fn finish_result(primary: Option<String>, cleanup: Vec<String>) -> Result<(), RunnerError> {
+    match (primary, cleanup.is_empty()) {
+        (None, true) => Ok(()),
+        (Some(primary), _) => Err(RunnerError { primary, cleanup }),
+        (None, false) => Err(RunnerError {
+            primary: "terminal cleanup failed".to_string(),
+            cleanup,
+        }),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use std::{collections::BTreeMap, fmt, sync::Mutex};
+
+    use ratatui::backend::TestBackend;
+
+    use super::{
+        super::{
+            session::perform_setup,
+            test_support::{
+                key, restore_session, run_script, timed, FakeApp, FakeTerminalOps, ManualClock,
+                RestoreAwareApp, ScriptedEvents,
+            },
+        },
+        *,
+    };
+
+    #[test]
+    fn loop_draws_before_step_and_polls_before_reading() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut events = ScriptedEvents::new(clock, [timed(0, key('q'))]);
+
+        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+
+        assert_eq!(app.renders.get(), 1);
+        assert_eq!(app.steps, 0);
+        assert_eq!(app.services, 1);
+        assert_eq!(events.calls, ["poll", "read", "poll"]);
+    }
+
+    #[test]
+    fn quit_drains_bounded_input_and_suppresses_later_actions() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut events = ScriptedEvents::new(clock, [timed(10, key('q')), timed(10, key('+'))]);
+
+        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+
+        assert!(events.events.is_empty());
+        assert_eq!(events.calls, ["poll", "read", "poll", "read", "poll"]);
+        assert_eq!(app.calls, ["service"]);
+        assert_eq!(app.services, 1);
+        assert_eq!(app.service_times, [Duration::from_millis(10)]);
+        assert_eq!(app.adds, 0);
+        assert_eq!(app.steps, 0);
+        assert_eq!(app.renders.get(), 1);
+    }
+
+    #[test]
+    fn paused_quit_drains_but_suppresses_later_manual_step() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut events = ScriptedEvents::new(
+            clock,
+            [timed(0, key(' ')), timed(0, key('q')), timed(0, key('.'))],
+        );
+
+        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+
+        assert!(events.events.is_empty());
+        assert_eq!(
+            events.calls,
+            ["poll", "read", "poll", "read", "poll", "read", "poll"]
+        );
+        assert_eq!(app.calls, ["service"]);
+        assert_eq!(app.services, 1);
+        assert_eq!(app.steps, 0);
+        assert_eq!(app.renders.get(), 1);
+    }
+
+    #[test]
+    fn paused_loop_services_max_poll_ticks_and_redraws_on_request() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        app.service_redraws = [false, true, false].into();
+        let mut events = ScriptedEvents::new(clock, [timed(0, key(' ')), timed(25, key('q'))]);
+        let config = RunnerConfig {
+            max_poll: Duration::from_millis(10),
+            ..RunnerConfig::default()
+        };
+
+        run_script(&mut app, &mut events, config).unwrap();
+
+        assert_eq!(
+            app.service_times,
+            [
+                Duration::ZERO,
+                Duration::from_millis(10),
+                Duration::from_millis(20),
+                Duration::from_millis(25)
+            ]
+        );
+        assert_eq!(app.services, 4);
+        assert_eq!(app.steps, 0);
+        assert_eq!(app.renders.get(), 3);
+    }
+
+    #[test]
+    fn service_runs_after_ready_input_and_before_a_due_step() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut events = ScriptedEvents::new(clock, [timed(10, key('+')), timed(11, key('q'))]);
+
+        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+
+        assert_eq!(app.calls, ["add", "service", "step", "service"]);
+        assert_eq!(
+            app.service_times,
+            [Duration::from_millis(10), Duration::from_millis(11)]
+        );
+        assert_eq!(app.step_times, [Duration::from_millis(10)]);
+    }
+
+    #[test]
+    fn each_bounded_ready_input_batch_gets_exactly_one_service_call() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::MAX);
+        let mut events = ScriptedEvents::new(
+            clock,
+            [
+                timed(0, Event::FocusGained),
+                timed(0, Event::FocusGained),
+                timed(0, Event::FocusGained),
+                timed(1, key('q')),
+            ],
+        );
+        let config = RunnerConfig {
+            max_immediate_events: 3,
+            ..RunnerConfig::default()
+        };
+
+        run_script(&mut app, &mut events, config).unwrap();
+
+        assert_eq!(app.services, 2);
+        assert_eq!(app.calls, ["service", "service"]);
+    }
+
+    #[test]
+    fn service_redraw_false_does_not_add_a_draw() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::MAX);
+        let mut events = ScriptedEvents::new(clock, [timed(2, key('q'))]);
+        let config = RunnerConfig {
+            max_poll: Duration::from_millis(1),
+            ..RunnerConfig::default()
+        };
+
+        run_script(&mut app, &mut events, config).unwrap();
+
+        assert_eq!(app.services, 2);
+        assert_eq!(app.renders.get(), 1);
+    }
+
+    #[test]
+    fn predeadline_input_does_not_advance_absolute_deadline() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut events =
+            ScriptedEvents::new(clock, [timed(5, Event::FocusGained), timed(21, key('q'))]);
+
+        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+
+        assert_eq!(
+            app.step_times,
+            [Duration::from_millis(10), Duration::from_millis(20)]
+        );
+    }
+
+    #[test]
+    fn paused_single_step_is_immediate_exactly_once() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut events = ScriptedEvents::new(
+            clock,
+            [timed(0, key(' ')), timed(20, key('.')), timed(40, key('q'))],
+        );
+
+        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+
+        assert_eq!(app.step_times, [Duration::from_millis(20)]);
+        assert_eq!(app.renders.get(), 3);
+    }
+
+    #[test]
+    fn resume_and_speed_changes_reanchor_from_input_time() {
+        let clock = ManualClock::new();
+        let mut resumed = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut resume_events = ScriptedEvents::new(
+            clock,
+            [timed(5, key(' ')), timed(50, key(' ')), timed(61, key('q'))],
+        );
+        run_script(&mut resumed, &mut resume_events, RunnerConfig::default()).unwrap();
+        assert_eq!(resumed.step_times, [Duration::from_millis(60)]);
+
+        let clock = ManualClock::new();
+        let mut faster = FakeApp::new(clock.clone(), Duration::from_millis(20));
+        let mut speed_events =
+            ScriptedEvents::new(clock, [timed(5, key(']')), timed(16, key('q'))]);
+        run_script(&mut faster, &mut speed_events, RunnerConfig::default()).unwrap();
+        assert_eq!(faster.step_times, [Duration::from_millis(15)]);
+    }
+
+    #[test]
+    fn resize_redraws_without_stepping() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut events =
+            ScriptedEvents::new(clock, [timed(0, Event::Resize(90, 30)), timed(1, key('q'))]);
+
+        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+
+        assert_eq!(app.renders.get(), 2);
+        assert_eq!(app.steps, 0);
+    }
+
+    #[test]
+    fn bounded_drain_services_deadline_under_busy_input() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut script = Vec::new();
+        for _ in 0..100 {
+            script.push(timed(0, Event::FocusGained));
+        }
+        script.push(timed(100, key('q')));
+        let mut events = ScriptedEvents::new(clock, script);
+        events.read_cost = Duration::from_millis(1);
+        let config = RunnerConfig {
+            max_immediate_events: 64,
+            ..RunnerConfig::default()
+        };
+
+        run_script(&mut app, &mut events, config).unwrap();
+
+        assert_eq!(app.step_times.first(), Some(&Duration::from_millis(64)));
+    }
+
+    #[test]
+    fn repeated_speed_keys_at_upper_bound_do_not_starve_due_step() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(40));
+        let mut script = Vec::new();
+        for _ in 0..100 {
+            script.push(timed(0, key(']')));
+        }
+        script.push(timed(100, key('q')));
+        let mut events = ScriptedEvents::new(clock, script);
+        events.read_cost = Duration::from_millis(1);
+        let config = RunnerConfig {
+            max_immediate_events: 64,
+            ..RunnerConfig::default()
+        };
+
+        run_script(&mut app, &mut events, config).unwrap();
+
+        assert_eq!(app.step_times, [Duration::from_millis(64)]);
+    }
+
+    #[test]
+    fn step_overrun_reanchors_without_catchup_burst() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        app.step_work = Duration::from_millis(15);
+        let mut events = ScriptedEvents::new(clock, [timed(51, key('q'))]);
+
+        run_script(&mut app, &mut events, RunnerConfig::default()).unwrap();
+
+        assert_eq!(
+            app.step_times,
+            [Duration::from_millis(10), Duration::from_millis(35)]
+        );
+    }
+
+    #[test]
+    fn poll_read_and_step_errors_keep_operation_context() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut events = ScriptedEvents::new(clock, []);
+        events.fail_poll = Some("poll broke".to_string());
+        assert_eq!(
+            run_script(&mut app, &mut events, RunnerConfig::default()).unwrap_err(),
+            "terminal input poll: poll broke"
+        );
+
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut events = ScriptedEvents::new(clock, [timed(0, key('q'))]);
+        events.fail_read = Some("read broke".to_string());
+        assert_eq!(
+            run_script(&mut app, &mut events, RunnerConfig::default()).unwrap_err(),
+            "terminal input read: read broke"
+        );
+
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        app.fail_step = Some("step broke".to_string());
+        let mut events = ScriptedEvents::new(clock, [timed(11, key('q'))]);
+        assert_eq!(
+            run_script(&mut app, &mut events, RunnerConfig::default()).unwrap_err(),
+            "application step: step broke"
+        );
+    }
+
+    #[test]
+    fn post_draw_failure_and_panic_stages_fire_before_event_polling() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut events = ScriptedEvents::new(clock.clone(), [timed(0, key('q'))]);
+        let backend = TestBackend::new(80, 8);
+        let mut terminal = Terminal::new(backend).unwrap();
+        assert_eq!(
+            run_loop(
+                &mut terminal,
+                &mut app,
+                RunnerConfig::default(),
+                &mut events,
+                &clock,
+                #[cfg(feature = "graphics")]
+                None,
+                FailureInjection(Some(FailureStage::AfterFirstDraw)),
+            )
+            .unwrap_err(),
+            "injected terminal failure at after_first_draw"
+        );
+        assert_eq!(app.renders.get(), 1);
+        assert!(events.calls.is_empty());
+
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        let mut events = ScriptedEvents::new(clock.clone(), [timed(0, key('q'))]);
+        let backend = TestBackend::new(80, 8);
+        let mut terminal = Terminal::new(backend).unwrap();
+        let caught = panic::catch_unwind(AssertUnwindSafe(|| {
+            run_loop(
+                &mut terminal,
+                &mut app,
+                RunnerConfig::default(),
+                &mut events,
+                &clock,
+                #[cfg(feature = "graphics")]
+                None,
+                FailureInjection(Some(FailureStage::PanicAfterFirstDraw)),
+            )
+        }));
+        assert!(caught.is_err());
+        assert_eq!(app.renders.get(), 1);
+        assert!(events.calls.is_empty());
+    }
+
+    #[test]
+    fn post_draw_error_and_panic_restore_before_closing_application() {
+        let ops = Arc::new(FakeTerminalOps::default());
+        let session = restore_session(OutputTarget::Stdout, &ops);
+        perform_setup(&session, FailureInjection::default()).unwrap();
+        ops.clear_calls();
+        let clock = ManualClock::new();
+        let mut events = ScriptedEvents::new(clock.clone(), [timed(0, key('q'))]);
+        let mut app = RestoreAwareApp::new(Arc::clone(&ops));
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+
+        let primary = run_loop(
+            &mut terminal,
+            &mut app,
+            RunnerConfig::default(),
+            &mut events,
+            &clock,
+            #[cfg(feature = "graphics")]
+            None,
+            FailureInjection(Some(FailureStage::AfterFirstDraw)),
+        )
+        .unwrap_err();
+        drop(terminal);
+        let cleanup = session.restore();
+        let error = finish_after_restore(&mut app, Some(primary), cleanup).unwrap_err();
+        assert_eq!(
+            error.primary_message(),
+            "injected terminal failure at after_first_draw"
+        );
+        assert_eq!(app.closes, 1);
+
+        let ops = Arc::new(FakeTerminalOps::default());
+        let session = restore_session(OutputTarget::Stdout, &ops);
+        perform_setup(&session, FailureInjection::default()).unwrap();
+        ops.clear_calls();
+        let clock = ManualClock::new();
+        let mut events = ScriptedEvents::new(clock.clone(), [timed(0, key('q'))]);
+        let mut app = RestoreAwareApp::new(Arc::clone(&ops));
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+        let execution = panic::catch_unwind(AssertUnwindSafe(|| {
+            run_loop(
+                &mut terminal,
+                &mut app,
+                RunnerConfig::default(),
+                &mut events,
+                &clock,
+                #[cfg(feature = "graphics")]
+                None,
+                FailureInjection(Some(FailureStage::PanicAfterFirstDraw)),
+            )
+        }));
+        drop(terminal);
+        let cleanup = session.restore();
+        let payload = execution.unwrap_err();
+        let resumed = panic::catch_unwind(AssertUnwindSafe(|| {
+            resume_original_panic_after_close(&mut app, cleanup, payload);
+        }));
+        assert!(resumed.is_err());
+        assert_eq!(app.closes, 1);
+    }
+
+    #[test]
+    fn service_error_restores_before_close_and_preserves_primary_and_cleanup() {
+        let ops = Arc::new(FakeTerminalOps::default());
+        let session = restore_session(OutputTarget::Stdout, &ops);
+        perform_setup(&session, FailureInjection::default()).unwrap();
+        ops.clear_calls();
+        let clock = ManualClock::new();
+        let mut events = ScriptedEvents::new(clock.clone(), []);
+        let mut app = FakeApp::new(clock.clone(), Duration::MAX);
+        app.close_ops = Some(Arc::clone(&ops));
+        app.fail_service = Some("service broke".to_string());
+        app.fail_close = Some("close broke".to_string());
+        let mut terminal = Terminal::new(TestBackend::new(80, 8)).unwrap();
+
+        let primary = run_loop(
+            &mut terminal,
+            &mut app,
+            RunnerConfig {
+                max_poll: Duration::from_millis(1),
+                ..RunnerConfig::default()
+            },
+            &mut events,
+            &clock,
+            #[cfg(feature = "graphics")]
+            None,
+            FailureInjection::default(),
+        )
+        .unwrap_err();
+        drop(terminal);
+        let cleanup = session.restore();
+        let error = finish_after_restore(&mut app, Some(primary), cleanup).unwrap_err();
+
+        assert_eq!(
+            error.primary_message(),
+            "application service: service broke"
+        );
+        assert_eq!(error.cleanup_errors(), ["application close: close broke"]);
+        assert_eq!(app.services, 1);
+        assert_eq!(app.closes, 1);
+    }
+
+    #[test]
+    fn zero_config_limits_normalize_to_progress_safe_minimums() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::MAX);
+        let mut events = ScriptedEvents::new(clock, [timed(1, key('q'))]);
+        let config = RunnerConfig {
+            max_poll: Duration::ZERO,
+            max_immediate_events: 0,
+            ..RunnerConfig::default()
+        };
+
+        run_script(&mut app, &mut events, config).unwrap();
+
+        assert_eq!(events.timeouts.first(), Some(&Duration::from_millis(1)));
+        assert_eq!(app.steps, 0);
+    }
+
+    #[cfg(feature = "graphics")]
+    struct SentinelGraphicsDetector<'a> {
+        stdout: &'a mut Vec<u8>,
+        succeeds: bool,
+    }
+
+    #[cfg(feature = "graphics")]
+    impl GraphicsDetector for SentinelGraphicsDetector<'_> {
+        fn detect(&mut self) -> Result<Picker, String> {
+            self.stdout.extend_from_slice(b"graphics-query");
+            self.succeeds
+                .then(Picker::halfblocks)
+                .ok_or_else(|| "query failed".to_string())
+        }
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn default_stdout_graphics_configuration_leaves_detector_bytes_empty() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock, Duration::from_millis(10));
+        let mut stdout = Vec::new();
+        let mut detector = SentinelGraphicsDetector {
+            stdout: &mut stdout,
+            succeeds: true,
+        };
+
+        let session = configure_graphics(&mut app, OutputTarget::Stdout, &mut detector).unwrap();
+
+        assert!(session.is_none());
+        assert_eq!(stdout, Vec::<u8>::new());
+        assert_eq!(app.graphics_configurations, [false]);
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn stderr_graphics_configuration_leaves_stdout_byte_exact_empty() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock, Duration::from_millis(10));
+        app.wants_graphics = true;
+        let mut stdout = Vec::new();
+        let mut detector = SentinelGraphicsDetector {
+            stdout: &mut stdout,
+            succeeds: true,
+        };
+
+        let session = configure_graphics(&mut app, OutputTarget::Stderr, &mut detector).unwrap();
+
+        assert!(session.is_none());
+        assert_eq!(stdout, Vec::<u8>::new());
+        assert_eq!(app.graphics_configurations, [false]);
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn stdout_queries_once_and_detection_failure_selects_portable_fallback() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
+        app.wants_graphics = true;
+        let mut successful_stdout = Vec::new();
+        let mut successful = SentinelGraphicsDetector {
+            stdout: &mut successful_stdout,
+            succeeds: true,
+        };
+        let session = configure_graphics(&mut app, OutputTarget::Stdout, &mut successful).unwrap();
+        assert!(session.is_some());
+        assert_eq!(successful_stdout, b"graphics-query");
+        assert_eq!(app.graphics_configurations, [true]);
+        drop(session);
+
+        let mut failed_stdout = Vec::new();
+        let mut failed = SentinelGraphicsDetector {
+            stdout: &mut failed_stdout,
+            succeeds: false,
+        };
+        let fallback = configure_graphics(&mut app, OutputTarget::Stdout, &mut failed).unwrap();
+        assert!(fallback.is_none());
+        assert_eq!(failed_stdout, b"graphics-query");
+        assert_eq!(app.graphics_configurations, [true, false]);
+    }
+
+    #[test]
+    fn cleanup_aggregation_preserves_primary_order_and_closes_once() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock, Duration::from_millis(10));
+        app.fail_close = Some("close broke".to_string());
+        let result = finish_after_restore(
+            &mut app,
+            Some("loop broke".to_string()),
+            vec![
+                "show cursor: broke".to_string(),
+                "disable raw mode: broke".to_string(),
+            ],
+        )
+        .unwrap_err();
+
+        assert_eq!(app.closes, 1);
+        assert_eq!(result.primary_message(), "loop broke");
+        assert_eq!(
+            result.cleanup_errors(),
+            [
+                "show cursor: broke",
+                "disable raw mode: broke",
+                "application close: close broke"
+            ]
+        );
+        assert_eq!(
+            result.to_string(),
+            "loop broke; cleanup errors: show cursor: broke | disable raw mode: broke | \
+             application close: close broke"
+        );
+
+        let cleanup_only =
+            finish_result(None, vec!["leave alternate screen: broke".to_string()]).unwrap_err();
+        assert_eq!(cleanup_only.primary_message(), "terminal cleanup failed");
+    }
+
+    #[test]
+    fn original_execution_panic_survives_a_close_panic() {
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock, Duration::from_millis(10));
+        app.panic_close = true;
+        let payload: Box<dyn std::any::Any + Send> = Box::new("original panic".to_string());
+
+        let caught = panic::catch_unwind(AssertUnwindSafe(|| {
+            resume_original_panic_after_close(&mut app, Vec::new(), payload);
+        }))
+        .unwrap_err();
+
+        assert_eq!(
+            caught.downcast_ref::<String>().map(String::as_str),
+            Some("original panic")
+        );
+        assert_eq!(app.closes, 1);
+    }
+
+    /// Captured span list: one `(span name, fields)` entry per created span.
+    type CapturedSpans = Vec<(String, BTreeMap<String, String>)>;
+
+    /// Telemetry schema test: minimal capturing subscriber recording every
+    /// span's name and fields exactly as emitted.
+    #[derive(Clone, Default)]
+    struct SpanRecorder {
+        state: Arc<Mutex<CapturedSpans>>,
+    }
+
+    struct SpanFieldMap<'a>(&'a mut BTreeMap<String, String>);
+
+    impl tracing::field::Visit for SpanFieldMap<'_> {
+        fn record_debug(&mut self, field: &tracing::field::Field, value: &dyn fmt::Debug) {
+            self.0
+                .insert(field.name().to_string(), format!("{value:?}"));
+        }
+
+        fn record_str(&mut self, field: &tracing::field::Field, value: &str) {
+            self.0.insert(field.name().to_string(), value.to_string());
+        }
+
+        fn record_u64(&mut self, field: &tracing::field::Field, value: u64) {
+            self.0.insert(field.name().to_string(), value.to_string());
+        }
+
+        fn record_i64(&mut self, field: &tracing::field::Field, value: i64) {
+            self.0.insert(field.name().to_string(), value.to_string());
+        }
+    }
+
+    impl tracing::Subscriber for SpanRecorder {
+        fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+            true
+        }
+
+        fn new_span(&self, span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+            let mut state = lock_recover(&self.state);
+            let mut fields = BTreeMap::new();
+            span.record(&mut SpanFieldMap(&mut fields));
+            state.push((span.metadata().name().to_string(), fields));
+            tracing::span::Id::from_u64(state.len() as u64)
+        }
+
+        fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+        fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+        fn event(&self, _event: &tracing::Event<'_>) {}
+
+        fn enter(&self, _span: &tracing::span::Id) {}
+
+        fn exit(&self, _span: &tracing::span::Id) {}
+    }
+
+    #[test]
+    fn session_lifecycle_span_records_run_correlation_and_schema_version() {
+        let recorder = SpanRecorder::default();
+        let state = Arc::clone(&recorder.state);
+        let clock = ManualClock::new();
+        let mut app = FakeApp::new(clock, Duration::from_millis(10));
+
+        // A non-terminal stdio matrix fails the terminal contract before any
+        // terminal mutation; the lifecycle span is still entered, and the
+        // mandatory error stays on the Result path independent of telemetry.
+        let result = tracing::subscriber::with_default(recorder, || {
+            run_entry(
+                &mut app,
+                RunnerConfig::default(),
+                OutputTarget::Stdout,
+                false,
+                false,
+                BufWriter::new(Vec::new()),
+            )
+        });
+        let error = result.unwrap_err();
+        assert!(
+            error
+                .primary_message()
+                .contains("requires stdin and stdout to be terminals"),
+            "mandatory error must be returned, not only traced: {error}"
+        );
+        assert_eq!(app.closes, 1);
+
+        let spans = lock_recover(&state);
+        let (_, fields) = spans
+            .iter()
+            .find(|(name, _)| name == "gymnasium.tui.session")
+            .expect("terminal session must open its lifecycle span");
+        let run_id = fields
+            .get(gymnasium::telemetry::RUN_ID_FIELD)
+            .unwrap_or_else(|| panic!("session span must record a run ID; got {fields:?}"));
+        assert_eq!(run_id.len(), 32, "run ID must be 32 hex digits: {run_id}");
+        assert!(
+            run_id
+                .chars()
+                .all(|c| c.is_ascii_hexdigit() && !c.is_ascii_uppercase()),
+            "run ID must be lowercase hex: {run_id}"
+        );
+        assert_eq!(
+            fields.get(gymnasium::telemetry::TELEMETRY_SCHEMA_FIELD),
+            Some(&gymnasium::telemetry::TELEMETRY_SCHEMA_VERSION.to_string()),
+            "session span must record the schema version; got {fields:?}"
+        );
+        for (field, expected) in [
+            ("output", "stdout"),
+            ("mode", "scalar"),
+            ("tile_count", "2"),
+        ] {
+            assert_eq!(
+                fields.get(field).map(String::as_str),
+                Some(expected),
+                "required session field '{field}' on {fields:?}"
+            );
+        }
+        for forbidden in gymnasium::telemetry::FORBIDDEN_TELEMETRY_FIELDS {
+            assert!(
+                !fields.contains_key(*forbidden),
+                "transition payload field '{forbidden}' must never appear on the session span"
+            );
+        }
+    }
+}

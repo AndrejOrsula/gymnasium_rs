@@ -1,0 +1,233 @@
+//! Owned policy: workspace layout, per-crate manifest/publish metadata, and
+//! Python package metadata match the release target.
+
+use crate::{quoted_value, workspace_root};
+
+#[test]
+fn workspace_packages_live_under_crates_directory() {
+    let root = workspace_root();
+    let workspace_manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+
+    for package in [
+        "gymnasium",
+        "gymnasium_cli",
+        "gymnasium_core",
+        "gymnasium_envs",
+        "gymnasium_py",
+        "gymnasium_sys",
+        "gymnasium_tui",
+    ] {
+        let member = format!("crates/{package}");
+        assert!(
+            root.join(&member).join("Cargo.toml").is_file(),
+            "{package} should live at {member}"
+        );
+        assert!(
+            !root.join(package).exists(),
+            "{package} should not remain at the workspace root"
+        );
+        assert!(
+            workspace_manifest
+                .lines()
+                .any(|line| line.trim() == format!("\"{member}\",")),
+            "{member} should be an explicit workspace member"
+        );
+    }
+
+    assert!(
+        root.join("crates/README.md").is_file(),
+        "crates directory should document package responsibilities"
+    );
+}
+
+#[test]
+fn crate_descriptions_are_publish_specific() {
+    let root = workspace_root();
+
+    for (manifest, description) in [
+        (
+            "crates/gymnasium_core/Cargo.toml",
+            "Core environment, space, vector, dataset, and backend APIs for gymnasium_rs",
+        ),
+        (
+            "crates/gymnasium_envs/Cargo.toml",
+            "Native Rust environments for gymnasium_rs",
+        ),
+        (
+            "crates/gymnasium_sys/Cargo.toml",
+            "Generated PyO3 bindings for selected Gymnasium registration APIs",
+        ),
+        (
+            "crates/gymnasium_tui/Cargo.toml",
+            "Ratatui widgets and terminal runners for gymnasium_rs",
+        ),
+        (
+            "crates/gymnasium_cli/Cargo.toml",
+            "Command-line tools for gymnasium_rs environments and datasets",
+        ),
+        (
+            "crates/gymnasium_py/Cargo.toml",
+            "Python extension module for Rust-backed gymnasium_rs environments",
+        ),
+    ] {
+        let contents = std::fs::read_to_string(root.join(manifest)).expect("manifest should exist");
+        let expected = format!("description = \"{description}\"");
+        assert!(
+            contents.contains(&expected),
+            "{manifest} should use a publish-specific description"
+        );
+    }
+}
+
+#[test]
+fn gymnasium_tui_manifest_matches_supported_feature_policy() {
+    let root = workspace_root();
+    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let tui_manifest = std::fs::read_to_string(root.join("crates/gymnasium_tui/Cargo.toml"))
+        .expect("gymnasium_tui manifest should exist");
+
+    assert!(
+        cargo_toml
+            .lines()
+            .any(|line| line.trim() == "\"crates/gymnasium_tui\","),
+        "gymnasium_tui should be an explicit workspace member"
+    );
+    for required in [
+        "gymnasium_tui = { path = \"crates/gymnasium_tui\", version = \"0.1.0\", default-features = false }",
+        "image = { version = \"0.25\", default-features = false }",
+        "ratatui-core = { version = \"0.1\" }",
+        "ratatui-image = { version = \"11\", default-features = false }",
+        "ratatui-widgets = { version = \"0.3\" }",
+        "insta = { version = \"1.48.0\" }",
+    ] {
+        assert!(
+            cargo_toml.contains(required),
+            "workspace manifest should configure gymnasium_tui dependency policy: {required}"
+        );
+    }
+
+    for required in [
+        "name = \"gymnasium_tui\"",
+        "description = \"Ratatui widgets and terminal runners for gymnasium_rs\"",
+        "license.workspace = true",
+        "rust-version.workspace = true",
+        "gymnasium = { workspace = true, default-features = false }",
+        "image.workspace = true",
+        "ratatui = { workspace = true, optional = true, features = [\"crossterm\"] }",
+        "ratatui-core = { workspace = true }",
+        "ratatui-image = { workspace = true, optional = true, features = [\"crossterm\"] }",
+        "ratatui-widgets = { workspace = true }",
+        "thiserror = { workspace = true }",
+        "insta = { workspace = true }",
+        "default = [\"envs\"]",
+        "envs = [\"gymnasium/envs\"]",
+        "graphics = [\"runner\", \"dep:ratatui-image\"]",
+        "runner = [\"dep:ratatui\"]",
+        "[package.metadata.docs.rs]",
+        "all-features = true",
+    ] {
+        assert!(
+            tui_manifest.contains(required),
+            "gymnasium_tui manifest should encode package/dependency/feature policy: {required}"
+        );
+    }
+}
+
+#[test]
+fn cli_owns_optional_tui_routing_and_legacy_ratatui_surfaces_are_removed() {
+    let root = workspace_root();
+    let workspace_manifest = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let cli_manifest =
+        std::fs::read_to_string(root.join("crates/gymnasium_cli/Cargo.toml")).unwrap();
+
+    for required in [
+        "gymnasium_tui = { workspace = true, optional = true, default-features = false }",
+        "ratatui = [\"envs\", \"dep:gymnasium_tui\", \"gymnasium_tui/envs\", \"gymnasium_tui/runner\"]",
+        "serde_json = { workspace = true, optional = true }",
+        "dataset = [\"envs\", \"dep:serde\", \"dep:serde_json\", \"gymnasium/dataset\"]",
+        "sha2 = { workspace = true }",
+    ] {
+        assert!(
+            cli_manifest.contains(required),
+            "CLI manifest should encode atomic TUI routing: {required}"
+        );
+    }
+    assert!(
+        !cli_manifest.contains(
+            "ratatui = { workspace = true, optional = true, features = [\"crossterm\"] }"
+        ),
+        "CLI should not depend directly on Ratatui"
+    );
+    assert!(
+        workspace_manifest.contains("sha2 = { version = \"0.10.9\" }"),
+        "workspace should own the CLI fixture hash dependency version"
+    );
+
+    for manifest in [
+        "crates/gymnasium_core/Cargo.toml",
+        "crates/gymnasium_envs/Cargo.toml",
+        "crates/gymnasium/Cargo.toml",
+    ] {
+        let contents = std::fs::read_to_string(root.join(manifest)).unwrap();
+        assert!(
+            !contents.contains("ratatui"),
+            "{manifest} must not retain legacy Ratatui dependencies or features"
+        );
+    }
+
+    let envs_lib = std::fs::read_to_string(root.join("crates/gymnasium_envs/src/lib.rs")).unwrap();
+    assert!(
+        !envs_lib.contains("pub mod ratatui"),
+        "gymnasium_envs must not export the removed Ratatui module"
+    );
+    assert!(
+        !root.join("crates/gymnasium_envs/src/ratatui.rs").exists(),
+        "legacy gymnasium_envs Ratatui module must be deleted"
+    );
+}
+
+#[test]
+fn python_project_metadata_matches_release_target() {
+    let root = workspace_root();
+    let pyproject =
+        std::fs::read_to_string(root.join("pyproject.toml")).expect("pyproject.toml should exist");
+    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+
+    assert_eq!(
+        quoted_value(&cargo_toml, "version"),
+        "0.1.0",
+        "workspace package version should match the 0.1 release target"
+    );
+    assert!(
+        pyproject.contains("name = \"gymnasium_rs\""),
+        "Python package name should match the import/package release target"
+    );
+    assert!(
+        pyproject.contains("dynamic = [\"version\"]"),
+        "pyproject.toml should declare that the wheel version is provided by Cargo metadata"
+    );
+    assert!(
+        pyproject.contains("requires-python = \">=3.10\""),
+        "Python package should keep the documented CPython support floor"
+    );
+    assert!(
+        pyproject.contains("dependencies = [\"gymnasium>=1.3.0,<2.0\"]"),
+        "Python package should keep the current Gymnasium compatibility bound"
+    );
+    assert!(
+        pyproject.contains("manifest-path = \"crates/gymnasium_py/Cargo.toml\""),
+        "maturin should build the gymnasium_py extension crate"
+    );
+    assert!(
+        pyproject.contains("features = [\"python\", \"envs\", \"pyo3/extension-module\"]"),
+        "maturin should build the Python package with envs and extension-module features"
+    );
+    assert!(
+        pyproject.contains("python-source = \"crates/gymnasium_py/python\""),
+        "maturin should include the checked-in Python package sources"
+    );
+    assert!(
+        pyproject.contains("\"Topic :: Scientific/Engineering :: Artificial Intelligence\""),
+        "pyproject.toml classifiers should use the PyPI-required `Topic ::` prefix"
+    );
+}

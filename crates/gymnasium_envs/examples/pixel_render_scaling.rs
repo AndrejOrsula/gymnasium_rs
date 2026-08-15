@@ -7,15 +7,25 @@
 //! measured GPU-favorable (11-19x, oniro `examples/pixel_update_scaling`). A pixel training
 //! iteration does BOTH, so the GPU wins compound: it renders faster AND updates faster.
 //!
-//! GPU timing is render launches + one small sync (the wedge keeps the render device-resident
-//! for the conv net); CPU timing rasterizes to a host buffer (where a CPU conv net would read
-//! it). Both leave the images where their conv net consumes them — a fair render comparison.
+//! # What each timed region contains (measurement contract)
+//!
+//! `gpu_ms` times `reps` calls of the public `render_packed_buffer` lease door + one final
+//! readback sync. Each call launches the render kernel AND mints the typed lease (host-side
+//! metadata validation: byte-extent check + shape/dtype/device attach — no device work and no
+//! sync); the two are inseparable through the public door. `mint_us` SEPARATES that lease
+//! validation from the timed region by timing `reps` standalone typed-lease mints over an
+//! already-produced render handle (`try_from_handle` — the exact validation the door runs,
+//! with no kernel launch), so `gpu_ms`'s launch cost can be judged with the mint share
+//! quantified rather than silently included. CPU timing rasterizes to a host buffer (where a
+//! CPU conv net would read it). Both sides leave the images where their conv net consumes
+//! them — a fair render comparison.
 //!
 //! Run: `cargo run -p gymnasium_envs --features cubecl-wgpu --example pixel_render_scaling --release`
 #![cfg(feature = "cubecl-wgpu")]
 
 use cubecl::prelude::*;
 use cubecl::wgpu::WgpuRuntime;
+use gymnasium_core::{CubeClWgpuBuffer, DeviceDType};
 use gymnasium_envs::{ResidentPixelEnv, WgpuResidentCartPole};
 use std::hint::black_box;
 use std::time::Instant;
@@ -61,6 +71,29 @@ fn render_handle(env: &WgpuResidentCartPole) -> cubecl::server::Handle {
         .into_handle()
 }
 
+/// Time `reps` standalone typed-lease mints over an existing render handle: exactly the
+/// lease-validation work `render_packed_buffer` performs per call (byte-extent check +
+/// metadata attach), with NO kernel launch — separating lease validation from the render
+/// timing. Returns seconds for all `reps` mints.
+fn mint_probe(handle: &cubecl::server::Handle, n: usize, reps: usize) -> f64 {
+    let t = Instant::now();
+    for _ in 0..reps {
+        // SAFETY: `handle` was allocated by the env's own default-device client (the same
+        // provider-origin contract `render_packed_buffer` discharges internally).
+        let lease = unsafe {
+            CubeClWgpuBuffer::try_from_handle(
+                handle.clone(),
+                vec![n, C, H, W],
+                DeviceDType::F32,
+                Default::default(),
+            )
+        }
+        .expect("typed render lease over a live render handle");
+        black_box(&lease);
+    }
+    t.elapsed().as_secs_f64()
+}
+
 fn main() {
     let reps = 10usize;
     let client = WgpuRuntime::client(&Default::default());
@@ -72,22 +105,26 @@ fn main() {
 
     println!("Pixel render ({C}x{H}x{W}), GPU on-device (one launch) vs CPU serial rasterize");
     println!(
-        "{:>9} {:>11} {:>11} {:>15}",
-        "N", "cpu_ms", "gpu_ms", "render_speedup"
+        "{:>9} {:>11} {:>11} {:>11} {:>15}",
+        "N", "cpu_ms", "gpu_ms", "mint_us", "render_speedup"
     );
     for &n in &[256usize, 1024, 4096, 16_384, 65_536] {
         let mut env = WgpuResidentCartPole::new(n, 1);
         let init = env.reset(); // Vec<[f32; 4]> — real states to rasterize on the CPU side.
 
-        // GPU: `reps` render launches + one small sync (render stays device-resident).
+        // GPU: `reps` render-door calls (launch + lease mint) + one small sync (render stays
+        // device-resident).
         let t = Instant::now();
         let mut last = render_handle(&env);
         for _ in 1..reps {
             last = render_handle(&env);
         }
-        let done = client.read_one_unchecked(last);
+        let done = client.read_one_unchecked(last.clone());
         black_box(&done);
         let gpu = t.elapsed().as_secs_f64() / reps as f64;
+
+        // Lease-validation share, separated: `reps` mint-only passes over the live handle.
+        let mint = mint_probe(&last, n, reps) / reps as f64;
 
         // CPU: `reps` serial rasterizations to a host buffer.
         let t = Instant::now();
@@ -99,16 +136,20 @@ fn main() {
         let cpu = t.elapsed().as_secs_f64() / reps as f64;
 
         println!(
-            "{:>9} {:>11.2} {:>11.2} {:>15.1}",
+            "{:>9} {:>11.2} {:>11.2} {:>11.2} {:>15.1}",
             n,
             cpu * 1e3,
             gpu * 1e3,
+            mint * 1e6,
             cpu / gpu,
         );
     }
     println!(
-        "(GPU render stays device-resident for the conv net; CPU rasterizes to host. Combined \
-         with the measured Conv2d update win (11-19x, oniro pixel_update_scaling), the pixel \
-         training iteration compounds: GPU renders AND updates faster.)"
+        "(gpu_ms = per-rep render-door cost: kernel launch + typed-lease mint, with one final \
+         readback sync amortized over reps; mint_us separates the lease-validation share \
+         (host-side metadata only, no launch, no sync). GPU render stays device-resident for \
+         the conv net; CPU rasterizes to host. Combined with the measured Conv2d update win \
+         (11-19x, oniro pixel_update_scaling), the pixel training iteration compounds: GPU \
+         renders AND updates faster.)"
     );
 }

@@ -1,0 +1,139 @@
+//! Config- and input-validation policy: invalid configurations fail at the
+//! owning interface (`Env::new`) before construction, accepted configurations
+//! reset inside the declared observation space, and non-finite actions are
+//! rejected without mutating state.
+
+use gymnasium_core::{Env, Space};
+use gymnasium_envs::{
+    AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig, CartPoleEnv, CartPoleState,
+    MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv,
+    MountainCarContinuousState, MountainCarEnv, MountainCarState, PendulumConfig, PendulumEnv,
+    PendulumState,
+};
+
+#[test]
+fn continuous_envs_reject_nonfinite_actions_without_mutating_state() {
+    let mut pendulum = PendulumEnv::new(PendulumConfig::default().with_seed(7)).unwrap();
+    pendulum.reset().unwrap();
+    let pendulum_state = pendulum.state().unwrap();
+    let error = match pendulum.step(PendulumEnv::action(f32::NAN).unwrap()) {
+        Ok(_) => panic!("Pendulum accepted a NaN action"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("must be finite"));
+    assert_eq!(pendulum.state().unwrap(), pendulum_state);
+
+    let mut mountain_car =
+        MountainCarContinuousEnv::new(MountainCarContinuousConfig::default().with_seed(11))
+            .unwrap();
+    mountain_car.reset().unwrap();
+    let mountain_car_state = mountain_car.state().unwrap();
+    let error = match mountain_car.step(MountainCarContinuousEnv::action(f32::INFINITY).unwrap()) {
+        Ok(_) => panic!("MountainCarContinuous accepted an infinite action"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("must be finite"));
+    assert_eq!(mountain_car.state().unwrap(), mountain_car_state);
+}
+
+#[test]
+fn native_config_validation_rejects_invalid_values_before_construction() {
+    // Non-finite reset bounds previously survived construction and panicked inside
+    // reset()'s random_range; they must fail at the owning interface, Env::new.
+    assert!(CartPoleEnv::new(CartPoleConfig::default().with_reset_bounds(f64::NAN, 0.05)).is_err());
+    assert!(
+        CartPoleEnv::new(CartPoleConfig::default().with_reset_bounds(-0.05, f64::INFINITY))
+            .is_err()
+    );
+    assert!(MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default().with_reset_bounds(f64::NAN, -0.4)
+    )
+    .is_err());
+
+    // The reset draw feeds state fields directly, so the range must stay inside the
+    // state domain that the declared observation space bounds.
+    assert!(CartPoleEnv::new(CartPoleConfig::default().with_reset_bounds(-1.0, 1.0)).is_err());
+    assert!(
+        MountainCarEnv::new(MountainCarConfig::default().with_reset_bounds(-2.0, -1.9)).is_err()
+    );
+
+    // Non-finite scalar parameters are rejected.
+    assert!(
+        MountainCarEnv::new(MountainCarConfig::default().with_goal_velocity(f64::NAN)).is_err()
+    );
+    assert!(MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default().with_goal_velocity(f64::INFINITY)
+    )
+    .is_err());
+    assert!(PendulumEnv::new(PendulumConfig::default().with_gravity(f64::NAN)).is_err());
+    assert!(PendulumEnv::new(PendulumConfig::default().with_gravity(f64::INFINITY)).is_err());
+
+    // Initial states must be finite and inside the state domain the observation
+    // space declares, so that every accepted configuration resets in-space.
+    assert!(CartPoleEnv::new(
+        CartPoleConfig::default().with_initial_state(CartPoleState::new(f64::NAN, 0.0, 0.0, 0.0))
+    )
+    .is_err());
+    assert!(CartPoleEnv::new(
+        CartPoleConfig::default().with_initial_state(CartPoleState::new(10.0, 0.0, 0.0, 0.0))
+    )
+    .is_err());
+    assert!(MountainCarEnv::new(
+        MountainCarConfig::default().with_initial_state(MountainCarState::new(2.0, 0.0))
+    )
+    .is_err());
+    assert!(MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default()
+            .with_initial_state(MountainCarContinuousState::new(-0.5, 1.0))
+    )
+    .is_err());
+    assert!(PendulumEnv::new(
+        PendulumConfig::default().with_initial_state(PendulumState::new(0.0, 100.0))
+    )
+    .is_err());
+    assert!(AcrobotEnv::new(
+        AcrobotConfig::default().with_initial_state(AcrobotState::new(0.0, 0.0, 100.0, 0.0))
+    )
+    .is_err());
+    assert!(AcrobotEnv::new(
+        AcrobotConfig::default().with_initial_state(AcrobotState::new(
+            f64::INFINITY,
+            0.0,
+            0.0,
+            0.0
+        ))
+    )
+    .is_err());
+}
+
+#[test]
+fn accepted_configs_reset_inside_the_declared_observation_space() {
+    // Wide-but-in-domain reset bounds stay accepted and reset in-space.
+    let mut mountain_car = MountainCarEnv::new(
+        MountainCarConfig::default()
+            .with_seed(3)
+            .with_reset_bounds(-1.2, 0.6),
+    )
+    .unwrap();
+    let reset = mountain_car.reset().unwrap();
+    assert!(mountain_car
+        .observation_space()
+        .contains(&reset.observation));
+
+    // Edge-of-domain initial states stay accepted and reset in-space.
+    let mut cart_pole = CartPoleEnv::new(
+        CartPoleConfig::default().with_initial_state(CartPoleState::new(4.7, 12.0, 0.0, 0.0)),
+    )
+    .unwrap();
+    let reset = cart_pole.reset().unwrap();
+    assert!(cart_pole.observation_space().contains(&reset.observation));
+
+    // Pendulum's angle deliberately stays unbounded (the observation trig-encodes
+    // it), so a large finite theta remains a valid initial state.
+    let mut pendulum = PendulumEnv::new(
+        PendulumConfig::default().with_initial_state(PendulumState::new(123.0, -8.0)),
+    )
+    .unwrap();
+    let reset = pendulum.reset().unwrap();
+    assert!(pendulum.observation_space().contains(&reset.observation));
+}

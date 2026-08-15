@@ -1,0 +1,262 @@
+//! Native catalog behavior: id/alias ownership, descriptors covering every
+//! registered action family, truthful typed factories (discrete vs continuous),
+//! type-erased scalar/vector construction, text frames, and text previews.
+
+use gymnasium_core::{Env, GymnasiumError, RenderMode, TensorLike, VectorEnv, VectorResetOptions};
+use gymnasium_envs::{
+    NativeActionKind, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind, NativeTextPreview,
+    NativeTextPreviewConfig, NativeVectorEnvConfig, CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID,
+    MOUNTAIN_CAR_ID, PENDULUM_ID,
+};
+
+#[test]
+fn pendulum_catalog_descriptor_and_typed_factories_are_truthful() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    assert!(catalog.ids().contains(&PENDULUM_ID));
+    assert!(NativeEnvKind::all().all(|kind| kind.id() != PENDULUM_ID));
+    assert_eq!(
+        catalog.descriptor(PENDULUM_ID).unwrap().action_kind(),
+        NativeActionKind::Continuous
+    );
+    assert!(catalog.kind(PENDULUM_ID).is_err());
+    assert!(matches!(
+        catalog.make(NativeEnvConfig::new(PENDULUM_ID)),
+        Err(GymnasiumError::UnsupportedEnvironmentCapability {
+            ref environment_id,
+            capability: "discrete-action scalar construction",
+        }) if environment_id == PENDULUM_ID
+    ));
+
+    let mut env = catalog
+        .make_continuous(NativeEnvConfig::new(PENDULUM_ID).with_seed(7))
+        .unwrap();
+    let reset = env.reset().unwrap();
+    assert_eq!(reset.observation.shape(), &[3]);
+    let step = env.step(env.continuous_action(0.0).unwrap()).unwrap();
+    assert!(!step.terminated);
+
+    let mut vector = catalog
+        .make_continuous_vector(NativeVectorEnvConfig::new(PENDULUM_ID, 2).with_seed(11))
+        .unwrap();
+    let reset = vector.reset(VectorResetOptions::new()).unwrap();
+    assert_eq!(reset.observations.shape(), &[2, 3]);
+    let actions = <gymnasium_envs::ContinuousAction as TensorLike<f32>>::from_shape_vec(
+        &[2, 1],
+        vec![0.0, 0.5],
+    )
+    .unwrap();
+    assert_eq!(vector.step(actions).unwrap().rewards.len(), 2);
+}
+
+#[test]
+fn mountaincarcontinuous_catalog_descriptor_and_typed_factories_are_truthful() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    assert!(catalog.ids().contains(&MOUNTAIN_CAR_CONTINUOUS_ID));
+    assert!(NativeEnvKind::all().all(|kind| kind.id() != MOUNTAIN_CAR_CONTINUOUS_ID));
+    assert_eq!(
+        catalog
+            .descriptor(MOUNTAIN_CAR_CONTINUOUS_ID)
+            .unwrap()
+            .action_kind(),
+        NativeActionKind::Continuous
+    );
+    assert!(catalog.kind(MOUNTAIN_CAR_CONTINUOUS_ID).is_err());
+    assert!(catalog
+        .make(NativeEnvConfig::new(MOUNTAIN_CAR_CONTINUOUS_ID))
+        .is_err());
+
+    let mut env = catalog
+        .make_continuous(NativeEnvConfig::new(MOUNTAIN_CAR_CONTINUOUS_ID).with_seed(7))
+        .unwrap();
+    env.reset().unwrap();
+    let step = env.step(env.continuous_action(0.0).unwrap()).unwrap();
+    assert!(!step.terminated);
+}
+
+#[test]
+fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    let native_kinds = NativeEnvKind::all().collect::<Vec<_>>();
+    assert_eq!(
+        native_kinds,
+        vec![
+            NativeEnvKind::CartPole,
+            NativeEnvKind::MountainCar,
+            NativeEnvKind::Acrobot,
+        ],
+    );
+    for kind in native_kinds {
+        assert_eq!(catalog.kind(kind.id()).unwrap(), kind);
+    }
+
+    assert_eq!(
+        catalog.kind("rs/classic_control/cartpole").unwrap(),
+        NativeEnvKind::CartPole,
+    );
+    assert_eq!(
+        catalog.spec("rs/classic_control/cartpole").unwrap().id(),
+        CART_POLE_ID,
+    );
+
+    let mut env = catalog
+        .make(
+            NativeEnvConfig::new("rs/classic_control/cartpole")
+                .with_seed(7)
+                .with_render_mode(RenderMode::Text),
+        )
+        .unwrap();
+    assert_eq!(env.env_id(), CART_POLE_ID);
+    assert_eq!(env.action_space().end(), 2);
+    assert_eq!(env.observation_space().shape(), &[4]);
+
+    let reset = env.reset().unwrap();
+    assert_eq!(reset.observation.shape(), &[4]);
+
+    let step = env.step(env.discrete_action(1).unwrap()).unwrap();
+    assert_eq!(step.observation.shape(), &[4]);
+    assert_eq!(step.reward, 1.0);
+    assert!(!step.terminated);
+    assert!(!step.truncated);
+
+    let text = env.render_text().unwrap();
+    assert!(text.contains("CartPole x="), "{text}");
+    env.close().unwrap();
+}
+
+#[test]
+fn catalog_owns_native_namespace_ids_and_every_resolved_alias() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    assert_eq!(NativeEnvCatalog::ID_NAMESPACE, "rs/");
+    for id in catalog.ids() {
+        assert!(catalog.owns_env_id(id), "{id}");
+    }
+    for (alias, _) in catalog.aliases() {
+        assert!(catalog.owns_env_id(alias), "{alias}");
+    }
+
+    // Unresolved IDs in the native namespace stay native-owned so their
+    // diagnostics name the native registry.
+    assert!(catalog.owns_env_id("rs/never_registered"));
+    assert!(catalog.spec("rs/never_registered").is_err());
+
+    // Foreign provider IDs are not claimed.
+    assert!(!catalog.owns_env_id("CartPole-v1"));
+    assert!(!catalog.owns_env_id(""));
+}
+
+#[test]
+fn native_catalog_descriptors_cover_every_registered_action_family() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let descriptors = catalog.descriptors().unwrap();
+    assert_eq!(descriptors.len(), 5);
+    assert_eq!(catalog.ids().len(), descriptors.len());
+    assert_eq!(catalog.discrete_ids().len(), 3);
+    assert_eq!(catalog.continuous_ids().len(), 2);
+    assert_eq!(
+        descriptors
+            .iter()
+            .filter(|descriptor| descriptor.action_kind() == NativeActionKind::Discrete)
+            .count(),
+        3
+    );
+    assert_eq!(
+        descriptors
+            .iter()
+            .filter(|descriptor| descriptor.action_kind() == NativeActionKind::Continuous)
+            .count(),
+        2
+    );
+    for descriptor in descriptors {
+        assert_eq!(
+            catalog.spec(descriptor.id()).unwrap().id(),
+            descriptor.spec().id()
+        );
+    }
+}
+
+#[test]
+fn native_catalog_builds_vector_envs_and_text_frames_without_callers_matching_env_ids() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let mut env = catalog
+        .make_vector(
+            NativeVectorEnvConfig::new("rs/classic_control/mountaincar", 3)
+                .with_seed(11)
+                .with_render_mode(RenderMode::Text),
+        )
+        .unwrap();
+
+    assert_eq!(env.env_id(), MOUNTAIN_CAR_ID);
+    assert_eq!(env.num_envs(), 3);
+    assert_eq!(env.action_space().end(), 3);
+    assert_eq!(env.observation_space().shape(), &[2]);
+
+    let reset = env.reset(VectorResetOptions::new()).unwrap();
+    assert_eq!(reset.observations.shape(), &[3, 2]);
+
+    let action =
+        <gymnasium_envs::classic_control::DiscreteAction as TensorLike<usize>>::from_shape_vec(
+            &[3, 1],
+            vec![0_usize, 1, 2],
+        )
+        .unwrap();
+    let step = env.step(action).unwrap();
+    assert_eq!(step.observations.shape(), &[3, 2]);
+    assert_eq!(step.rewards, vec![-1.0; 3]);
+
+    let frames = catalog
+        .text_frames("rs/classic_control/mountaincar", 3, 17)
+        .unwrap();
+    assert_eq!(frames.len(), 3);
+    assert!(
+        frames
+            .iter()
+            .all(|frame: &String| frame.contains("MountainCar position=")),
+        "{frames:?}"
+    );
+}
+
+#[test]
+fn native_text_preview_builds_titled_focused_frames_without_cli_assembly() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    let preview = NativeTextPreview::render(
+        &catalog,
+        NativeTextPreviewConfig::new("rs/classic_control/mountaincar")
+            .with_count(3)
+            .with_seed(17)
+            .with_focus(Some(1)),
+    )
+    .unwrap();
+
+    assert_eq!(preview.spec().id(), MOUNTAIN_CAR_ID);
+    let frames = preview.frames();
+    assert_eq!(frames.len(), 3);
+    assert_eq!(frames[0].title(), "rs/classic_control/mountain_car #0");
+    assert_eq!(frames[1].title(), "rs/classic_control/mountain_car #1");
+    assert_eq!(frames[2].title(), "rs/classic_control/mountain_car #2");
+    assert!(!frames[0].focused());
+    assert!(frames[1].focused());
+    assert!(!frames[2].focused());
+    assert!(frames
+        .iter()
+        .all(|frame| frame.text().contains("MountainCar position=")),);
+}
+
+#[test]
+fn native_text_preview_rejects_focus_outside_grid() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    let err = NativeTextPreview::render(
+        &catalog,
+        NativeTextPreviewConfig::new("rs/classic_control/cart_pole")
+            .with_count(2)
+            .with_focus(Some(2)),
+    )
+    .unwrap_err();
+
+    let message = err.to_string();
+    assert!(message.contains("focus 2"), "{message}");
+    assert!(message.contains("2 tile"), "{message}");
+}

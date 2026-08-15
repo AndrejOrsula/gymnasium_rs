@@ -1,0 +1,246 @@
+//! Checker and reset-options policy: every native env passes the strict
+//! checker, unsupported reset info is rejected before any mutation (concrete,
+//! erased, and CheckedEnv surfaces agree), and one-shot reset seeds reproduce
+//! construction-time seeding.
+
+use gymnasium_core::{check_env, CheckOptions, Env, EnvExt, ResetOptions};
+use gymnasium_envs::{
+    AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig,
+    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv, NativeEnvCatalog,
+    NativeEnvConfig, PendulumConfig, PendulumEnv, ACROBOT_ID, CART_POLE_ID,
+    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID,
+};
+
+use crate::support::{assert_reset_info_rejected, reset_info_options};
+
+#[test]
+fn checked_envs_pass_strict_checker() {
+    let mut cart_pole = CartPoleEnv::new(CartPoleConfig::default().with_seed(7))
+        .unwrap()
+        .checked();
+    let report = check_env(&mut cart_pole, CheckOptions::strict().with_seed(1)).unwrap();
+    assert!(report.is_ok());
+
+    let mut mountain_car = MountainCarEnv::new(MountainCarConfig::default().with_seed(7))
+        .unwrap()
+        .checked();
+    let report = check_env(&mut mountain_car, CheckOptions::strict().with_seed(2)).unwrap();
+    assert!(report.is_ok());
+
+    let mut acrobot = AcrobotEnv::new(AcrobotConfig::default().with_seed(7))
+        .unwrap()
+        .checked();
+    let report = check_env(&mut acrobot, CheckOptions::strict().with_seed(3)).unwrap();
+    assert!(report.is_ok());
+
+    let mut pendulum = PendulumEnv::new(PendulumConfig::default().with_seed(7))
+        .unwrap()
+        .checked();
+    let report = check_env(&mut pendulum, CheckOptions::strict().with_seed(4)).unwrap();
+    assert!(report.is_ok());
+
+    let mut mountain_car_continuous =
+        MountainCarContinuousEnv::new(MountainCarContinuousConfig::default().with_seed(7))
+            .unwrap()
+            .checked();
+    let report = check_env(
+        &mut mountain_car_continuous,
+        CheckOptions::strict().with_seed(5),
+    )
+    .unwrap();
+    assert!(report.is_ok());
+}
+
+macro_rules! native_scalar_reset_policy_test {
+    ($test_name:ident, $env:ty, $config:ty) => {
+        #[test]
+        fn $test_name() {
+            let mut env = <$env>::new(<$config>::default().with_seed(7)).unwrap();
+            env.reset().unwrap();
+            let before = env.state();
+
+            assert_reset_info_rejected(env.reset_with(reset_info_options()));
+            assert_eq!(env.state(), before, "rejected reset must not mutate state");
+
+            let mut expected = <$env>::new(<$config>::default().with_seed(7)).unwrap();
+            expected.reset().unwrap();
+            expected.reset().unwrap();
+            env.reset().unwrap();
+            assert_eq!(
+                env.state(),
+                expected.state(),
+                "rejected reset must not reseed or advance the RNG"
+            );
+
+            let mut seeded = <$env>::new(<$config>::default().with_seed(42)).unwrap();
+            seeded.reset().unwrap();
+            env.reset_with(ResetOptions::new().with_seed(42)).unwrap();
+            assert_eq!(
+                env.state(),
+                seeded.state(),
+                "native scalar reset must continue to support one-shot seeds"
+            );
+        }
+    };
+}
+
+native_scalar_reset_policy_test!(
+    acrobot_reset_with_info_rejects_before_mutation_and_seed_still_works,
+    AcrobotEnv,
+    AcrobotConfig
+);
+native_scalar_reset_policy_test!(
+    cart_pole_reset_with_info_rejects_before_mutation_and_seed_still_works,
+    CartPoleEnv,
+    CartPoleConfig
+);
+native_scalar_reset_policy_test!(
+    mountain_car_reset_with_info_rejects_before_mutation_and_seed_still_works,
+    MountainCarEnv,
+    MountainCarConfig
+);
+native_scalar_reset_policy_test!(
+    mountain_car_continuous_reset_with_info_rejects_before_mutation_and_seed_still_works,
+    MountainCarContinuousEnv,
+    MountainCarContinuousConfig
+);
+native_scalar_reset_policy_test!(
+    pendulum_reset_with_info_rejects_before_mutation_and_seed_still_works,
+    PendulumEnv,
+    PendulumConfig
+);
+
+#[test]
+fn erased_discrete_reset_with_matches_concrete_variants() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let options = ResetOptions::new().with_seed(42);
+
+    for env_id in [CART_POLE_ID, MOUNTAIN_CAR_ID, ACROBOT_ID] {
+        let expected = match env_id {
+            CART_POLE_ID => {
+                let mut env = CartPoleEnv::new(CartPoleConfig::default().with_seed(7)).unwrap();
+                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                env.reset_with(options.clone()).unwrap().observation
+            }
+            MOUNTAIN_CAR_ID => {
+                let mut env =
+                    MountainCarEnv::new(MountainCarConfig::default().with_seed(7)).unwrap();
+                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                env.reset_with(options.clone()).unwrap().observation
+            }
+            ACROBOT_ID => {
+                let mut env = AcrobotEnv::new(AcrobotConfig::default().with_seed(7)).unwrap();
+                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                env.reset_with(options.clone()).unwrap().observation
+            }
+            _ => unreachable!("unexpected discrete environment {env_id}"),
+        };
+
+        let mut erased = catalog
+            .make_discrete(NativeEnvConfig::new(env_id).with_seed(7))
+            .unwrap();
+        assert_reset_info_rejected(erased.reset_with(reset_info_options()));
+        let actual = erased.reset_with(options.clone()).unwrap().observation;
+        assert_eq!(actual, expected, "reset parity failed for {env_id}");
+    }
+}
+
+#[test]
+fn erased_continuous_reset_with_matches_concrete_variants() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let options = ResetOptions::new().with_seed(42);
+
+    for env_id in [PENDULUM_ID, MOUNTAIN_CAR_CONTINUOUS_ID] {
+        let expected = match env_id {
+            PENDULUM_ID => {
+                let mut env = PendulumEnv::new(PendulumConfig::default().with_seed(7)).unwrap();
+                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                env.reset_with(options.clone()).unwrap().observation
+            }
+            MOUNTAIN_CAR_CONTINUOUS_ID => {
+                let mut env = MountainCarContinuousEnv::new(
+                    MountainCarContinuousConfig::default().with_seed(7),
+                )
+                .unwrap();
+                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                env.reset_with(options.clone()).unwrap().observation
+            }
+            _ => unreachable!("unexpected continuous environment {env_id}"),
+        };
+
+        let mut erased = catalog
+            .make_continuous(NativeEnvConfig::new(env_id).with_seed(7))
+            .unwrap();
+        assert_reset_info_rejected(erased.reset_with(reset_info_options()));
+        let actual = erased.reset_with(options.clone()).unwrap().observation;
+        assert_eq!(actual, expected, "reset parity failed for {env_id}");
+    }
+}
+
+#[test]
+fn cart_pole_reset_with_seed_reproduces_construction_time_seed_trajectory() {
+    let mut baseline = CartPoleEnv::new(CartPoleConfig::default().with_seed(42)).unwrap();
+    baseline.reset().unwrap();
+    let baseline_state = baseline.state().unwrap();
+
+    let mut reused = CartPoleEnv::new(CartPoleConfig::default().with_seed(999)).unwrap();
+    reused.reset().unwrap();
+    assert_ne!(
+        reused.state().unwrap(),
+        baseline_state,
+        "sanity check: different construction-time seeds must diverge"
+    );
+
+    reused
+        .reset_with(ResetOptions::new().with_seed(42))
+        .unwrap();
+    assert_eq!(
+        reused.state().unwrap(),
+        baseline_state,
+        "reset_with(seed=42) must reproduce the initial state of EnvConfig::seed(42)"
+    );
+
+    // Physics is deterministic given a matching initial state, so identical actions from here
+    // must reproduce an identical trajectory on both envs.
+    let actions: Vec<usize> = (0..50).map(|t| usize::from(t % 2 == 0)).collect();
+    for &action in &actions {
+        let step_baseline = baseline.step(CartPoleEnv::action(action).unwrap()).unwrap();
+        let step_reused = reused.step(CartPoleEnv::action(action).unwrap()).unwrap();
+        assert_eq!(step_baseline.reward, step_reused.reward);
+        assert_eq!(step_baseline.terminated, step_reused.terminated);
+        assert_eq!(step_baseline.truncated, step_reused.truncated);
+        assert_eq!(baseline.state(), reused.state());
+        if step_baseline.terminated || step_baseline.truncated {
+            break;
+        }
+    }
+}
+
+#[test]
+fn checked_env_reset_with_forwards_options_to_inner_env() {
+    let mut baseline = CartPoleEnv::new(CartPoleConfig::default().with_seed(42)).unwrap();
+    baseline.reset().unwrap();
+    let baseline_state = baseline.state().unwrap();
+
+    let mut checked = CartPoleEnv::new(CartPoleConfig::default().with_seed(999))
+        .unwrap()
+        .checked();
+    checked.reset().unwrap();
+    assert_ne!(
+        checked.inner().state().unwrap(),
+        baseline_state,
+        "sanity check: different construction-time seeds must diverge"
+    );
+
+    // If `CheckedEnv` relied on the `Env::reset_with` default (`let _ = options; self.reset()`),
+    // this would silently drop the seed and the inner state would stay wherever the previous
+    // reset left it, not reproduce `baseline_state`.
+    checked
+        .reset_with(ResetOptions::new().with_seed(42))
+        .unwrap();
+    assert_eq!(
+        checked.inner().state().unwrap(),
+        baseline_state,
+        "CheckedEnv::reset_with must forward options to the inner env instead of dropping them"
+    );
+}

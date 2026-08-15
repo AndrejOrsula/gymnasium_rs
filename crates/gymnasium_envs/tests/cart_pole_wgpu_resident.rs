@@ -525,3 +525,53 @@ fn wgpu_resident_render_2d_grid_covers_all_lanes() {
         "WgpuResidentCartPole render: {n} lanes rendered across a 2D cube grid (tail lane ok)"
     );
 }
+
+/// The "action-signal extra refcount" — exact cause pinned. Since the raw-handle surface was
+/// deleted (A4), `DeviceStep`'s typed signal accessors CLONE the transition's retained handle
+/// instead of moving it out: the accessors take `&self` so one transition can be read
+/// repeatedly, which costs +1 handle reference per minted lease while the `DeviceStep` is
+/// alive. Consequences pinned here: (1) a minted signal lease shares its allocation with the
+/// retained copy (`can_mut()` false — CubeCL's pool cannot recycle it and a copy-on-write
+/// consumer such as the Burn bridge must copy instead of mutating in place); (2) the extra
+/// reference is BOUNDED by the transition's lifetime — dropping the `DeviceStep` leaves the
+/// lease as sole owner (`can_mut()` true), so nothing leaks and values are unaffected either way.
+#[test]
+fn wgpu_resident_signal_lease_shares_the_step_handle_until_the_step_drops() {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::WgpuRuntime;
+
+    let mut env = WgpuResidentCartPole::new(3, 7);
+    env.reset();
+    let client = WgpuRuntime::client(&Default::default());
+    let action = action_lease(
+        client.create_from_slice(u32::as_bytes(&[1u32, 0, 1])),
+        vec![3],
+    )
+    .expect("typed action lease");
+    let step = env.step_device(action).expect("resident step");
+
+    let reward_handle = step
+        .reward_buffer()
+        .expect("typed reward lease")
+        .into_handle();
+    assert!(
+        !reward_handle.can_mut(),
+        "while the DeviceStep retains its copy, a minted signal lease must share the \
+         allocation (the &self accessor clones the handle: the +1 reference)"
+    );
+
+    // A second mint from the same step is another independent +1; both stay readable.
+    let reward_again = step
+        .reward_buffer()
+        .expect("the accessor is repeatable by design")
+        .into_handle();
+    assert!(!reward_again.can_mut());
+    drop(reward_again);
+
+    drop(step);
+    assert!(
+        reward_handle.can_mut(),
+        "dropping the DeviceStep must release its retained copy, leaving the lease as the \
+         sole owner — the extra reference is bounded by the transition's lifetime"
+    );
+}

@@ -1,0 +1,149 @@
+//! Private composition owner of the view command surface (see the seam map in
+//! [`super`]): the [`LiveViewApp`] scalar/vector dispatch enum that presents
+//! both families behind one `TerminalApp`, the interactive runner entry
+//! ([`run_interactive_view`]), and the deterministic headless grid renderer
+//! ([`render_headless_view`]).
+
+use std::{num::NonZeroU32, time::Duration};
+
+use gymnasium_tui::{
+    render_text_grid,
+    rendering::{Buffer, Rect},
+    runner::{
+        run_stdout, validate_stdout_terminal, RunnerConfig, RunnerMode, RunnerState, TerminalApp,
+    },
+    HeadlessTextTile,
+};
+
+use super::scalar::ScalarLiveApp;
+use super::vector::VectorLiveApp;
+use super::ViewState;
+use crate::{CliError, CliResult};
+
+enum LiveViewApp {
+    Scalar(ScalarLiveApp),
+    Vector(Box<VectorLiveApp>),
+}
+
+impl LiveViewApp {
+    fn new(
+        catalog: &gymnasium::envs::NativeEnvCatalog,
+        state: &ViewState,
+        vector: bool,
+        fallback_fps: NonZeroU32,
+    ) -> CliResult<Self> {
+        if vector {
+            VectorLiveApp::new(
+                catalog,
+                state.env_id.clone(),
+                state.count,
+                state.seed,
+                fallback_fps,
+            )
+            .map(Box::new)
+            .map(Self::Vector)
+        } else {
+            ScalarLiveApp::new(
+                catalog.clone(),
+                state.env_id.clone(),
+                state.count,
+                state.seed,
+                fallback_fps,
+            )
+            .map(Self::Scalar)
+        }
+    }
+}
+
+impl TerminalApp for LiveViewApp {
+    type Error = CliError;
+
+    fn mode(&self) -> RunnerMode {
+        match self {
+            Self::Scalar(app) => app.mode(),
+            Self::Vector(app) => app.mode(),
+        }
+    }
+
+    fn tile_count(&self) -> usize {
+        match self {
+            Self::Scalar(app) => app.tile_count(),
+            Self::Vector(app) => app.tile_count(),
+        }
+    }
+
+    fn step_interval(&self) -> Duration {
+        match self {
+            Self::Scalar(app) => app.step_interval(),
+            Self::Vector(app) => app.step_interval(),
+        }
+    }
+
+    fn render(&self, state: &RunnerState, area: Rect, buffer: &mut Buffer) {
+        match self {
+            Self::Scalar(app) => app.render(state, area, buffer),
+            Self::Vector(app) => app.render(state, area, buffer),
+        }
+    }
+
+    fn step(&mut self) -> Result<(), Self::Error> {
+        match self {
+            Self::Scalar(app) => app.step(),
+            Self::Vector(app) => app.step(),
+        }
+    }
+
+    fn add_tile(&mut self) -> Result<(), Self::Error> {
+        match self {
+            Self::Scalar(app) => app.add_tile(),
+            Self::Vector(app) => app.add_tile(),
+        }
+    }
+
+    fn remove_tile(&mut self) -> Result<(), Self::Error> {
+        match self {
+            Self::Scalar(app) => app.remove_tile(),
+            Self::Vector(app) => app.remove_tile(),
+        }
+    }
+
+    fn close(&mut self) -> Result<(), Self::Error> {
+        match self {
+            Self::Scalar(app) => app.close(),
+            Self::Vector(app) => app.close(),
+        }
+    }
+}
+
+pub(super) fn render_headless_view(
+    catalog: &gymnasium::envs::NativeEnvCatalog,
+    state: &ViewState,
+    width: u16,
+    height: u16,
+) -> CliResult<String> {
+    let preview = gymnasium::envs::NativeTextPreview::render(catalog, state.preview_config())?;
+    let tiles = preview
+        .frames()
+        .iter()
+        .map(|frame| HeadlessTextTile::new(frame.title(), frame.text()).focused(frame.focused()))
+        .collect::<Vec<_>>();
+    Ok(render_text_grid(&tiles, width, height))
+}
+
+pub(super) fn run_interactive_view(
+    catalog: &gymnasium::envs::NativeEnvCatalog,
+    state: &ViewState,
+    vector: bool,
+    fallback_fps: NonZeroU32,
+) -> CliResult<()> {
+    validate_stdout_terminal().map_err(|error| CliError::unsupported(error.to_string()))?;
+    let mut app = LiveViewApp::new(catalog, state, vector, fallback_fps)?;
+    run_stdout(
+        &mut app,
+        RunnerConfig {
+            focus: state.focus,
+            ..RunnerConfig::default()
+        },
+    )
+    .map_err(|error| CliError::unsupported(error.to_string()))
+}

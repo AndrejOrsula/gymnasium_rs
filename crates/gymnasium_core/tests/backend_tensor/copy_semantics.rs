@@ -1,0 +1,390 @@
+//! Copy-spy adoption proof: hot paths pay zero copies over borrowed host views, still succeed through owned copies on absence, and propagate detected conflicts without silent fallback.
+
+// ---------------------------------------------------------------------------
+// Copy-spy proof that the owned-copy hot paths adopt the borrowed-host
+// views.
+//
+// One spy tensor, three modes, covering the whole tri-state at the ADOPTION
+// sites (host_views covers it at the provider sites):
+//   BORROWED  — real views: every hot path must complete with ZERO copies.
+//   ABSENT    — `Ok(None)`: every hot path must still succeed, via owned copies.
+//   ERRORING  — `Err(_)`: every hot path must propagate and pay ZERO copies,
+//               i.e. a detected conflict never degrades into a silent copy.
+// Together they make the adoption observable without a wall-clock benchmark.
+// ---------------------------------------------------------------------------
+
+mod copy_spy {
+    use gymnasium_core::{
+        env::{Env, EnvConfig, ResetReturn, StepReturn},
+        space::BoxSpace,
+        GymnasiumError, GymnasiumResult, TensorLike,
+    };
+    use std::borrow::Cow;
+    use std::cell::Cell;
+    use std::marker::PhantomData;
+
+    /// The backend offers real borrowed host views.
+    pub const BORROWED: u8 = 0;
+    /// The backend has no sound borrowed path (`Ok(None)`).
+    pub const ABSENT: u8 = 1;
+    /// The backend DETECTED an aliasing/borrow conflict (`Err`).
+    pub const ERRORING: u8 = 2;
+
+    /// Message carried by every `ERRORING` spy refusal.
+    pub const CONFLICT: &str = "spy detected a borrow conflict";
+
+    // Counters are thread-local, and libtest runs every `#[test]` on its own
+    // thread, so each test observes only its own copies.
+    thread_local! {
+        static TO_VEC_CALLS: Cell<usize> = const { Cell::new(0) };
+        static REPLACE_CALLS: Cell<usize> = const { Cell::new(0) };
+    }
+
+    pub fn reset_counters() {
+        TO_VEC_CALLS.with(|calls| calls.set(0));
+        REPLACE_CALLS.with(|calls| calls.set(0));
+    }
+
+    pub fn to_vec_calls() -> usize {
+        TO_VEC_CALLS.with(Cell::get)
+    }
+
+    pub fn replace_calls() -> usize {
+        REPLACE_CALLS.with(Cell::get)
+    }
+
+    pub fn copies() -> usize {
+        to_vec_calls() + replace_calls()
+    }
+
+    /// A host-backed tensor that counts owned round-trips. `MODE` is one of
+    /// [`BORROWED`], [`ABSENT`] or [`ERRORING`] and selects which of the three
+    /// The outcomes the borrowed-view methods report.
+    pub struct CopySpyTensor<const MODE: u8> {
+        shape: Vec<usize>,
+        values: Vec<f32>,
+    }
+
+    impl<const MODE: u8> CopySpyTensor<MODE> {
+        pub fn new(shape: Vec<usize>, values: Vec<f32>) -> Self {
+            Self { shape, values }
+        }
+
+        pub fn values(&self) -> &[f32] {
+            &self.values
+        }
+    }
+
+    impl<const MODE: u8> TensorLike<f32> for CopySpyTensor<MODE> {
+        fn shape(&self) -> Cow<'_, [usize]> {
+            Cow::Borrowed(&self.shape)
+        }
+
+        fn from_shape_vec(shape: &[usize], data: Vec<f32>) -> GymnasiumResult<Self> {
+            Ok(Self {
+                shape: shape.to_vec(),
+                values: data,
+            })
+        }
+
+        fn is_contiguous(&self) -> bool {
+            true
+        }
+
+        fn ensure_contiguous(&mut self) -> GymnasiumResult<()> {
+            Ok(())
+        }
+
+        fn to_vec(&self) -> GymnasiumResult<Vec<f32>> {
+            TO_VEC_CALLS.with(|calls| calls.set(calls.get() + 1));
+            Ok(self.values.clone())
+        }
+
+        fn replace_from_vec(&mut self, data: Vec<f32>) -> GymnasiumResult<()> {
+            REPLACE_CALLS.with(|calls| calls.set(calls.get() + 1));
+            self.values = data;
+            Ok(())
+        }
+
+        fn with_host_read<R>(&self, f: impl FnOnce(&[f32]) -> R) -> GymnasiumResult<Option<R>> {
+            match MODE {
+                BORROWED => Ok(Some(f(&self.values))),
+                ABSENT => Ok(None),
+                _ => Err(GymnasiumError::ValueError(CONFLICT.to_string())),
+            }
+        }
+
+        fn with_host_write<R>(
+            &mut self,
+            f: impl FnOnce(&mut [f32]) -> R,
+        ) -> GymnasiumResult<Option<R>> {
+            match MODE {
+                BORROWED => Ok(Some(f(&mut self.values))),
+                ABSENT => Ok(None),
+                _ => Err(GymnasiumError::ValueError(CONFLICT.to_string())),
+            }
+        }
+    }
+
+    #[derive(Clone, Copy)]
+    pub struct SpyEnvConfig;
+
+    impl EnvConfig for SpyEnvConfig {}
+
+    /// Minimal [`Env`] carrier: the wrappers under test are driven directly, so
+    /// `step`/`reset` are never reached.
+    pub struct SpyEnv<T> {
+        action_space: BoxSpace<f32>,
+        observation_space: BoxSpace<f32>,
+        marker: PhantomData<fn() -> T>,
+    }
+
+    impl<T> Env for SpyEnv<T>
+    where
+        T: TensorLike<f32>,
+    {
+        type DType = f32;
+        type TensorLike = T;
+        type ActionDType = f32;
+        type ActionTensorLike = T;
+        type Config = SpyEnvConfig;
+        type ActionSpace = BoxSpace<f32>;
+        type ObservationSpace = BoxSpace<f32>;
+        type RewardType = f32;
+        type InfoType = ();
+
+        fn action_space(&self) -> &Self::ActionSpace {
+            &self.action_space
+        }
+
+        fn observation_space(&self) -> &Self::ObservationSpace {
+            &self.observation_space
+        }
+
+        fn new(_cfg: Self::Config) -> GymnasiumResult<Self> {
+            Ok(Self {
+                action_space: BoxSpace::new_identical_bounds(vec![4], -1.0, 1.0)?,
+                observation_space: BoxSpace::new_identical_bounds(vec![4], -10.0, 10.0)?,
+                marker: PhantomData,
+            })
+        }
+
+        fn step(&mut self, _action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
+            unimplemented!("not exercised by the copy-spy tests")
+        }
+
+        fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+            unimplemented!("not exercised by the copy-spy tests")
+        }
+    }
+}
+
+/// The three headline hot paths must complete with ZERO owned round-trips when
+/// the backend offers borrowed host views.
+#[test]
+fn borrowed_host_views_eliminate_owned_copies_in_hot_paths() {
+    use copy_spy::{copies, replace_calls, reset_counters, to_vec_calls, CopySpyTensor, SpyEnv};
+    use gymnasium_core::{
+        env::Env, space::BoxSpace, wrappers::normalize::NormalizeObservation, ActionClipping,
+        Space, Wrapper,
+    };
+
+    type Spy = CopySpyTensor<{ copy_spy::BORROWED }>;
+
+    let env = SpyEnv::<Spy>::new(copy_spy::SpyEnvConfig).expect("env construction");
+
+    // (1) `ActionClipping::wrap_action` — in-place clamp.
+    reset_counters();
+    let mut action = Spy::new(vec![4], vec![-2.0, -0.5, 0.5, 2.0]);
+    ActionClipping::new(-1.0_f32, 1.0)
+        .wrap_action(&env, &mut action)
+        .expect("clipping must succeed over a borrowed view");
+    assert_eq!(action.values(), [-1.0, -0.5, 0.5, 1.0]);
+    assert_eq!(
+        copies(),
+        0,
+        "ActionClipping must not copy: {} to_vec + {} replace_from_vec",
+        to_vec_calls(),
+        replace_calls()
+    );
+
+    // (2) `NormalizeObservation::wrap_observation` — read + normalized write-back.
+    reset_counters();
+    let mut wrapper = NormalizeObservation::<SpyEnv<Spy>>::new();
+    let mut observation = Spy::new(vec![4], vec![1.0, 2.0, 3.0, 4.0]);
+    wrapper
+        .wrap_observation(&env, &mut observation)
+        .expect("normalization must succeed over a borrowed view");
+    assert_eq!(wrapper.count(), 1, "statistics must still be committed");
+    assert_eq!(observation.values(), [0.0, 0.0, 0.0, 0.0]);
+    assert_eq!(
+        copies(),
+        0,
+        "NormalizeObservation must not copy: {} to_vec + {} replace_from_vec",
+        to_vec_calls(),
+        replace_calls()
+    );
+
+    // (3) `BoxSpace::contains` — read-only bounds check.
+    reset_counters();
+    let space = BoxSpace::new_identical_bounds(vec![4], -1.0_f32, 1.0).expect("valid space");
+    let inside = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 1.0]);
+    let outside = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 7.0]);
+    assert!(Space::contains(&space, &inside));
+    assert!(!Space::contains(&space, &outside));
+    assert_eq!(
+        copies(),
+        0,
+        "BoxSpace::contains must not copy: {} to_vec + {} replace_from_vec",
+        to_vec_calls(),
+        replace_calls()
+    );
+}
+
+/// The identical paths must still produce identical results against a backend
+/// with no borrowed capability — through the owned fallback, copies and all.
+///
+/// Each path is counted SEPARATELY: one aggregate `copies() > 0` would be
+/// satisfied by a single copying path while another had silently stopped
+/// falling back.
+#[test]
+fn absent_host_views_still_drive_hot_paths_through_owned_copies() {
+    use copy_spy::{copies, reset_counters, CopySpyTensor, SpyEnv};
+    use gymnasium_core::{
+        env::Env, space::BoxSpace, wrappers::normalize::NormalizeObservation, ActionClipping,
+        Space, Wrapper,
+    };
+
+    type Spy = CopySpyTensor<{ copy_spy::ABSENT }>;
+
+    let env = SpyEnv::<Spy>::new(copy_spy::SpyEnvConfig).expect("env construction");
+
+    // (1) `ActionClipping::wrap_action`.
+    reset_counters();
+    let mut action = Spy::new(vec![4], vec![-2.0, -0.5, 0.5, 2.0]);
+    ActionClipping::new(-1.0_f32, 1.0)
+        .wrap_action(&env, &mut action)
+        .expect("clipping must succeed through the owned fallback");
+    assert_eq!(action.values(), [-1.0, -0.5, 0.5, 1.0]);
+    assert!(
+        copies() > 0,
+        "ActionClipping must have fallen back to the owned round-trip"
+    );
+
+    // (2) `NormalizeObservation::wrap_observation`.
+    reset_counters();
+    let mut wrapper = NormalizeObservation::<SpyEnv<Spy>>::new();
+    let mut observation = Spy::new(vec![4], vec![1.0, 2.0, 3.0, 4.0]);
+    wrapper
+        .wrap_observation(&env, &mut observation)
+        .expect("normalization must succeed through the owned fallback");
+    assert_eq!(wrapper.count(), 1);
+    assert_eq!(observation.values(), [0.0, 0.0, 0.0, 0.0]);
+    assert!(
+        copies() > 0,
+        "NormalizeObservation must have fallen back to the owned round-trip"
+    );
+
+    // (3) `BoxSpace::contains`.
+    reset_counters();
+    let space = BoxSpace::new_identical_bounds(vec![4], -1.0_f32, 1.0).expect("valid space");
+    let inside = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 1.0]);
+    let outside = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 7.0]);
+    assert!(Space::contains(&space, &inside));
+    assert!(!Space::contains(&space, &outside));
+    assert!(
+        copies() > 0,
+        "BoxSpace::contains must have fallen back to the owned round-trip"
+    );
+}
+
+/// The error half at the adoption sites: a provider that DETECTED an
+/// aliasing/borrow conflict must surface as a propagated error, never as a
+/// silent retry through the owned copy path.
+#[test]
+fn detected_conflicts_propagate_from_hot_paths_without_falling_back_to_copies() {
+    use copy_spy::{copies, replace_calls, reset_counters, to_vec_calls, CopySpyTensor, SpyEnv};
+    use gymnasium_core::{
+        env::Env, space::BoxSpace, wrappers::normalize::NormalizeObservation, ActionClipping,
+        GymnasiumError, Space, SpaceCheck, SpaceCheckIssue, Wrapper,
+    };
+
+    type Spy = CopySpyTensor<{ copy_spy::ERRORING }>;
+
+    let env = SpyEnv::<Spy>::new(copy_spy::SpyEnvConfig).expect("env construction");
+
+    // (1) `ActionClipping::wrap_action` propagates and leaves the action alone.
+    reset_counters();
+    let mut action = Spy::new(vec![4], vec![-2.0, -0.5, 0.5, 2.0]);
+    let error = ActionClipping::new(-1.0_f32, 1.0)
+        .wrap_action(&env, &mut action)
+        .expect_err("a detected conflict must propagate out of wrap_action");
+    assert!(matches!(error, GymnasiumError::ValueError(_)));
+    assert!(error.to_string().contains(copy_spy::CONFLICT));
+    assert_eq!(
+        action.values(),
+        [-2.0, -0.5, 0.5, 2.0],
+        "a refused write must leave the action untouched"
+    );
+    assert_eq!(
+        copies(),
+        0,
+        "ActionClipping must not retry a detected conflict as a copy: {} to_vec + {} \
+         replace_from_vec",
+        to_vec_calls(),
+        replace_calls()
+    );
+
+    // (2) `NormalizeObservation::wrap_observation` propagates without advancing state.
+    reset_counters();
+    let mut wrapper = NormalizeObservation::<SpyEnv<Spy>>::new();
+    let mut observation = Spy::new(vec![4], vec![1.0, 2.0, 3.0, 4.0]);
+    let error = wrapper
+        .wrap_observation(&env, &mut observation)
+        .expect_err("a detected conflict must propagate out of wrap_observation");
+    assert!(matches!(error, GymnasiumError::ValueError(_)));
+    assert!(error.to_string().contains(copy_spy::CONFLICT));
+    assert_eq!(
+        observation.values(),
+        [1.0, 2.0, 3.0, 4.0],
+        "a refused write must leave the observation untouched"
+    );
+    assert_eq!(
+        wrapper.count(),
+        0,
+        "a backend error must not advance the running statistics"
+    );
+    assert_eq!(
+        copies(),
+        0,
+        "NormalizeObservation must not retry a detected conflict as a copy: {} to_vec + {} \
+         replace_from_vec",
+        to_vec_calls(),
+        replace_calls()
+    );
+
+    // (3) `Space::check` cannot return a `Result`, so it reports the conflict as
+    // the same `TensorReadError` diagnostic an owned export failure produces —
+    // and still does not retry the read as a copy.
+    reset_counters();
+    let space = BoxSpace::new_identical_bounds(vec![4], -1.0_f32, 1.0).expect("valid space");
+    let value = Spy::new(vec![4], vec![-1.0, -0.5, 0.5, 1.0]);
+    let check = Space::check(&space, &value);
+    assert!(
+        matches!(
+            check,
+            SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError { ref reason })
+                if reason.contains(copy_spy::CONFLICT)
+        ),
+        "unexpected check outcome: {check:?}"
+    );
+    assert!(!Space::contains(&space, &value));
+    assert_eq!(
+        copies(),
+        0,
+        "BoxSpace::check must not retry a detected conflict as a copy: {} to_vec + {} \
+         replace_from_vec",
+        to_vec_calls(),
+        replace_calls()
+    );
+}

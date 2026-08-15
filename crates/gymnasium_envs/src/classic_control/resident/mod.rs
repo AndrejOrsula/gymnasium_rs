@@ -131,6 +131,17 @@ impl DeviceStep {
         }
     }
 
+    /// Mint one typed lease over a retained signal handle.
+    ///
+    /// Deliberate `&self` CLONE semantics (the "action-signal extra refcount" retained from
+    /// the raw-handle deletion): the transition keeps its copy so every accessor is
+    /// repeatable, at the cost of one extra handle reference per minted lease while this
+    /// `DeviceStep` is alive (the allocation reads as shared — `can_mut()` false — so the
+    /// provider pool cannot recycle it and copy-on-write consumers copy). The extra
+    /// reference is bounded by this transition's lifetime and values are unaffected;
+    /// `wgpu_resident_signal_lease_shares_the_step_handle_until_the_step_drops` pins both
+    /// halves. A consuming accessor would trade the repeatability contract for exclusivity
+    /// and is deliberately not offered.
     fn signal_buffer(
         &self,
         handle: &Handle,

@@ -1,0 +1,110 @@
+//! View command surface: help text, headless grid rendering, and envs/ratatui feature gating.
+
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+use sha2::{Digest, Sha256};
+
+use crate::{gymnasium, stderr, stdout};
+
+#[test]
+fn view_help_describes_live_mode_and_nonzero_fallback_fps() {
+    let output = gymnasium(&["view", "--help"]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let help = stdout(&output);
+    assert!(help.contains("live terminal viewer"), "stdout: {help}");
+    assert!(help.contains("--fallback-fps"), "stdout: {help}");
+    assert!(help.contains("[default: 20]"), "stdout: {help}");
+
+    let zero = gymnasium(&[
+        "view",
+        "rs/classic_control/mountain_car",
+        "--fallback-fps",
+        "0",
+    ]);
+    assert!(!zero.status.success(), "stdout: {}", stdout(&zero));
+}
+
+#[test]
+#[cfg(not(all(feature = "envs", feature = "ratatui")))]
+fn view_path_is_explicitly_unavailable_without_ratatui() {
+    let view = gymnasium(&["view", "rs/classic_control/cart_pole"]);
+    assert!(!view.status.success(), "stdout: {}", stdout(&view));
+    let error = stderr(&view);
+    assert!(
+        error.contains("headless terminal rendering"),
+        "stderr: {error}"
+    );
+    #[cfg(feature = "envs")]
+    assert!(
+        error.contains("missing ratatui feature(s)") && !error.contains("missing envs"),
+        "stderr: {error}"
+    );
+    #[cfg(not(feature = "envs"))]
+    assert!(
+        error.contains("missing envs and ratatui feature(s)"),
+        "stderr: {error}"
+    );
+
+    let interactive = gymnasium(&["view", "rs/classic_control/cart_pole", "--interactive"]);
+    assert!(
+        !interactive.status.success(),
+        "stdout: {}",
+        stdout(&interactive)
+    );
+    assert!(
+        stderr(&interactive).contains("interactive terminal viewing"),
+        "stderr: {}",
+        stderr(&interactive)
+    );
+}
+
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+fn view_renders_headless_ratatui_grid() {
+    let output = gymnasium(&[
+        "view",
+        "rs/classic_control/cart_pole",
+        "--count",
+        "4",
+        "--focus",
+        "1",
+        "--width",
+        "80",
+        "--height",
+        "16",
+        "--seed",
+        "3",
+    ]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let output = stdout(&output);
+    assert_eq!(
+        format!("{:x}", Sha256::digest(output.as_bytes())),
+        "92cbdfb931cb5f826640814c8f135edd743437497113ab18d44d2a910ab37368"
+    );
+    assert_eq!(
+        output,
+        include_str!("../fixtures/view_cart_pole_4x80x16.txt")
+    );
+}
+
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+fn vector_view_requires_interactive_mode_before_environment_construction() {
+    let output = gymnasium(&[
+        "view",
+        "rs/classic_control/cart_pole",
+        "--vec",
+        "--count",
+        "4",
+    ]);
+
+    assert!(!output.status.success(), "stdout: {}", stdout(&output));
+    assert!(
+        stderr(&output).contains(
+            "view --vec requires --interactive; headless vector viewing is not supported"
+        ),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
