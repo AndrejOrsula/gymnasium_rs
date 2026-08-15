@@ -73,6 +73,23 @@ pub struct VectorRecordEpisodeStatistics<V: VectorEnv> {
     marker: PhantomData<fn() -> V>,
 }
 
+/// A checkpointable snapshot of [`VectorRecordEpisodeStatistics`]'s per-lane episode counters.
+///
+/// Obtained via [`VectorRecordEpisodeStatistics::state`] and installed via
+/// [`VectorRecordEpisodeStatistics::set_state`] so a training run can persist and resume every
+/// lane's mid-episode return/length bookkeeping across a process restart instead of silently
+/// reporting truncated `"episode"` payloads at each lane's next episode end.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq)]
+pub struct VectorRecordEpisodeStatisticsState {
+    /// Per-lane return accumulated so far in each lane's current episode. Empty while no
+    /// vector width has been established yet.
+    pub episode_returns: Vec<f64>,
+    /// Per-lane number of steps taken so far in each lane's current episode. Empty while no
+    /// vector width has been established yet.
+    pub episode_lengths: Vec<u64>,
+}
+
 impl<V: VectorEnv> VectorRecordEpisodeStatistics<V> {
     /// Create a new [`VectorRecordEpisodeStatistics`] wrapper with no established vector width.
     #[must_use]
@@ -96,6 +113,73 @@ impl<V: VectorEnv> VectorRecordEpisodeStatistics<V> {
     #[must_use]
     pub fn episode_lengths(&self) -> &[u64] {
         &self.episode_lengths
+    }
+
+    /// Snapshot the per-lane episode counters for checkpointing.
+    #[must_use]
+    pub fn state(&self) -> VectorRecordEpisodeStatisticsState {
+        VectorRecordEpisodeStatisticsState {
+            episode_returns: self.episode_returns.clone(),
+            episode_lengths: self.episode_lengths.clone(),
+        }
+    }
+
+    /// Restore previously snapshotted per-lane episode counters, e.g. when resuming training from
+    /// a mid-episode checkpoint.
+    ///
+    /// Returns [`GymnasiumError::ValueError`] instead of panicking when `state` cannot be
+    /// installed, leaving this wrapper unchanged:
+    /// - `state.episode_returns` and `state.episode_lengths` disagree in length (an internally
+    ///   inconsistent state),
+    /// - any restored episode return is non-finite,
+    /// - a lane's episode length is zero while its episode return is non-zero (a non-zero return
+    ///   can only have been accumulated across at least one counted step), or
+    /// - this wrapper has already established a vector width (from a prior step/reset) that
+    ///   differs from the state's lane count — restoring a checkpoint taken with a different
+    ///   vector width would silently mis-attribute every lane's counters.
+    ///
+    /// A wrapper that has not yet observed anything has no established width, so it accepts any
+    /// internally consistent state and adopts its width.
+    pub fn set_state(&mut self, state: VectorRecordEpisodeStatisticsState) -> Result<()> {
+        if state.episode_returns.len() != state.episode_lengths.len() {
+            return Err(GymnasiumError::ValueError(format!(
+                "VectorRecordEpisodeStatistics state is internally inconsistent: {} episode \
+                 return(s) but {} episode length(s)",
+                state.episode_returns.len(),
+                state.episode_lengths.len()
+            )));
+        }
+        if !self.episode_returns.is_empty()
+            && self.episode_returns.len() != state.episode_returns.len()
+        {
+            return Err(GymnasiumError::ValueError(format!(
+                "VectorRecordEpisodeStatistics state has {} lane(s) but this wrapper is \
+                 established for {} vector worker(s)",
+                state.episode_returns.len(),
+                self.episode_returns.len()
+            )));
+        }
+        for (index, (episode_return, episode_length)) in state
+            .episode_returns
+            .iter()
+            .zip(state.episode_lengths.iter())
+            .enumerate()
+        {
+            if !episode_return.is_finite() {
+                return Err(GymnasiumError::ValueError(format!(
+                    "VectorRecordEpisodeStatistics episode return at lane {index} must be finite"
+                )));
+            }
+            if *episode_length == 0 && *episode_return != 0.0 {
+                return Err(GymnasiumError::ValueError(format!(
+                    "VectorRecordEpisodeStatistics lane {index} episode length is zero but its \
+                     episode return is non-zero"
+                )));
+            }
+        }
+        self.episode_returns = state.episode_returns;
+        self.episode_lengths = state.episode_lengths;
+        Ok(())
     }
 
     /// Reject a provider whose declared worker count drifted after this wrapper established

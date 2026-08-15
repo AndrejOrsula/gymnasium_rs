@@ -863,6 +863,161 @@ fn arrow_ipc_summary_rejects_unsupported_dataset_schema_version() {
     std::fs::remove_file(path).unwrap();
 }
 
+/// Schema test: the experimental Arrow interchange schema is pinned exactly — every column
+/// name, physical type, and nullability, plus the complete `gymnasium_rs.*` metadata key
+/// vocabulary. Any rename, retype, added, or dropped column fails here deliberately, because
+/// external readers key on these names.
+///
+/// The payload assertions pin the **opaque-interchange terminology**: every tensor payload
+/// (`*_shape`/`*_values` pair) and info payload column is JSON text in a `Utf8` column — not a
+/// typed Arrow list/struct column — which is this roadmap's intentional limit.
+#[test]
+#[cfg(feature = "arrow")]
+fn arrow_schema_pins_exact_column_names_types_nullability_and_metadata_keys() {
+    use arrow_schema::DataType;
+
+    let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(
+        RecorderOptions::new().with_info_filter(InfoFilter::all()),
+    );
+    recorder
+        .record_reset(&observation(&[0.0]), &info())
+        .unwrap();
+    recorder
+        .record_step(&action(0), &observation(&[1.0]), 1.0, true, false, &info())
+        .unwrap();
+    let batch = recorder.into_trajectory_batch(DatasetMetadata::new("schema-pin", "rs/test"));
+    let record_batch = batch.to_arrow_record_batch().unwrap();
+    let schema = record_batch.schema();
+
+    // The exact (name, physical type, nullable) table, in column order.
+    let expected: [(&str, DataType, bool); 18] = [
+        ("episode_index", DataType::UInt64, false),
+        ("step_index", DataType::UInt64, true),
+        ("row_type", DataType::Utf8, false),
+        ("worker_index", DataType::UInt64, true),
+        ("auto_reset_mode", DataType::Utf8, false),
+        ("reset_observation_shape", DataType::Utf8, true),
+        ("reset_observation_values", DataType::Utf8, true),
+        ("reset_info", DataType::Utf8, true),
+        ("reward", DataType::Float64, true),
+        ("terminated", DataType::Boolean, true),
+        ("truncated", DataType::Boolean, true),
+        ("observation_shape", DataType::Utf8, true),
+        ("observation_values", DataType::Utf8, true),
+        ("action_shape", DataType::Utf8, true),
+        ("action_values", DataType::Utf8, true),
+        ("final_observation_shape", DataType::Utf8, true),
+        ("final_observation_values", DataType::Utf8, true),
+        ("info", DataType::Utf8, true),
+    ];
+    assert_eq!(
+        schema.fields().len(),
+        expected.len(),
+        "the experimental schema has exactly these columns; adding or dropping one is a \
+         deliberate schema change"
+    );
+    for (index, (name, data_type, nullable)) in expected.iter().enumerate() {
+        let field = schema.field(index);
+        assert_eq!(field.name(), name, "column {index} name");
+        assert_eq!(
+            field.data_type(),
+            data_type,
+            "column `{name}` physical type"
+        );
+        assert_eq!(
+            field.is_nullable(),
+            *nullable,
+            "column `{name}` nullability"
+        );
+    }
+
+    // The complete metadata key vocabulary, exactly.
+    let mut keys: Vec<&str> = schema.metadata().keys().map(String::as_str).collect();
+    keys.sort_unstable();
+    assert_eq!(
+        keys,
+        vec![
+            "gymnasium_rs.arrow_schema",
+            "gymnasium_rs.created_unix_seconds",
+            "gymnasium_rs.dataset_metadata",
+            "gymnasium_rs.dataset_name",
+            "gymnasium_rs.env_id",
+            "gymnasium_rs.schema_version",
+        ]
+    );
+    assert_eq!(
+        schema.metadata().get("gymnasium_rs.arrow_schema").unwrap(),
+        "experimental"
+    );
+
+    // Opaque-interchange pin: payload columns carry JSON text, not typed Arrow structures.
+    use arrow_array::{Array, StringArray};
+    for (column, row_index) in [
+        ("reset_observation_shape", 0),
+        ("reset_observation_values", 0),
+        ("reset_info", 0),
+        ("observation_shape", 1),
+        ("observation_values", 1),
+        ("action_shape", 1),
+        ("action_values", 1),
+        ("final_observation_shape", 1),
+        ("final_observation_values", 1),
+        ("info", 1),
+    ] {
+        let payload = record_batch
+            .column_by_name(column)
+            .map(|array| Array::as_any(array.as_ref()))
+            .unwrap()
+            .downcast_ref::<StringArray>()
+            .unwrap_or_else(|| panic!("column `{column}` must be a Utf8 string column"))
+            .value(row_index);
+        serde_json::from_str::<serde_json::Value>(payload)
+            .unwrap_or_else(|error| panic!("column `{column}` must hold JSON text: {error}"));
+    }
+}
+
+/// No-silent-fallback test: a file whose `gymnasium_rs.arrow_schema` marker names any OTHER
+/// contract value is rejected with an explicit error naming the unsupported value — the reader
+/// must not fall back to treating it as the experimental contract it knows.
+#[test]
+#[cfg(feature = "arrow")]
+fn arrow_ipc_summary_rejects_an_unsupported_arrow_schema_marker_value() {
+    use arrow_ipc::writer::FileWriter;
+    use arrow_schema::Schema;
+    use std::{fs::File, sync::Arc};
+
+    let domain_batch = TrajectoryBatch::<f32, usize, f32>::new(
+        DatasetMetadata::new("unsupported-marker", "rs/test"),
+        Vec::new(),
+    );
+    let record_batch = domain_batch.to_arrow_record_batch().unwrap();
+    let mut metadata = record_batch.schema().metadata().clone();
+    metadata.insert(
+        "gymnasium_rs.arrow_schema".to_string(),
+        "analytical-v2".to_string(),
+    );
+    let schema = Arc::new(Schema::new_with_metadata(
+        record_batch.schema().fields().clone(),
+        metadata,
+    ));
+    let path = temp_path("gymnasium_dataset_unsupported_marker", "arrow");
+    {
+        let file = File::create(&path).unwrap();
+        let mut writer = FileWriter::try_new(file, schema.as_ref()).unwrap();
+        writer.finish().unwrap();
+    }
+
+    let error = summarize_arrow_ipc(&path).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Unsupported gymnasium_rs.arrow_schema metadata: analytical-v2"),
+        "{error}"
+    );
+
+    std::fs::remove_file(path).unwrap();
+}
+
 // === Structural validation owned by the dataset domain ===
 
 #[test]

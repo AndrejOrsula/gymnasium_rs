@@ -7,7 +7,7 @@ use num_traits::ToPrimitive;
 use crate::{
     env::{Env, Info, StepReturn},
     wrappers::Wrapper,
-    Result,
+    GymnasiumError, Result,
 };
 
 /// A [`Wrapper`] that accumulates the per-episode return and length, injecting them into the
@@ -21,6 +21,23 @@ pub struct RecordEpisodeStatistics<E: Env> {
     episode_return: f64,
     episode_length: u64,
     marker: PhantomData<fn() -> E>,
+}
+
+/// A checkpointable snapshot of [`RecordEpisodeStatistics`]'s in-flight episode counters.
+///
+/// Obtained via [`RecordEpisodeStatistics::state`] and installed via
+/// [`RecordEpisodeStatistics::set_state`] so a training run can persist and resume the
+/// mid-episode return/length bookkeeping across a process restart instead of silently reporting
+/// a truncated `"episode"` payload at the next episode end.
+#[cfg_attr(feature = "serde", derive(serde::Serialize, serde::Deserialize))]
+#[derive(Debug, Clone, PartialEq)]
+pub struct RecordEpisodeStatisticsState {
+    /// Return accumulated so far in the current episode (the value
+    /// [`Wrapper::post_reset`] zeroes).
+    pub episode_return: f64,
+    /// Number of steps taken so far in the current episode (the value
+    /// [`Wrapper::post_reset`] zeroes).
+    pub episode_length: u64,
 }
 
 impl<E: Env> RecordEpisodeStatistics<E> {
@@ -44,6 +61,40 @@ impl<E: Env> RecordEpisodeStatistics<E> {
     #[must_use]
     pub fn episode_length(&self) -> u64 {
         self.episode_length
+    }
+
+    /// Snapshot the in-flight episode counters for checkpointing.
+    #[must_use]
+    pub fn state(&self) -> RecordEpisodeStatisticsState {
+        RecordEpisodeStatisticsState {
+            episode_return: self.episode_return,
+            episode_length: self.episode_length,
+        }
+    }
+
+    /// Restore previously snapshotted episode counters, e.g. when resuming training from a
+    /// mid-episode checkpoint.
+    ///
+    /// Returns [`GymnasiumError::ValueError`] instead of panicking when `state` cannot be
+    /// installed, leaving this wrapper unchanged:
+    /// - `state.episode_return` is non-finite, or
+    /// - `state.episode_length` is zero while `state.episode_return` is non-zero (a non-zero
+    ///   return can only have been accumulated across at least one counted step).
+    pub fn set_state(&mut self, state: RecordEpisodeStatisticsState) -> Result<()> {
+        if !state.episode_return.is_finite() {
+            return Err(GymnasiumError::ValueError(
+                "RecordEpisodeStatistics episode return must be finite".to_string(),
+            ));
+        }
+        if state.episode_length == 0 && state.episode_return != 0.0 {
+            return Err(GymnasiumError::ValueError(
+                "RecordEpisodeStatistics episode length is zero but the episode return is non-zero"
+                    .to_string(),
+            ));
+        }
+        self.episode_return = state.episode_return;
+        self.episode_length = state.episode_length;
+        Ok(())
     }
 }
 
@@ -241,6 +292,124 @@ mod tests {
             .expect("wrap_step_return succeeds");
 
         assert!(step.info.get("episode").is_some());
+    }
+
+    /// Restoring a mid-episode snapshot onto a fresh wrapper reproduces the exact `"episode"`
+    /// payload the original wrapper emits at the episode end, bit-for-bit in the return.
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn state_round_trip_reproduces_the_terminal_episode_payload_bit_identically() {
+        let env = TestEnv::new(TestEnvConfig).expect("env construction");
+        let mut original = RecordEpisodeStatistics::<TestEnv>::new();
+
+        // Two mid-episode steps with rewards that exercise non-trivial f64 accumulation.
+        for reward in [1.5_f32, 2.25] {
+            original.post_step(&env).expect("post_step succeeds");
+            let mut reward = reward;
+            original
+                .wrap_reward(&env, &mut reward)
+                .expect("wrap_reward succeeds");
+        }
+
+        let snapshot = original.state();
+        assert_eq!(snapshot.episode_length, 2, "snapshot is mid-episode");
+        let mut restored = RecordEpisodeStatistics::<TestEnv>::new();
+        restored
+            .set_state(snapshot.clone())
+            .expect("restoring a freshly snapshotted state must succeed");
+        assert_eq!(
+            restored.state(),
+            snapshot,
+            "state() immediately after set_state() must equal the snapshot"
+        );
+
+        // Drive both wrappers through the same terminal step and compare the emitted payloads.
+        let mut payloads = Vec::new();
+        for wrapper in [&mut original, &mut restored] {
+            wrapper.post_step(&env).expect("post_step succeeds");
+            let mut step = step_return(3.5, true, false);
+            wrapper
+                .wrap_step_return(&env, &mut step)
+                .expect("wrap_step_return succeeds");
+            wrapper
+                .wrap_reward(&env, &mut step.reward)
+                .expect("wrap_reward succeeds");
+            let InfoValue::Map(episode) = step
+                .info
+                .get("episode")
+                .expect("episode stats injected on terminal step")
+                .clone()
+            else {
+                panic!("expected episode info to be a nested map");
+            };
+            payloads.push(episode);
+        }
+        let (Some(InfoValue::F64(original_return)), Some(InfoValue::F64(restored_return))) =
+            (payloads[0].get("r"), payloads[1].get("r"))
+        else {
+            panic!("expected f64 episode returns");
+        };
+        assert_eq!(
+            original_return.to_bits(),
+            restored_return.to_bits(),
+            "restored wrapper must reproduce a bit-identical episode return"
+        );
+        assert_eq!(payloads[0].get("l"), Some(&InfoValue::U64(3)));
+        assert_eq!(payloads[0].get("l"), payloads[1].get("l"));
+        assert_eq!(original.state(), restored.state());
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn set_state_rejects_non_finite_and_incoherent_states_without_mutation() {
+        let env = TestEnv::new(TestEnvConfig).expect("env construction");
+        let mut wrapper = RecordEpisodeStatistics::<TestEnv>::new();
+        wrapper.post_step(&env).expect("post_step succeeds");
+        let mut reward = 2.0_f32;
+        wrapper
+            .wrap_reward(&env, &mut reward)
+            .expect("wrap_reward succeeds");
+        let before = wrapper.state();
+
+        for state in [
+            RecordEpisodeStatisticsState {
+                episode_return: f64::NAN,
+                episode_length: 1,
+            },
+            RecordEpisodeStatisticsState {
+                episode_return: f64::INFINITY,
+                episode_length: 1,
+            },
+            RecordEpisodeStatisticsState {
+                episode_return: 1.0,
+                episode_length: 0,
+            },
+        ] {
+            let error = wrapper
+                .set_state(state)
+                .expect_err("an invalid restored state must be rejected");
+            assert!(matches!(error, crate::GymnasiumError::ValueError(_)));
+            assert_eq!(
+                wrapper.state(),
+                before,
+                "a rejected state must leave the wrapper unchanged"
+            );
+        }
+    }
+
+    #[cfg(feature = "serde")]
+    #[test]
+    fn state_serde_round_trip() {
+        let state = RecordEpisodeStatisticsState {
+            episode_return: -3.75,
+            episode_length: 11,
+        };
+
+        let json = serde_json::to_string(&state).expect("state must serialize");
+        let restored: RecordEpisodeStatisticsState =
+            serde_json::from_str(&json).expect("state must deserialize");
+
+        assert_eq!(state, restored, "serde round-trip must be lossless");
     }
 
     #[cfg(feature = "ndarray")]

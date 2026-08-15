@@ -518,6 +518,63 @@ fn dict_space_keeps_insertion_order_for_keys_and_validation() {
     );
 }
 
+/// Terminology test: Tuple/Dict composite spaces are **flattened homogeneous tensor** spaces,
+/// exactly as documented. The public value representation is one flat rank-1 tensor of one dtype
+/// whose elements are the member tensors concatenated in declared order — heterogeneous member
+/// dtypes are unrepresentable by construction (`TupleSpace<A, T>` has a single element type
+/// parameter). A structured value that carries the right element count in the wrong (non-flat)
+/// shape is rejected with a typed `WrongShape` issue: composite spaces never silently reshape or
+/// re-flatten a value on the consumer's behalf.
+#[test]
+fn composite_spaces_pin_the_flattened_homogeneous_tensor_contract() {
+    let tuple = TupleSpace::<f32, ArrayF32>::new(vec![
+        DynSpaceSampleUniform::new(BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap()),
+        DynSpaceSampleUniform::new(BoxSpace::new_identical_bounds(vec![2], 10.0, 20.0).unwrap()),
+    ])
+    .unwrap();
+    let dict = DictSpace::<f32, ArrayF32>::new(vec![
+        (
+            "a".to_string(),
+            DynSpaceSampleUniform::new(BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0).unwrap()),
+        ),
+        (
+            "b".to_string(),
+            DynSpaceSampleUniform::new(
+                BoxSpace::new_identical_bounds(vec![2], 10.0, 20.0).unwrap(),
+            ),
+        ),
+    ])
+    .unwrap();
+
+    // The public tensor shape is the flat rank-1 concatenation, not a nested/structured shape.
+    assert_eq!(tuple.shape(), &[4], "flat element-count shape, rank 1");
+    assert_eq!(dict.shape(), &[4], "flat element-count shape, rank 1");
+    assert_eq!(
+        fixed_tensor_shape_of::<f32, ArrayF32, _>(&tuple).unwrap(),
+        &[4],
+        "batching consumes the same flat shape"
+    );
+
+    // A flat value decomposes per member offset in declared order.
+    let flat = array_f32(&[4], vec![0.25, -0.5, 12.0, 19.0]);
+    assert!(tuple.contains(&flat));
+    assert!(dict.contains(&flat));
+
+    // The same elements in a structured [2, 2] layout are explicitly rejected as WrongShape —
+    // no silent flattening of structured values.
+    let structured = array_f32(&[2, 2], vec![0.25, -0.5, 12.0, 19.0]);
+    for check in [tuple.check(&structured), dict.check(&structured)] {
+        assert_eq!(
+            check.issue(),
+            Some(&SpaceCheckIssue::WrongShape {
+                expected: vec![4],
+                actual: vec![2, 2],
+            }),
+            "a structured value with the right element count must be rejected, not reshaped"
+        );
+    }
+}
+
 #[test]
 fn composite_spaces_sample_flattened_values() {
     let space = TupleSpace::<usize, ArrayUsize>::new(vec![

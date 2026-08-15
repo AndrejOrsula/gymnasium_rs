@@ -1,3 +1,11 @@
+//! Offline TUI playback of recorded trajectory/metrics JSONL and Arrow summaries.
+//!
+//! `watch` is deliberately **eager and offline**: it consumes a completed file (lazily indexed,
+//! decoding at most one episode on demand) and has **no follow/live-file mode** — it never tails
+//! a file that a trainer is still appending to. A streaming follow mode is deliberately out of
+//! scope until a real consumer needs it. Unsupported inputs fail with explicit errors (format
+//! guidance, bounded-row/series rejections below), never by silently degrading.
+
 use std::{
     collections::BTreeMap,
     fs::File,

@@ -307,3 +307,134 @@ fn vector_record_episode_statistics_emits_on_a_truncation_only_step() {
     );
     assert_eq!(wrapper.episode_lengths(), &[2]);
 }
+
+/// Restoring a mid-episode snapshot onto a fresh wrapper over an env positioned at the same point
+/// reproduces the exact `"episode"` payload the original emits at each lane's episode end.
+#[test]
+fn vector_record_episode_statistics_state_round_trip_restores_mid_episode_lane_counters() {
+    let mut original = WrappedVectorEnv::new(
+        split_env(4, 6, VectorAutoResetMode::Disabled),
+        VectorRecordEpisodeStatistics::new(),
+    );
+    original.reset(VectorResetOptions::new()).unwrap();
+    for _ in 0..2 {
+        original.step(actions(&[0, 0])).unwrap();
+    }
+
+    let snapshot = original.wrapper.state();
+    assert_eq!(
+        snapshot.episode_lengths,
+        vec![2, 2],
+        "the snapshot must be taken mid-episode, or the restore proves nothing"
+    );
+    assert_eq!(snapshot.episode_returns, vec![3.0, 3.0]);
+
+    // Position the restore target's env at the same point BEFORE the wrapper attaches, so the
+    // wrapper's counters exist only because `set_state` installs them.
+    let mut inner = split_env(4, 6, VectorAutoResetMode::Disabled);
+    inner.reset(VectorResetOptions::new()).unwrap();
+    for _ in 0..2 {
+        inner.step(actions(&[0, 0])).unwrap();
+    }
+    let mut restored = WrappedVectorEnv::new(inner, VectorRecordEpisodeStatistics::new());
+    restored
+        .wrapper
+        .set_state(snapshot.clone())
+        .expect("restoring a freshly snapshotted state must succeed");
+    assert_eq!(
+        restored.wrapper.state(),
+        snapshot,
+        "state() immediately after set_state() must equal the snapshot"
+    );
+
+    // Lane 0 ends at step 4 (r = 1+2+3+4 = 10, l = 4); both streams must agree on every step.
+    for step_index in 3..=4 {
+        let original_step = original.step(actions(&[0, 0])).unwrap();
+        let restored_step = restored.step(actions(&[0, 0])).unwrap();
+        for lane in 0..2 {
+            assert_eq!(
+                vector_record_episode_entry(&original_step.infos, lane),
+                vector_record_episode_entry(&restored_step.infos, lane),
+                "step {step_index} lane {lane}: episode payload diverged after the restore"
+            );
+        }
+        if step_index == 4 {
+            assert_eq!(
+                vector_record_episode_entry(&original_step.infos, 0),
+                Some(vector_record_episode_expected(10.0, 4)),
+                "the terminal payload must include the pre-snapshot return and length"
+            );
+        }
+    }
+    assert_eq!(original.wrapper.state(), restored.wrapper.state());
+}
+
+/// Every invalid [`VectorRecordEpisodeStatisticsState`] is rejected without mutating the wrapper:
+/// internal length disagreement, non-finite returns, a zero-length lane with a non-zero return,
+/// and a lane count that disagrees with the established vector width.
+#[test]
+fn vector_record_episode_statistics_set_state_rejects_invalid_states_without_mutation() {
+    use gymnasium_core::wrappers::vector_record_episode_statistics::VectorRecordEpisodeStatisticsState;
+
+    let mut established = WrappedVectorEnv::new(
+        split_env(10, 10, VectorAutoResetMode::Disabled),
+        VectorRecordEpisodeStatistics::new(),
+    );
+    established.reset(VectorResetOptions::new()).unwrap();
+    established.step(actions(&[0, 0])).unwrap();
+    let before = established.wrapper.state();
+
+    for (case, state) in [
+        (
+            "internally inconsistent lengths",
+            VectorRecordEpisodeStatisticsState {
+                episode_returns: vec![1.0, 2.0],
+                episode_lengths: vec![1],
+            },
+        ),
+        (
+            "non-finite return",
+            VectorRecordEpisodeStatisticsState {
+                episode_returns: vec![f64::NAN, 2.0],
+                episode_lengths: vec![1, 1],
+            },
+        ),
+        (
+            "zero-length lane with non-zero return",
+            VectorRecordEpisodeStatisticsState {
+                episode_returns: vec![1.0, 2.0],
+                episode_lengths: vec![0, 1],
+            },
+        ),
+        (
+            "width mismatch against the established wrapper",
+            VectorRecordEpisodeStatisticsState {
+                episode_returns: vec![1.0, 2.0, 3.0],
+                episode_lengths: vec![1, 1, 1],
+            },
+        ),
+    ] {
+        let message = error_string(established.wrapper.set_state(state));
+        assert!(
+            !message.is_empty(),
+            "{case}: rejection must carry a message"
+        );
+        assert_eq!(
+            established.wrapper.state(),
+            before,
+            "{case}: a rejected state must leave the wrapper unchanged"
+        );
+    }
+
+    // A fresh wrapper has no established width, so it adopts any internally consistent state.
+    let mut fresh: VectorRecordEpisodeStatistics<CounterVectorEnv> =
+        VectorRecordEpisodeStatistics::new();
+    fresh
+        .set_state(VectorRecordEpisodeStatisticsState {
+            episode_returns: vec![1.5, 0.0, 2.5],
+            episode_lengths: vec![2, 0, 1],
+        })
+        .expect("a fresh wrapper must adopt an internally consistent three-lane state");
+    assert_eq!(fresh.episode_returns(), &[1.5, 0.0, 2.5]);
+    assert_eq!(fresh.episode_lengths(), &[2, 0, 1]);
+}

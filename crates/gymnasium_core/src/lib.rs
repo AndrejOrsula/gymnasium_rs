@@ -57,12 +57,14 @@ pub use wrappers::{
     clipping::ActionClipping,
     normalize::{NormalizeObservation, NormalizeObservationState},
     normalize_reward::{NormalizeReward, NormalizeRewardState},
-    record_episode_statistics::RecordEpisodeStatistics,
+    record_episode_statistics::{RecordEpisodeStatistics, RecordEpisodeStatisticsState},
     time_limit::TimeLimit,
     vector::{VectorWrapper, WrappedVectorEnv},
     vector_normalize::VectorNormalizeObservation,
     vector_normalize_reward::{VectorNormalizeReward, VectorNormalizeRewardState},
-    vector_record_episode_statistics::VectorRecordEpisodeStatistics,
+    vector_record_episode_statistics::{
+        VectorRecordEpisodeStatistics, VectorRecordEpisodeStatisticsState,
+    },
     WrappedEnv, Wrapper,
 };
 

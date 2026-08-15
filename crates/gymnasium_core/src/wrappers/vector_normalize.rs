@@ -236,20 +236,26 @@ where
             .map(ToOwned::to_owned)
             .collect();
 
-        // Stage everything on a copy of the running statistics until the backend replacement
-        // succeeds, so an export/import error cannot advance wrapper state without changing the
-        // observations.
-        let mut staged = self.stats.clone();
-        if matches!(pass, Pass::Primary) {
-            // Every worker row updates the shared estimator before any row is normalized, so all
-            // lanes of one batch are normalized with the same statistics.
-            for row in &rows {
-                staged.update(row)?;
+        // The primary pass stages the update on a copy of the running statistics until the
+        // backend replacement succeeds, so an export/import error cannot advance wrapper state
+        // without changing the observations. The final-observation pass is transform-only: it
+        // normalizes with the current statistics directly and pays no statistics clone.
+        let staged = match &pass {
+            Pass::Primary => {
+                let mut staged = self.stats.clone();
+                // Every worker row updates the shared estimator before any row is normalized, so
+                // all lanes of one batch are normalized with the same statistics.
+                for row in &rows {
+                    staged.update(row)?;
+                }
+                Some(staged)
             }
-        }
+            Pass::FinalOnly(_) => None,
+        };
+        let stats = staged.as_ref().unwrap_or(&self.stats);
         for (worker_index, row) in rows.iter_mut().enumerate() {
             if selected(worker_index) {
-                staged.normalize_in_place(row, self.epsilon)?;
+                stats.normalize_in_place(row, self.epsilon)?;
             }
         }
 
@@ -276,7 +282,9 @@ where
         }
 
         observations.replace_from_vec(converted_values)?;
-        self.stats = staged;
+        if let Some(staged) = staged {
+            self.stats = staged;
+        }
         Ok(())
     }
 }

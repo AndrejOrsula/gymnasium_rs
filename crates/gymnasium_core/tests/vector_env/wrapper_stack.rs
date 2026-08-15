@@ -4,11 +4,11 @@ use gymnasium_core::wrappers::vector::WrappedVectorEnv;
 use gymnasium_core::wrappers::vector_normalize::VectorNormalizeObservation;
 use gymnasium_core::wrappers::vector_normalize_reward::VectorNormalizeReward;
 use gymnasium_core::wrappers::vector_record_episode_statistics::VectorRecordEpisodeStatistics;
-use gymnasium_core::{VectorAutoResetMode, VectorResetOptions};
+use gymnasium_core::{VectorAutoResetMode, VectorEnv, VectorResetOptions};
 
 use crate::{
     actions, split_env, values, vector_record_episode_entry, vector_record_episode_expected,
-    CounterVectorEnv,
+    CounterEnv, CounterVectorEnv,
 };
 
 // ---------------------------------------------------------------------------
@@ -128,34 +128,56 @@ fn vector_wrapper_stack_records_raw_returns_while_emitting_normalized_rewards() 
     );
 }
 
-/// Checkpointing the whole stack: snapshot both normalizers, restore them into a freshly built
-/// stack, and continue both runs across a termination — the two streams must stay bit-identical in
-/// rewards, observations and emitted `"episode"` payloads.
+/// Checkpointing the whole stack MID-EPISODE: snapshot all three wrappers — both normalizers and
+/// the per-lane episode counters — restore them into a freshly built stack, and continue both runs
+/// across each lane's termination. The two streams must stay bit-identical in rewards,
+/// observations, and emitted `"episode"` payloads.
 ///
-/// The snapshot is deliberately taken right after a full `reset`, because
-/// `VectorRecordEpisodeStatistics` exposes no `state()`/`set_state()` pair (its counters are
-/// per-lane episode bookkeeping, not running statistics). A full reset zeroes those counters in
-/// both stacks, which is what makes the *whole* stack — not just the two normalizers — restorable
-/// to a common point. Checkpointing mid-episode would restore the statistics faithfully but would
-/// leave the freshly built statistics wrapper's counters at zero.
+/// Every stateful wrapper of the stack exposes a `state()`/`set_state()` pair, so the snapshot
+/// point no longer needs to be a reset boundary (the historical `CHECKPOINT-01` limitation, when
+/// `VectorRecordEpisodeStatistics` had no snapshot door and only reset-boundary resume was
+/// bit-restorable).
+///
+/// The restore target's underlying environment is positioned by stepping the INNER vector env
+/// directly, before the wrappers are attached. Every wrapper of the restored stack therefore holds
+/// state that came exclusively from `set_state`: a no-op restore would leave empty normalizer
+/// statistics (identity transforms) and zeroed episode counters (an `"episode"` payload with a
+/// too-small return/length at the first termination), which the bite arm below demonstrates.
 #[test]
-fn vector_wrapper_stack_state_round_trip_reproduces_a_bit_identical_continuation() {
-    let mut original = recommended_stack(split_env(3, 5, VectorAutoResetMode::NextStep));
+fn vector_wrapper_stack_mid_episode_state_round_trip_reproduces_a_bit_identical_continuation() {
+    // Lane 0 terminates at step 5, lane 1 at step 7; after 3 steps both are strictly mid-episode.
+    let mut original = recommended_stack(split_env(5, 7, VectorAutoResetMode::NextStep));
     original.reset(VectorResetOptions::new()).unwrap();
-    for _ in 0..2 {
+    for _ in 0..3 {
         original.step(actions(&[0, 0])).unwrap();
     }
-    original.reset(VectorResetOptions::new()).unwrap();
 
     let observation_snapshot = original.wrapper.state();
     let reward_snapshot = original.env.wrapper.state();
+    let statistics_snapshot = original.env.env.wrapper.state();
     assert!(
         observation_snapshot.count > 0,
         "the snapshot must carry real accumulated statistics, or the restore proves nothing"
     );
+    assert_eq!(
+        statistics_snapshot.episode_lengths,
+        vec![3, 3],
+        "the snapshot must be taken mid-episode, or the counter restore proves nothing"
+    );
+    assert_eq!(statistics_snapshot.episode_returns, vec![6.0, 6.0]);
 
-    let mut restored = recommended_stack(split_env(3, 5, VectorAutoResetMode::NextStep));
-    restored.reset(VectorResetOptions::new()).unwrap();
+    /// A stack whose inner env is stepped to the snapshot point BEFORE the wrappers attach, so
+    /// wrapper state exists only if `set_state` installs it.
+    fn aligned_stack() -> RecommendedStack {
+        let mut inner = split_env(5, 7, VectorAutoResetMode::NextStep);
+        inner.reset(VectorResetOptions::new()).unwrap();
+        for _ in 0..3 {
+            inner.step(actions(&[0, 0])).unwrap();
+        }
+        recommended_stack(inner)
+    }
+
+    let mut restored = aligned_stack();
     restored
         .wrapper
         .set_state(observation_snapshot.clone())
@@ -165,14 +187,22 @@ fn vector_wrapper_stack_state_round_trip_reproduces_a_bit_identical_continuation
         .wrapper
         .set_state(reward_snapshot.clone())
         .expect("restoring the reward statistics must succeed");
+    restored
+        .env
+        .env
+        .wrapper
+        .set_state(statistics_snapshot.clone())
+        .expect("restoring the episode counters must succeed");
     assert_eq!(restored.wrapper.state(), observation_snapshot);
     assert_eq!(restored.env.wrapper.state(), reward_snapshot);
+    assert_eq!(restored.env.env.wrapper.state(), statistics_snapshot);
 
-    // Bite check: an identically built stack that resets but never restores must NOT reproduce the
-    // stream, so a no-op `set_state` could not pass this test.
-    let mut unrestored = recommended_stack(split_env(3, 5, VectorAutoResetMode::NextStep));
-    unrestored.reset(VectorResetOptions::new()).unwrap();
+    // Bite check: an env-aligned stack that never restores must NOT reproduce the stream — its
+    // normalizers start empty and its episode counters start at zero, so a no-op `set_state`
+    // could not pass this test, including for the episode-payload comparison specifically.
+    let mut unrestored = aligned_stack();
     let mut unrestored_diverged = false;
+    let mut unrestored_episode_diverged = false;
 
     for step_index in 1..=5 {
         let original_step = original.step(actions(&[0, 0])).unwrap();
@@ -206,6 +236,11 @@ fn vector_wrapper_stack_state_round_trip_reproduces_a_bit_identical_continuation
                 vector_record_episode_entry(&restored_step.infos, lane),
                 "step {step_index} lane {lane}: episode statistics diverged after the restore"
             );
+            unrestored_episode_diverged |= {
+                let original_entry = vector_record_episode_entry(&original_step.infos, lane);
+                original_entry.is_some()
+                    && original_entry != vector_record_episode_entry(&unrestored_step.infos, lane)
+            };
         }
 
         unrestored_diverged |= original_observations
@@ -218,13 +253,20 @@ fn vector_wrapper_stack_state_round_trip_reproduces_a_bit_identical_continuation
         unrestored_diverged,
         "a stack that never restored the snapshot must produce a different stream"
     );
+    assert!(
+        unrestored_episode_diverged,
+        "without the counter restore the terminal `\"episode\"` payload must be wrong (its \
+         pre-snapshot return/length is missing), or the counter restore proves nothing"
+    );
 
-    // The run crossed lane 0's termination (step 3) and its NextStep synthetic reset entry
-    // (step 4), so the episode payloads compared above were not all `None`.
+    // The continuation crossed lane 0's termination at step 5 (episode r = 1+2+3+4+5 = 15, l = 5,
+    // of which r = 6, l = 3 came from the restored snapshot) and its NextStep synthetic reset
+    // entry, plus lane 1's termination at step 7 and ITS synthetic reset entry on the final step.
     assert_eq!(
         original.env.env.wrapper.episode_lengths(),
-        &[1, 5],
-        "lane 0 restarted after its termination; lane 1 is still in its first episode"
+        &[2, 0],
+        "lane 0 took two steps of its next episode; lane 1's next episode restarts exactly at \
+         its synthetic reset entry on the final continuation step"
     );
 
     assert_eq!(
@@ -238,12 +280,110 @@ fn vector_wrapper_stack_state_round_trip_reproduces_a_bit_identical_continuation
         "the reward statistics must stay in lockstep after the restore"
     );
     assert_eq!(
-        original.env.env.wrapper.episode_returns(),
-        restored.env.env.wrapper.episode_returns(),
+        original.env.env.wrapper.state(),
+        restored.env.env.wrapper.state(),
         "the per-lane episode counters must stay in lockstep after the restore"
     );
+}
+
+/// The one empty-state convention shared by every checkpointable wrapper, scalar and vector: a
+/// freshly constructed wrapper snapshots as the canonical empty state, empty statistics with a
+/// non-zero count are rejected by every restore door, and a zero-count state with a non-zero
+/// in-flight accumulator is rejected by every door that carries one. Scalar and vector
+/// observation normalizers share [`NormalizeObservationState`] itself, so their snapshots are
+/// interchangeable in both directions.
+#[test]
+fn scalar_and_vector_checkpoint_states_share_one_empty_state_convention() {
+    use gymnasium_core::wrappers::normalize::{NormalizeObservation, NormalizeObservationState};
+    use gymnasium_core::wrappers::normalize_reward::{NormalizeReward, NormalizeRewardState};
+    use gymnasium_core::wrappers::record_episode_statistics::RecordEpisodeStatisticsState;
+    use gymnasium_core::wrappers::vector_normalize_reward::VectorNormalizeRewardState;
+    use gymnasium_core::wrappers::vector_record_episode_statistics::VectorRecordEpisodeStatisticsState;
+    use gymnasium_core::{GymnasiumError, RecordEpisodeStatistics};
+
+    // Fresh wrappers snapshot as the canonical empty state.
     assert_eq!(
-        original.env.env.wrapper.episode_lengths(),
-        restored.env.env.wrapper.episode_lengths()
+        RecordEpisodeStatistics::<CounterEnv>::new().state(),
+        RecordEpisodeStatisticsState {
+            episode_return: 0.0,
+            episode_length: 0,
+        }
     );
+    assert_eq!(
+        VectorRecordEpisodeStatistics::<CounterVectorEnv>::new().state(),
+        VectorRecordEpisodeStatisticsState {
+            episode_returns: Vec::new(),
+            episode_lengths: Vec::new(),
+        }
+    );
+    let scalar_empty = NormalizeObservation::<CounterEnv>::new().state();
+    let vector_empty = VectorNormalizeObservation::<CounterVectorEnv>::new().state();
+    assert_eq!(scalar_empty, vector_empty, "one shared empty snapshot");
+
+    // A fresh snapshot restores onto a fresh wrapper of the sibling kind in both directions.
+    NormalizeObservation::<CounterEnv>::new()
+        .set_state(vector_empty)
+        .expect("a fresh vector snapshot must restore onto a fresh scalar wrapper");
+    VectorNormalizeObservation::<CounterVectorEnv>::new()
+        .set_state(scalar_empty)
+        .expect("a fresh scalar snapshot must restore onto a fresh vector wrapper");
+
+    // Empty statistics with a non-zero count are rejected by both observation doors identically.
+    let empty_parts_with_count = NormalizeObservationState {
+        mean: Vec::new(),
+        m2: Vec::new(),
+        count: 1,
+    };
+    for (door, result) in [
+        (
+            "scalar",
+            NormalizeObservation::<CounterEnv>::new().set_state(empty_parts_with_count.clone()),
+        ),
+        (
+            "vector",
+            VectorNormalizeObservation::<CounterVectorEnv>::new().set_state(empty_parts_with_count),
+        ),
+    ] {
+        assert!(
+            matches!(result, Err(GymnasiumError::ValueError(_))),
+            "{door}: empty mean/m2 with count > 0 must be rejected"
+        );
+    }
+
+    // A zero-count state with a non-zero in-flight accumulator is rejected by every door that
+    // carries one, scalar and vector alike.
+    assert!(matches!(
+        NormalizeReward::<CounterEnv>::new().set_state(NormalizeRewardState {
+            discounted_return: 1.0,
+            mean: 0.0,
+            m2: 0.0,
+            count: 0,
+        }),
+        Err(GymnasiumError::ValueError(_))
+    ));
+    assert!(matches!(
+        VectorNormalizeReward::<CounterVectorEnv>::new().set_state(VectorNormalizeRewardState {
+            discounted_returns: vec![1.0],
+            mean: 0.0,
+            m2: 0.0,
+            count: 0,
+        }),
+        Err(GymnasiumError::ValueError(_))
+    ));
+    assert!(matches!(
+        RecordEpisodeStatistics::<CounterEnv>::new().set_state(RecordEpisodeStatisticsState {
+            episode_return: 1.0,
+            episode_length: 0,
+        }),
+        Err(GymnasiumError::ValueError(_))
+    ));
+    assert!(matches!(
+        VectorRecordEpisodeStatistics::<CounterVectorEnv>::new().set_state(
+            VectorRecordEpisodeStatisticsState {
+                episode_returns: vec![1.0],
+                episode_lengths: vec![0],
+            }
+        ),
+        Err(GymnasiumError::ValueError(_))
+    ));
 }

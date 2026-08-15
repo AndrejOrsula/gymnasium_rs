@@ -1,3 +1,25 @@
+//! Experimental Arrow IPC interchange for trajectory batches.
+//!
+//! # Opaque-interchange contract (intentional limit)
+//!
+//! This is an **opaque interchange format**, not an analytical Arrow schema:
+//! tensor payloads (`*_shape`/`*_values` column pairs) and info payloads
+//! (`reset_info`/`info`) are stored as **JSON text in UTF-8 (`Utf8`) columns**,
+//! and composite (Tuple/Dict) values arrive already flattened into homogeneous
+//! tensors by the owning space. Arrow-side consumers get framing, row
+//! lifecycle validation, and metadata; they do not get typed columnar access
+//! into tensor elements. The schema marker
+//! `gymnasium_rs.arrow_schema = "experimental"` names this contract; readers
+//! reject any other marker value (and its absence) explicitly instead of
+//! guessing. Migrating shapes/values/infos to typed Arrow columns is a
+//! deliberate future decision requiring a concrete consumer, a schema-version
+//! transition, and migration tests — not an incremental change here.
+//!
+//! The exact column names, physical types, and nullability are owned by
+//! [`required_arrow_fields`] and pinned by the
+//! `arrow_schema_pins_exact_column_names_types_nullability_and_metadata_keys`
+//! schema test; the metadata key vocabulary is owned by [`arrow_metadata`].
+
 use super::writer::{preflight_output_paths, AtomicFilePublisher, TrajectoryWriter};
 use super::{
     validate_final_observation_rule, validate_tensor_element_count, AutoResetMode, DatasetMetadata,

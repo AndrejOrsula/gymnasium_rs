@@ -6,6 +6,16 @@
 //! The older [`NativeEnvCatalog::make`] and [`NativeEnvCatalog::make_vector`]
 //! names remain discrete compatibility shims.
 //!
+//! Resident CubeCL device families (the `CartPoleCubeVectorEnv` backends and
+//! the `WgpuResident*` environments in `classic_control`) are deliberately
+//! **not** registered in this catalog: their device/lease lifecycle and typed
+//! `DeviceStep` surfaces are constructed directly on the concrete types, and
+//! forcing them through the catalog's erased host scalar/vector families would
+//! discard exactly that surface. Keeping the two construction paths separate
+//! is a deliberate current-roadmap capability decision, not an omission; a
+//! catalog request for a resident family therefore fails as an unknown ID
+//! rather than silently degrading to a host implementation.
+//!
 //! # Private seam map
 //!
 //! The catalog's cross-cutting concerns each have ONE private owner:

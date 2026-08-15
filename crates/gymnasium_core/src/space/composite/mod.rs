@@ -1,3 +1,13 @@
+//! Composite (Tuple/Dict) spaces over **flattened homogeneous tensors**.
+//!
+//! This is an intentional representation limit for the current roadmap: a composite value is one
+//! flat rank-1 tensor of a single dtype whose elements are the member tensors concatenated in
+//! declared order. Heterogeneous member dtypes are unrepresentable by construction (one element
+//! type parameter per space), and a structured value with the right element count in the wrong
+//! shape is rejected with a typed `WrongShape` issue rather than silently reshaped. A genuinely
+//! heterogeneous canonical value model is a deliberate future decision requiring batching and
+//! Python conversion designs of its own, not an incremental change here.
+
 pub mod hashmap;
 pub mod vec;
 
