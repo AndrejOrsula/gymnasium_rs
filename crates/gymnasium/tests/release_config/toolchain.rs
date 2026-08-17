@@ -74,8 +74,12 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
         "beautysh should install setuptools so pkg_resources is available"
     );
     assert!(
-        pre_commit.contains("\"crate,ratatui,ot\""),
-        "codespell should ignore crate, ratatui, and OT domain terms"
+        pre_commit.contains("\"crate,ratatui,ot,ser,bu,ths,implementors\""),
+        "codespell should ignore domain terms plus the code identifiers and rustdoc convention added 2026-08-17"
+    );
+    assert!(
+        pre_commit.contains("exclude: (Cargo\\.lock|\\.snap$)"),
+        "codespell must not spell-edit rendered TUI snapshot fixtures"
     );
     for required in [
         "[tool.isort]",

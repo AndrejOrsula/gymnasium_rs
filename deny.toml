@@ -12,10 +12,15 @@ targets = [
 unmaintained = "all"
 ignore = [
     # Author-accepted 2026-08-14: `paste` is an unmaintained compile-time
-    # proc-macro reached only transitively through
-    # `burn-ndarray`/`macerator`; no safe upgrade exists and upstream `burn`
-    # owns the migration. Revisit when `burn` moves.
+    # proc-macro reached only transitively through `burn-ndarray`/`macerator`;
+    # no safe upgrade exists and upstream `burn` owns the migration. Revisit
+    # when `burn` moves.
     { id = "RUSTSEC-2024-0436", reason = "unmaintained compile-time proc-macro via burn-ndarray/macerator; no safe upgrade; upstream-owned migration" },
+    # Author-accepted 2026-08-17 (all-features graph): `bincode` is flagged
+    # unmaintained and reaches this workspace only transitively through
+    # `burn-core` under the optional burn capability; upstream `burn` owns the
+    # migration. Revisit when `burn` moves.
+    { id = "RUSTSEC-2025-0141", reason = "unmaintained transitive dependency via burn-core; upstream-owned migration" },
 ]
 
 # Considered when running `cargo deny check licenses`
@@ -35,7 +40,14 @@ allow = [
     "Unicode-DFS-2016",               # https://spdx.org/licenses/Unicode-DFS-2016.html
     "Zlib",                           # https://spdx.org/licenses/Zlib.html
 ]
-exceptions = []
+# Author-accepted 2026-08-17: narrow per-crate exceptions for the two
+# licenses reached only through the optional cubecl/burn capability
+# graph (visible under `--all-features`); neither license enters the
+# default graph. Revisit if either crate spreads.
+exceptions = [
+    { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
+    { allow = ["BSL-1.0"], crate = "xxhash-rust" },
+]
 
 [licenses.private]
 ignore = true

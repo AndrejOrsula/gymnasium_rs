@@ -551,7 +551,10 @@ pub fn augment_report_with_package_version(report: &Path) -> Result<String, Box<
         "{},\n  \"gymnasium_package_version\": \"{escaped_version}\"\n{after}",
         before.trim_end()
     );
-    fs::write(report, &patched)?;
+    // Trailing newline keeps the committed artifact invariant under the
+    // repository's end-of-file pre-commit hook; the report
+    // comparison is normalized (parsed), so the byte is contract-neutral.
+    fs::write(report, format!("{}\n", patched.trim_end()))?;
 
     Ok(package_version)
 }
