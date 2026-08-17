@@ -272,11 +272,8 @@ where
         let mut reset_observations = (0..num_envs).map(|_| None).collect::<Vec<_>>();
         let mut committed_workers = Vec::new();
 
-        for (worker_index, (should_reset, worker_options)) in reset_mask
-            .iter()
-            .copied()
-            .zip(worker_options.into_iter())
-            .enumerate()
+        for (worker_index, (should_reset, worker_options)) in
+            reset_mask.iter().copied().zip(worker_options).enumerate()
         {
             if should_reset {
                 let reset = match self.envs[worker_index].reset_with(worker_options) {
