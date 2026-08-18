@@ -189,11 +189,33 @@ jobs:
           files: lcov.info
           fail_ci_if_error: false
 
-      ## Generated gymnasium_sys provenance gate (see crates/gymnasium_sys/README.md).
-      ## CI provisions a checkout of the exact pinned pyo3_bindgen revision; a
-      ## missing pin, inaccessible generator repository, or absent Gymnasium
-      ## fails these steps rather than skipping. Placed last so
-      ## doctest/clippy/doc/coverage above still run even if this gate fails.
+  ## Generated gymnasium_sys provenance gate (see crates/gymnasium_sys/README.md).
+  ## CI provisions a checkout of the exact pinned pyo3_bindgen revision; a missing pin,
+  ## inaccessible generator repository, or absent Gymnasium fails these steps rather than
+  ## skipping.
+  ##
+  ## This is deliberately its own job. It fails closed whenever the pinned generator
+  ## cannot be provisioned, which is the standing state until the private-checkout secret
+  ## exists, and while it lived inside the `cargo` matrix that one expected failure made
+  ## all three toolchain jobs red. That cost more than tidiness: a permanently red job
+  ## cannot be adopted as a required status check, so nothing could gate merges on the
+  ## build actually passing. Separating it lets each toolchain job report its own result
+  ## honestly while this gate keeps failing closed, and stops the identical check running
+  ## three times over. `publish` requires this job, so provenance still gates a release.
+  provenance:
+    needs: rustfmt
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: Swatinem/rust-cache@v2
+        with:
+          save-if: ${{ github.event_name == 'push'}}
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: actions/setup-python@v7
+        with:
+          python-version: ${{ env.PYTHON_VERSION }}
+      - run: python -m pip install gymnasium==${{ env.GYMNASIUM_VERSION }}
+
       - name: Resolve the pinned pyo3_bindgen generator revision
         id: generator_pin
         run: |
@@ -271,6 +293,9 @@ jobs:
     needs:
       - cargo
       - deny
+      # Provenance moved out of the `cargo` matrix; keep it blocking a release, or
+      # publishing would no longer require the generated bindings to be current.
+      - provenance
     runs-on: ubuntu-latest
     env:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}

@@ -125,6 +125,25 @@ fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
              provenance gate against it (missing inputs fail, nothing skips): {required}"
         );
     }
+
+    // The gate is its own job rather than trailing steps in the toolchain matrix, so one
+    // expected provenance failure no longer reds every toolchain job and those jobs stay
+    // eligible as required status checks. The release must still wait for it, or
+    // publishing would stop requiring the generated bindings to be current.
+    assert!(
+        workflow.contains("\n  provenance:"),
+        "the provenance gate should be its own job, not steps inside the toolchain matrix"
+    );
+    let publish = workflow
+        .split_once("\n  publish:")
+        .expect("rust CI should define a publish job")
+        .1;
+    for required in ["- cargo", "- deny", "- provenance"] {
+        assert!(
+            publish.contains(required),
+            "the publish job must wait for the `{required}` job so a release cannot skip it"
+        );
+    }
 }
 
 #[test]
