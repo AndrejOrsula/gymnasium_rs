@@ -159,7 +159,7 @@ fn cli_owns_optional_tui_routing_and_legacy_ratatui_surfaces_are_removed() {
         "CLI should not depend directly on Ratatui"
     );
     assert!(
-        workspace_manifest.contains("sha2 = { version = \"0.10.9\" }"),
+        workspace_manifest.contains("sha2 = { version = \"0.11.0\" }"),
         "workspace should own the CLI fixture hash dependency version"
     );
 

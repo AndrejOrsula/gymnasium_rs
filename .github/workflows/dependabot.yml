@@ -21,5 +21,22 @@ jobs:
       - name: Approve the PR
         run: gh pr review --approve "$PR_URL"
         continue-on-error: true
+      # `gh pr merge --auto` only waits for REQUIRED status checks, and `dev` has no
+      # branch protection, so this merged regardless of CI. On 2026-08-18 that landed
+      # sha2 0.10.9 -> 0.11.0 (PR #50) on `dev` even though its own CI had failed at
+      # `cargo check --all-features`; because the merge push is made with GITHUB_TOKEN it
+      # triggered no `dev` run either, so the broken tree went unreported.
+      #
+      # The metadata above was already fetched but never consulted. Restricting the
+      # automatic path to patch updates keeps routine bumps hands-off while sending
+      # anything that can carry a breaking change (a 0.x minor is exactly that) to human
+      # review. This is a mitigation, not the fix: the durable fix is branch protection on
+      # `dev` requiring the Rust checks, which is a repository setting rather than a file.
       - name: Enable auto-merge for the PR
+        if: ${{ steps.metadata.outputs.update-type == 'version-update:semver-patch' }}
         run: gh pr merge --auto --squash "$PR_URL"
+      - name: Explain why a non-patch update was left for review
+        if: ${{ steps.metadata.outputs.update-type != 'version-update:semver-patch' }}
+        run: |
+          gh pr comment "$PR_URL" --body \
+            "Left for human review: \`${{ steps.metadata.outputs.update-type }}\` updates are not auto-merged, because they can carry breaking changes (a 0.x minor bump always can). Please confirm CI is green before merging."

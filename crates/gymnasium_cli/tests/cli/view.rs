@@ -78,8 +78,14 @@ fn view_renders_headless_ratatui_grid() {
 
     assert!(output.status.success(), "stderr: {}", stderr(&output));
     let output = stdout(&output);
+    // sha2 0.11 returns a digest that no longer implements `LowerHex`, so format the
+    // bytes directly. This produces the same lowercase, unseparated, two-digits-per-byte
+    // string the previous `{:x}` did, which is why the pinned digest below is unchanged —
+    // the assertion still proves the bump did not alter the hash.
+    let digest = Sha256::digest(output.as_bytes());
+    let digest_hex: String = digest.iter().map(|byte| format!("{byte:02x}")).collect();
     assert_eq!(
-        format!("{:x}", Sha256::digest(output.as_bytes())),
+        digest_hex,
         "92cbdfb931cb5f826640814c8f135edd743437497113ab18d44d2a910ab37368"
     );
     assert_eq!(
