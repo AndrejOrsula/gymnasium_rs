@@ -1,6 +1,7 @@
 //! PRIVATE simulation-policy owner for the resident area: the shared resident state/autoreset
 //! buffer lifecycle ([`ResidentCore`]), the per-step buffer protocol ([`StepBuffers`]), and the
-//! in-kernel [`hash_draw`] PRNG every reset/respawn draw maps onto. Each resident env keeps only
+//! in-kernel [`hash_draw()`] PRNG every reset/respawn draw maps onto (`#[cube]` also emits a
+//! same-named module, so the link is disambiguated to the function). Each resident env keeps only
 //! its own `#[cube(launch)]` kernels and env-specific extras (action handles, `step_count`,
 //! `pipe_serial`); the alloc/commit/transition-assembly policy lives here once.
 

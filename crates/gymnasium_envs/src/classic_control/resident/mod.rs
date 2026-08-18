@@ -21,10 +21,10 @@
 //! published behind a runtime-service trait (only one provider — CubeCL/WGPU — exists; a public
 //! trait would be an interface without a second adapter):
 //!
-//! - `runtime` — provider runtime acquisition ([`runtime::runtime_client`] is the one WGPU
+//! - `runtime` — provider runtime acquisition (`runtime::runtime_client` is the one WGPU
 //!   client-acquisition point), synchronous-panic containment, launch dimensioning, and
 //!   launch-extent/allocation preflight validation.
-//! - `lease` — typed device-lease minting ([`runtime`]-allocated handles → [`CubeClWgpuBuffer`])
+//! - `lease` — typed device-lease minting (`runtime`-allocated handles → `CubeClWgpuBuffer`)
 //!   and host/device action validation, so invalid actions fail before resident mutation.
 //! - `simulation` — the shared simulation policy: the resident state/autoreset buffer lifecycle
 //!   (`ResidentCore`), the per-step buffer protocol (`StepBuffers`), and the in-kernel `hash_draw`

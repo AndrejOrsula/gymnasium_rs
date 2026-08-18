@@ -10,7 +10,7 @@
 //!
 //! - `validation` — the single structural-ingress rule set (tensor element
 //!   counts, the final-observation pairing rule, cross-transition
-//!   [`validation::EpisodeContinuity`]) consumed by serde deserialization via
+//!   `validation::EpisodeContinuity`) consumed by serde deserialization via
 //!   the wire-type `TryFrom` conversions here, the JSONL reader, the Arrow row
 //!   scan, and recorder staging.
 //! - `recorder` — the scalar/vector recorder facades and the per-worker

@@ -227,7 +227,7 @@ without requiring one Rust env object per worker.
 
 ### <a href="#-cli-tool"><img src="https://www.svgrepo.com/show/353478/bash-icon.svg" width="16" height="16"></a> CLI tool
 
-Install the `gymnasium_rs` executable with `cargo`.
+Install the `gymnasium` executable with `cargo`.
 
 ```bash
 cargo install --locked gymnasium_cli

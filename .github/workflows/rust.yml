@@ -158,8 +158,18 @@ jobs:
         run: cargo clippy --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --all-targets --all-features --no-deps --verbose -- --deny warnings
 
       ## [stable] cargo doc
+      # Both variants deny warnings. The public build is what docs.rs renders, and it is
+      # the only one that reports `private_intra_doc_links`; the private build additionally
+      # resolves links into private seams. Neither lint class is caught by the other.
+      - name: stable | cargo doc (public)
+        if: ${{ matrix.toolchain == 'stable' }}
+        env:
+          RUSTDOCFLAGS: --deny warnings
+        run: cargo doc --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --all-features --no-deps --verbose
       - name: stable | cargo doc --document-private-items
         if: ${{ matrix.toolchain == 'stable' }}
+        env:
+          RUSTDOCFLAGS: --deny warnings
         run: cargo doc --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --all-features --no-deps --document-private-items --verbose
 
       ## [stable] Code coverage

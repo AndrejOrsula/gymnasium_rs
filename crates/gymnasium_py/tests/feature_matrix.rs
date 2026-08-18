@@ -26,6 +26,12 @@ compile_error!("the `envs` feature must imply `python`");
 #[cfg(all(feature = "numpy", not(feature = "python")))]
 compile_error!("the `numpy` feature must imply `python`");
 
+// Each arm is a distinct `cfg!` expansion, not a pattern test. When every named
+// feature happens to be enabled they all expand to the literal `true`, which makes
+// this look rewritable as `matches!(name, "envs" | "numpy" | "python")` — but that
+// rewrite reports every named feature as enabled regardless of the active feature
+// set, defeating the implication checks below.
+#[allow(clippy::match_like_matches_macro)]
 fn feature_enabled(name: &str) -> bool {
     match name {
         "envs" => cfg!(feature = "envs"),
