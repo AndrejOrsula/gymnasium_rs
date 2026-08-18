@@ -87,7 +87,13 @@ repos:
             "--no-deps",
             "--document-private-items",
           ]
+      # Miri cannot run at workspace scope: it refuses to build the `gymnasium_py`
+      # cdylib, and the CLI/policy suites shell out and read the checkout. Both hooks
+      # therefore failed on every local run, which only taught readers to ignore red.
+      # Scoped to what Miri can actually interpret, they pass and guard real code:
+      # the pure core logic (62 tests) and one end-to-end CLI execution.
       - id: cargo-miri-test
-        args: ["--workspace"]
+        args: ["-p", "gymnasium_core", "--lib"]
       - id: cargo-miri-run
+        args: ["-p", "gymnasium_cli", "--", "list"]
       - id: cargo-deny-check
