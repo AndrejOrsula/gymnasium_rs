@@ -149,6 +149,10 @@ impl TraceActions<'_> {
     }
 }
 
+/// Opt-out for the Python Gymnasium parity traces. Set it only when `python3` is genuinely
+/// unavailable; every parity assertion below is inert while it is set.
+const SKIP_PYTHON_PARITY_VAR: &str = "GYMNASIUM_RS_SKIP_PYTHON_PARITY";
+
 pub(crate) fn python_gymnasium_trace(
     env_id: &str,
     initial_state: &[f64],
@@ -169,7 +173,23 @@ pub(crate) fn python_gymnasium_trace(
         .output()
     {
         Ok(output) => output,
-        Err(err) if err.kind() == std::io::ErrorKind::NotFound => return Ok(None),
+        // A missing interpreter is the one condition under which parity genuinely cannot
+        // be checked. Skipping silently would let every parity test pass while verifying
+        // nothing, so the skip has to be asked for: a developer-optional job may skip only
+        // with an explicit reason, and the opt-out is that reason. Without it this is a
+        // hard failure, so a `python3` that disappears from CI cannot quietly delete this coverage.
+        Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
+            return if std::env::var_os(SKIP_PYTHON_PARITY_VAR).is_some() {
+                Ok(None)
+            } else {
+                Err(format!(
+                    "python3 was not found, so Python Gymnasium parity for {env_id} could not \
+                     be verified. Install python3 with the Gymnasium version this repository \
+                     pins, or set {SKIP_PYTHON_PARITY_VAR}=1 to skip these parity tests \
+                     deliberately."
+                ))
+            };
+        }
         Err(err) => return Err(format!("failed to run python3: {err}")),
     };
 

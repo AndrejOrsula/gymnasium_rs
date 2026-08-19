@@ -27,3 +27,7 @@ target/
 !.vscode/settings.json
 !.vscode/tasks.json
 !.vscode/*.code-snippets
+
+# cargo-mutants working directory
+mutants.out/
+mutants.out.old/

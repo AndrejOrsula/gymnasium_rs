@@ -83,7 +83,7 @@ fn mountain_car_trace_matches_gymnasium_equations() {
 }
 
 #[test]
-fn cart_pole_trace_matches_python_gymnasium_when_available() {
+fn cart_pole_trace_matches_python_gymnasium() {
     let Some(trace) = python_gymnasium_trace(
         "CartPole-v1",
         &[0.0, 0.0, 0.05, 0.0],
@@ -110,7 +110,7 @@ fn cart_pole_trace_matches_python_gymnasium_when_available() {
 }
 
 #[test]
-fn mountain_car_trace_matches_python_gymnasium_when_available() {
+fn mountain_car_trace_matches_python_gymnasium() {
     let Some(trace) = python_gymnasium_trace(
         "MountainCar-v0",
         &[-0.5, 0.0],
@@ -206,7 +206,7 @@ fn acrobot_trace_matches_gymnasium_equations() {
 }
 
 #[test]
-fn acrobot_trace_matches_python_gymnasium_when_available() {
+fn acrobot_trace_matches_python_gymnasium() {
     let actions = [0_usize, 2, 1, 2];
     let Some(trace) = python_gymnasium_trace(
         "Acrobot-v1",
@@ -367,7 +367,7 @@ fn pendulum_trace_matches_gymnasium_equations() {
 }
 
 #[test]
-fn pendulum_trace_matches_python_gymnasium_when_available() {
+fn pendulum_trace_matches_python_gymnasium() {
     let actions = [1.5, -0.5, 2.0, -2.0];
     let Some(trace) = python_gymnasium_trace(
         "Pendulum-v1",
@@ -492,7 +492,7 @@ fn mountaincarcontinuous_trace_matches_gymnasium_equations() {
 }
 
 #[test]
-fn mountaincarcontinuous_trace_matches_python_gymnasium_when_available() {
+fn mountaincarcontinuous_trace_matches_python_gymnasium() {
     let actions = [1.0, -0.5, 0.8, -1.0];
     let Some(trace) = python_gymnasium_trace(
         "MountainCarContinuous-v0",
