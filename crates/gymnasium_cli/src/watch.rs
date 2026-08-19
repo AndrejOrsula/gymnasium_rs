@@ -5,6 +5,18 @@
 //! a file that a trainer is still appending to. A streaming follow mode is deliberately out of
 //! scope until a real consumer needs it. Unsupported inputs fail with explicit errors (format
 //! guidance, bounded-row/series rejections below), never by silently degrading.
+//!
+//! Ingress bounds are deliberately not uniform, so it is worth being precise about which path
+//! protects what. Automatic format detection and the metrics parser read rows through the
+//! `WATCH_JSONL_ROW_BYTE_LIMIT` byte bound, and metrics additionally enforce the
+//! `METRIC_SERIES_LIMIT` cardinality cap at both parse and insert time, because metric labels
+//! are arbitrary strings and cardinality alone cannot bound memory. Trajectory playback streams
+//! through `JsonlTrajectoryReader`, whose documented contract is files written by this
+//! workspace's own writer, and it applies no per-row byte bound — a legitimate episode record
+//! carries tensor payloads with no useful fixed ceiling. Detection reads only the first nonblank
+//! row, and an explicit `--format trajectory` skips detection altogether, so an oversized row in
+//! a malformed or hostile trajectory file is read into memory in full. Point `watch` at
+//! trajectory files you produced.
 
 use std::{
     collections::BTreeMap,
