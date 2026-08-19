@@ -10,7 +10,7 @@
 
 use gymnasium_core::Env;
 use gymnasium_envs::{
-    AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig,
+    AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, CartPoleState, MountainCarConfig,
     MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv,
     ACROBOT_MAX_EPISODE_STEPS, CART_POLE_MAX_EPISODE_STEPS,
     MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_MAX_EPISODE_STEPS,
@@ -204,6 +204,94 @@ fn cart_pole_constant_push_drives_default_reset_to_failure_boundary() {
     assert!(
         termination_step <= CART_POLE_MAX_EPISODE_STEPS,
         "must terminate within a few hundred steps, took {termination_step}"
+    );
+}
+
+#[test]
+fn cart_pole_terminates_when_the_cart_leaves_the_track_on_the_negative_side() {
+    // Termination is `|x|` exceedance OR `|theta|` exceedance, but every drive
+    // above topples the pole first, so only the POSITIVE `x` bound is ever
+    // reached. Mutation testing (2026-08-19) showed `next.x < -X_THRESHOLD`
+    // could be disabled with the whole workspace suite still green, while the
+    // positive mirror was caught — so this pins the untested half.
+    //
+    // The pole is left upright and the cart injected just inside the negative
+    // bound with leftward velocity, so a single step crosses it on position
+    // alone and `theta` stays far from its own threshold.
+    const X_THRESHOLD: f64 = 2.4;
+
+    let mut env = CartPoleEnv::new(
+        CartPoleConfig::default()
+            .with_seed(0)
+            .with_initial_state(CartPoleState::new(-2.39, -1.0, 0.0, 0.0)),
+    )
+    .unwrap();
+    env.reset().unwrap();
+
+    let step = env.step(CartPoleEnv::action(0).unwrap()).unwrap();
+    let after = env.state().unwrap();
+
+    assert!(
+        after.x < -X_THRESHOLD,
+        "the cart must cross the negative track bound, got x = {}",
+        after.x
+    );
+    assert!(
+        after.theta.abs() < 12.0 * 2.0 * std::f64::consts::PI / 360.0,
+        "theta must stay inside its own bound so the position alone terminates, got {}",
+        after.theta
+    );
+    assert!(
+        step.terminated,
+        "leaving the track on the negative side must terminate"
+    );
+}
+
+#[test]
+fn cart_pole_sutton_barto_regime_pays_zero_until_the_terminating_step() {
+    // The companion above pins the DEFAULT reward regime (1.0 on every step,
+    // including the first terminal one). This pins the other regime, whose
+    // values are inverted relative to it: upstream Gymnasium's
+    // `sutton_barto_reward` pays 0.0 while balancing and -1.0 on the step that
+    // terminates, so the sign carries the entire learning signal.
+    //
+    // Only the declared reward RANGE was previously asserted, and that range
+    // spans both signs, so flipping -1.0 to 1.0 passed the whole workspace
+    // suite. Mutation testing surfaced it (2026-08-19).
+    let mut env = CartPoleEnv::new(
+        CartPoleConfig::default()
+            .with_seed(0)
+            .with_sutton_barto_reward(true),
+    )
+    .unwrap();
+    env.reset().unwrap();
+
+    let mut terminated_at = None;
+    for step_index in 1..=CART_POLE_MAX_EPISODE_STEPS {
+        let step = env.step(CartPoleEnv::action(0).unwrap()).unwrap();
+        if step.terminated {
+            assert_eq!(
+                step.reward, -1.0,
+                "the terminating step pays -1.0 under sutton_barto_reward"
+            );
+            terminated_at = Some(step_index);
+            break;
+        }
+        assert_eq!(
+            step.reward, 0.0,
+            "every balancing step pays 0.0 under sutton_barto_reward (step {step_index})"
+        );
+    }
+
+    let terminated_at = terminated_at.expect("a constant push must topple the pole");
+
+    // Stepping beyond termination keeps paying -1.0 in this regime, which is the
+    // branch guarded by `steps_beyond_terminated` being already set.
+    let beyond = env.step(CartPoleEnv::action(0).unwrap()).unwrap();
+    assert_eq!(
+        beyond.reward, -1.0,
+        "steps beyond termination keep paying -1.0 under sutton_barto_reward \
+         (terminated at {terminated_at})"
     );
 }
 

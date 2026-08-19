@@ -4,7 +4,8 @@
 
 use gymnasium_core::{Env, Registry, RewardSemantics};
 use gymnasium_envs::{
-    classic_control::register_all, CartPoleConfig, CartPoleEnv, CartPoleState, MountainCarConfig,
+    classic_control::register_all, AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv,
+    CartPoleState, MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv,
     MountainCarEnv, MountainCarState, PendulumConfig, PendulumEnv, PendulumState, ACROBOT_ID,
     ACROBOT_MAX_EPISODE_STEPS, CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS,
     MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID,
@@ -40,6 +41,82 @@ fn cart_pole_reward_range_covers_both_reward_configurations() {
             "reward {reward} (sutton_barto = {sutton_barto}) must lie inside the declared \
              range ({min}, {max})"
         );
+    }
+}
+
+#[test]
+fn every_native_spec_reward_range_bounds_the_rewards_the_env_actually_emits() {
+    // The CartPole companion above pinned only CartPole. Every other native env
+    // declared a reward range that nothing compared against a real reward, so
+    // mutation testing (2026-08-19) could rewrite Pendulum's computed
+    // `min_reward` arithmetic and MountainCar's `-1.0` bounds with the suite
+    // still green. A wrong declared range is not cosmetic: it is the contract
+    // consumers clip and normalize against.
+    //
+    // Each env is driven with a fixed action so the check stays deterministic;
+    // the point is that emitted rewards honour the declared metadata, not that
+    // any particular trajectory occurs.
+    // Rewards are emitted in f32 while the declared range is f64, so the comparison
+    // is done in the reward's own precision. Widening first would fail at an exact
+    // boundary without any real violation: MountainCarContinuous computes its
+    // penalty in f64 as exactly -0.1, narrows it to the f32 reward dtype, and that
+    // f32 widens back to -0.10000000149011612, marginally below the declared -0.1.
+    // Nothing in the library compares emitted rewards against the range at runtime,
+    // but a consumer that does should compare in f32 for the same reason.
+    fn assert_within(env_id: &str, reward: f32, min: f64, max: f64, step: usize) {
+        let (min, max) = (min as f32, max as f32);
+        assert!(
+            reward >= min && reward <= max,
+            "{env_id} reward {reward} at step {step} must lie inside the declared \
+             range ({min}, {max})"
+        );
+    }
+
+    const STEPS: usize = 20;
+
+    let spec = MountainCarEnv::spec().unwrap();
+    let range = spec.reward_range().unwrap();
+    let (min, max) = (range.min.unwrap(), range.max.unwrap());
+    let mut env = MountainCarEnv::new(MountainCarConfig::default().with_seed(0)).unwrap();
+    env.reset().unwrap();
+    for step in 1..=STEPS {
+        let outcome = env.step(MountainCarEnv::action(2).unwrap()).unwrap();
+        assert_within("MountainCar", outcome.reward, min, max, step);
+    }
+
+    let spec = AcrobotEnv::spec().unwrap();
+    let range = spec.reward_range().unwrap();
+    let (min, max) = (range.min.unwrap(), range.max.unwrap());
+    let mut env = AcrobotEnv::new(AcrobotConfig::default().with_seed(0)).unwrap();
+    env.reset().unwrap();
+    for step in 1..=STEPS {
+        let outcome = env.step(AcrobotEnv::action(2).unwrap()).unwrap();
+        assert_within("Acrobot", outcome.reward, min, max, step);
+    }
+
+    let spec = PendulumEnv::spec().unwrap();
+    let range = spec.reward_range().unwrap();
+    let (min, max) = (range.min.unwrap(), range.max.unwrap());
+    let mut env = PendulumEnv::new(PendulumConfig::default().with_seed(0)).unwrap();
+    env.reset().unwrap();
+    for step in 1..=STEPS {
+        // Max torque keeps the cost term at its largest, so this drives the
+        // reward toward the declared minimum rather than hovering near zero.
+        let outcome = env.step(PendulumEnv::action(2.0).unwrap()).unwrap();
+        assert_within("Pendulum", outcome.reward, min, max, step);
+    }
+
+    let spec = MountainCarContinuousEnv::spec().unwrap();
+    let range = spec.reward_range().unwrap();
+    let (min, max) = (range.min.unwrap(), range.max.unwrap());
+    let mut env =
+        MountainCarContinuousEnv::new(MountainCarContinuousConfig::default().with_seed(0)).unwrap();
+    env.reset().unwrap();
+    for step in 1..=STEPS {
+        let outcome = env
+            .step(MountainCarContinuousEnv::action(1.0).unwrap())
+            .unwrap();
+        assert_within("MountainCarContinuous", outcome.reward, min, max, step);
     }
 }
 
