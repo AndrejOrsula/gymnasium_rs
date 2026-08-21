@@ -10,7 +10,7 @@ use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig,
     MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv, NativeActionKind,
     NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig, PendulumConfig, PendulumEnv,
-    ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_ID, PENDULUM_ID,
+    ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID,
 };
 
 use crate::support::assert_opaque_render_lifecycle_error;
@@ -315,6 +315,71 @@ fn undeclared_render_modes_are_rejected_before_construction_with_exact_diagnosti
     let text = env.render_text().unwrap();
     assert!(text.contains("CartPole x="), "{text}");
     env.close().unwrap();
+}
+
+#[test]
+fn every_classic_control_env_renders_its_own_labelled_text() {
+    // Only CartPole's text render was ever asserted, and it is pinned indirectly
+    // through the CLI's rendered-output digest rather than here. Mutation testing
+    // (2026-08-19) replaced `MountainCarContinuousEnv::render_text` with an empty
+    // string and the whole workspace suite stayed green, so four of the five
+    // envs could have rendered nothing at all without a failure.
+    //
+    // Each env is checked for its own label and for a numeric field, so an empty
+    // string, a constant, or another env's output all fail.
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    fn label_for(env_id: &str) -> &'static str {
+        match env_id {
+            CART_POLE_ID => "CartPole x=",
+            MOUNTAIN_CAR_ID => "MountainCar position=",
+            MOUNTAIN_CAR_CONTINUOUS_ID => "MountainCarContinuous position=",
+            PENDULUM_ID => "Pendulum theta=",
+            ACROBOT_ID => "Acrobot theta1=",
+            other => panic!("unhandled catalog env {other}; add its render label here"),
+        }
+    }
+
+    fn assert_labelled(env_id: &str, text: &str) {
+        let label = label_for(env_id);
+        assert!(
+            text.starts_with(label),
+            "{env_id} must render its own labelled text, got {text:?}"
+        );
+        assert!(
+            text.chars().any(|c| c.is_ascii_digit()),
+            "{env_id} render must carry numeric state, got {text:?}"
+        );
+    }
+
+    // Discrete and continuous families construct through different doors, so
+    // both are walked from the catalog's own id lists rather than a hand-kept
+    // list that could silently drift from the registry.
+    for env_id in catalog.discrete_ids() {
+        let mut env = catalog
+            .make(
+                NativeEnvConfig::new(env_id)
+                    .with_seed(7)
+                    .with_render_mode(RenderMode::Text),
+            )
+            .unwrap();
+        env.reset().unwrap();
+        assert_labelled(env_id, &env.render_text().unwrap());
+        env.close().unwrap();
+    }
+
+    for env_id in catalog.continuous_ids() {
+        let mut env = catalog
+            .make_continuous(
+                NativeEnvConfig::new(env_id)
+                    .with_seed(7)
+                    .with_render_mode(RenderMode::Text),
+            )
+            .unwrap();
+        env.reset().unwrap();
+        assert_labelled(env_id, &env.render_text().unwrap());
+        env.close().unwrap();
+    }
 }
 
 #[test]

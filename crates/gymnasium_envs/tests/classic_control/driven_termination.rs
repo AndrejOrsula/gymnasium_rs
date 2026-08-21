@@ -11,7 +11,7 @@
 use gymnasium_core::Env;
 use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, CartPoleState, MountainCarConfig,
-    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv,
+    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv, MountainCarState,
     ACROBOT_MAX_EPISODE_STEPS, CART_POLE_MAX_EPISODE_STEPS,
     MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_MAX_EPISODE_STEPS,
 };
@@ -204,6 +204,43 @@ fn cart_pole_constant_push_drives_default_reset_to_failure_boundary() {
     assert!(
         termination_step <= CART_POLE_MAX_EPISODE_STEPS,
         "must terminate within a few hundred steps, took {termination_step}"
+    );
+}
+
+#[test]
+fn mountain_car_left_wall_stops_the_car_instead_of_letting_it_push_through() {
+    // MountainCar clamps position into `[MIN_POSITION, MAX_POSITION]` and then
+    // zeroes the velocity if the car is sitting on the left wall still moving
+    // into it, matching upstream Gymnasium. Nothing exercised that branch:
+    // mutation testing (2026-08-19) inverted the `velocity < 0.0` guard and the
+    // whole workspace suite stayed green, so the car could have kept
+    // accumulating inward momentum against the wall undetected.
+    //
+    // `MIN_POSITION` is private, so the boundary is restated here the same way
+    // the CartPole companions restate their thresholds.
+    const MIN_POSITION: f64 = -1.2;
+
+    let mut env = MountainCarEnv::new(
+        MountainCarConfig::default()
+            .with_seed(0)
+            .with_initial_state(MountainCarState::new(MIN_POSITION, -0.05)),
+    )
+    .unwrap();
+    env.reset().unwrap();
+
+    // Action 0 pushes left, so the car is driven further into the wall it is
+    // already resting against.
+    env.step(MountainCarEnv::action(0).unwrap()).unwrap();
+    let after = env.state().unwrap();
+
+    assert_eq!(
+        after.position, MIN_POSITION,
+        "position must stay clamped at the left wall"
+    );
+    assert_eq!(
+        after.velocity, 0.0,
+        "resting on the left wall while pushed into it must zero the velocity, \
+         not preserve inward momentum"
     );
 }
 

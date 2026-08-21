@@ -352,3 +352,35 @@ fn dsdt(s: [f64; 4], torque: f64) -> [f64; 4] {
 
     [dtheta1, dtheta2, ddtheta1, ddtheta2]
 }
+
+#[cfg(test)]
+mod tests {
+    use super::wrap;
+    use std::f64::consts::PI;
+
+    /// `wrap`'s doc contract has two halves that mutation testing (2026-08-19)
+    /// showed nothing exercised: the interval is CLOSED, so both endpoints
+    /// survive untouched, and wrapping is repeated additive shifts rather than a
+    /// modulo, so it matches Gymnasium bit for bit.
+    #[test]
+    fn wrap_keeps_both_endpoints_and_shifts_by_whole_intervals() {
+        // Closed interval: neither endpoint is shifted. This is what a `>=`
+        // comparison in the upper loop would break, silently moving `hi` a full
+        // turn away.
+        assert_eq!(wrap(PI, -PI, PI), PI);
+        assert_eq!(wrap(-PI, -PI, PI), -PI);
+
+        // A value just outside each end moves by exactly one interval.
+        assert_eq!(wrap(PI + 0.5, -PI, PI), PI + 0.5 - 2.0 * PI);
+        assert_eq!(wrap(-PI - 0.5, -PI, PI), -PI - 0.5 + 2.0 * PI);
+
+        // Repeated shifts, not a single modulo: three turns above the interval
+        // come back inside, and the result is reached by subtracting `hi - lo`
+        // three times rather than by a remainder.
+        let far = PI + 6.0 * PI;
+        assert_eq!(wrap(far, -PI, PI), far - 3.0 * (2.0 * PI));
+
+        // Values already inside are returned unchanged.
+        assert_eq!(wrap(0.25, -PI, PI), 0.25);
+    }
+}
