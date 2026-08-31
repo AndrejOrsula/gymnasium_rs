@@ -3,7 +3,7 @@
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace, Space, SpaceSampleUniform, TextSpace},
     split_batched_tensor, BatchSpace, GymnasiumError, Info, InfoValue, SyncVectorEnv,
-    VectorAutoResetMode, VectorInfo,
+    VectorAutoResetMode, VectorInfo, ELAPSED_STEPS_KEY,
 };
 use ndarray::{Array, IxDyn};
 
@@ -32,6 +32,29 @@ fn vector_info_round_trips_between_dict_of_arrays_and_list_of_dicts() {
     assert_eq!(infos[0].get("shared"), Some(&InfoValue::Bool(true)));
     assert_eq!(infos[1].get("score"), Some(&InfoValue::U64(2)));
     assert!(infos[1].get("shared").is_none());
+}
+
+/// The elapsed-steps CONTRACT (consumed downstream for `gamma^dt` discounting): the key string is
+/// pinned — downstream crates compile against this constant, and a silent rename would desynchronize
+/// emitters from consumers — and the value travels the vector info path as a per-lane `U64` with
+/// per-lane absence intact (absence means `dt = 1` to every consumer). The pre/post-reset SPLIT of
+/// the channel itself (`final_infos` carries the pre-reset step's info) is pinned by
+/// `same_step_autoreset_preserves_final_observation_and_returns_reset_observation`, key-agnostic,
+/// which is what makes a wrapper-emitted `elapsed_steps` reach a truncated transition's consumer
+/// correctly.
+#[test]
+fn elapsed_steps_key_is_pinned_and_travels_per_lane() {
+    assert_eq!(ELAPSED_STEPS_KEY, "elapsed_steps");
+
+    let mut repeat_lane = Info::new();
+    repeat_lane.insert(ELAPSED_STEPS_KEY, 4_u64);
+    let vector_info = VectorInfo::from_infos([Info::new(), repeat_lane]);
+    assert_eq!(
+        vector_info.get(ELAPSED_STEPS_KEY).unwrap(),
+        &[None, Some(InfoValue::U64(4))],
+        "a per-lane elapsed-step count must ride its lane slot, with the silent lane ABSENT \
+         rather than defaulted — absence is the consumer's dt = 1 backfill, not the emitter's"
+    );
 }
 
 #[test]
@@ -105,4 +128,27 @@ fn sync_vector_rejects_equal_shaped_incompatible_box_and_discrete_spaces() {
             if message.contains("Worker 1 observation space")
                 && message.contains("semantically incompatible")
     ));
+}
+
+#[test]
+fn batch_space_unbounded_like_delegates_to_the_single_space() {
+    use gymnasium_core::space::BoxBounds;
+
+    let bounded = BoxSpace::<f32>::new_identical_bounds(vec![3], -1.0, 1.0).unwrap();
+    let batch = BatchSpace::new::<f32, Obs>(bounded, 4).unwrap();
+
+    let unbounded = Space::<f32, Obs>::unbounded_like(&batch)
+        .expect("a batch of float boxes has an unbounded counterpart");
+    assert_eq!(Space::<f32, Obs>::shape(&unbounded), &[4, 3]);
+    assert_eq!(unbounded.num_envs(), 4);
+    assert_eq!(
+        unbounded.single_space().bounds(),
+        &BoxBounds::Identical((f32::NEG_INFINITY, f32::INFINITY))
+    );
+    let out_of_bounds = Array::from_shape_vec(IxDyn(&[4, 3]), vec![1_000.0_f32; 12]).unwrap();
+    assert!(Space::<f32, Obs>::contains(&unbounded, &out_of_bounds));
+
+    // A batch over a space without an unbounded counterpart has none either.
+    let discrete_batch = BatchSpace::new::<usize, Act>(DiscreteSpace::new(2).unwrap(), 4).unwrap();
+    assert!(Space::<usize, Act>::unbounded_like(&discrete_batch).is_none());
 }

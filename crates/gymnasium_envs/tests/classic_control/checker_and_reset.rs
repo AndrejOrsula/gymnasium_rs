@@ -7,8 +7,8 @@ use gymnasium_core::{check_env, CheckOptions, Env, EnvExt, ResetOptions};
 use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig,
     MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv, NativeEnvCatalog,
-    NativeEnvConfig, PendulumConfig, PendulumEnv, ACROBOT_ID, CART_POLE_ID,
-    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID,
+    NativeEnvConfig, PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv, ACROBOT_ID,
+    CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
 };
 
 use crate::support::{assert_reset_info_rejected, reset_info_options};
@@ -48,6 +48,12 @@ fn checked_envs_pass_strict_checker() {
         CheckOptions::strict().with_seed(5),
     )
     .unwrap();
+    assert!(report.is_ok());
+
+    let mut point_mass = PointMassEnv::new(PointMassConfig::default().with_seed(7))
+        .unwrap()
+        .checked();
+    let report = check_env(&mut point_mass, CheckOptions::strict().with_seed(6)).unwrap();
     assert!(report.is_ok());
 }
 
@@ -109,6 +115,11 @@ native_scalar_reset_policy_test!(
     PendulumEnv,
     PendulumConfig
 );
+native_scalar_reset_policy_test!(
+    point_mass_reset_with_info_rejects_before_mutation_and_seed_still_works,
+    PointMassEnv,
+    PointMassConfig
+);
 
 #[test]
 fn erased_discrete_reset_with_matches_concrete_variants() {
@@ -150,7 +161,7 @@ fn erased_continuous_reset_with_matches_concrete_variants() {
     let catalog = NativeEnvCatalog::new().unwrap();
     let options = ResetOptions::new().with_seed(42);
 
-    for env_id in [PENDULUM_ID, MOUNTAIN_CAR_CONTINUOUS_ID] {
+    for env_id in [PENDULUM_ID, MOUNTAIN_CAR_CONTINUOUS_ID, POINT_MASS_ID] {
         let expected = match env_id {
             PENDULUM_ID => {
                 let mut env = PendulumEnv::new(PendulumConfig::default().with_seed(7)).unwrap();
@@ -162,6 +173,11 @@ fn erased_continuous_reset_with_matches_concrete_variants() {
                     MountainCarContinuousConfig::default().with_seed(7),
                 )
                 .unwrap();
+                assert_reset_info_rejected(env.reset_with(reset_info_options()));
+                env.reset_with(options.clone()).unwrap().observation
+            }
+            POINT_MASS_ID => {
+                let mut env = PointMassEnv::new(PointMassConfig::default().with_seed(7)).unwrap();
                 assert_reset_info_rejected(env.reset_with(reset_info_options()));
                 env.reset_with(options.clone()).unwrap().observation
             }

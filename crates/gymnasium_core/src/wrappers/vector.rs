@@ -86,6 +86,8 @@
 //! records normalized returns; neither is wrong, but the reported number then depends on the
 //! normalizer's running statistics.
 
+use std::borrow::Cow;
+
 use crate::{
     env::{
         RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
@@ -218,6 +220,45 @@ pub trait VectorWrapper<V: VectorEnv> {
         Ok(())
     }
 
+    /// Override the per-worker observation space reported for the wrapped vector env, mirroring
+    /// [`Wrapper::observation_space`](crate::wrappers::Wrapper::observation_space): the space
+    /// computed so far (`space`, starting from the inner env's actual
+    /// [`VectorEnv::observation_space`]) is threaded through, and the default no-op returns it
+    /// unchanged, so wrapper stacks made entirely of default implementers are unaffected.
+    ///
+    /// Override this when a wrapper changes the shape/bounds of the observations it produces
+    /// (e.g. [`VectorNormalizeObservation`](super::vector_normalize::VectorNormalizeObservation),
+    /// whose rescaled values need not inhabit the inner env's bounded box). Evaluated once when
+    /// [`WrappedVectorEnv::new`] is constructed, so implementations must derive the override from
+    /// immutable wrapper configuration, not runtime state changed by lifecycle hooks.
+    fn observation_space<'a>(
+        &self,
+        _env: &'a V,
+        space: Cow<'a, V::ObservationSpace>,
+    ) -> Cow<'a, V::ObservationSpace>
+    where
+        V::ObservationSpace: Clone,
+    {
+        space
+    }
+
+    /// Batched counterpart of [`VectorWrapper::observation_space`]: overrides the space reported
+    /// by [`VectorEnv::batched_observation_space`] on the wrapped env. An overriding wrapper must
+    /// keep the two consistent (the batched space is the per-worker space repeated across the
+    /// leading `num_envs` dimension). [`WrappedVectorEnv`] also proves post-wrap step/reset
+    /// observations against this declared space instead of the inner env's own, so a transforming
+    /// wrapper's output is validated against the space it declares.
+    fn batched_observation_space<'a>(
+        &self,
+        _env: &'a V,
+        space: Cow<'a, V::BatchedObservationSpace>,
+    ) -> Cow<'a, V::BatchedObservationSpace>
+    where
+        V::BatchedObservationSpace: Clone,
+    {
+        space
+    }
+
     /// Custom call before [`VectorEnv::render()`].
     fn pre_render(&mut self, _env: &V) -> Result<()> {
         Ok(())
@@ -256,12 +297,39 @@ pub struct WrappedVectorEnv<V: VectorEnv, W: VectorWrapper<V>> {
     pub env: V,
     /// The single [`VectorWrapper`] instance applied around [`WrappedVectorEnv::env`].
     pub wrapper: W,
+    /// The per-worker observation space after applying the wrapper's
+    /// [`VectorWrapper::observation_space`] override, evaluated once at construction (mirroring
+    /// [`WrappedEnv::add_wrapper`](crate::wrappers::WrappedEnv::add_wrapper)).
+    observation_space: V::ObservationSpace,
+    /// The batched counterpart, from [`VectorWrapper::batched_observation_space`]; post-wrap
+    /// step/reset observations are proved against this declared space.
+    batched_observation_space: V::BatchedObservationSpace,
 }
 
 impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     /// Create a new [`WrappedVectorEnv`] around the given [`VectorEnv`] and [`VectorWrapper`].
-    pub fn new(env: V, wrapper: W) -> Self {
-        Self { env, wrapper }
+    ///
+    /// The wrapper's observation-space overrides are evaluated once here (mirroring
+    /// [`WrappedEnv::add_wrapper`](crate::wrappers::WrappedEnv::add_wrapper)), so implementations
+    /// must derive them from immutable wrapper configuration, not runtime state changed by
+    /// lifecycle hooks.
+    pub fn new(env: V, wrapper: W) -> Self
+    where
+        V::ObservationSpace: Clone,
+        V::BatchedObservationSpace: Clone,
+    {
+        let observation_space = wrapper
+            .observation_space(&env, Cow::Borrowed(env.observation_space()))
+            .into_owned();
+        let batched_observation_space = wrapper
+            .batched_observation_space(&env, Cow::Borrowed(env.batched_observation_space()))
+            .into_owned();
+        Self {
+            env,
+            wrapper,
+            observation_space,
+            batched_observation_space,
+        }
     }
 
     /// Stack another [`VectorWrapper`] outside this one.
@@ -271,7 +339,13 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     /// after (for actions/pre-hooks: before) `W`'s, i.e. `wrapper2` is the outermost layer. This
     /// is the documented way to compose more than one [`VectorWrapper`] around a [`VectorEnv`],
     /// mirroring nesting `WrappedEnv` for the scalar [`Wrapper`](crate::wrappers::Wrapper) case.
-    pub fn wrap<W2: VectorWrapper<Self>>(self, wrapper2: W2) -> WrappedVectorEnv<Self, W2> {
+    /// Space overrides compose the same way: `wrapper2`'s hooks receive the space this layer
+    /// already declares.
+    pub fn wrap<W2: VectorWrapper<Self>>(self, wrapper2: W2) -> WrappedVectorEnv<Self, W2>
+    where
+        V::ObservationSpace: Clone,
+        V::BatchedObservationSpace: Clone,
+    {
         WrappedVectorEnv::new(self, wrapper2)
     }
 
@@ -322,8 +396,10 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         self.wrapper
             .wrap_infos(&self.env, &mut step_return.final_infos)
             .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+        // Post-wrap, the observations must inhabit the space the WRAPPER declares (the inner
+        // env's own space may legally reject them, e.g. after normalization).
         step_return
-            .validate_for(&self.env)
+            .validate_for_with_space(&self.env, &self.batched_observation_space)
             .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
 
         Ok(step_return)
@@ -358,8 +434,10 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         self.wrapper
             .wrap_infos(&self.env, &mut reset_return.infos)
             .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+        // Post-wrap, the observations must inhabit the space the WRAPPER declares (the inner
+        // env's own space may legally reject them, e.g. after normalization).
         reset_return
-            .validate_for(&self.env)
+            .validate_for_with_space(&self.env, &self.batched_observation_space)
             .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
 
         Ok(reset_return)
@@ -426,16 +504,22 @@ impl<V: VectorEnv, W: VectorWrapper<V>> VectorEnv for WrappedVectorEnv<V, W> {
         self.env.action_space()
     }
 
+    /// The per-worker observation space after the wrapper's
+    /// [`VectorWrapper::observation_space`] override (identical to the inner env's for the
+    /// default no-op).
     fn observation_space(&self) -> &Self::ObservationSpace {
-        self.env.observation_space()
+        &self.observation_space
     }
 
     fn batched_action_space(&self) -> &Self::BatchedActionSpace {
         self.env.batched_action_space()
     }
 
+    /// The batched observation space after the wrapper's
+    /// [`VectorWrapper::batched_observation_space`] override (identical to the inner env's for
+    /// the default no-op).
     fn batched_observation_space(&self) -> &Self::BatchedObservationSpace {
-        self.env.batched_observation_space()
+        &self.batched_observation_space
     }
 
     fn reset(&mut self, options: VectorResetOptions) -> Result<VectorResetReturn<Self>>

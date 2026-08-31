@@ -13,6 +13,7 @@ fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> 
     }
 }
 
+pub mod action_repeat;
 pub mod clipping;
 pub mod normalize;
 pub mod normalize_reward;

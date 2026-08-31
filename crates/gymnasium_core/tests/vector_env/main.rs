@@ -1,6 +1,7 @@
 #![cfg(feature = "ndarray")]
 
 // Seam map: one integration-test binary (`--test vector_env`), split per owned contract:
+// - action_repeat: ActionRepeat elapsed-steps emission travelling the final_infos/infos split.
 // - conformance: check_vector_env acceptance + VectorResetReturn/VectorStepReturn validator.
 // - reset_plan: VectorResetOptions resolution + reset atomicity and worker-context errors.
 // - failure_dispositions: reset/step/close failure attribution and mutation dispositions.
@@ -13,6 +14,7 @@
 // Shared fixtures (CounterEnv, NativeCounterVectorEnv, env builders, helpers) live below and are
 // reached from modules via `use crate::...`.
 
+mod action_repeat;
 mod autoreset;
 mod conformance;
 mod failure_dispositions;

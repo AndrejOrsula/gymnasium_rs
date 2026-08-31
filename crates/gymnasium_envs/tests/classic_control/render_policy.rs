@@ -10,7 +10,8 @@ use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig,
     MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv, NativeActionKind,
     NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig, PendulumConfig, PendulumEnv,
-    ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID,
+    PointMassConfig, PointMassEnv, ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID,
+    MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
 };
 
 use crate::support::assert_opaque_render_lifecycle_error;
@@ -34,6 +35,13 @@ fn acrobot_render_fps_matches_dt() {
     let env = AcrobotEnv::new(AcrobotConfig::default()).unwrap();
     // DT = 0.2s per step, so the natural playback rate is 1 / 0.2 = 5 fps.
     assert_eq!(env.render_fps(), Some(5));
+}
+
+#[test]
+fn point_mass_render_fps_matches_dt() {
+    let env = PointMassEnv::new(PointMassConfig::default()).unwrap();
+    // DT = 0.05s per step, so the natural playback rate is 1 / 0.05 = 20 fps.
+    assert_eq!(env.render_fps(), Some(20));
 }
 
 #[test]
@@ -335,6 +343,7 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             MOUNTAIN_CAR_ID => "MountainCar position=",
             MOUNTAIN_CAR_CONTINUOUS_ID => "MountainCarContinuous position=",
             PENDULUM_ID => "Pendulum theta=",
+            POINT_MASS_ID => "PointMass x=",
             ACROBOT_ID => "Acrobot theta1=",
             other => panic!("unhandled catalog env {other}; add its render label here"),
         }

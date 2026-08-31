@@ -2,6 +2,24 @@ use crate::Result;
 
 use std::collections::{BTreeMap, HashMap};
 
+/// The [`Info`] key carrying ELAPSED SUB-STEPS: how many underlying env steps the just-returned
+/// step spanned, as [`InfoValue::U64`].
+///
+/// Semantics, fixed here so every emitter and consumer conforms to one definition:
+/// - **Absent means exactly 1.** An environment or wrapper that never emits the key is already
+///   correct — one call to `step` is one env step — and historical records backfill for free.
+/// - The value is an INTEGER count, never seconds: downstream discounting computes `gamma^dt`
+///   through an integer power, whose `dt = 1` result is exactly `gamma`; a float channel would
+///   carry no such guarantee.
+/// - `0` is invalid (a step that spanned no env step never happened) and consumers refuse it.
+/// - On the vector path the key rides `VectorStepReturn::infos` per lane, and a step that ENDED
+///   its episode reports the pre-reset transition's count in `final_infos` — the same split
+///   `final_observations` draws (the autoreset layer clones the pre-reset `step.info` there).
+///
+/// The intended emitters are time-aggregating wrappers (action repeat / frame skip), where the
+/// final repeat of an episode that terminates or truncates mid-repeat is genuinely shorter.
+pub const ELAPSED_STEPS_KEY: &str = "elapsed_steps";
+
 /// Deterministic key-value metadata returned by environments.
 ///
 /// `Info` is intentionally separate from observations and rewards. It is meant for diagnostics,

@@ -7,7 +7,7 @@ use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig, CartPoleEnv, CartPoleState,
     MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv,
     MountainCarContinuousState, MountainCarEnv, MountainCarState, PendulumConfig, PendulumEnv,
-    PendulumState,
+    PendulumState, PointMassConfig, PointMassEnv, PointMassState,
 };
 
 use crate::support::{
@@ -520,4 +520,140 @@ fn mountaincarcontinuous_trace_matches_python_gymnasium() {
         assert_eq!(step.terminated, expected_step.terminated());
         assert_eq!(step.truncated, expected_step.truncated());
     }
+}
+
+#[test]
+fn point_mass_trace_matches_reference_equations() {
+    // Golden f64 values minted from this env's OWN documented dynamics (PointMass is original
+    // to this repository — there is no Python Gymnasium counterpart, so there is no parity
+    // smoke; these traces plus the config/checker/registry suites are its whole pin).
+    //
+    // Trace A: mixed in/out-of-bounds thrusts from a pinned state. The dynamics see the
+    // per-dimension CLIPPED thrust (dim 0 into [-1, 1], dim 1 into [-2, 2]) while the
+    // `-0.05*|a|^2` penalty uses the RAW action — so a=(3, 0) moves like (1, 0) but pays the
+    // raw 0.45 penalty. Rewards score the POST-step position and are always <= 0.
+    let mut env = PointMassEnv::new(
+        PointMassConfig::default()
+            .with_initial_state(PointMassState::new(2.0, -1.0, 0.0, 0.0))
+            .with_render_mode(gymnasium_core::RenderMode::Text),
+    )
+    .unwrap();
+    let reset = env.reset().unwrap();
+    assert_observation_close(&reset.observation, &[2.0, -1.0, 0.0, 0.0]);
+
+    let expected = [
+        // (action, x, y, vx, vy, reward)
+        (
+            (1.0, -2.0),
+            2.002_5,
+            -1.005,
+            0.05,
+            -0.1,
+            -2.490_542_624_008_746_5,
+        ),
+        (
+            (0.5, 0.25),
+            2.006_237_5,
+            -1.009_35,
+            0.074_750_000_000_000_01,
+            -0.087_000_000_000_000_01,
+            -2.261_460_329_873_107_5,
+        ),
+        (
+            (3.0, 0.0),
+            2.012_456_312_5,
+            -1.013_678_25,
+            0.124_376_25,
+            -0.086_565,
+            -2.703_336_194_233_821,
+        ),
+        (
+            (-1.0, 2.0),
+            2.016_144_030_937_5,
+            -1.012_984_858_75,
+            0.073_754_368_750_000_01,
+            0.013_867_825_000_000_002,
+            -2.506_318_921_948_24,
+        ),
+    ];
+    for ((ax, ay), x, y, vx, vy, reward) in expected {
+        let step = env.step(PointMassEnv::action(ax, ay).unwrap()).unwrap();
+        assert_eq!(step.reward, reward as f32);
+        assert!(step.reward <= 0.0, "PointMass reward is dense and <= 0");
+        assert!(!step.terminated, "PointMass never terminates");
+        assert!(!step.truncated);
+        let state = env.state().unwrap();
+        assert_close(state.x, x);
+        assert_close(state.y, y);
+        assert_close(state.vx, vx);
+        assert_close(state.vy, vy);
+    }
+    env.render().unwrap();
+
+    // Trace B: hitting the +x wall clamps the position to the arena bound and zeroes the
+    // outward velocity COMPONENT (the y axis is untouched).
+    let mut env = PointMassEnv::new(
+        PointMassConfig::default().with_initial_state(PointMassState::new(2.99, 0.0, 4.9, 0.0)),
+    )
+    .unwrap();
+    env.reset().unwrap();
+    let step = env.step(PointMassEnv::action(0.0, 0.0).unwrap()).unwrap();
+    assert_eq!(step.reward, -3.0_f32);
+    let state = env.state().unwrap();
+    assert_close(state.x, 3.0);
+    assert_close(state.vx, 0.0);
+    assert_close(state.y, 0.0);
+    assert_close(state.vy, 0.0);
+
+    // Trace C: the per-component velocity clamp (+-5) engages before the position update.
+    let mut env = PointMassEnv::new(
+        PointMassConfig::default().with_initial_state(PointMassState::new(0.0, 0.0, 4.99, 0.0)),
+    )
+    .unwrap();
+    env.reset().unwrap();
+    env.step(PointMassEnv::action(1.0, 0.0).unwrap()).unwrap();
+    let state = env.state().unwrap();
+    assert_close(state.vx, 5.0);
+    assert_close(state.x, 0.25);
+}
+
+#[test]
+fn point_mass_seeded_resets_draw_the_outer_ring_deterministically() {
+    // Same seed => identical reset draw and identical trajectory (the seeded StdRng contract
+    // every classic-control env shares).
+    let run = |seed: u64| {
+        let mut env = PointMassEnv::new(PointMassConfig::default().with_seed(seed)).unwrap();
+        env.reset().unwrap();
+        let mut trace = vec![env.state().unwrap()];
+        for i in 0..20 {
+            let ax = if i % 2 == 0 { 0.75 } else { -0.75 };
+            env.step(PointMassEnv::action(ax, -1.5).unwrap()).unwrap();
+            trace.push(env.state().unwrap());
+        }
+        trace
+    };
+    assert_eq!(run(7), run(7), "same seed must reproduce bit-for-bit");
+    assert_ne!(run(7), run(8), "different seeds must diverge");
+
+    // Reset distribution sanity: every draw lands in the outer ring |p| in [1.5, 2.5) with
+    // zero velocity, and the reset angles actually spread around the ring.
+    let mut env = PointMassEnv::new(PointMassConfig::default().with_seed(42)).unwrap();
+    let (mut seen_negative_x, mut seen_negative_y) = (false, false);
+    for _ in 0..64 {
+        env.reset().unwrap();
+        let state = env.state().unwrap();
+        let radius = (state.x * state.x + state.y * state.y).sqrt();
+        assert!(
+            (1.5..2.5).contains(&radius),
+            "reset radius {radius} must lie in the [1.5, 2.5) ring"
+        );
+        assert_eq!(state.vx, 0.0);
+        assert_eq!(state.vy, 0.0);
+        seen_negative_x |= state.x < 0.0;
+        seen_negative_y |= state.y < 0.0;
+    }
+    assert!(
+        seen_negative_x && seen_negative_y,
+        "64 ring draws must cover more than one quadrant"
+    );
 }

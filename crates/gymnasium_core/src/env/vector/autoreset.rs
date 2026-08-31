@@ -42,6 +42,10 @@ pub struct SyncVectorEnv<E: Env> {
     auto_reset_mode: VectorAutoResetMode,
     states: Vec<WorkerState>,
     last_observations: Vec<Option<E::TensorLike>>,
+    /// Which lanes the most recent successful [`VectorEnv::step`] autoreset (its
+    /// `auto_reset_mask`), each cleared again once an explicit reset touches that lane. Backs
+    /// [`SyncVectorEnv::autoreset_last_step`]/[`SyncVectorEnv::reset_checked`].
+    autoreset_last_step: Vec<bool>,
     poisoned: bool,
     close_attempted: Vec<bool>,
     close_failed: bool,
@@ -98,6 +102,7 @@ where
             auto_reset_mode,
             states: vec![WorkerState::NeedsReset; num_envs],
             last_observations: (0..num_envs).map(|_| None).collect(),
+            autoreset_last_step: vec![false; num_envs],
             poisoned: false,
             close_attempted: vec![false; num_envs],
             close_failed: false,
@@ -129,6 +134,56 @@ where
     #[must_use]
     pub fn into_envs(self) -> Vec<E> {
         self.envs
+    }
+
+    /// Which lanes the most recent successful [`VectorEnv::step`] autoreset (both the same-step
+    /// resets of [`VectorAutoResetMode::SameStep`] and the synthetic reset entries of
+    /// [`VectorAutoResetMode::NextStep`]), with a lane's flag cleared again once an explicit
+    /// [`VectorEnv::reset`] touches it. All `false` before the first step.
+    ///
+    /// This exposes the autoreset bookkeeping the env already performs so a caller holding the
+    /// "don't masked-reset a lane that was just autoreset" invariant can enforce it — or use
+    /// [`SyncVectorEnv::reset_checked`], which enforces it here.
+    #[must_use]
+    pub fn autoreset_last_step(&self) -> &[bool] {
+        &self.autoreset_last_step
+    }
+
+    /// [`VectorEnv::reset`], but rejecting an explicit `reset_mask` that selects a lane the most
+    /// recent step already autoreset (per [`SyncVectorEnv::autoreset_last_step`]).
+    ///
+    /// A masked reset is typically issued to give specific lanes a fresh episode (e.g. to correct
+    /// per-lane statistics); selecting a lane that was autoreset in the same scheduling step
+    /// double-resets the fresh episode the autoreset just started, which is almost always a
+    /// caller bookkeeping bug. The rejection happens before any worker is touched
+    /// ([`MutationDisposition::Unchanged`]). A full reset (no explicit mask) is an intentional
+    /// global restart and is never rejected. Semantically legal double resets remain available
+    /// through plain [`VectorEnv::reset`], whose behavior is unchanged.
+    pub fn reset_checked(&mut self, options: VectorResetOptions) -> Result<VectorResetReturn<Self>>
+    where
+        E: Env<InfoType = Info>,
+    {
+        if let Some(reset_mask) = options.reset_mask.as_deref() {
+            if reset_mask.len() == self.envs.len() {
+                for (worker_index, selected) in reset_mask.iter().copied().enumerate() {
+                    if selected && self.autoreset_last_step[worker_index] {
+                        return Err(vector_operation_error(
+                            VectorOperation::Reset,
+                            Some(worker_index),
+                            Vec::new(),
+                            MutationDisposition::Unchanged,
+                            GymnasiumError::EnvLifecycleError(format!(
+                                "Vector worker {worker_index} was autoreset by the previous step; \
+                                 a masked reset selecting it would double-reset the fresh episode \
+                                 (use an unmasked full reset, or plain reset, if that is intended)"
+                            )),
+                        ));
+                    }
+                }
+            }
+            // A wrong-length mask falls through to reset's own resolution error.
+        }
+        VectorEnv::reset(self, options)
     }
 
     fn ensure_not_closed(&self, operation: &str) -> Result<()> {
@@ -362,6 +417,8 @@ where
             if let Some(observation) = observation.take() {
                 self.last_observations[worker_index] = Some(observation);
                 self.states[worker_index] = WorkerState::Ready;
+                // An explicit reset supersedes any autoreset the previous step performed.
+                self.autoreset_last_step[worker_index] = false;
             }
         }
         self.poisoned = false;
@@ -666,6 +723,8 @@ where
                 source,
             ));
         }
+        self.autoreset_last_step
+            .copy_from_slice(&step_return.auto_reset_mask);
         Ok(step_return)
     }
 

@@ -334,7 +334,9 @@ impl WgpuResidentMountainCarContinuous {
         self.core.reset_flags();
         let client = self.core.client();
         self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
-        let reset_actions = vec![0.0f32; self.core.num_envs];
+        // The autoreset action buffer is [N, ACT_DIM] wide (byte-identical at ACT_DIM = 1).
+        let reset_actions =
+            vec![0.0f32; self.core.num_envs * <Self as ResidentContinuousEnv>::ACT_DIM];
         let _ = self.launch_step_handle(client.create_from_slice(f32::as_bytes(&reset_actions)));
     }
 }
@@ -374,7 +376,8 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
         self.core.reset_flags();
         let client = self.core.client();
         self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
-        let reset_actions = vec![0.0f32; self.core.num_envs];
+        // The autoreset action buffer is [N, ACT_DIM] wide (byte-identical at ACT_DIM = 1).
+        let reset_actions = vec![0.0f32; self.core.num_envs * Self::ACT_DIM];
         let _ = self.launch_step_handle(client.create_from_slice(f32::as_bytes(&reset_actions)));
     }
 

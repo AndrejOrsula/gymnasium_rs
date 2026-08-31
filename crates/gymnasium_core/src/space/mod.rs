@@ -283,6 +283,24 @@ pub trait Space<A: DType, T: TensorLike<A>> {
     fn fixed_tensor_shape(&self) -> std::result::Result<&[usize], SpaceBatchabilityIssue> {
         Ok(self.shape())
     }
+
+    /// Return a same-shaped version of this space whose per-value bounds are relaxed to the whole
+    /// (unbounded) dtype range, or `None` when no such counterpart exists.
+    ///
+    /// This is the seam a value-rescaling wrapper (e.g. observation normalization) uses to declare
+    /// its transformed observation space: the rescaled values keep the shape and dtype of the
+    /// inner space but need not inhabit its bounds. The default is `None` — most spaces
+    /// (discrete, text, integer-bounded boxes, external implementations) have no meaningful
+    /// unbounded counterpart, and a wrapper receiving `None` must leave the space unchanged.
+    /// Built-in float [`BoxSpace`](crate::space::BoxSpace)s override this with an
+    /// `-inf..inf`-bounded box (valid for membership, unsampleable — mirroring Python Gymnasium's
+    /// unbounded `Box`), and [`BatchSpace`](crate::BatchSpace) delegates to its single space.
+    fn unbounded_like(&self) -> Option<Self>
+    where
+        Self: Sized,
+    {
+        None
+    }
 }
 
 pub trait SpaceSampleUniform<A: DType, T: TensorLike<A>>: Space<A, T> {

@@ -1,12 +1,14 @@
 //! Vector-level observation-normalization [`VectorWrapper`].
 
 use core::marker::PhantomData;
+use std::borrow::Cow;
 
 use num_traits::{Float, ToPrimitive};
 
 use crate::{
     backend::TensorLike,
     env::VectorEnv,
+    space::Space,
     wrappers::{
         normalize::NormalizeObservationState,
         stats::{validate_epsilon, RunningMeanStd},
@@ -59,10 +61,12 @@ enum Pass<'a> {
 /// replacement. The statistics update is staged on a copy and only committed once the backend
 /// replacement succeeds, so an export/import error cannot advance wrapper state without changing
 /// the observations. Non-finite values in primary or final observation batches are rejected before
-/// either the batch or running statistics are changed.
+/// either the batch or running statistics are changed (updating mode; the frozen mode of
+/// [`VectorNormalizeObservation::set_update_running_mean`] instead passes NaN through untouched).
 pub struct VectorNormalizeObservation<V: VectorEnv> {
     stats: RunningMeanStd,
     epsilon: f64,
+    update_running_mean: bool,
     marker: PhantomData<fn() -> V>,
 }
 
@@ -73,6 +77,7 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
         Self {
             stats: RunningMeanStd::new(),
             epsilon: 1e-8,
+            update_running_mean: true,
             marker: PhantomData,
         }
     }
@@ -103,6 +108,39 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
     #[must_use]
     pub fn count(&self) -> u64 {
         self.stats.count()
+    }
+
+    /// Whether batches currently update the shared running statistics (`true`, the default) or
+    /// the statistics are frozen and only the transform is applied (`false`). Kept symmetric with
+    /// the scalar
+    /// [`NormalizeObservation::update_running_mean`](super::normalize::NormalizeObservation::update_running_mean);
+    /// the name follows Python Gymnasium's `update_running_mean` attribute.
+    #[must_use]
+    pub fn update_running_mean(&self) -> bool {
+        self.update_running_mean
+    }
+
+    /// Freeze (`false`) or resume (`true`) statistic updates, e.g. to evaluate a policy with the
+    /// exact normalization it was trained with, without evaluation batches perturbing the
+    /// statistics training is still accumulating.
+    ///
+    /// # Frozen semantics
+    ///
+    /// While frozen, both [`VectorWrapper::wrap_batched_observation`] and
+    /// [`VectorWrapper::wrap_final_observations`] are transform-only (the final-observation mask
+    /// is still respected) and apply the same f64 transform as the updating path — widen each
+    /// value to f64, compute `(x - mean) / sqrt(m2/count + epsilon)` entirely in f64 (the
+    /// denominator is an f64 square root, never an f32 reciprocal), narrow back — with two
+    /// deliberate differences from the updating path beyond skipping the update itself:
+    ///
+    /// - `count == 0` is the identity (nothing established yet, nothing transformed), exactly as
+    ///   [`RunningMeanStd::normalize_in_place`] treats it.
+    /// - NaN values pass through untouched instead of being rejected: a frozen transform declines
+    ///   to "fix" (or fail on) upstream NaN it cannot fold into statistics anyway. Non-NaN
+    ///   non-finite values flow through the arithmetic unvalidated (`±inf` stays `±inf`), whereas
+    ///   the updating path rejects every non-finite batch before touching anything.
+    pub fn set_update_running_mean(&mut self, update_running_mean: bool) {
+        self.update_running_mean = update_running_mean;
     }
 
     fn validate_configuration(&self) -> Result<()> {
@@ -149,6 +187,37 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
         self.stats = staged;
         Ok(())
     }
+
+    /// [`VectorNormalizeObservation::set_state`], additionally proving the state against a
+    /// caller-declared per-worker observation width.
+    ///
+    /// [`VectorNormalizeObservation::set_state`]'s own dimensionality guard is vacuous on a fresh
+    /// wrapper (no row dimensionality established yet, so any internally consistent state is
+    /// adopted) — exactly the checkpoint-restore situation. This variant lets the caller declare
+    /// the width it knows from its environment (`observation_space().shape()` element product),
+    /// so restoring a checkpoint taken with a different observation layout is refused up front
+    /// instead of surfacing later as a normalization mismatch. An empty state (`count == 0`,
+    /// nothing accumulated) declares no width and is accepted against any `expected_dimensions`.
+    pub fn set_state_checked(
+        &mut self,
+        state: NormalizeObservationState,
+        expected_dimensions: usize,
+    ) -> Result<()> {
+        if expected_dimensions == 0 {
+            return Err(GymnasiumError::ValueError(
+                "VectorNormalizeObservation set_state_checked expects a non-zero observation width"
+                    .to_string(),
+            ));
+        }
+        if !state.mean.is_empty() && state.mean.len() != expected_dimensions {
+            return Err(GymnasiumError::ValueError(format!(
+                "NormalizeObservationState dimensionality mismatch: caller declared \
+                 {expected_dimensions} element(s) per worker row, state has {}",
+                state.mean.len()
+            )));
+        }
+        self.set_state(state)
+    }
 }
 
 impl<V: VectorEnv> Default for VectorNormalizeObservation<V> {
@@ -171,6 +240,11 @@ where
         pass: Pass<'_>,
     ) -> Result<()> {
         self.validate_configuration()?;
+        if !self.update_running_mean {
+            // Frozen: transform-only for BOTH passes, statistics untouched
+            // (see `set_update_running_mean`).
+            return self.frozen_normalize_batch(env, observations, &pass);
+        }
         let num_envs = env.num_envs();
         let values = observations.to_vec()?;
         if let Pass::FinalOnly(mask) = &pass {
@@ -287,6 +361,110 @@ where
         }
         Ok(())
     }
+
+    /// The frozen counterpart of [`VectorNormalizeObservation::normalize_batch`] (see
+    /// [`VectorNormalizeObservation::set_update_running_mean`]): the f64 transform with the
+    /// CURRENT statistics over the rows `pass` selects, touching neither the statistics nor NaN
+    /// values. The batch is rewritten only after every selected element converted, so an error
+    /// leaves the observations unchanged.
+    fn frozen_normalize_batch(
+        &self,
+        env: &V,
+        observations: &mut V::BatchedTensorLike,
+        pass: &Pass<'_>,
+    ) -> Result<()> {
+        let num_envs = env.num_envs();
+        let mut values = observations.to_vec()?;
+        if let Pass::FinalOnly(mask) = pass {
+            if mask.len() != num_envs {
+                return Err(GymnasiumError::ValueError(format!(
+                    "VectorNormalizeObservation final-observation mask has {} element(s), expected {}",
+                    mask.len(),
+                    num_envs
+                )));
+            }
+        }
+
+        if num_envs == 0 || values.is_empty() {
+            return Ok(());
+        }
+        if values.len() % num_envs != 0 {
+            return Err(GymnasiumError::ValueError(format!(
+                "VectorNormalizeObservation expects a batched observation whose element count is \
+                 divisible by num_envs ({num_envs}), got {} element(s)",
+                values.len()
+            )));
+        }
+        let row_len = values.len() / num_envs;
+        if row_len == 0 {
+            return Ok(());
+        }
+        if self.stats.count() == 0 {
+            // Nothing established yet: identity, matching `RunningMeanStd::normalize_in_place`.
+            return Ok(());
+        }
+        let established = self.stats.mean().len();
+        if established != row_len {
+            return Err(GymnasiumError::ValueError(format!(
+                "VectorNormalizeObservation dimensionality mismatch: expected {established} \
+                 element(s) per worker row, got {row_len}"
+            )));
+        }
+
+        let count = self.stats.count() as f64;
+        let mean = self.stats.mean();
+        // Precomputed f64 denominators, one per dimension: `sqrt(m2/count + epsilon)`, the same
+        // standard deviation the updating path divides by.
+        let denominators = self
+            .stats
+            .m2()
+            .iter()
+            .map(|m2| (m2 / count + self.epsilon).sqrt())
+            .collect::<Vec<f64>>();
+        if denominators
+            .iter()
+            .any(|denominator| !denominator.is_finite() || *denominator <= 0.0)
+        {
+            return Err(GymnasiumError::ValueError(
+                "VectorNormalizeObservation frozen statistics produced a non-finite or \
+                 non-positive denominator"
+                    .to_string(),
+            ));
+        }
+
+        let selected = |worker_index: usize| match pass {
+            Pass::Primary => true,
+            Pass::FinalOnly(mask) => mask.get(worker_index).copied().unwrap_or(false),
+        };
+
+        for (worker_index, row) in values.chunks_mut(row_len).enumerate() {
+            if !selected(worker_index) {
+                // Not selected: preserve the original dtype values exactly.
+                continue;
+            }
+            for (index, value) in row.iter_mut().enumerate() {
+                if value.is_nan() {
+                    // NaN passes through untouched (bit-preserved: the original dtype value is
+                    // kept rather than round-tripped through f64).
+                    continue;
+                }
+                let widened = value.to_f64().ok_or_else(|| {
+                    GymnasiumError::TypeError(format!(
+                        "VectorNormalizeObservation sample value at row {worker_index}, index {index} cannot be converted to f64"
+                    ))
+                })?;
+                let normalized = (widened - mean[index]) / denominators[index];
+                *value = num_traits::cast::<f64, V::DType>(normalized).ok_or_else(|| {
+                    GymnasiumError::TypeError(format!(
+                        "VectorNormalizeObservation normalized value at row {worker_index}, index {index} cannot be represented by the observation dtype"
+                    ))
+                })?;
+            }
+        }
+
+        observations.replace_from_vec(values)?;
+        Ok(())
+    }
 }
 
 impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeObservation<V>
@@ -316,6 +494,39 @@ where
         mask: &[bool],
     ) -> Result<()> {
         self.normalize_batch(env, observations, Pass::FinalOnly(mask))
+    }
+
+    /// A normalized observation need not inhabit the inner env's bounded box, so declare the
+    /// unbounded counterpart when the space has one ([`Space::unbounded_like`]; float boxes do).
+    /// A space without an unbounded counterpart is left unchanged — the pre-existing behavior,
+    /// in which the inner env's declared bounds may reject normalized values.
+    fn observation_space<'a>(
+        &self,
+        _env: &'a V,
+        space: Cow<'a, V::ObservationSpace>,
+    ) -> Cow<'a, V::ObservationSpace>
+    where
+        V::ObservationSpace: Clone,
+    {
+        match space.unbounded_like() {
+            Some(unbounded) => Cow::Owned(unbounded),
+            None => space,
+        }
+    }
+
+    /// Batched counterpart of the [`VectorWrapper::observation_space`] override above.
+    fn batched_observation_space<'a>(
+        &self,
+        _env: &'a V,
+        space: Cow<'a, V::BatchedObservationSpace>,
+    ) -> Cow<'a, V::BatchedObservationSpace>
+    where
+        V::BatchedObservationSpace: Clone,
+    {
+        match space.unbounded_like() {
+            Some(unbounded) => Cow::Owned(unbounded),
+            None => space,
+        }
     }
 }
 
@@ -611,5 +822,361 @@ mod tests {
             .err()
             .expect("non-finite epsilon must be rejected");
         assert!(matches!(error, GymnasiumError::ValueError(_)));
+    }
+
+    /// The frozen-transform oracle: `(x_f64 - mean) / sqrt(m2/count + epsilon)` narrowed to f32,
+    /// entirely in f64 with an f64 denominator. Matches Oniro's `FrozenObsNorm` bit for bit.
+    fn frozen_expected(value: f32, state: &NormalizeObservationState, dim: usize) -> f32 {
+        let variance = state.m2[dim] / state.count as f64;
+        ((f64::from(value) - state.mean[dim]) / (variance + 1e-8).sqrt()) as f32
+    }
+
+    #[test]
+    fn frozen_wrapper_transforms_batches_without_advancing_statistics() {
+        let env = probe_env(2);
+        let mut wrapper = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+        assert!(wrapper.update_running_mean(), "updates are on by default");
+        wrapper
+            .wrap_batched_observation(&env, &mut batch(2, vec![0.0, 4.0]))
+            .expect("primary batch must normalize");
+        wrapper
+            .wrap_batched_observation(&env, &mut batch(2, vec![2.0, 6.0]))
+            .expect("primary batch must normalize");
+        let state_before = wrapper.state();
+
+        wrapper.set_update_running_mean(false);
+        let mut frozen_batch = batch(2, vec![5.0, -1.0]);
+        wrapper
+            .wrap_batched_observation(&env, &mut frozen_batch)
+            .expect("frozen batch must transform");
+
+        assert_eq!(
+            wrapper.state(),
+            state_before,
+            "frozen statistics must be bit-unchanged"
+        );
+        let frozen = flat(&frozen_batch);
+        assert_eq!(
+            frozen[0].to_bits(),
+            frozen_expected(5.0, &state_before, 0).to_bits(),
+            "frozen transform must be the exact f64 path (row 0)"
+        );
+        assert_eq!(
+            frozen[1].to_bits(),
+            frozen_expected(-1.0, &state_before, 0).to_bits(),
+            "frozen transform must be the exact f64 path (row 1)"
+        );
+
+        // Toggling updates back on resumes accumulation.
+        wrapper.set_update_running_mean(true);
+        wrapper
+            .wrap_batched_observation(&env, &mut batch(2, vec![1.0, 1.0]))
+            .expect("primary batch must normalize");
+        assert_eq!(wrapper.count(), 6, "unfrozen wrapper resumes updating");
+    }
+
+    #[test]
+    fn frozen_wrapper_is_identity_while_count_is_zero() {
+        let env = probe_env(2);
+        let mut wrapper = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+        wrapper.set_update_running_mean(false);
+
+        let mut observations = batch(2, vec![1.25, -3.5]);
+        wrapper
+            .wrap_batched_observation(&env, &mut observations)
+            .expect("frozen batch must transform");
+
+        let frozen = flat(&observations);
+        assert_eq!(
+            frozen[0].to_bits(),
+            1.25_f32.to_bits(),
+            "count == 0 must be a no-op, not a mean-0/scale-1 transform"
+        );
+        assert_eq!(frozen[1].to_bits(), (-3.5_f32).to_bits());
+        assert_eq!(wrapper.count(), 0);
+    }
+
+    #[test]
+    fn frozen_final_observations_respect_the_mask_and_pass_nan_through() {
+        let env = probe_env(2);
+        let mut wrapper = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+        wrapper
+            .wrap_batched_observation(&env, &mut batch(2, vec![0.0, 4.0]))
+            .expect("primary batch must normalize");
+        let state_before = wrapper.state();
+        wrapper.set_update_running_mean(false);
+
+        let nan = f32::from_bits(0x7fc0_1234); // NaN with a payload, to prove bit preservation
+        let mut finals = batch(2, vec![nan, 20.0]);
+        wrapper
+            .wrap_final_observations(&env, &mut finals, &[true, false])
+            .expect("a NaN final observation must pass through the frozen transform");
+
+        let frozen = flat(&finals);
+        assert_eq!(
+            frozen[0].to_bits(),
+            nan.to_bits(),
+            "NaN in a masked row must pass through bit-untouched"
+        );
+        assert_eq!(
+            frozen[1].to_bits(),
+            20.0_f32.to_bits(),
+            "an unmasked row must be left exactly as the environment produced it"
+        );
+        assert_eq!(wrapper.state(), state_before);
+
+        // A masked non-NaN row still gets the exact frozen transform.
+        let mut finals = batch(2, vec![10.0, 20.0]);
+        wrapper
+            .wrap_final_observations(&env, &mut finals, &[true, false])
+            .expect("frozen final batch must transform");
+        assert_eq!(
+            flat(&finals)[0].to_bits(),
+            frozen_expected(10.0, &state_before, 0).to_bits()
+        );
+    }
+
+    #[test]
+    fn frozen_scalar_and_vector_transforms_agree_bit_for_bit() {
+        use crate::wrappers::normalize::NormalizeObservation;
+        use crate::wrappers::Wrapper;
+
+        // Same snapshot into both wrappers; the snapshot formats are documented as
+        // interchangeable.
+        let snapshot = NormalizeObservationState {
+            mean: vec![1.5],
+            m2: vec![7.25],
+            count: 5,
+        };
+        let scalar_probe = ProbeEnv::new(ProbeConfig).expect("probe env");
+        let mut scalar = NormalizeObservation::<ProbeEnv>::new();
+        scalar
+            .set_state(snapshot.clone())
+            .expect("scalar restore must succeed");
+        scalar.set_update_running_mean(false);
+        let env = probe_env(2);
+        let mut vector = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+        vector
+            .set_state(snapshot)
+            .expect("vector restore must succeed");
+        vector.set_update_running_mean(false);
+
+        let inputs = [0.125_f32, -42.0];
+        let mut scalar_outputs = Vec::new();
+        for input in inputs {
+            let mut observation =
+                Obs::from_shape_vec(ndarray::IxDyn(&[1]), vec![input]).expect("valid tensor");
+            Wrapper::wrap_observation(&mut scalar, &scalar_probe, &mut observation)
+                .expect("scalar frozen transform must succeed");
+            scalar_outputs.push(observation[0]);
+        }
+        let mut vector_batch = batch(2, inputs.to_vec());
+        vector
+            .wrap_batched_observation(&env, &mut vector_batch)
+            .expect("vector frozen transform must succeed");
+
+        let vector_outputs = flat(&vector_batch);
+        for (scalar_output, vector_output) in scalar_outputs.iter().zip(vector_outputs.iter()) {
+            assert_eq!(
+                scalar_output.to_bits(),
+                vector_output.to_bits(),
+                "scalar and vector frozen transforms must agree bit for bit"
+            );
+        }
+    }
+
+    #[test]
+    fn set_state_checked_refuses_a_wrong_width_on_a_fresh_wrapper() {
+        // The previously-vacuous case: a FRESH wrapper has no established row dimensionality, so
+        // plain `set_state` adopts any internally consistent width.
+        let three_wide = NormalizeObservationState {
+            mean: vec![0.5, 1.5, 2.5],
+            m2: vec![0.1, 0.2, 0.3],
+            count: 3,
+        };
+        let mut wrapper = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+
+        let err = wrapper
+            .set_state_checked(three_wide.clone(), 2)
+            .expect_err("a declared width of 2 must refuse a 3-wide state on a fresh wrapper");
+        assert!(matches!(err, GymnasiumError::ValueError(_)));
+        assert_eq!(
+            wrapper.count(),
+            0,
+            "the refused state must not be installed"
+        );
+
+        wrapper
+            .set_state_checked(three_wide.clone(), 3)
+            .expect("the matching declared width must be accepted");
+        assert_eq!(wrapper.state(), three_wide);
+
+        // An empty state declares no width and restores against any declared width.
+        let mut fresh = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+        fresh
+            .set_state_checked(
+                NormalizeObservationState {
+                    mean: Vec::new(),
+                    m2: Vec::new(),
+                    count: 0,
+                },
+                4,
+            )
+            .expect("an empty state is width-agnostic");
+        let err = fresh
+            .set_state_checked(three_wide, 0)
+            .expect_err("a zero declared width is meaningless and must be refused");
+        assert!(matches!(err, GymnasiumError::ValueError(_)));
+    }
+
+    #[test]
+    fn wrapped_vector_env_reports_the_unbounded_observation_space() {
+        use crate::space::BoxBounds;
+        use crate::wrappers::vector::WrappedVectorEnv;
+
+        let wrapped = WrappedVectorEnv::new(
+            probe_env(2),
+            VectorNormalizeObservation::<ProbeVectorEnv>::new(),
+        );
+
+        assert_eq!(
+            wrapped.observation_space().bounds(),
+            &BoxBounds::Identical((f32::NEG_INFINITY, f32::INFINITY)),
+            "the wrapper declares an unbounded per-worker observation space"
+        );
+        assert_eq!(
+            wrapped.batched_observation_space().single_space().bounds(),
+            &BoxBounds::Identical((f32::NEG_INFINITY, f32::INFINITY)),
+            "the batched space is the unbounded single space re-batched"
+        );
+        assert_eq!(
+            Space::<f32, Obs>::shape(wrapped.batched_observation_space()),
+            &[2, 1],
+            "the leading num_envs dimension is preserved"
+        );
+        assert_eq!(
+            wrapped.env.observation_space().bounds(),
+            &BoxBounds::Identical((-1_000.0, 1_000.0)),
+            "the inner env's own space is untouched"
+        );
+    }
+
+    #[test]
+    fn a_non_overriding_wrapper_leaves_the_reported_space_unchanged() {
+        use crate::space::BoxBounds;
+        use crate::wrappers::vector::WrappedVectorEnv;
+
+        /// A wrapper made entirely of default hooks.
+        struct Passive;
+        impl<V: VectorEnv> VectorWrapper<V> for Passive {}
+
+        let wrapped = WrappedVectorEnv::new(probe_env(2), Passive);
+        assert_eq!(
+            wrapped.observation_space().bounds(),
+            &BoxBounds::Identical((-1_000.0, 1_000.0)),
+            "the default observation_space hook is the identity"
+        );
+        assert_eq!(
+            wrapped.batched_observation_space().single_space().bounds(),
+            &BoxBounds::Identical((-1_000.0, 1_000.0))
+        );
+    }
+
+    /// End to end through `WrappedVectorEnv` + `SyncVectorEnv`: normalized observations that
+    /// leave the inner env's tight bounds are accepted, because the post-wrap validation proves
+    /// them against the wrapper-declared (unbounded) space. This is the exact failure mode that
+    /// previously forced consumers to hoist observation normalization out of the wrapper stack.
+    #[test]
+    fn normalized_observations_may_leave_the_inner_envs_bounds() {
+        use crate::env::VectorResetOptions;
+        use crate::wrappers::vector::WrappedVectorEnv;
+
+        #[derive(Clone, Copy)]
+        struct DriftConfig;
+        impl EnvConfig for DriftConfig {}
+
+        /// Observations 0.0 (reset), then 8.0, 2.0, ... — all inside the env's `[0, 10]` bounds,
+        /// but their normalized values are not.
+        struct DriftEnv {
+            action_space: DiscreteSpace,
+            observation_space: BoxSpace<f32>,
+            state: usize,
+        }
+
+        impl Env for DriftEnv {
+            type DType = f32;
+            type TensorLike = Obs;
+            type ActionDType = usize;
+            type ActionTensorLike = Act;
+            type Config = DriftConfig;
+            type ActionSpace = DiscreteSpace;
+            type ObservationSpace = BoxSpace<f32>;
+            type RewardType = f32;
+            type InfoType = Info;
+
+            fn action_space(&self) -> &Self::ActionSpace {
+                &self.action_space
+            }
+            fn observation_space(&self) -> &Self::ObservationSpace {
+                &self.observation_space
+            }
+            fn new(_cfg: Self::Config) -> Result<Self> {
+                Ok(Self {
+                    action_space: DiscreteSpace::new(2)?,
+                    observation_space: BoxSpace::new_identical_bounds(vec![1], 0.0, 10.0)?,
+                    state: 0,
+                })
+            }
+            fn step(&mut self, _action: Self::ActionTensorLike) -> Result<StepReturn<Self>> {
+                self.state += 1;
+                let value = if self.state % 2 == 1 { 8.0 } else { 2.0 };
+                Ok(StepReturn {
+                    observation: Obs::from_shape_vec(ndarray::IxDyn(&[1]), vec![value])?,
+                    reward: 0.0,
+                    terminated: false,
+                    truncated: false,
+                    info: Info::new(),
+                })
+            }
+            fn reset(&mut self) -> Result<ResetReturn<Self>> {
+                self.state = 0;
+                Ok(ResetReturn {
+                    observation: Obs::from_shape_vec(ndarray::IxDyn(&[1]), vec![0.0])?,
+                    info: Info::new(),
+                })
+            }
+        }
+
+        let env = SyncVectorEnv::from_envs(
+            vec![
+                DriftEnv::new(DriftConfig).expect("drift env"),
+                DriftEnv::new(DriftConfig).expect("drift env"),
+            ],
+            VectorAutoResetMode::Disabled,
+        )
+        .expect("drift vector env");
+        let mut wrapped = WrappedVectorEnv::new(
+            env,
+            VectorNormalizeObservation::<SyncVectorEnv<DriftEnv>>::new(),
+        );
+
+        wrapped
+            .reset(VectorResetOptions::new())
+            .expect("reset must pass the declared-space validation");
+        let action =
+            Act::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![0, 0]).expect("valid actions");
+        wrapped
+            .step(action.clone())
+            .expect("a first step must pass the declared-space validation");
+        let step = wrapped
+            .step(action)
+            .expect("normalized observations outside [0, 10] must be accepted");
+
+        let observed = flat(&step.observations);
+        assert!(
+            observed.iter().any(|value| *value < 0.0),
+            "the fixture must actually produce a normalized value below the inner lower bound, \
+             got {observed:?}"
+        );
     }
 }

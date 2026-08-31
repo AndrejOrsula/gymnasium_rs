@@ -6,7 +6,7 @@ use gymnasium_core::{Env, GymnasiumError, RenderMode, TensorLike, VectorEnv, Vec
 use gymnasium_envs::{
     NativeActionKind, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind, NativeTextPreview,
     NativeTextPreviewConfig, NativeVectorEnvConfig, CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID,
-    MOUNTAIN_CAR_ID, PENDULUM_ID,
+    MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
 };
 
 #[test]
@@ -71,6 +71,53 @@ fn mountaincarcontinuous_catalog_descriptor_and_typed_factories_are_truthful() {
     env.reset().unwrap();
     let step = env.step(env.continuous_action(0.0).unwrap()).unwrap();
     assert!(!step.terminated);
+}
+
+#[test]
+fn point_mass_action_space_reports_per_dim_differing_bounds() {
+    // The per-dimension bounds exerciser: PointMass is the roster's one env whose
+    // continuous action bounds DIFFER per dimension (`ax ∈ [-1, 1]`, `ay ∈ [-2, 2]`), so a
+    // consumer that collapses bounds to one scalar cannot represent it. Pendulum is the
+    // contrast case: 1-dim, a single identical bound pair.
+    use gymnasium_core::space::BoxBounds;
+
+    let catalog = NativeEnvCatalog::new().unwrap();
+    assert!(catalog.ids().contains(&POINT_MASS_ID));
+    assert_eq!(
+        catalog.descriptor(POINT_MASS_ID).unwrap().action_kind(),
+        NativeActionKind::Continuous
+    );
+
+    let env = catalog
+        .make_continuous(NativeEnvConfig::new(POINT_MASS_ID).with_seed(3))
+        .unwrap();
+    let space = env.action_space();
+    assert_eq!(space.shape(), &[2]);
+    match space.bounds() {
+        BoxBounds::Independent(bounds) => {
+            assert_eq!(bounds.as_slice(), &[(-1.0, 1.0), (-2.0, 2.0)]);
+            let (low_0, high_0) = bounds[0];
+            let (low_1, high_1) = bounds[1];
+            assert!(
+                (low_0, high_0) != (low_1, high_1),
+                "the exerciser env must carry genuinely per-dim-DIFFERING bounds"
+            );
+            // Symmetric per dim (the resident trait's tanh-scaling contract).
+            assert_eq!(low_0, -high_0);
+            assert_eq!(low_1, -high_1);
+        }
+        other => panic!("PointMass must declare independent per-dim bounds, got {other:?}"),
+    }
+
+    let pendulum = catalog
+        .make_continuous(NativeEnvConfig::new(PENDULUM_ID).with_seed(3))
+        .unwrap();
+    match pendulum.action_space().bounds() {
+        BoxBounds::Identical((low, high)) => {
+            assert_eq!((*low, *high), (-2.0, 2.0));
+        }
+        other => panic!("the 1-dim contrast env keeps a single identical bound pair: {other:?}"),
+    }
 }
 
 #[test]
@@ -150,10 +197,10 @@ fn catalog_owns_native_namespace_ids_and_every_resolved_alias() {
 fn native_catalog_descriptors_cover_every_registered_action_family() {
     let catalog = NativeEnvCatalog::new().unwrap();
     let descriptors = catalog.descriptors().unwrap();
-    assert_eq!(descriptors.len(), 5);
+    assert_eq!(descriptors.len(), 6);
     assert_eq!(catalog.ids().len(), descriptors.len());
     assert_eq!(catalog.discrete_ids().len(), 3);
-    assert_eq!(catalog.continuous_ids().len(), 2);
+    assert_eq!(catalog.continuous_ids().len(), 3);
     assert_eq!(
         descriptors
             .iter()
@@ -166,7 +213,7 @@ fn native_catalog_descriptors_cover_every_registered_action_family() {
             .iter()
             .filter(|descriptor| descriptor.action_kind() == NativeActionKind::Continuous)
             .count(),
-        2
+        3
     );
     for descriptor in descriptors {
         assert_eq!(

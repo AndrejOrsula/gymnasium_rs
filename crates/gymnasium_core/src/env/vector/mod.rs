@@ -372,6 +372,13 @@ where
             })
             .unwrap_or(SpaceCheck::Valid)
     }
+
+    /// A batch is unbounded exactly when its single space is: delegate and re-batch, preserving
+    /// `num_envs` and the leading vector dimension.
+    fn unbounded_like(&self) -> Option<Self> {
+        let single = self.single.unbounded_like()?;
+        Self::new::<A, T>(single, self.num_envs).ok()
+    }
 }
 
 impl<A, T, S> SpaceSampleUniform<A, T> for BatchSpace<S>

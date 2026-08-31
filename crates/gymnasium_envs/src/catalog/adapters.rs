@@ -2,9 +2,9 @@ use gymnasium_core::{Env, GymnasiumResult, Registry, SyncVectorEnv, WrappedEnv};
 
 use crate::classic_control::{
     register_acrobot, register_cart_pole, register_mountain_car, register_mountain_car_continuous,
-    register_pendulum, AcrobotEnv, CartPoleEnv, ClassicConfig, MountainCarContinuousEnv,
-    MountainCarEnv, PendulumEnv, ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID,
-    MOUNTAIN_CAR_ID, PENDULUM_ID,
+    register_pendulum, register_point_mass, AcrobotEnv, CartPoleEnv, ClassicConfig,
+    MountainCarContinuousEnv, MountainCarEnv, PendulumEnv, PointMassEnv, ACROBOT_ID, CART_POLE_ID,
+    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
 };
 
 use super::{NativeActionKind, NativeEnvConfig, NativeVectorEnvConfig};
@@ -52,11 +52,13 @@ pub(super) enum AnyNativeVectorEnvInner {
 pub(super) enum AnyNativeContinuousEnvInner {
     Pendulum(WrappedEnv<PendulumEnv>),
     MountainCarContinuous(WrappedEnv<MountainCarContinuousEnv>),
+    PointMass(WrappedEnv<PointMassEnv>),
 }
 
 pub(super) enum AnyNativeContinuousVectorEnvInner {
     Pendulum(SyncVectorEnv<WrappedEnv<PendulumEnv>>),
     MountainCarContinuous(SyncVectorEnv<WrappedEnv<MountainCarContinuousEnv>>),
+    PointMass(SyncVectorEnv<WrappedEnv<PointMassEnv>>),
 }
 
 pub(super) struct NativeEnvAdapter {
@@ -197,7 +199,7 @@ pub(super) fn continuous_adapter_for_id(id: &str) -> Option<&'static NativeConti
 
 /// The one registration table: spec registration, action family, and
 /// scalar/vector construction for every native environment.
-const REGISTRATIONS: [NativeEnvRegistration; 5] = [
+const REGISTRATIONS: [NativeEnvRegistration; 6] = [
     NativeEnvRegistration {
         id: CART_POLE_ID,
         register: register_cart_pole,
@@ -239,6 +241,14 @@ const REGISTRATIONS: [NativeEnvRegistration; 5] = [
         adapter: NativeFamilyAdapter::Continuous(NativeContinuousEnvAdapter {
             make: make_mountain_car_continuous,
             make_vector: make_mountain_car_continuous_vector,
+        }),
+    },
+    NativeEnvRegistration {
+        id: POINT_MASS_ID,
+        register: register_point_mass,
+        adapter: NativeFamilyAdapter::Continuous(NativeContinuousEnvAdapter {
+            make: make_point_mass,
+            make_vector: make_point_mass_vector,
         }),
     },
 ];
@@ -405,5 +415,25 @@ fn make_mountain_car_continuous_vector(
         cfg,
         seeds,
         AnyNativeContinuousVectorEnvInner::MountainCarContinuous,
+    )
+}
+
+fn make_point_mass(
+    registry: &Registry,
+    cfg: &NativeEnvConfig,
+) -> GymnasiumResult<AnyNativeContinuousEnvInner> {
+    make_continuous_scalar::<PointMassEnv>(registry, cfg, AnyNativeContinuousEnvInner::PointMass)
+}
+
+fn make_point_mass_vector(
+    registry: &Registry,
+    cfg: &NativeVectorEnvConfig,
+    seeds: Vec<Option<u64>>,
+) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner> {
+    make_continuous_vector::<PointMassEnv>(
+        registry,
+        cfg,
+        seeds,
+        AnyNativeContinuousVectorEnvInner::PointMass,
     )
 }

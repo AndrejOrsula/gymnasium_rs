@@ -202,6 +202,7 @@ impl Env for AnyNativeContinuousEnv {
         match &self.inner {
             AnyNativeContinuousEnvInner::Pendulum(env) => Env::action_space(env),
             AnyNativeContinuousEnvInner::MountainCarContinuous(env) => Env::action_space(env),
+            AnyNativeContinuousEnvInner::PointMass(env) => Env::action_space(env),
         }
     }
 
@@ -209,6 +210,7 @@ impl Env for AnyNativeContinuousEnv {
         match &self.inner {
             AnyNativeContinuousEnvInner::Pendulum(env) => Env::observation_space(env),
             AnyNativeContinuousEnvInner::MountainCarContinuous(env) => Env::observation_space(env),
+            AnyNativeContinuousEnvInner::PointMass(env) => Env::observation_space(env),
         }
     }
 
@@ -230,6 +232,9 @@ impl Env for AnyNativeContinuousEnv {
             AnyNativeContinuousEnvInner::MountainCarContinuous(env) => {
                 Ok(continuous_step_return(env.step(action)?))
             }
+            AnyNativeContinuousEnvInner::PointMass(env) => {
+                Ok(continuous_step_return(env.step(action)?))
+            }
         }
     }
 
@@ -240,6 +245,9 @@ impl Env for AnyNativeContinuousEnv {
         match &mut self.inner {
             AnyNativeContinuousEnvInner::Pendulum(env) => Ok(continuous_reset_return(env.reset()?)),
             AnyNativeContinuousEnvInner::MountainCarContinuous(env) => {
+                Ok(continuous_reset_return(env.reset()?))
+            }
+            AnyNativeContinuousEnvInner::PointMass(env) => {
                 Ok(continuous_reset_return(env.reset()?))
             }
         }
@@ -256,6 +264,9 @@ impl Env for AnyNativeContinuousEnv {
             AnyNativeContinuousEnvInner::MountainCarContinuous(env) => {
                 Ok(continuous_reset_return(env.reset_with(options)?))
             }
+            AnyNativeContinuousEnvInner::PointMass(env) => {
+                Ok(continuous_reset_return(env.reset_with(options)?))
+            }
         }
     }
 
@@ -263,6 +274,7 @@ impl Env for AnyNativeContinuousEnv {
         match &mut self.inner {
             AnyNativeContinuousEnvInner::Pendulum(env) => env.render(),
             AnyNativeContinuousEnvInner::MountainCarContinuous(env) => env.render(),
+            AnyNativeContinuousEnvInner::PointMass(env) => env.render(),
         }
     }
 
@@ -270,6 +282,7 @@ impl Env for AnyNativeContinuousEnv {
         match &mut self.inner {
             AnyNativeContinuousEnvInner::Pendulum(env) => env.close(),
             AnyNativeContinuousEnvInner::MountainCarContinuous(env) => env.close(),
+            AnyNativeContinuousEnvInner::PointMass(env) => env.close(),
         }
     }
 
@@ -277,6 +290,7 @@ impl Env for AnyNativeContinuousEnv {
         match &self.inner {
             AnyNativeContinuousEnvInner::Pendulum(env) => env.render_fps(),
             AnyNativeContinuousEnvInner::MountainCarContinuous(env) => env.render_fps(),
+            AnyNativeContinuousEnvInner::PointMass(env) => env.render_fps(),
         }
     }
 }
@@ -539,6 +553,9 @@ impl AnyNativeContinuousVectorEnv {
             AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
                 env.envs().first().and_then(Env::render_fps)
             }
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => {
+                env.envs().first().and_then(Env::render_fps)
+            }
         }
     }
 }
@@ -560,6 +577,7 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
         match &self.inner {
             AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.num_envs(),
             AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => env.num_envs(),
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => env.num_envs(),
         }
     }
 
@@ -567,6 +585,7 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
         match &self.inner {
             AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.auto_reset_mode(),
             AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => env.auto_reset_mode(),
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => env.auto_reset_mode(),
         }
     }
 
@@ -574,6 +593,7 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
         match &self.inner {
             AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.action_space(),
             AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => env.action_space(),
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => env.action_space(),
         }
     }
 
@@ -583,6 +603,7 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
             AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
                 env.observation_space()
             }
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => env.observation_space(),
         }
     }
 
@@ -592,6 +613,7 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
             AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
                 env.batched_action_space()
             }
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => env.batched_action_space(),
         }
     }
 
@@ -601,6 +623,7 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
             AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
                 env.batched_observation_space()
             }
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => env.batched_observation_space(),
         }
     }
 
@@ -613,6 +636,9 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
                 Ok(continuous_vector_reset_return(env.reset(options)?))
             }
             AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
+                Ok(continuous_vector_reset_return(env.reset(options)?))
+            }
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => {
                 Ok(continuous_vector_reset_return(env.reset(options)?))
             }
         }
@@ -632,6 +658,9 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
             AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
                 Ok(continuous_vector_step_return(env.step(actions)?))
             }
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => {
+                Ok(continuous_vector_step_return(env.step(actions)?))
+            }
         }
     }
 
@@ -639,6 +668,7 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
         match &mut self.inner {
             AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.render(),
             AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => env.render(),
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => env.render(),
         }
     }
 
@@ -646,6 +676,7 @@ impl VectorEnv for AnyNativeContinuousVectorEnv {
         match &mut self.inner {
             AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.close(),
             AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => env.close(),
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => env.close(),
         }
     }
 }

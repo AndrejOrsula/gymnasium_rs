@@ -38,6 +38,12 @@ const MC_CONTINUOUS_GOAL_POSITION: f32 = 0.45; // GOAL_POSITION (mountain_car_co
 const PENDULUM_ROD_LEN: f32 = 0.85;
 const ACROBOT_LINK_LEN: f32 = 0.45; // two links of equal length fill roughly [-1, 1]
 
+// --- PointMass geometry ---
+// obs = [x, y, vx, vy]; the arena is [-3, 3]^2 (ARENA_BOUND in point_mass.rs), mapped onto the
+// normalized [-1, 1]^2 square. Velocities are clamped per component to ±5 (MAX_SPEED).
+const POINT_MASS_ARENA: f32 = 3.0;
+const POINT_MASS_MAX_SPEED: f32 = 5.0;
+
 /// Build a drawable [`Scene`] from an environment's NAME and its current observation vector —
 /// the stateless renderer the web frontend calls with a live training observation. Returns
 /// `None` for an unknown env or a wrong-length obs. Obs layouts are state-sufficient for all
@@ -50,6 +56,7 @@ pub fn scene_from_obs(env: &str, obs: &[f32]) -> Option<Scene> {
         "mountaincar" => mountain_car_scene(obs, MC_GOAL_POSITION),
         "mountaincarcontinuous" => mountain_car_scene(obs, MC_CONTINUOUS_GOAL_POSITION),
         "acrobot" => acrobot_scene(obs),
+        "pointmass" => point_mass_scene(obs),
         _ => None,
     }
 }
@@ -238,6 +245,69 @@ fn mountain_car_scene(obs: &[f32], goal_position: f32) -> Option<Scene> {
     })
 }
 
+fn point_mass_scene(obs: &[f32]) -> Option<Scene> {
+    let [x, y, vx, vy] = <[f32; 4]>::try_from(obs).ok()?;
+
+    // Map the physical [-3, 3]^2 arena onto normalized [-1, 1]^2.
+    let norm = |v: f32| (v / POINT_MASS_ARENA).clamp(-1.0, 1.0);
+    let body_x = norm(x);
+    let body_y = norm(y);
+    // Velocity indicator: a short line in the direction of travel, at most ~0.2 long
+    // (velocity components are clamped to ±POINT_MASS_MAX_SPEED in the env).
+    let vel_scale = 0.2 / POINT_MASS_MAX_SPEED;
+    let tip_x = (body_x + vx * vel_scale).clamp(-1.0, 1.0);
+    let tip_y = (body_y + vy * vel_scale).clamp(-1.0, 1.0);
+
+    // Arena border: four lines around the normalized [-1, 1]^2 square.
+    let border = [
+        (-1.0, -1.0, 1.0, -1.0),
+        (1.0, -1.0, 1.0, 1.0),
+        (1.0, 1.0, -1.0, 1.0),
+        (-1.0, 1.0, -1.0, -1.0),
+    ];
+    let mut primitives: Vec<Primitive> = border
+        .into_iter()
+        .map(|(x1, y1, x2, y2)| Primitive::Line {
+            x1,
+            y1,
+            x2,
+            y2,
+            width: 0.01,
+            color: TRACK_GREY,
+        })
+        .collect();
+    primitives.extend([
+        // Goal marker at the origin.
+        Primitive::Circle {
+            x: 0.0,
+            y: 0.0,
+            radius: 0.06,
+            color: GOAL_GREEN,
+        },
+        // Velocity indicator.
+        Primitive::Line {
+            x1: body_x,
+            y1: body_y,
+            x2: tip_x,
+            y2: tip_y,
+            width: 0.02,
+            color: ACCENT_ORANGE,
+        },
+        // Point-mass body.
+        Primitive::Circle {
+            x: body_x,
+            y: body_y,
+            radius: 0.08,
+            color: BODY_BLUE,
+        },
+    ]);
+
+    Some(Scene {
+        primitives,
+        aspect_ratio: 1.0,
+    })
+}
+
 fn acrobot_scene(obs: &[f32]) -> Option<Scene> {
     let [cos1, sin1, cos2, sin2, _dt1, _dt2] = <[f32; 6]>::try_from(obs).ok()?;
 
@@ -412,6 +482,18 @@ mod tests {
         assert_eq!(scene.aspect_ratio, 1.0);
         // A non-trivial pose stays in bounds too.
         assert!(scene_from_obs("acrobot", &[0.5, 0.87, -0.5, 0.87, 1.0, -2.0]).is_some());
+    }
+
+    #[test]
+    fn scene_pointmass() {
+        // Typical reset state: on the outer ring, zero velocity.
+        let scene = scene_from_obs("pointmass", &[1.5, -1.0, 0.0, 0.0]).expect("pointmass scene");
+        assert_scene_sane(&scene);
+        assert_eq!(scene.aspect_ratio, 1.0);
+        // Registry id form and a moving state must resolve too, staying in bounds.
+        assert!(scene_from_obs("rs/classic_control/point_mass", &[3.0, -3.0, 5.0, -5.0]).is_some());
+        // Wrong-length obs for the known env correctly returns None.
+        assert!(scene_from_obs("pointmass", &[0.0, 0.0]).is_none());
     }
 
     #[test]

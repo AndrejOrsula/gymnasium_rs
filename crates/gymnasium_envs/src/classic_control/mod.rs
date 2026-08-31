@@ -15,11 +15,15 @@ pub mod mountain_car_continuous_cubecl;
 pub mod pendulum;
 #[cfg(feature = "cubecl-wgpu")]
 pub mod pendulum_cubecl;
+pub mod point_mass;
+#[cfg(feature = "cubecl-wgpu")]
+pub mod point_mass_cubecl;
 /// Shared surface for the GPU-resident wedge envs: the [`resident::ResidentPixelEnv`] and
 /// [`resident::ResidentContinuousEnv`] traits plus [`resident::DeviceStep`], with the resident
 /// area's cross-cutting concerns (runtime acquisition, device-lease validation, simulation
 /// policy, host summaries) isolated as PRIVATE per-concern submodules shared by
-/// `cart_pole_cubecl`/`pendulum_cubecl`/`mountain_car_continuous_cubecl`/`flappy_cubecl` (see the
+/// `cart_pole_cubecl`/`pendulum_cubecl`/`mountain_car_continuous_cubecl`/`point_mass_cubecl`/
+/// `flappy_cubecl` (see the
 /// seam map in `resident`'s module doc). `pub` under `cubecl-wgpu` (unchanged public surface);
 /// under `cubecl-cpu` alone it is a private module that exists only so `cart_pole_cubecl`'s
 /// `cubecl-cpu` physics backend can reach the shared `launch_dims`/`validate_launch_elements`
@@ -37,6 +41,8 @@ pub use flappy_cubecl::WgpuResidentFlappy;
 pub use mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous;
 #[cfg(feature = "cubecl-wgpu")]
 pub use pendulum_cubecl::WgpuResidentPendulum;
+#[cfg(feature = "cubecl-wgpu")]
+pub use point_mass_cubecl::WgpuResidentPointMass;
 #[cfg(feature = "cubecl-wgpu")]
 pub use resident::{DeviceStep, ResidentContinuousEnv, ResidentPixelEnv};
 
@@ -60,6 +66,10 @@ pub use mountain_car_continuous::{
 pub use pendulum::{
     register as register_pendulum, PendulumConfig, PendulumEnv, PendulumState, PENDULUM_ID,
     PENDULUM_MAX_EPISODE_STEPS,
+};
+pub use point_mass::{
+    register as register_point_mass, PointMassConfig, PointMassEnv, PointMassState, POINT_MASS_ID,
+    POINT_MASS_MAX_EPISODE_STEPS,
 };
 pub use scene::scene_from_obs;
 
@@ -144,6 +154,7 @@ pub fn register_all(
     register_mountain_car(registry)?;
     register_mountain_car_continuous(registry)?;
     register_pendulum(registry)?;
+    register_point_mass(registry)?;
     Ok(())
 }
 

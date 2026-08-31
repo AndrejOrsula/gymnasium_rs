@@ -6,10 +6,11 @@ use gymnasium_core::{Env, Registry, RewardSemantics};
 use gymnasium_envs::{
     classic_control::register_all, AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv,
     CartPoleState, MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv,
-    MountainCarEnv, MountainCarState, PendulumConfig, PendulumEnv, PendulumState, ACROBOT_ID,
-    ACROBOT_MAX_EPISODE_STEPS, CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS,
+    MountainCarEnv, MountainCarState, PendulumConfig, PendulumEnv, PendulumState, PointMassConfig,
+    PointMassEnv, ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS,
     MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID,
-    MOUNTAIN_CAR_MAX_EPISODE_STEPS, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS,
+    MOUNTAIN_CAR_MAX_EPISODE_STEPS, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS, POINT_MASS_ID,
+    POINT_MASS_MAX_EPISODE_STEPS,
 };
 use std::{num::NonZeroU32, time::Duration};
 
@@ -118,6 +119,18 @@ fn every_native_spec_reward_range_bounds_the_rewards_the_env_actually_emits() {
             .unwrap();
         assert_within("MountainCarContinuous", outcome.reward, min, max, step);
     }
+
+    let spec = PointMassEnv::spec().unwrap();
+    let range = spec.reward_range().unwrap();
+    let (min, max) = (range.min.unwrap(), range.max.unwrap());
+    let mut env = PointMassEnv::new(PointMassConfig::default().with_seed(0)).unwrap();
+    env.reset().unwrap();
+    for step in 1..=STEPS {
+        // Max thrust on both dims keeps the action penalty at its largest while the mass
+        // accelerates toward a wall, driving the reward toward the declared minimum.
+        let outcome = env.step(PointMassEnv::action(1.0, 2.0).unwrap()).unwrap();
+        assert_within("PointMass", outcome.reward, min, max, step);
+    }
 }
 
 #[test]
@@ -133,6 +146,8 @@ fn registry_specs_register_aliases_and_time_limits() {
     assert!(registry.contains("rs/classic_control/mountaincarcontinuous"));
     assert!(registry.contains(ACROBOT_ID));
     assert!(registry.contains(PENDULUM_ID));
+    assert!(registry.contains(POINT_MASS_ID));
+    assert!(registry.contains("rs/classic_control/pointmass"));
     assert_eq!(
         registry.spec(ACROBOT_ID).unwrap().max_episode_steps(),
         Some(ACROBOT_MAX_EPISODE_STEPS),
@@ -156,12 +171,17 @@ fn registry_specs_register_aliases_and_time_limits() {
             .max_episode_steps(),
         Some(MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS),
     );
+    assert_eq!(
+        registry.spec(POINT_MASS_ID).unwrap().max_episode_steps(),
+        Some(POINT_MASS_MAX_EPISODE_STEPS),
+    );
     for env_id in [
         ACROBOT_ID,
         CART_POLE_ID,
         MOUNTAIN_CAR_ID,
         MOUNTAIN_CAR_CONTINUOUS_ID,
         PENDULUM_ID,
+        POINT_MASS_ID,
     ] {
         let spec = registry.spec(env_id).unwrap();
         assert_eq!(spec.action_repeat(), Some(NonZeroU32::MIN));
@@ -177,6 +197,10 @@ fn registry_specs_register_aliases_and_time_limits() {
     );
     assert_eq!(
         registry.spec(PENDULUM_ID).unwrap().decision_interval(),
+        Some(Duration::from_millis(50)),
+    );
+    assert_eq!(
+        registry.spec(POINT_MASS_ID).unwrap().decision_interval(),
         Some(Duration::from_millis(50)),
     );
     assert_eq!(

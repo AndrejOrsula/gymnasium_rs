@@ -8,7 +8,7 @@ use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig, CartPoleEnv, CartPoleState,
     MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv,
     MountainCarContinuousState, MountainCarEnv, MountainCarState, PendulumConfig, PendulumEnv,
-    PendulumState,
+    PendulumState, PointMassConfig, PointMassEnv, PointMassState,
 };
 
 #[test]
@@ -34,6 +34,29 @@ fn continuous_envs_reject_nonfinite_actions_without_mutating_state() {
     };
     assert!(error.to_string().contains("must be finite"));
     assert_eq!(mountain_car.state().unwrap(), mountain_car_state);
+
+    // PointMass validates the 2-dim action's shape and finiteness (bounds are clipped, not
+    // rejected, like every continuous env here) without mutating state on rejection.
+    let mut point_mass = PointMassEnv::new(PointMassConfig::default().with_seed(13)).unwrap();
+    point_mass.reset().unwrap();
+    let point_mass_state = point_mass.state().unwrap();
+    let error = match point_mass.step(PointMassEnv::action(0.0, f32::NAN).unwrap()) {
+        Ok(_) => panic!("PointMass accepted a NaN action component"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("must be finite"));
+    assert_eq!(point_mass.state().unwrap(), point_mass_state);
+
+    let wrong_shape = <gymnasium_envs::ContinuousAction as gymnasium_core::backend::TensorLike<
+        f32,
+    >>::from_shape_vec(&[1], vec![0.5])
+    .unwrap();
+    let error = match point_mass.step(wrong_shape) {
+        Ok(_) => panic!("PointMass accepted a 1-dim action"),
+        Err(error) => error,
+    };
+    assert!(error.to_string().contains("shape [2]"));
+    assert_eq!(point_mass.state().unwrap(), point_mass_state);
 }
 
 #[test]
@@ -67,6 +90,14 @@ fn native_config_validation_rejects_invalid_values_before_construction() {
     .is_err());
     assert!(PendulumEnv::new(PendulumConfig::default().with_gravity(f64::NAN)).is_err());
     assert!(PendulumEnv::new(PendulumConfig::default().with_gravity(f64::INFINITY)).is_err());
+
+    // PointMass reset ring: finite, ordered, non-negative, inside the arena.
+    assert!(
+        PointMassEnv::new(PointMassConfig::default().with_reset_radius(f64::NAN, 2.5)).is_err()
+    );
+    assert!(PointMassEnv::new(PointMassConfig::default().with_reset_radius(2.5, 1.5)).is_err());
+    assert!(PointMassEnv::new(PointMassConfig::default().with_reset_radius(-0.5, 2.5)).is_err());
+    assert!(PointMassEnv::new(PointMassConfig::default().with_reset_radius(1.5, 3.5)).is_err());
 
     // Initial states must be finite and inside the state domain the observation
     // space declares, so that every accepted configuration resets in-space.
@@ -102,6 +133,18 @@ fn native_config_validation_rejects_invalid_values_before_construction() {
             0.0,
             0.0
         ))
+    )
+    .is_err());
+    assert!(PointMassEnv::new(
+        PointMassConfig::default().with_initial_state(PointMassState::new(4.0, 0.0, 0.0, 0.0))
+    )
+    .is_err());
+    assert!(PointMassEnv::new(
+        PointMassConfig::default().with_initial_state(PointMassState::new(0.0, 0.0, 0.0, 6.0))
+    )
+    .is_err());
+    assert!(PointMassEnv::new(
+        PointMassConfig::default().with_initial_state(PointMassState::new(f64::NAN, 0.0, 0.0, 0.0))
     )
     .is_err());
 }

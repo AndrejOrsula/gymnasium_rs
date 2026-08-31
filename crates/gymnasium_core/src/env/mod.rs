@@ -14,7 +14,7 @@ mod return_types;
 mod vector;
 
 pub use checker::{check_env, CheckIssue, CheckOptions, CheckReport, EnvCheckMode};
-pub use info::{Info, InfoValue, IntoInfo};
+pub use info::{Info, InfoValue, IntoInfo, ELAPSED_STEPS_KEY};
 pub use lifecycle::{CheckedEnv, EnvExt, EnvLifecycleState};
 pub use r#dyn::{BoxDynEnv, BoxDynEnvFor, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn};
 pub use render::{OpaqueRenderOutput, Primitive, RenderFrame, RenderMode, RenderOutput, Scene};

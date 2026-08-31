@@ -624,3 +624,49 @@ fn vector_normalize_reward_rejects_non_finite_restored_state_before_mutation() {
     assert!(matches!(error, GymnasiumError::ValueError(_)));
     assert_eq!(vector.wrapper.state(), before);
 }
+
+#[test]
+fn reward_set_state_checked_refuses_a_wrong_lane_count_on_a_fresh_wrapper() {
+    // The previously-vacuous case: a FRESH wrapper has no established `num_envs`, so plain
+    // `set_state` adopts any internally consistent lane count.
+    let three_lanes = VectorNormalizeRewardState {
+        discounted_returns: vec![0.5, -0.25, 1.0],
+        mean: 0.5,
+        m2: 3.0,
+        count: 9,
+    };
+    let mut wrapper = VectorNormalizeReward::<SyncVectorEnv<CounterEnv>>::new();
+
+    let err = wrapper
+        .set_state_checked(three_lanes.clone(), 2)
+        .expect_err("a declared worker count of 2 must refuse a 3-lane state on a fresh wrapper");
+    assert!(matches!(err, GymnasiumError::ValueError(_)));
+    assert_eq!(
+        wrapper.discounted_returns(),
+        &[] as &[f64],
+        "the refused state must not be installed"
+    );
+
+    wrapper
+        .set_state_checked(three_lanes.clone(), 3)
+        .expect("the matching declared worker count must be accepted");
+    assert_eq!(wrapper.state(), three_lanes);
+
+    // An empty state declares no lane count and restores against any declared worker count.
+    let mut fresh = VectorNormalizeReward::<SyncVectorEnv<CounterEnv>>::new();
+    fresh
+        .set_state_checked(
+            VectorNormalizeRewardState {
+                discounted_returns: Vec::new(),
+                mean: 0.0,
+                m2: 0.0,
+                count: 0,
+            },
+            4,
+        )
+        .expect("an empty state is width-agnostic");
+    let err = fresh
+        .set_state_checked(three_lanes, 0)
+        .expect_err("a zero declared worker count is meaningless and must be refused");
+    assert!(matches!(err, GymnasiumError::ValueError(_)));
+}

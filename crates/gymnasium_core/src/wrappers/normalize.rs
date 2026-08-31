@@ -19,7 +19,8 @@ use crate::{
 /// The transform only rescales values, so it is shape-preserving and fits the standard
 /// [`Wrapper`] contract without changing the observation space. It applies to float observations
 /// (`E::DType: Float`) and updates on every observation returned by both
-/// [`Env::reset`] and [`Env::step`].
+/// [`Env::reset`] and [`Env::step`], unless updates are frozen via
+/// [`NormalizeObservation::set_update_running_mean`] (transform-only, statistics untouched).
 ///
 /// Statistics accumulate across episodes (never reset), matching Gymnasium. Running vectors are
 /// sized lazily on the first observation. Values are normalized in place through
@@ -33,6 +34,7 @@ pub struct NormalizeObservation<E: Env> {
     m2: Vec<f64>,
     count: u64,
     epsilon: f64,
+    update_running_mean: bool,
     marker: PhantomData<fn() -> E>,
 }
 
@@ -62,6 +64,7 @@ impl<E: Env> NormalizeObservation<E> {
             m2: Vec::new(),
             count: 0,
             epsilon: 1e-8,
+            update_running_mean: true,
             marker: PhantomData,
         }
     }
@@ -89,6 +92,35 @@ impl<E: Env> NormalizeObservation<E> {
     #[must_use]
     pub fn count(&self) -> u64 {
         self.count
+    }
+
+    /// Whether observations currently update the running statistics (`true`, the default) or the
+    /// statistics are frozen and only the transform is applied (`false`). The name follows
+    /// Python Gymnasium's `NormalizeObservation.update_running_mean` attribute.
+    #[must_use]
+    pub fn update_running_mean(&self) -> bool {
+        self.update_running_mean
+    }
+
+    /// Freeze (`false`) or resume (`true`) statistic updates, e.g. to evaluate a policy with the
+    /// exact normalization it was trained with, without evaluation observations perturbing the
+    /// statistics training is still accumulating.
+    ///
+    /// # Frozen semantics
+    ///
+    /// While frozen, [`Wrapper::wrap_observation`] applies the same f64 transform as the updating
+    /// path — widen each value to f64, compute `(x - mean) / sqrt(m2/count + epsilon)` entirely
+    /// in f64 (the denominator is an f64 square root, never an f32 reciprocal), narrow back —
+    /// with two deliberate differences from the updating path beyond skipping the update itself:
+    ///
+    /// - `count == 0` is the identity (nothing established yet, nothing transformed), exactly as
+    ///   [`RunningMeanStd::normalize_in_place`] treats it.
+    /// - NaN values pass through untouched instead of being rejected: a frozen transform declines
+    ///   to "fix" (or fail on) upstream NaN it cannot fold into statistics anyway. Non-NaN
+    ///   non-finite values flow through the arithmetic unvalidated (`±inf` stays `±inf`), whereas
+    ///   the updating path rejects every non-finite observation before touching anything.
+    pub fn set_update_running_mean(&mut self, update_running_mean: bool) {
+        self.update_running_mean = update_running_mean;
     }
 
     fn validate_configuration(&self) -> Result<()> {
@@ -131,6 +163,37 @@ impl<E: Env> NormalizeObservation<E> {
         self.m2 = staged.m2().to_vec();
         self.count = staged.count();
         Ok(())
+    }
+
+    /// [`NormalizeObservation::set_state`], additionally proving the state against a
+    /// caller-declared observation width.
+    ///
+    /// [`NormalizeObservation::set_state`]'s own dimensionality guard is vacuous on a fresh
+    /// wrapper (no dimensionality established yet, so any internally consistent state is
+    /// adopted) — exactly the checkpoint-restore situation. This variant lets the caller declare
+    /// the width it knows from its environment, so restoring a checkpoint taken with a different
+    /// observation layout is refused up front instead of surfacing later as a normalization
+    /// mismatch. An empty state (`count == 0`, nothing accumulated) declares no width and is
+    /// accepted against any `expected_dimensions`.
+    pub fn set_state_checked(
+        &mut self,
+        state: NormalizeObservationState,
+        expected_dimensions: usize,
+    ) -> Result<()> {
+        if expected_dimensions == 0 {
+            return Err(GymnasiumError::ValueError(
+                "NormalizeObservation set_state_checked expects a non-zero observation width"
+                    .to_string(),
+            ));
+        }
+        if !state.mean.is_empty() && state.mean.len() != expected_dimensions {
+            return Err(GymnasiumError::ValueError(format!(
+                "NormalizeObservationState dimensionality mismatch: caller declared \
+                 {expected_dimensions} element(s), state has {}",
+                state.mean.len()
+            )));
+        }
+        self.set_state(state)
     }
 }
 
@@ -201,6 +264,60 @@ where
         self.m2 = staged.m2().to_vec();
         self.count = staged.count();
     }
+
+    /// The frozen transform (see [`NormalizeObservation::set_update_running_mean`]): the f64
+    /// normalization with the CURRENT statistics, touching neither the statistics nor NaN values.
+    ///
+    /// The transformed values are staged and copied back only after every element converted, so
+    /// an error leaves `values` unchanged.
+    fn apply_frozen(&self, values: &mut [E::DType]) -> Result<()> {
+        if self.count == 0 {
+            // Nothing established yet: identity, matching `RunningMeanStd::normalize_in_place`.
+            return Ok(());
+        }
+        if values.len() != self.mean.len() {
+            return Err(GymnasiumError::ValueError(format!(
+                "NormalizeObservation frozen transform expects {} element(s), got {}",
+                self.mean.len(),
+                values.len()
+            )));
+        }
+
+        let count = self.count as f64;
+        let mut staged = Vec::with_capacity(values.len());
+        for (index, value) in values.iter().enumerate() {
+            if value.is_nan() {
+                // NaN passes through untouched (bit-preserved: the original dtype value is kept
+                // rather than round-tripped through f64).
+                staged.push(*value);
+                continue;
+            }
+            let widened = value.to_f64().ok_or_else(|| {
+                GymnasiumError::TypeError(format!(
+                    "NormalizeObservation sample value at index {index} cannot be converted to f64"
+                ))
+            })?;
+            let denominator = (self.m2[index] / count + self.epsilon).sqrt();
+            if !denominator.is_finite() || denominator <= 0.0 {
+                return Err(GymnasiumError::ValueError(
+                    "NormalizeObservation frozen statistics produced a non-finite or non-positive \
+                     denominator"
+                        .to_string(),
+                ));
+            }
+            let normalized = (widened - self.mean[index]) / denominator;
+            staged.push(
+                num_traits::cast::<f64, E::DType>(normalized).ok_or_else(|| {
+                    GymnasiumError::TypeError(format!(
+                    "NormalizeObservation normalized value at index {index} cannot be represented \
+                     by the observation dtype"
+                ))
+                })?,
+            );
+        }
+        values.copy_from_slice(&staged);
+        Ok(())
+    }
 }
 
 impl<E: Env> Wrapper<E> for NormalizeObservation<E>
@@ -213,6 +330,25 @@ where
 
     fn wrap_observation(&mut self, _env: &E, observation: &mut E::TensorLike) -> Result<()> {
         self.validate_configuration()?;
+        if !self.update_running_mean {
+            // Frozen: transform-only, statistics untouched (see `set_update_running_mean`).
+            // The same borrowed-fast-path/owned-fallback split as below applies.
+            if let Some(applied) = observation.with_host_write(|values| {
+                if values.is_empty() {
+                    Ok(())
+                } else {
+                    self.apply_frozen(values)
+                }
+            })? {
+                return applied;
+            }
+            let mut values = observation.to_vec()?;
+            if values.is_empty() {
+                return Ok(());
+            }
+            self.apply_frozen(&mut values)?;
+            return observation.replace_from_vec(values);
+        }
         // Borrowed-host fast path: normalize in place without an owned round-trip. The write has
         // already landed by the time the closure returns, so the staged statistics are committed
         // straight after (an error inside the closure leaves both the values and the statistics
@@ -628,6 +764,173 @@ mod tests {
             .err()
             .expect("non-finite epsilon must be rejected");
         assert!(matches!(error, GymnasiumError::ValueError(_)));
+    }
+
+    /// The frozen-transform oracle: `(x_f64 - mean) / sqrt(m2/count + epsilon)` narrowed to f32,
+    /// entirely in f64 with an f64 denominator. Matches Oniro's `FrozenObsNorm` bit for bit.
+    #[cfg(feature = "ndarray")]
+    fn frozen_expected(value: f32, state: &NormalizeObservationState, epsilon: f64) -> f32 {
+        let variance = state.m2[0] / state.count as f64;
+        ((f64::from(value) - state.mean[0]) / (variance + epsilon).sqrt()) as f32
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn frozen_wrapper_applies_the_f64_transform_without_touching_statistics() {
+        let env = TestEnv::<ArrayF32>::new(TestEnvConfig).expect("env construction");
+        let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+        assert!(wrapper.update_running_mean(), "updates are on by default");
+        for values in [vec![1.0], vec![3.0], vec![-2.0]] {
+            wrapper
+                .wrap_observation(&env, &mut array(values))
+                .expect("observation must normalize successfully");
+        }
+        let state_before = wrapper.state();
+
+        wrapper.set_update_running_mean(false);
+        let mut observation = array(vec![2.5]);
+        wrapper
+            .wrap_observation(&env, &mut observation)
+            .expect("frozen transform must succeed");
+
+        assert_eq!(
+            wrapper.state(),
+            state_before,
+            "frozen statistics must be bit-unchanged"
+        );
+        assert_eq!(
+            observation[0].to_bits(),
+            frozen_expected(2.5, &state_before, 1e-8).to_bits(),
+            "frozen transform must be the exact f64 path"
+        );
+
+        // Toggling updates back on resumes accumulation.
+        wrapper.set_update_running_mean(true);
+        wrapper
+            .wrap_observation(&env, &mut array(vec![0.5]))
+            .expect("observation must normalize successfully");
+        assert_eq!(wrapper.count(), 4, "unfrozen wrapper resumes updating");
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn frozen_wrapper_is_identity_while_count_is_zero() {
+        let env = TestEnv::<ArrayF32>::new(TestEnvConfig).expect("env construction");
+        let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+        wrapper.set_update_running_mean(false);
+
+        let mut observation = array(vec![1.25, -3.5]);
+        wrapper
+            .wrap_observation(&env, &mut observation)
+            .expect("frozen transform must succeed");
+
+        assert_eq!(
+            observation[0].to_bits(),
+            1.25_f32.to_bits(),
+            "count == 0 must be a no-op, not a mean-0/scale-1 transform"
+        );
+        assert_eq!(observation[1].to_bits(), (-3.5_f32).to_bits());
+        assert_eq!(wrapper.count(), 0);
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn frozen_wrapper_passes_nan_through_untouched() {
+        let env = TestEnv::<ArrayF32>::new(TestEnvConfig).expect("env construction");
+        let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+        for values in [vec![1.0, 2.0], vec![3.0, 6.0]] {
+            wrapper
+                .wrap_observation(&env, &mut array(values))
+                .expect("observation must normalize successfully");
+        }
+        let state_before = wrapper.state();
+        wrapper.set_update_running_mean(false);
+
+        let nan = f32::from_bits(0x7fc0_1234); // NaN with a payload, to prove bit preservation
+        let mut observation = array(vec![nan, 4.0]);
+        wrapper
+            .wrap_observation(&env, &mut observation)
+            .expect("a NaN observation must pass through the frozen transform");
+
+        assert_eq!(
+            observation[0].to_bits(),
+            nan.to_bits(),
+            "NaN must pass through bit-untouched"
+        );
+        let expected = {
+            let variance = state_before.m2[1] / state_before.count as f64;
+            ((f64::from(4.0_f32) - state_before.mean[1]) / (variance + 1e-8).sqrt()) as f32
+        };
+        assert_eq!(
+            observation[1].to_bits(),
+            expected.to_bits(),
+            "the non-NaN element is still normalized"
+        );
+        assert_eq!(wrapper.state(), state_before);
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn frozen_wrapper_rejects_a_width_mismatch() {
+        let env = TestEnv::<ArrayF32>::new(TestEnvConfig).expect("env construction");
+        let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+        wrapper
+            .wrap_observation(&env, &mut array(vec![1.0, 2.0]))
+            .expect("observation must normalize successfully");
+        wrapper.set_update_running_mean(false);
+
+        let mut observation = array(vec![1.0]);
+        let error = wrapper
+            .wrap_observation(&env, &mut observation)
+            .expect_err("a frozen transform over the wrong width must be refused");
+
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert_eq!(observation[0], 1.0, "the rejected value is unchanged");
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn set_state_checked_refuses_a_wrong_width_on_a_fresh_wrapper() {
+        // The previously-vacuous case: a FRESH wrapper has no established dimensionality, so
+        // plain `set_state` adopts any internally consistent width.
+        let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+        let three_wide = NormalizeObservationState {
+            mean: vec![0.5, 1.5, 2.5],
+            m2: vec![0.1, 0.2, 0.3],
+            count: 3,
+        };
+
+        let err = wrapper
+            .set_state_checked(three_wide.clone(), 2)
+            .expect_err("a declared width of 2 must refuse a 3-wide state on a fresh wrapper");
+        assert!(matches!(err, GymnasiumError::ValueError(_)));
+        assert_eq!(
+            wrapper.count(),
+            0,
+            "the refused state must not be installed"
+        );
+
+        wrapper
+            .set_state_checked(three_wide.clone(), 3)
+            .expect("the matching declared width must be accepted");
+        assert_eq!(wrapper.state(), three_wide);
+
+        // An empty state declares no width and restores against any declared width.
+        let mut fresh = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+        fresh
+            .set_state_checked(
+                NormalizeObservationState {
+                    mean: Vec::new(),
+                    m2: Vec::new(),
+                    count: 0,
+                },
+                4,
+            )
+            .expect("an empty state is width-agnostic");
+        let err = fresh
+            .set_state_checked(three_wide, 0)
+            .expect_err("a zero declared width is meaningless and must be refused");
+        assert!(matches!(err, GymnasiumError::ValueError(_)));
     }
 
     #[cfg(feature = "serde")]

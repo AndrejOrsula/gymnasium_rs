@@ -82,6 +82,45 @@ where
             _ => false,
         }
     }
+
+    /// Float boxes relax to the fully unbounded `-inf..inf` box of the same shape (valid for
+    /// membership, unsampleable — the documented semantics of infinite bounds on
+    /// [`BoxSpace::new`]). Non-float dtypes have no infinities and return `None`.
+    fn unbounded_like(&self) -> Option<Self> {
+        let (low, high) = infinite_float_pair::<V>()?;
+        Some(Self {
+            shape: self.shape.clone(),
+            bounds: BoxBounds::Identical((low.clone(), high.clone())),
+            // Matches what `make_bound_sampler` produces for any non-finite float pair.
+            dist: BoxDistribution::Identical(BoundSampler::Unsampleable(format!(
+                "bounds {low:?}..{high:?} are not finite"
+            ))),
+        })
+    }
+}
+
+/// The `(-inf, +inf)` pair for `V` when `V` is one of the primitive float dtypes, else `None`.
+///
+/// Mirrors the `dyn Any` dtype probing of [`has_non_finite_float_bound`]: `DType` is externally
+/// implementable, so only the dtypes that provably have IEEE infinities participate.
+fn infinite_float_pair<V: DType>() -> Option<(V, V)> {
+    fn as_dtype<V: DType, S: 'static>(value: S) -> Option<V> {
+        (&value as &dyn Any).downcast_ref::<V>().cloned()
+    }
+
+    if let (Some(low), Some(high)) = (
+        as_dtype::<V, f32>(f32::NEG_INFINITY),
+        as_dtype::<V, f32>(f32::INFINITY),
+    ) {
+        return Some((low, high));
+    }
+    if let (Some(low), Some(high)) = (
+        as_dtype::<V, f64>(f64::NEG_INFINITY),
+        as_dtype::<V, f64>(f64::INFINITY),
+    ) {
+        return Some((low, high));
+    }
+    None
 }
 
 impl<T, V> SpaceSampleUniform<V, T> for BoxSpace<V>
@@ -394,5 +433,58 @@ where
             self.bounds,
             std::any::type_name::<V>(),
         )
+    }
+}
+
+#[cfg(all(test, feature = "ndarray"))]
+mod tests {
+    use super::*;
+    use crate::space::SpaceSampleUniform;
+
+    type F32Tensor = ndarray::Array<f32, ndarray::IxDyn>;
+    type UsizeTensor = ndarray::Array<usize, ndarray::IxDyn>;
+
+    #[test]
+    fn unbounded_like_relaxes_float_bounds_but_keeps_the_shape() {
+        let bounded =
+            BoxSpace::<f32>::new_independent_bounds(vec![2], vec![(-1.0, 1.0), (0.0, 2.0)])
+                .expect("valid bounded box");
+
+        let unbounded = Space::<f32, F32Tensor>::unbounded_like(&bounded)
+            .expect("float boxes have an unbounded counterpart");
+
+        assert_eq!(Space::<f32, F32Tensor>::shape(&unbounded), &[2]);
+        assert_eq!(
+            unbounded.bounds(),
+            &BoxBounds::Identical((f32::NEG_INFINITY, f32::INFINITY))
+        );
+        let out_of_original_bounds =
+            F32Tensor::from_shape_vec(ndarray::IxDyn(&[2]), vec![-1_000.0, 1_000.0])
+                .expect("valid tensor");
+        assert!(
+            !bounded.contains(&out_of_original_bounds),
+            "fixture value must violate the original bounds"
+        );
+        assert!(
+            unbounded.contains(&out_of_original_bounds),
+            "the unbounded counterpart accepts any finite value"
+        );
+        // Infinite bounds are valid for membership but unsampleable, per `BoxSpace::new`.
+        let err = SpaceSampleUniform::<f32, F32Tensor>::sample_seeded(&unbounded, 0)
+            .expect_err("an unbounded box must reject uniform sampling");
+        assert!(
+            err.to_string().contains("not finite"),
+            "unexpected error: {err}"
+        );
+    }
+
+    #[test]
+    fn unbounded_like_is_absent_for_non_float_dtypes() {
+        let integer_box =
+            BoxSpace::<usize>::new_identical_bounds(vec![1], 0, 10).expect("valid integer box");
+        assert!(
+            Space::<usize, UsizeTensor>::unbounded_like(&integer_box).is_none(),
+            "integer dtypes have no infinities and therefore no unbounded counterpart"
+        );
     }
 }

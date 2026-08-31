@@ -36,6 +36,7 @@ pub use env::{
     ResetOptions, ResetReturn, Scene, StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
     VectorInfo, VectorResetOptions, VectorResetPlan, VectorResetReturn, VectorStepInfoSource,
     VectorStepObservationSource, VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
+    ELAPSED_STEPS_KEY,
 };
 pub use pacing::Pacer;
 pub use registration::{
@@ -54,6 +55,7 @@ pub use utils::{
     result::GymnasiumResult,
 };
 pub use wrappers::{
+    action_repeat::ActionRepeat,
     clipping::ActionClipping,
     normalize::{NormalizeObservation, NormalizeObservationState},
     normalize_reward::{NormalizeReward, NormalizeRewardState},

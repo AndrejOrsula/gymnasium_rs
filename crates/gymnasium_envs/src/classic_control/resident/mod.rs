@@ -13,7 +13,8 @@
 //! [`crate::classic_control::flappy_cubecl::WgpuResidentFlappy`]),
 //! continuous-action envs over [`ResidentContinuousEnv`]
 //! ([`crate::classic_control::pendulum_cubecl::WgpuResidentPendulum`],
-//! [`crate::classic_control::mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous`]).
+//! [`crate::classic_control::mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous`],
+//! [`crate::classic_control::point_mass_cubecl::WgpuResidentPointMass`]).
 //!
 //! # Private seam map
 //!

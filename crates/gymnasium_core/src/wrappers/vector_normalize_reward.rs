@@ -230,6 +230,39 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
         Ok(())
     }
 
+    /// [`VectorNormalizeReward::set_state`], additionally proving the state against a
+    /// caller-declared worker count.
+    ///
+    /// [`VectorNormalizeReward::set_state`]'s own width guard is vacuous on a fresh wrapper (no
+    /// `num_envs` established yet, so any internally consistent state is adopted) — exactly the
+    /// checkpoint-restore situation. This variant lets the caller declare the `num_envs` it knows
+    /// from its vector environment, so restoring a checkpoint taken with a different vector width
+    /// is refused up front instead of silently mis-attributing every lane's accumulator. An empty
+    /// state (no accumulators established) declares no width and is accepted against any
+    /// `expected_num_envs`.
+    pub fn set_state_checked(
+        &mut self,
+        state: VectorNormalizeRewardState,
+        expected_num_envs: usize,
+    ) -> Result<()> {
+        if expected_num_envs == 0 {
+            return Err(GymnasiumError::ValueError(
+                "VectorNormalizeReward set_state_checked expects a non-zero worker count"
+                    .to_string(),
+            ));
+        }
+        if !state.discounted_returns.is_empty()
+            && state.discounted_returns.len() != expected_num_envs
+        {
+            return Err(GymnasiumError::ValueError(format!(
+                "VectorNormalizeRewardState width mismatch: caller declared {expected_num_envs} \
+                 vector worker(s), state has {} discounted return(s)",
+                state.discounted_returns.len()
+            )));
+        }
+        self.set_state(state)
+    }
+
     /// Lazily size the per-lane accumulators to `num_envs` on first use, rejecting a later width
     /// change instead of silently reinterpreting which accumulator belongs to which worker.
     fn sized_returns(&self, num_envs: usize) -> Result<Vec<f64>> {

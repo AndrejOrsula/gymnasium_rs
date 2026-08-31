@@ -137,3 +137,58 @@ fn disabled_autoreset_requires_reset_masks_after_worker_done() {
     let step = env.step(actions(&[0, 1])).unwrap();
     assert_eq!(step.terminations, vec![true, true]);
 }
+
+#[test]
+fn reset_checked_rejects_a_mask_selecting_a_lane_the_last_step_autoreset() {
+    use crate::split_env;
+
+    // Lane 0 ends (and same-step autoresets) on the second step; lane 1 runs long.
+    let mut env = split_env(2, 5, VectorAutoResetMode::SameStep);
+    env.reset(VectorResetOptions::new()).unwrap();
+    assert_eq!(
+        env.autoreset_last_step(),
+        &[false, false],
+        "no step has run yet"
+    );
+
+    env.step(actions(&[0, 1])).unwrap();
+    assert_eq!(
+        env.autoreset_last_step(),
+        &[false, false],
+        "no lane ended on the first step"
+    );
+
+    let done_step = env.step(actions(&[0, 1])).unwrap();
+    assert_eq!(done_step.auto_reset_mask, vec![true, false]);
+    assert_eq!(
+        env.autoreset_last_step(),
+        &[true, false],
+        "lane 0 was same-step autoreset"
+    );
+
+    // Selecting the just-autoreset lane is the caller bug this variant converts into an error,
+    // before any worker is touched.
+    let err =
+        error_string(env.reset_checked(VectorResetOptions::new().with_reset_mask([true, false])));
+    assert!(
+        err.contains("autoreset") && err.contains("worker 0"),
+        "unexpected error: {err}"
+    );
+    assert_eq!(
+        env.autoreset_last_step(),
+        &[true, false],
+        "the rejected reset must not mutate anything"
+    );
+
+    // A mask avoiding the autoreset lane passes.
+    env.reset_checked(VectorResetOptions::new().with_reset_mask([false, true]))
+        .unwrap();
+    assert_eq!(env.autoreset_last_step(), &[true, false]);
+
+    // A full (unmasked) reset is an intentional global restart: never rejected, and it clears
+    // the flags.
+    env.reset_checked(VectorResetOptions::new()).unwrap();
+    assert_eq!(env.autoreset_last_step(), &[false, false]);
+    env.reset_checked(VectorResetOptions::new().with_reset_mask([true, false]))
+        .unwrap();
+}

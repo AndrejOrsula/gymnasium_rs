@@ -96,11 +96,23 @@ where
 
     /// Validate one complete reset result against its producing environment.
     pub fn validate_for(&self, env: &V) -> Result<()> {
+        self.validate_for_with_space(env, env.batched_observation_space())
+    }
+
+    /// [`VectorResetReturn::validate_for`], but proving the observations against a caller-supplied
+    /// batched observation space instead of the producer's own — the seam a wrapper adapter uses
+    /// when a [`VectorWrapper`](crate::wrappers::vector::VectorWrapper) declares a transformed
+    /// observation space that the already-wrapped observations legally inhabit while the inner
+    /// environment's bounded space would reject them.
+    pub fn validate_for_with_space<S>(&self, env: &V, batched_observation_space: &S) -> Result<()>
+    where
+        S: Space<V::DType, V::BatchedTensorLike>,
+    {
         let expected = env.num_envs();
         self.validate_structure(expected)?;
         validate_vector_observations(
             "reset observations",
-            env.batched_observation_space(),
+            batched_observation_space,
             &self.observations,
         )
     }
@@ -139,17 +151,30 @@ where
 
     /// Validate one complete step result against its producing environment and autoreset mode.
     pub fn validate_for(&self, env: &V) -> Result<()> {
+        self.validate_for_with_space(env, env.batched_observation_space())
+    }
+
+    /// [`VectorStepReturn::validate_for`], but proving the primary and final observations against
+    /// a caller-supplied batched observation space instead of the producer's own — the seam a
+    /// wrapper adapter uses when a
+    /// [`VectorWrapper`](crate::wrappers::vector::VectorWrapper) declares a transformed
+    /// observation space that the already-wrapped observations legally inhabit while the inner
+    /// environment's bounded space would reject them.
+    pub fn validate_for_with_space<S>(&self, env: &V, batched_observation_space: &S) -> Result<()>
+    where
+        S: Space<V::DType, V::BatchedTensorLike>,
+    {
         let expected = env.num_envs();
         self.validate_structure(expected)?;
         validate_vector_observations(
             "step observations",
-            env.batched_observation_space(),
+            batched_observation_space,
             &self.observations,
         )?;
         if let Some(final_observations) = &self.final_observations {
             validate_vector_observations(
                 "final observations",
-                env.batched_observation_space(),
+                batched_observation_space,
                 final_observations,
             )?;
         }
