@@ -8,7 +8,7 @@ use std::{fmt::Display, num::NonZeroU32, time::Duration};
 
 use gymnasium::{Env, RenderOutput, Scene};
 
-use crate::{cleanup, CliError, CliResult};
+use crate::{cleanup, formatting::escape_terminal_text_preserving_newlines, CliError, CliResult};
 
 #[cfg(test)]
 pub(super) const DEFAULT_FALLBACK_FPS: NonZeroU32 = NonZeroU32::new(20).unwrap();
@@ -35,7 +35,7 @@ pub(super) fn visual_from_output(
 ) -> CliResult<(Option<Scene>, String)> {
     match output {
         RenderOutput::Scene(scene) => Ok((Some(scene), String::new())),
-        RenderOutput::Text(text) => Ok((None, text)),
+        RenderOutput::Text(text) => Ok((None, escape_terminal_text_preserving_newlines(&text))),
         RenderOutput::None => Err(CliError::unsupported(format!(
             "{context} returned no visual output"
         ))),
@@ -206,5 +206,22 @@ mod tests {
         })
         .unwrap();
         assert_eq!(attempts, 1);
+    }
+
+    #[test]
+    fn text_render_output_escapes_controls_but_preserves_lf() {
+        let (scene, text) = visual_from_output(
+            RenderOutput::text("frame\nnext\r\u{1b}[31m\u{85}"),
+            "test environment",
+        )
+        .unwrap();
+
+        assert!(scene.is_none());
+        assert_eq!(text, "frame\nnext\\r\\u{1b}[31m\\u{85}");
+        assert!(
+            text.chars()
+                .all(|character| character == '\n' || !character.is_control()),
+            "text render output contains a terminal control: {text:?}"
+        );
     }
 }

@@ -18,7 +18,7 @@ use super::support::{
     attempt_all, close_after_initialization_error, render_interval, tile_seed, visual_for,
     with_cleanup,
 };
-use crate::{cleanup, CliError, CliResult};
+use crate::{cleanup, formatting::escape_terminal_text, CliError, CliResult};
 
 struct ScalarTile {
     index: usize,
@@ -65,7 +65,7 @@ impl ScalarTile {
 
         Ok(Self {
             index,
-            title: format!("{env_id} #{index}"),
+            title: escape_terminal_text(&format!("{env_id} #{index}")),
             env,
             observation,
             rng: StdRng::seed_from_u64(seed),

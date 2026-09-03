@@ -16,11 +16,21 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(feature = "numpy") {
         build_features.push_str(",numpy");
     }
+    if cfg!(feature = "ndarray") {
+        build_features.push_str(",ndarray");
+    }
 
     let build_target_dir = TestTempDir::fresh("gymnasium_rs_pytest_target")?;
 
     let build_output = std::process::Command::new("cargo")
-        .args(["build", "-p", "gymnasium_py", "--features", &build_features])
+        .args([
+            "build",
+            "-p",
+            "gymnasium_py",
+            "--no-default-features",
+            "--features",
+            &build_features,
+        ])
         .current_dir(workspace_dir)
         .env("CARGO_TARGET_DIR", build_target_dir.path())
         .output()?;

@@ -30,6 +30,12 @@ arrow-schema = { workspace = true, optional = true }
 burn = { workspace = true, optional = true }
 cubecl = { workspace = true, optional = true }
 
+[target.'cfg(windows)'.dependencies]
+windows-sys = { workspace = true, features = [
+    "Win32_Globalization",
+    "Win32_Storage_FileSystem",
+] }
+
 [dev-dependencies]
 burn-ndarray = { workspace = true }
 serde_json = { workspace = true }
@@ -50,3 +56,6 @@ serde = ["dep:serde"]
 
 [package.metadata.docs.rs]
 all-features = true
+
+[lints]
+workspace = true

@@ -84,7 +84,7 @@ where
         match (self.close)(&mut self.resource) {
             Ok(()) => self.close_succeeded = true,
             Err(error) => tracing::error!(
-                error = %provider_unknown_close(error),
+                error = ?provider_unknown_close(error),
                 "best-effort native environment cleanup failed during drop"
             ),
         }

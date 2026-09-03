@@ -51,6 +51,44 @@ fn rollout_rejects_undeclared_render_modes_before_construction() {
 }
 
 #[test]
+#[cfg(feature = "envs")]
+fn rollout_rejects_chunking_without_recording_output() {
+    assert_recording_option_requires_output("--chunk-episodes");
+}
+
+#[test]
+#[cfg(feature = "envs")]
+fn rollout_rejects_transition_bound_without_recording_output() {
+    assert_recording_option_requires_output("--max-active-episode-transitions");
+}
+
+#[test]
+#[cfg(feature = "envs")]
+fn rollout_rejects_byte_bound_without_recording_output() {
+    assert_recording_option_requires_output("--max-active-episode-bytes");
+}
+
+#[cfg(feature = "envs")]
+fn assert_recording_option_requires_output(option: &'static str) {
+    let output = gymnasium(&[
+        "rollout",
+        "rs/classic_control/cart_pole",
+        "--steps",
+        "1",
+        option,
+        "1",
+    ]);
+
+    assert!(!output.status.success(), "stdout: {}", stdout(&output));
+    assert!(output.stdout.is_empty(), "stdout: {}", stdout(&output));
+    assert!(
+        stderr(&output).contains("rollout recording options require --record or --arrow"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
 #[cfg(feature = "arrow")]
 fn rollout_writes_arrow_ipc_dataset() {
     let path = temp_path("gymnasium-rollout", "arrow");
@@ -78,6 +116,36 @@ fn rollout_writes_arrow_ipc_dataset() {
 
 #[test]
 #[cfg(feature = "arrow")]
+fn rollout_writes_both_recording_outputs_with_default_bounds() {
+    let jsonl_path = temp_path("gymnasium-rollout-both", "jsonl");
+    let arrow_path = temp_path("gymnasium-rollout-both", "arrow");
+    let output = gymnasium(&[
+        "rollout",
+        "rs/classic_control/cart_pole",
+        "--steps",
+        "1",
+        "--record",
+        jsonl_path.to_str().unwrap(),
+        "--arrow",
+        arrow_path.to_str().unwrap(),
+    ]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let stdout = stdout(&output);
+    assert!(stdout.contains("recorded:"), "stdout: {stdout}");
+    assert!(stdout.contains("arrow:"), "stdout: {stdout}");
+    assert!(jsonl_path.exists());
+    assert!(arrow_path.exists());
+    assert!(std::fs::read_to_string(&jsonl_path)
+        .unwrap()
+        .contains("\"type\":\"metadata\""));
+    assert!(std::fs::read(&arrow_path).unwrap().starts_with(b"ARROW1"));
+    std::fs::remove_file(jsonl_path).unwrap();
+    std::fs::remove_file(arrow_path).unwrap();
+}
+
+#[test]
+#[cfg(feature = "arrow")]
 fn rollout_rejects_aliasing_jsonl_and_arrow_paths_before_file_io() {
     let path = temp_path("gymnasium-rollout-alias", "data");
     std::fs::write(&path, b"existing destination").unwrap();
@@ -90,6 +158,38 @@ fn rollout_rejects_aliasing_jsonl_and_arrow_paths_before_file_io() {
         path.to_str().unwrap(),
         "--arrow",
         path.to_str().unwrap(),
+    ]);
+
+    assert!(!output.status.success(), "stdout: {}", stdout(&output));
+    let diagnostic = stderr(&output);
+    assert!(diagnostic.contains("alias"), "stderr: {diagnostic}");
+    assert!(
+        diagnostic.contains("published paths: []"),
+        "stderr: {diagnostic}"
+    );
+    assert_eq!(std::fs::read(&path).unwrap(), b"existing destination");
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[cfg(all(feature = "arrow", unix))]
+fn rollout_rejects_normalized_aliasing_paths_before_file_io() {
+    let path = temp_path("gymnasium-rollout-normalized-alias", "data");
+    std::fs::write(&path, b"existing destination").unwrap();
+    let alternate = path
+        .parent()
+        .unwrap()
+        .join(".")
+        .join(path.file_name().unwrap());
+    let output = gymnasium(&[
+        "rollout",
+        "rs/classic_control/cart_pole",
+        "--steps",
+        "1",
+        "--record",
+        path.to_str().unwrap(),
+        "--arrow",
+        alternate.to_str().unwrap(),
     ]);
 
     assert!(!output.status.success(), "stdout: {}", stdout(&output));

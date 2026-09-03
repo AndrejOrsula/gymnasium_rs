@@ -50,6 +50,7 @@ serde_json = { version = "1.0.150" }
 thiserror = { version = "2.0" }
 tracing = { version = "0.1.44" }
 tracing-subscriber = { version = "0.3.20", features = ["env-filter"] }
+windows-sys = { version = "0.61.2" }
 
 arrow-array = { version = "59.0.0" }
 arrow-ipc = { version = "59.0.0" }
@@ -62,3 +63,56 @@ ndarray = { version = "0.17" }
 numpy = { version = "0.29.0", default-features = false }
 portable-pty = { version = "0.9.0" }
 sha2 = { version = "0.11.0" }
+
+[workspace.lints.clippy]
+# Preserve broad pedantic coverage outside measured backend, numeric, public
+# documentation, test-harness, and API-shape exceptions.
+pedantic = { level = "warn", priority = -1 }
+cast_lossless = "allow"
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+chunks_exact_to_as_chunks = "allow"
+cloned_instead_of_copied = "allow"
+default_trait_access = "allow"
+doc_markdown = "allow"
+elidable_lifetime_names = "allow"
+explicit_iter_loop = "allow"
+float_cmp = "allow"
+fn_params_excessive_bools = "allow"
+format_collect = "allow"
+format_push_string = "allow"
+ignored_unit_patterns = "allow"
+implicit_clone = "allow"
+implicit_hasher = "allow"
+inconsistent_struct_constructor = "allow"
+into_iter_without_iter = "allow"
+items_after_statements = "allow"
+manual_assert = "allow"
+manual_let_else = "allow"
+manual_string_new = "allow"
+many_single_char_names = "allow"
+map_unwrap_or = "allow"
+match_same_arms = "allow"
+match_wildcard_for_single_variants = "allow"
+missing_errors_doc = "allow"
+missing_panics_doc = "allow"
+must_use_candidate = "allow"
+naive_bytecount = "allow"
+needless_continue = "allow"
+needless_for_each = "allow"
+needless_pass_by_value = "allow"
+redundant_closure_for_method_calls = "allow"
+return_self_not_must_use = "allow"
+similar_names = "allow"
+single_char_pattern = "allow"
+single_match_else = "allow"
+struct_excessive_bools = "allow"
+too_many_lines = "allow"
+uninlined_format_args = "allow"
+unnested_or_patterns = "allow"
+unreadable_literal = "allow"
+
+# Panic restrictions need backend/wrapper refactors; unfinished TODO markers
+# are zero-debt and become errors under the existing CI `--deny warnings`.
+todo = "warn"

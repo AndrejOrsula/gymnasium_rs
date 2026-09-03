@@ -54,7 +54,9 @@ struct CounterEnv {
     state: Option<usize>,
     closed: bool,
     fail_reset: bool,
+    malformed_reset_observation: bool,
     fail_step: bool,
+    panic_step: bool,
     malformed_step_observation: bool,
     fail_close: bool,
     close_attempts: usize,
@@ -100,7 +102,9 @@ impl Env for CounterEnv {
             state: None,
             closed: false,
             fail_reset: false,
+            malformed_reset_observation: false,
             fail_step: false,
+            panic_step: false,
             malformed_step_observation: false,
             fail_close: false,
             close_attempts: 0,
@@ -137,6 +141,9 @@ impl Env for CounterEnv {
         }
 
         *state += 1;
+        if self.panic_step {
+            panic!("injected step panic after provider mutation");
+        }
         let terminated = *state >= self.terminal_at;
         let observation = if self.malformed_step_observation {
             Array::from_shape_vec(IxDyn(&[2]), vec![*state as f32; 2])?
@@ -168,8 +175,13 @@ impl Env for CounterEnv {
             ));
         }
         self.state = Some(0);
+        let observation = if self.malformed_reset_observation {
+            Array::from_shape_vec(IxDyn(&[2]), vec![0.0; 2])?
+        } else {
+            obs(0)
+        };
         Ok(ResetReturn {
-            observation: obs(0),
+            observation,
             info: info(self.worker_id, 0),
         })
     }

@@ -166,7 +166,7 @@ where
         let env = env.bind(py);
         let output = call_reset(env, seed, info)?;
 
-        let observation = extract_obs(&output, 0, &format!("{label} reset observation"))
+        let observation = extract_obs(&output, 0, format_args!("{label} reset observation"))
             .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
         let info = extract_reset_info(&output)
             .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
@@ -241,7 +241,7 @@ where
 {
     let output = expect_step_output(output)?;
 
-    let observation = extract_obs(&output, 0, &format!("{label} step observation"))?;
+    let observation = extract_obs(&output, 0, format_args!("{label} step observation"))?;
     let (reward, terminated, truncated, info) = extract_step_metadata(&output)?;
 
     validate_obs(obs_space, &observation, label, "step")?;

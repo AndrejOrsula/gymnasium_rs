@@ -1,7 +1,12 @@
-# `cargo deny` is only intended to run these targets for this project
+# `cargo deny` is only intended to run these targets for this project. The
+# native release-wheel targets are Linux x86_64, Windows x86_64, macOS x86_64,
+# and macOS arm64; the existing Linux Rust graph targets remain explicit too.
 [graph]
 targets = [
+    { triple = "aarch64-apple-darwin" },
     { triple = "aarch64-unknown-linux-gnu" },
+    { triple = "x86_64-apple-darwin" },
+    { triple = "x86_64-pc-windows-msvc" },
     { triple = "x86_64-unknown-linux-gnu" },
     { triple = "x86_64-unknown-linux-musl" },
 ]
@@ -10,6 +15,10 @@ targets = [
 # https://embarkstudios.github.io/cargo-deny/checks/advisories/cfg.html
 [advisories]
 unmaintained = "all"
+# This policy is shared by the default and all-feature graphs. Optional
+# advisory exceptions are therefore expected to be unused in the default
+# graph; the all-feature gate proves that they still match their owners.
+unused-ignored-advisory = "allow"
 ignore = [
     # Author-accepted 2026-08-14: `paste` is an unmaintained compile-time
     # proc-macro reached only transitively through `burn-ndarray`/`macerator`;
@@ -27,6 +36,10 @@ ignore = [
 # https://embarkstudios.github.io/cargo-deny/checks/licenses/cfg.html
 [licenses]
 confidence-threshold = 0.925
+# Optional backend licenses and their per-crate exceptions are absent from the
+# default graph but required by the separately checked all-feature graph.
+unused-allowed-license = "allow"
+unused-license-exception = "allow"
 allow = [
     "Apache-2.0 WITH LLVM-exception", # https://spdx.org/licenses/LLVM-exception.html
     "Apache-2.0",                     # https://spdx.org/licenses/Apache-2.0.html
@@ -41,9 +54,9 @@ allow = [
     "Zlib",                           # https://spdx.org/licenses/Zlib.html
 ]
 # Author-accepted 2026-08-17: narrow per-crate exceptions for the two
-# licenses reached only through the optional cubecl/burn capability
-# graph (visible under `--all-features`); neither license enters the
-# default graph. Revisit if either crate spreads.
+# licenses reached only through the optional cubecl/burn capability graph
+# (visible under `--all-features`); neither license enters the default
+# graph. Revisit if either crate spreads.
 exceptions = [
     { allow = ["CDLA-Permissive-2.0"], crate = "webpki-roots" },
     { allow = ["BSL-1.0"], crate = "xxhash-rust" },
@@ -55,6 +68,9 @@ ignore = true
 # Considered when running `cargo deny check bans`
 # https://embarkstudios.github.io/cargo-deny/checks/bans/cfg.html
 [bans]
+# Duplicate generations remain visible warnings. They are transitive semver
+# splits in optional backend/proc-macro graphs; none is suppressed here, so
+# dependency refreshes keep exposing consolidation opportunities.
 multiple-versions = "warn"
 wildcards = "allow"
 deny = []

@@ -8,8 +8,9 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
-use gymnasium_core::{GymnasiumError, GymnasiumResult};
+use gymnasium_core::{EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition};
 
+use super::lease::{ActionValidationCache, ActionValidationSpec};
 use super::runtime::{
     catch_provider_panic, fold_seed, fresh_u32_flag_buffer, launch_dims, runtime_client,
     validate_buffer_bytes, validate_launch_elements,
@@ -62,6 +63,100 @@ pub(crate) struct StepBuffers {
     pub out_first: Handle,
 }
 
+/// Failure points used by the resident disposition tests. The hook is deliberately owned by the
+/// shared core so every resident family exercises the same commit boundary. It is compiled only
+/// into unit tests and is not a production control surface.
+#[cfg(test)]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum ResidentFailureStage {
+    /// A checked preflight failure: no provider call or resident mutation has begun.
+    Preflight,
+    /// A provider failure after the kernel launch boundary but before the state-handle commit.
+    Provider,
+    /// A provider panic after launch, contained by the synchronous provider boundary.
+    ProviderPanic,
+    /// A recoverable provider failure while replacing the shared reset flags.
+    ResetProvider,
+    /// A provider panic while replacing the shared reset flags.
+    ResetProviderPanic,
+    /// A failure after the fresh state and termination handles have been committed.
+    PostCommit,
+    /// A panic while assembling the committed transition, contained before it reaches callers.
+    PostCommitPanic,
+    /// A panic in a family-specific post-step output boundary after the shared state commit.
+    FamilyPostCommitPanic,
+    /// A panic in a family-specific post-step classification boundary. The shared core leaves
+    /// this hook pending for MountainCarContinuous to consume after its state commit.
+    ClassificationPanic,
+}
+
+/// Single owner of resident provider health and recovery policy.
+///
+/// `Unchanged` means that validation/preflight errors have left resident state untouched.
+/// `ProviderUnknown` means CubeCL/WGPU failed at a boundary where launch progress cannot be
+/// proven from its infallible API. `Poisoned` means the shared state handles were committed and a
+/// later synchronous operation failed. Both states are terminal: CubeCL does not expose enough
+/// completion/abort information to prove that a full reset is safe, so callers must reconstruct
+/// the resident environment. This is intentionally stricter than a host-state reset contract.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct ResidentHealth {
+    disposition: MutationDisposition,
+}
+
+impl ResidentHealth {
+    const fn new() -> Self {
+        Self {
+            disposition: MutationDisposition::Unchanged,
+        }
+    }
+
+    const fn disposition(self) -> MutationDisposition {
+        self.disposition
+    }
+
+    fn ensure_ready(self, operation: EnvironmentOperation) -> GymnasiumResult<()> {
+        if matches!(self.disposition, MutationDisposition::Unchanged) {
+            Ok(())
+        } else {
+            Err(environment_operation_error(
+                operation,
+                self.disposition,
+                GymnasiumError::EnvLifecycleError(format!(
+                    "resident {operation} is unavailable after {}; reconstruct the environment",
+                    self.disposition
+                )),
+            ))
+        }
+    }
+
+    fn fail(
+        &mut self,
+        operation: EnvironmentOperation,
+        disposition: MutationDisposition,
+        source: GymnasiumError,
+    ) -> GymnasiumError {
+        self.disposition = disposition;
+        environment_operation_error(operation, disposition, source)
+    }
+}
+
+fn environment_operation_error(
+    operation: EnvironmentOperation,
+    disposition: MutationDisposition,
+    source: GymnasiumError,
+) -> GymnasiumError {
+    GymnasiumError::EnvironmentOperationError {
+        operation,
+        disposition,
+        source: Box::new(source),
+    }
+}
+
+#[cfg(test)]
+fn injected_failure(stage: ResidentFailureStage) -> GymnasiumError {
+    GymnasiumError::DependencyError(format!("resident failure injection reached {stage:?}"))
+}
+
 /// The host-side plumbing every GPU-resident wedge env shares: the packed `[N·state_dim]` device
 /// state, the `done`/`episode` autoreset flag buffers, a reusable all-zero signal buffer, and the
 /// RNG `seed` handle — plus the
@@ -89,8 +184,17 @@ pub(crate) struct ResidentCore {
     pub episode: Handle,
     /// `[1]` RNG seed feeding the in-kernel murmur3 reset draws.
     pub seed_handle: Handle,
+    /// Per-environment validation scratch and immutable continuous bounds. The checked action
+    /// door reuses these handles on every call; it never allocates or uploads validation data in
+    /// the hot path.
+    action_validation: ActionValidationCache,
     /// WGPU device selector used for every allocation and launch owned by this environment.
     device: WgpuDevice,
+    /// Shared resident provider-health owner. All five families route stateful operation gating
+    /// and failure disposition through this field.
+    health: ResidentHealth,
+    #[cfg(test)]
+    failure_stage: Option<ResidentFailureStage>,
 }
 
 impl ResidentCore {
@@ -103,6 +207,7 @@ impl ResidentCore {
         state_dim: usize,
         seed: u64,
         device: WgpuDevice,
+        action_validation: ActionValidationSpec,
     ) -> GymnasiumResult<Self> {
         if num_envs == 0 {
             return Err(GymnasiumError::ValueError(
@@ -114,6 +219,15 @@ impl ResidentCore {
                 "resident state_dim must be at least 1".to_string(),
             ));
         }
+        // All action-shape, bound, and launch arithmetic checks happen before the provider client
+        // is acquired. The cache constructor repeats the pure checks defensively while creating
+        // its handles inside the panic-containing provider boundary.
+        let action_elements = action_validation.validate(num_envs)?;
+        let action_validation_bytes = validate_buffer_bytes(
+            action_elements,
+            core::mem::size_of::<u32>(),
+            "action validation scratch",
+        )?;
         let state_elements = validate_launch_elements(num_envs, state_dim, "state")?;
         let state_bytes = state_elements
             .checked_mul(core::mem::size_of::<f32>())
@@ -128,6 +242,12 @@ impl ResidentCore {
             || {
                 let client = runtime_client(&device);
                 let zeros_state = vec![0u8; state_bytes];
+                let action_validation = ActionValidationCache::try_new(
+                    &client,
+                    num_envs,
+                    action_validation,
+                    action_validation_bytes,
+                )?;
                 Ok(Self {
                     num_envs,
                     state_dim,
@@ -136,7 +256,11 @@ impl ResidentCore {
                     zero_flags: fresh_u32_flag_buffer(&client, num_envs, 0),
                     episode: fresh_u32_flag_buffer(&client, num_envs, 0),
                     seed_handle: client.create_from_slice(u32::as_bytes(&[fold_seed(seed)])),
+                    action_validation,
                     device,
+                    health: ResidentHealth::new(),
+                    #[cfg(test)]
+                    failure_stage: None,
                 })
             },
         )
@@ -153,14 +277,187 @@ impl ResidentCore {
         &self.device
     }
 
+    /// Reusable action-validation storage owned by this resident environment.
+    pub fn action_validation(&self) -> &ActionValidationCache {
+        &self.action_validation
+    }
+
+    /// Last known resident mutation disposition. Validation/preflight failures remain
+    /// [`MutationDisposition::Unchanged`]; provider failures are terminally gated as
+    /// `ProviderUnknown` or `Poisoned`.
+    pub const fn disposition(&self) -> MutationDisposition {
+        self.health.disposition()
+    }
+
+    /// Gate a stateful resident operation after a provider failure. A full reset is deliberately
+    /// not accepted after `ProviderUnknown`/`Poisoned`: CubeCL 0.10 exposes neither cancellation
+    /// nor completion proof for a failed launch, so reconstruction is the only sound recovery.
+    pub fn ensure_ready(&self, operation: EnvironmentOperation) -> GymnasiumResult<()> {
+        self.health.ensure_ready(operation)
+    }
+
+    /// Wrap a provider failure whose launch/commit state is not knowable.
+    pub fn provider_failure(
+        &mut self,
+        operation: EnvironmentOperation,
+        source: GymnasiumError,
+    ) -> GymnasiumError {
+        self.failure_with_disposition(operation, MutationDisposition::ProviderUnknown, source)
+    }
+
+    /// Wrap a failure after resident state has been committed. This is terminally poisoned.
+    pub fn poisoned_failure(
+        &mut self,
+        operation: EnvironmentOperation,
+        source: GymnasiumError,
+    ) -> GymnasiumError {
+        self.failure_with_disposition(operation, MutationDisposition::Poisoned, source)
+    }
+
+    /// Convert an outer synchronous provider boundary into `ProviderUnknown`, while preserving a
+    /// typed failure already classified by this core. This avoids replacing a post-commit poison
+    /// (or a preflight unchanged error) when an outer family wrapper adds its own catch boundary.
+    pub fn provider_result<T>(
+        &mut self,
+        operation: EnvironmentOperation,
+        result: GymnasiumResult<T>,
+    ) -> GymnasiumResult<T> {
+        result.map_err(|source| self.provider_failure(operation, source))
+    }
+
+    fn failure_with_disposition(
+        &mut self,
+        operation: EnvironmentOperation,
+        disposition: MutationDisposition,
+        source: GymnasiumError,
+    ) -> GymnasiumError {
+        // Inner resident boundaries already carry the exact operation/disposition. Preserve that
+        // typed classification when an outer catch merely adds a provider boundary around it.
+        if let GymnasiumError::EnvironmentOperationError {
+            operation: source_operation,
+            ..
+        } = &source
+        {
+            if *source_operation == operation {
+                return source;
+            }
+        }
+        self.health.fail(operation, disposition, source)
+    }
+
+    /// Wrap a recoverable operation failure that did not touch resident state.
+    pub fn unchanged_failure(
+        operation: EnvironmentOperation,
+        source: GymnasiumError,
+    ) -> GymnasiumError {
+        environment_operation_error(operation, MutationDisposition::Unchanged, source)
+    }
+
+    /// Re-label a failure from the shared step helper as a reset failure while preserving the
+    /// health disposition already recorded by the owner.
+    pub fn reset_failure(&mut self, source: GymnasiumError) -> GymnasiumError {
+        if let GymnasiumError::EnvironmentOperationError {
+            operation: EnvironmentOperation::Reset,
+            ..
+        } = &source
+        {
+            return source;
+        }
+        if matches!(self.disposition(), MutationDisposition::Unchanged) {
+            self.provider_failure(EnvironmentOperation::Reset, source)
+        } else {
+            environment_operation_error(EnvironmentOperation::Reset, self.disposition(), source)
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_failure(&mut self, stage: ResidentFailureStage) {
+        self.failure_stage = Some(stage);
+    }
+
+    #[cfg(test)]
+    fn take_failure(&mut self) -> Option<ResidentFailureStage> {
+        // Family post-step hooks belong to each environment's family-specific output boundary,
+        // after the shared core commits state. Leave those hooks pending for the family to consume.
+        if matches!(
+            self.failure_stage,
+            Some(
+                ResidentFailureStage::FamilyPostCommitPanic
+                    | ResidentFailureStage::ClassificationPanic
+            )
+        ) {
+            None
+        } else {
+            self.failure_stage.take()
+        }
+    }
+
+    #[cfg(test)]
+    pub(crate) fn take_failure_if(&mut self, stage: ResidentFailureStage) -> bool {
+        if self.failure_stage == Some(stage) {
+            self.failure_stage.take();
+            true
+        } else {
+            false
+        }
+    }
+
+    /// Run a family-specific post-step boundary after the shared state commit. Production calls
+    /// are a no-op; the test hook deliberately panics inside the same synchronous provider catcher
+    /// used by each family, proving that a post-commit unwind becomes `Poisoned`.
+    #[cfg(test)]
+    pub fn finish_family_step(
+        &mut self,
+        step: DeviceStep,
+        operation: &'static str,
+    ) -> GymnasiumResult<DeviceStep> {
+        #[cfg(test)]
+        if self.take_failure_if(ResidentFailureStage::FamilyPostCommitPanic) {
+            let caught: GymnasiumResult<()> = catch_provider_panic(operation, || {
+                panic!("resident family post-commit failure injection");
+            });
+            return match caught {
+                Ok(()) => Ok(step),
+                Err(source) => Err(self.poisoned_failure(EnvironmentOperation::Step, source)),
+            };
+        }
+        let _ = operation;
+        Ok(step)
+    }
+
     /// Reset the shared autoreset flags for an all-lanes reset: `done` all-1s (so the next launch
-    /// autoresets every lane) and `episode` all-0s. The caller then launches one zero-action step
-    /// (its own kernel) to draw fresh on-device init states; the continuous envs additionally
-    /// re-zero their `step_count` (and Flappy its `pipe_serial`).
-    pub fn reset_flags(&mut self) {
-        let client = self.client();
-        self.done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
-        self.episode = fresh_u32_flag_buffer(&client, self.num_envs, 0);
+    /// autoresets every lane) and `episode` all-0s. Flag-buffer replacement is a synchronous
+    /// provider boundary: a provider error or recoverable panic is classified as
+    /// `ProviderUnknown` and gates the environment because CubeCL exposes no rollback proof.
+    /// The caller then launches one zero-action step (its own kernel) to draw fresh on-device init
+    /// states; the continuous envs additionally re-zero their `step_count` (and Flappy its
+    /// `pipe_serial`).
+    pub fn reset_flags(&mut self) -> GymnasiumResult<()> {
+        self.ensure_ready(EnvironmentOperation::Reset)?;
+        #[cfg(test)]
+        let failure = self.take_failure();
+        let result = catch_provider_panic("resident reset flag allocation", || {
+            let client = self.client();
+            let done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
+            let episode = fresh_u32_flag_buffer(&client, self.num_envs, 0);
+            #[cfg(test)]
+            if matches!(failure, Some(ResidentFailureStage::ResetProvider)) {
+                return Err(injected_failure(ResidentFailureStage::ResetProvider));
+            }
+            #[cfg(test)]
+            if matches!(failure, Some(ResidentFailureStage::ResetProviderPanic)) {
+                panic!("resident reset provider failure injection");
+            }
+            Ok((done, episode))
+        });
+        match result {
+            Ok((done, episode)) => {
+                self.done = done;
+                self.episode = episode;
+                Ok(())
+            }
+            Err(source) => Err(self.provider_failure(EnvironmentOperation::Reset, source)),
+        }
     }
 
     /// Clone the immutable `[N]` all-zero transition signal.
@@ -175,40 +472,86 @@ impl ResidentCore {
     /// `out_terminated`→`done`) and returns this transition's [`DeviceStep`]. The alloc order, grid
     /// dimensioning and commit are identical to the per-env code they replace, so trajectories stay
     /// byte-exact.
-    pub fn step<F>(&mut self, block: u32, launch: F) -> DeviceStep
+    pub fn step<F>(&mut self, block: u32, launch: F) -> GymnasiumResult<DeviceStep>
     where
         F: FnOnce(&ComputeClient<WgpuRuntime>, CubeCount, CubeDim, &StepBuffers),
     {
-        let client = self.client();
+        self.ensure_ready(EnvironmentOperation::Step)?;
+        #[cfg(test)]
+        let failure = self.take_failure();
+        #[cfg(test)]
+        if matches!(failure, Some(ResidentFailureStage::Preflight)) {
+            return Err(Self::unchanged_failure(
+                EnvironmentOperation::Step,
+                injected_failure(ResidentFailureStage::Preflight),
+            ));
+        }
         let n = self.num_envs;
-        let out_state = client.empty(n * self.state_dim * core::mem::size_of::<f32>());
-        let out_terminated = client.empty(n * core::mem::size_of::<u32>());
-        let out_reward = client.empty(n * core::mem::size_of::<f32>());
-        let out_first = client.empty(n * core::mem::size_of::<u32>());
-        let (cubes, dim) = launch_dims(n as u32, block);
-        let buffers = StepBuffers {
-            in_state: self.state.clone(),
-            in_done: self.done.clone(),
-            seed: self.seed_handle.clone(),
-            episode: self.episode.clone(),
-            out_state: out_state.clone(),
-            out_terminated: out_terminated.clone(),
-            out_reward: out_reward.clone(),
-            out_first: out_first.clone(),
+        let outputs = catch_provider_panic("resident step allocation and provider launch", || {
+            let client = self.client();
+            let out_state = client.empty(n * self.state_dim * core::mem::size_of::<f32>());
+            let out_terminated = client.empty(n * core::mem::size_of::<u32>());
+            let out_reward = client.empty(n * core::mem::size_of::<f32>());
+            let out_first = client.empty(n * core::mem::size_of::<u32>());
+            let (cubes, dim) = launch_dims(n as u32, block);
+            let buffers = StepBuffers {
+                in_state: self.state.clone(),
+                in_done: self.done.clone(),
+                seed: self.seed_handle.clone(),
+                episode: self.episode.clone(),
+                out_state: out_state.clone(),
+                out_terminated: out_terminated.clone(),
+                out_reward: out_reward.clone(),
+                out_first: out_first.clone(),
+            };
+            launch(&client, cubes, dim, &buffers);
+            #[cfg(test)]
+            if matches!(failure, Some(ResidentFailureStage::Provider)) {
+                return Err(injected_failure(ResidentFailureStage::Provider));
+            }
+            #[cfg(test)]
+            if matches!(failure, Some(ResidentFailureStage::ProviderPanic)) {
+                panic!("resident provider failure injection");
+            }
+            Ok((out_state, out_terminated, out_reward, out_first))
+        });
+        let (out_state, out_terminated, out_reward, out_first) = match outputs {
+            Ok(outputs) => outputs,
+            Err(source) => {
+                return Err(self.provider_failure(EnvironmentOperation::Step, source));
+            }
         };
-        launch(&client, cubes, dim, &buffers);
         // Resident: the packed output becomes the next step's state; `done` = this step's
         // terminated. A fresh `out_state` is allocated each launch, so a handle returned to a
         // consumer (e.g. `obs_packed_buffer`'s copy source) is never mutated in place afterwards.
         self.state = out_state;
         self.done = out_terminated.clone();
-        DeviceStep::from_signals(
+        let step = DeviceStep::from_signals(
             out_reward,
             out_terminated,
             self.zero_flags(),
             out_first,
             n,
             self.device.clone(),
-        )
+        );
+        #[cfg(test)]
+        {
+            let post_commit =
+                catch_provider_panic("resident post-commit transition assembly", || {
+                    if matches!(failure, Some(ResidentFailureStage::PostCommit)) {
+                        return Err(injected_failure(ResidentFailureStage::PostCommit));
+                    }
+                    if matches!(failure, Some(ResidentFailureStage::PostCommitPanic)) {
+                        panic!("resident post-commit failure injection");
+                    }
+                    Ok(step)
+                });
+            match post_commit {
+                Ok(step) => Ok(step),
+                Err(source) => Err(self.poisoned_failure(EnvironmentOperation::Step, source)),
+            }
+        }
+        #[cfg(not(test))]
+        Ok(step)
     }
 }

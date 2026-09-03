@@ -1,13 +1,176 @@
 //! Owned TensorLike / device-buffer contract of the native backends (ndarray, Burn, CubeCL-wgpu) plus cross-backend `from_tensor` conversion: fallible construction, metadata truthfulness, contiguity repair, and batch/split round-trips.
 
+use std::borrow::Cow;
+use std::cell::Cell;
+
 #[cfg(any(feature = "burn", feature = "ndarray"))]
 use gymnasium_core::space::BoxSpace;
 #[cfg(any(feature = "burn", feature = "ndarray"))]
 use gymnasium_core::Space;
+use gymnasium_core::{batch_tensors, split_batched_tensor, TensorLike};
 #[cfg(any(feature = "burn", feature = "ndarray"))]
-use gymnasium_core::{batch_tensors, split_batched_tensor};
+use gymnasium_core::{BackendKind, DeviceKind};
+
+#[derive(Clone, Copy, Debug)]
+enum HugeTensorAccess {
+    Borrowed,
+    Owned,
+}
+
+#[derive(Debug)]
+struct HugeShapeTensor {
+    shape: Vec<usize>,
+    access: HugeTensorAccess,
+    reads: Cell<usize>,
+}
+
+impl HugeShapeTensor {
+    fn new(shape: Vec<usize>, access: HugeTensorAccess) -> Self {
+        Self {
+            shape,
+            access,
+            reads: Cell::new(0),
+        }
+    }
+
+    fn reads(&self) -> usize {
+        self.reads.get()
+    }
+}
+
+impl TensorLike<f32> for HugeShapeTensor {
+    fn shape(&self) -> Cow<'_, [usize]> {
+        Cow::Borrowed(&self.shape)
+    }
+
+    fn from_shape_vec(shape: &[usize], _data: Vec<f32>) -> gymnasium_core::GymnasiumResult<Self> {
+        Ok(Self::new(shape.to_vec(), HugeTensorAccess::Owned))
+    }
+
+    fn is_contiguous(&self) -> bool {
+        true
+    }
+
+    fn ensure_contiguous(&mut self) -> gymnasium_core::GymnasiumResult<()> {
+        Ok(())
+    }
+
+    fn to_vec(&self) -> gymnasium_core::GymnasiumResult<Vec<f32>> {
+        self.reads.set(self.reads.get() + 1);
+        Ok(Vec::new())
+    }
+
+    fn with_host_read<R>(
+        &self,
+        f: impl FnOnce(&[f32]) -> R,
+    ) -> gymnasium_core::GymnasiumResult<Option<R>> {
+        self.reads.set(self.reads.get() + 1);
+        match self.access {
+            HugeTensorAccess::Borrowed => Ok(Some(f(&[]))),
+            HugeTensorAccess::Owned => Ok(None),
+        }
+    }
+}
+
+const HUGE_DIMENSION: usize = usize::MAX / 2 + 1;
+
+#[test]
+fn batch_tensors_rejects_overflowing_total_for_borrowed_and_owned_sources() {
+    for access in [HugeTensorAccess::Borrowed, HugeTensorAccess::Owned] {
+        let first = HugeShapeTensor::new(vec![HUGE_DIMENSION], access);
+        let second = HugeShapeTensor::new(vec![HUGE_DIMENSION], access);
+
+        let error = batch_tensors::<f32, HugeShapeTensor>([&first, &second])
+            .expect_err("a huge batch total must return a typed error");
+        assert!(matches!(
+            error,
+            gymnasium_core::GymnasiumError::SpaceError(_)
+        ));
+        assert_eq!(first.reads(), 0, "overflow must be rejected before reads");
+        assert_eq!(second.reads(), 0, "overflow must be rejected before reads");
+    }
+}
+
+#[test]
+fn split_batched_tensor_rejects_overflowing_total_for_borrowed_and_owned_sources() {
+    for access in [HugeTensorAccess::Borrowed, HugeTensorAccess::Owned] {
+        let tensor = HugeShapeTensor::new(vec![2, HUGE_DIMENSION], access);
+
+        let error = split_batched_tensor::<f32, HugeShapeTensor>(&tensor, 2, &[HUGE_DIMENSION])
+            .expect_err("a huge split total must return a typed error");
+        assert!(matches!(
+            error,
+            gymnasium_core::GymnasiumError::SpaceError(_)
+        ));
+        assert_eq!(tensor.reads(), 0, "overflow must be rejected before reads");
+    }
+}
+
+#[test]
+fn split_batched_tensor_reserves_outer_outputs_before_zero_and_nonzero_chunks() {
+    for access in [HugeTensorAccess::Borrowed, HugeTensorAccess::Owned] {
+        let zero = HugeShapeTensor::new(vec![usize::MAX, 0], access);
+        let zero_error = split_batched_tensor::<f32, HugeShapeTensor>(&zero, usize::MAX, &[0])
+            .expect_err("an impossible zero-element output width must return a typed error");
+        assert!(matches!(
+            zero_error,
+            gymnasium_core::GymnasiumError::ValueError(_)
+        ));
+        assert_eq!(
+            zero.reads(),
+            0,
+            "zero-element output reservation must precede reads"
+        );
+
+        let nonzero = HugeShapeTensor::new(vec![usize::MAX, 1], access);
+        let nonzero_error =
+            split_batched_tensor::<f32, HugeShapeTensor>(&nonzero, usize::MAX, &[1])
+                .expect_err("an impossible nonzero output width must return a typed error");
+        assert!(matches!(
+            nonzero_error,
+            gymnasium_core::GymnasiumError::ValueError(_)
+        ));
+        assert_eq!(
+            nonzero.reads(),
+            0,
+            "nonzero output reservation must precede reads"
+        );
+    }
+}
+
+#[test]
+fn batch_tensors_returns_error_when_capacity_cannot_be_reserved() {
+    for access in [HugeTensorAccess::Borrowed, HugeTensorAccess::Owned] {
+        let tensor = HugeShapeTensor::new(vec![usize::MAX], access);
+
+        let error = batch_tensors::<f32, HugeShapeTensor>([&tensor])
+            .expect_err("an impossible batch capacity must return a typed error");
+        assert!(matches!(
+            error,
+            gymnasium_core::GymnasiumError::ValueError(_)
+        ));
+        assert_eq!(
+            tensor.reads(),
+            0,
+            "capacity failure must be rejected before reads"
+        );
+    }
+}
+
 #[cfg(any(feature = "burn", feature = "ndarray"))]
-use gymnasium_core::{BackendKind, DeviceKind, TensorLike};
+#[test]
+fn identical_box_check_rejects_wrong_value_count() {
+    let space = BoxSpace::<f32>::new_identical_bounds(vec![1], 0.0, 1.0).unwrap();
+    let tensor = HugeShapeTensor::new(vec![1], HugeTensorAccess::Owned);
+
+    assert_eq!(
+        space.check(&tensor).issue(),
+        Some(&gymnasium_core::space::SpaceCheckIssue::WrongElementCount {
+            expected: 1,
+            actual: 0,
+        })
+    );
+}
 
 #[cfg(feature = "ndarray")]
 use crate::{ArrayF32, ArrayI32};

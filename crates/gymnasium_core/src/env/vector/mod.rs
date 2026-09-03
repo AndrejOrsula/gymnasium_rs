@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use super::{CheckOptions, CheckReport, EnvCheckMode, RenderOutput, ResetOptions};
 use crate::{
     backend::{DType, TensorLike},
-    space::{SpaceCheck, SpaceCheckIssue, SpaceSampleUniform},
+    space::{try_reserve_space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform},
     GymnasiumError, Info, InfoValue, Result, Space,
 };
 
@@ -182,19 +182,26 @@ impl VectorInfo {
         num_envs: usize,
         infos: impl IntoIterator<Item = Option<Info>>,
     ) -> Result<Self> {
-        let infos = infos.into_iter().collect::<Vec<_>>();
-        if infos.len() != num_envs {
-            return Err(GymnasiumError::ValueError(format!(
-                "VectorInfo expected {num_envs} worker info entries, got {}",
-                infos.len()
-            )));
-        }
-
         let mut vector_info = Self::new(num_envs);
-        for (worker_index, info) in infos.into_iter().enumerate() {
-            if let Some(info) = info {
-                vector_info.insert_worker_info(worker_index, info)?;
+        let mut info_count = 0_usize;
+        for info in infos {
+            // Reject an overlong iterator as soon as the first extra entry is observed. Besides
+            // reporting the malformed return deterministically, this keeps a hostile or
+            // accidentally unbounded iterator from being consumed past the vector width.
+            if info_count == num_envs {
+                return Err(GymnasiumError::ValueError(format!(
+                    "VectorInfo expected {num_envs} worker info entries, got more than {num_envs}"
+                )));
             }
+            if let Some(info) = info {
+                vector_info.insert_worker_info(info_count, info)?;
+            }
+            info_count += 1;
+        }
+        if info_count != num_envs {
+            return Err(GymnasiumError::ValueError(format!(
+                "VectorInfo expected {num_envs} worker info entries, got {info_count}"
+            )));
         }
         Ok(vector_info)
     }
@@ -311,7 +318,12 @@ impl<S> BatchSpace<S> {
                 "BatchSpace::new cannot batch a space without a fixed tensor shape: {issue}"
             ))
         })?;
-        let mut shape = Vec::with_capacity(single_shape.len() + 1);
+        let shape_capacity = single_shape.len().checked_add(1).ok_or_else(|| {
+            GymnasiumError::ValueError(
+                "Cannot represent a batched shape with this tensor rank".to_string(),
+            )
+        })?;
+        let mut shape = try_reserve_space(shape_capacity, "a BatchSpace shape")?;
         shape.push(num_envs);
         shape.extend_from_slice(single_shape);
         Ok(Self {
@@ -354,8 +366,45 @@ where
             });
         }
 
-        let Ok(worker_values) =
-            split_batched_tensor::<A, T>(value, self.num_envs, &self.shape[1..])
+        // Fast path: validate each worker over a borrowed run of the batch. The
+        // previous route split the batch into `num_envs` owned tensors purely so
+        // the single space could be asked about each one, copying the whole batch
+        // on every check. Anything unexpected here falls through to that route,
+        // so the reported issue is unchanged.
+        let single_shape = &self.shape[1..];
+        // `split_batched_tensor` rejects a non-contiguous batch outright, so the
+        // borrowed route must refuse one too rather than validating elements in
+        // memory order.
+        if value.is_contiguous() {
+            if let Ok(single_len) = num_elements(single_shape) {
+                if single_len != 0 {
+                    let expected_total = self.num_envs.checked_mul(single_len);
+                    let borrowed = value.with_host_read(|values| {
+                        if Some(values.len()) != expected_total {
+                            return None;
+                        }
+                        Some(
+                            values
+                                .chunks(single_len)
+                                .enumerate()
+                                .find_map(|(worker_index, chunk)| {
+                                    self.single.check_batched_values(chunk).issue().map(|_| {
+                                        SpaceCheck::Invalid(SpaceCheckIssue::InvalidValue {
+                                            index: worker_index,
+                                        })
+                                    })
+                                })
+                                .unwrap_or(SpaceCheck::Valid),
+                        )
+                    });
+                    if let Ok(Some(Some(check))) = borrowed {
+                        return check;
+                    }
+                }
+            }
+        }
+
+        let Ok(worker_values) = split_batched_tensor::<A, T>(value, self.num_envs, single_shape)
         else {
             return SpaceCheck::Invalid(SpaceCheckIssue::Rejected);
         };
@@ -388,9 +437,10 @@ where
     S: SpaceSampleUniform<A, T>,
 {
     fn sample(&self, rng: &mut StdRng) -> Result<T> {
-        let worker_values = (0..self.num_envs)
-            .map(|_| self.single.sample(rng))
-            .collect::<Result<Vec<_>>>()?;
+        let mut worker_values = try_reserve_space(self.num_envs, "BatchSpace worker samples")?;
+        for _ in 0..self.num_envs {
+            worker_values.push(self.single.sample(rng)?);
+        }
         batch_tensors::<A, T>(worker_values.iter())
     }
 }
@@ -736,22 +786,44 @@ where
     A: DType,
     T: TensorLike<A> + 'a,
 {
-    let tensors = tensors.into_iter().collect::<Vec<_>>();
-    let first = tensors.first().ok_or_else(|| {
+    let mut tensors = tensors.into_iter();
+    let (minimum_tensor_count, maximum_tensor_count) = tensors.size_hint();
+    let first = tensors.next().ok_or_else(|| {
         GymnasiumError::ValueError("Cannot batch an empty tensor collection".to_string())
     })?;
-    let single_shape = first.shape();
-    let mut shape = Vec::with_capacity(single_shape.len() + 1);
-    shape.push(tensors.len());
-    shape.extend_from_slice(single_shape.as_ref());
-    let single_len = num_elements(single_shape.as_ref())?;
-    let mut values = Vec::with_capacity(tensors.len() * single_len);
+    let single_shape = first.shape().into_owned();
+    let shape_capacity = single_shape.len().checked_add(1).ok_or_else(|| {
+        GymnasiumError::ValueError(
+            "Cannot represent a batched shape with this tensor rank".to_string(),
+        )
+    })?;
+    let mut shape = try_reserve_space(shape_capacity, "a batched tensor shape")?;
+    shape.push(0);
+    shape.extend_from_slice(single_shape.as_slice());
+    let single_len = num_elements(single_shape.as_slice())?;
+    if minimum_tensor_count.checked_mul(single_len).is_none() {
+        return Err(GymnasiumError::SpaceError(format!(
+            "Batched tensor element count overflows usize ({minimum_tensor_count} * {single_len})"
+        )));
+    }
+    // A finite upper bound is a trusted capacity hint, not a substitute for the per-worker
+    // checks below: iterators may yield fewer entries, and a malformed tensor must still report
+    // its worker-specific error in the incremental loop. If the hint's total overflows, leave
+    // capacity growth to those incremental fallible reservations so a smaller actual iterator
+    // can still succeed.
+    let mut values = Vec::new();
+    let mut upper_capacity_reserved = false;
+    let mut worker_count = 0usize;
 
-    for (worker_index, tensor) in tensors.into_iter().enumerate() {
-        if tensor.shape().as_ref() != single_shape.as_ref() {
+    for tensor in std::iter::once(first).chain(tensors) {
+        let worker_index = worker_count;
+        worker_count = worker_count.checked_add(1).ok_or_else(|| {
+            GymnasiumError::SpaceError("Batched tensor worker count overflows usize".to_string())
+        })?;
+        if tensor.shape().as_ref() != single_shape.as_slice() {
             return Err(GymnasiumError::ValueError(format!(
                 "Cannot batch tensor for worker {worker_index}: expected shape {:?}, got {:?}",
-                single_shape.as_ref(),
+                single_shape.as_slice(),
                 tensor.shape()
             )));
         }
@@ -760,6 +832,23 @@ where
                 "Cannot batch non-contiguous tensor for worker {worker_index}"
             )));
         }
+        if !upper_capacity_reserved {
+            if let Some(capacity) =
+                maximum_tensor_count.and_then(|tensor_count| tensor_count.checked_mul(single_len))
+            {
+                values.try_reserve_exact(capacity).map_err(|error| {
+                    GymnasiumError::ValueError(format!(
+                        "Cannot reserve {capacity} values for batched tensor: {error}"
+                    ))
+                })?;
+            }
+            upper_capacity_reserved = true;
+        }
+        values.try_reserve_exact(single_len).map_err(|error| {
+            GymnasiumError::ValueError(format!(
+                "Cannot reserve {single_len} values for batched tensor worker {worker_index}: {error}"
+            ))
+        })?;
         // Borrowed-host fast path: append straight from the backend's own storage. The closure
         // reports the observed element count so the (unchanged) mismatch diagnostic can be raised
         // after the provider guard has been released. `Ok(None)` = no sound borrowed path, so the
@@ -802,6 +891,7 @@ where
         values.extend(tensor_values);
     }
 
+    shape[0] = worker_count;
     T::from_shape_vec(&shape, values)
 }
 
@@ -814,7 +904,12 @@ where
     A: DType,
     T: TensorLike<A>,
 {
-    let mut expected_shape = Vec::with_capacity(single_shape.len() + 1);
+    let shape_capacity = single_shape.len().checked_add(1).ok_or_else(|| {
+        GymnasiumError::ValueError(
+            "Cannot represent a batched shape with this tensor rank".to_string(),
+        )
+    })?;
+    let mut expected_shape = try_reserve_space(shape_capacity, "a split batched tensor shape")?;
     expected_shape.push(num_envs);
     expected_shape.extend_from_slice(single_shape);
     if tensor.shape().as_ref() != expected_shape.as_slice() {
@@ -830,11 +925,19 @@ where
     }
 
     let single_len = num_elements(single_shape)?;
+    let total_len = num_envs.checked_mul(single_len).ok_or_else(|| {
+        GymnasiumError::SpaceError(format!(
+            "Batched tensor element count overflows usize ({} * {single_len})",
+            num_envs
+        ))
+    })?;
+    let mut workers = try_reserve_space(num_envs, "split batched tensor outputs")?;
 
     if single_len == 0 {
-        return (0..num_envs)
-            .map(|_| T::from_shape_vec(single_shape, Vec::new()))
-            .collect();
+        for _ in 0..num_envs {
+            workers.push(T::from_shape_vec(single_shape, Vec::new())?);
+        }
+        return Ok(workers);
     }
 
     // Borrowed-host fast path: carve the per-worker chunks directly out of the backend's storage,
@@ -843,43 +946,48 @@ where
     // sound borrowed path (owned export below); `Err` propagates.
     let borrowed_chunks = tensor
         .with_host_read(|view| {
-            if view.len() != single_len * num_envs {
+            if view.len() != total_len {
                 return Err(GymnasiumError::ValueError(format!(
                     "Batched tensor has wrong element count: expected {}, got {}",
-                    single_len * num_envs,
+                    total_len,
                     view.len()
                 )));
             }
-            Ok(view
-                .chunks(single_len)
-                .map(<[A]>::to_vec)
-                .collect::<Vec<Vec<A>>>())
+            let mut chunks = try_reserve_space(num_envs, "split batched tensor chunks")?;
+            for chunk in view.chunks(single_len) {
+                let mut values = try_reserve_space(chunk.len(), "a split batched tensor chunk")?;
+                values.extend_from_slice(chunk);
+                chunks.push(values);
+            }
+            Ok(chunks)
         })
         .map_err(|err| {
             GymnasiumError::ValueError(format!("Batched tensor values are not available: {err}"))
         })?;
     if let Some(chunks) = borrowed_chunks {
-        return chunks?
-            .into_iter()
-            .map(|chunk| T::from_shape_vec(single_shape, chunk))
-            .collect();
+        for chunk in chunks? {
+            workers.push(T::from_shape_vec(single_shape, chunk)?);
+        }
+        return Ok(workers);
     }
 
     let values = tensor.to_vec().map_err(|err| {
         GymnasiumError::ValueError(format!("Batched tensor values are not available: {err}"))
     })?;
-    if values.len() != single_len * num_envs {
+    if values.len() != total_len {
         return Err(GymnasiumError::ValueError(format!(
             "Batched tensor has wrong element count: expected {}, got {}",
-            single_len * num_envs,
+            total_len,
             values.len()
         )));
     }
 
-    values
-        .chunks(single_len)
-        .map(|chunk| T::from_shape_vec(single_shape, chunk.to_vec()))
-        .collect()
+    for chunk in values.chunks(single_len) {
+        let mut chunk_values = try_reserve_space(chunk.len(), "a split batched tensor chunk")?;
+        chunk_values.extend_from_slice(chunk);
+        workers.push(T::from_shape_vec(single_shape, chunk_values)?);
+    }
+    Ok(workers)
 }
 
 fn num_elements(shape: &[usize]) -> Result<usize> {
@@ -890,4 +998,31 @@ fn num_elements(shape: &[usize]) -> Result<usize> {
             ))
         })
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn optional_infos_requires_exact_worker_width() {
+        let mut first = Info::new();
+        first.insert("value", 1_u64);
+        let vector_info = VectorInfo::from_optional_infos(2, [Some(first), None])
+            .expect("matching optional-info width must be accepted");
+        assert_eq!(vector_info.num_envs(), 2);
+        assert_eq!(
+            vector_info.get("value"),
+            Some([Some(InfoValue::U64(1)), None].as_slice())
+        );
+
+        for infos in [
+            vec![Some(Info::new())],
+            vec![Some(Info::new()), None, Some(Info::new())],
+        ] {
+            let error = VectorInfo::from_optional_infos(2, infos)
+                .expect_err("a width mismatch must be rejected");
+            assert!(matches!(error, GymnasiumError::ValueError(_)));
+        }
+    }
 }

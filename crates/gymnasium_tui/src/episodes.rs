@@ -15,7 +15,7 @@ use ratatui_widgets::{
     clear::Clear,
     paragraph::Paragraph,
     sparkline::Sparkline,
-    table::{Row, Table},
+    table::{Cell, Row, Table},
 };
 use thiserror::Error;
 
@@ -155,12 +155,14 @@ impl Widget for &EpisodeLog {
         Clear.render(area, buf);
 
         let rows = self.visible_entries().map(|summary| {
+            // Cells rather than owned strings: the outcome is a `&'static str`
+            // and no longer needs an allocation to match the array element type.
             Row::new([
-                summary.episode.to_string(),
-                summary.worker.to_string(),
-                format_value(summary.episode_return),
-                summary.length.to_string(),
-                summary.outcome.as_str().to_string(),
+                Cell::from(summary.episode.to_string()),
+                Cell::from(summary.worker.to_string()),
+                Cell::from(format_value(summary.episode_return)),
+                Cell::from(summary.length.to_string()),
+                Cell::from(summary.outcome.as_str()),
             ])
         });
         let header = Row::new(["episode", "worker", "return", "length", "outcome"])

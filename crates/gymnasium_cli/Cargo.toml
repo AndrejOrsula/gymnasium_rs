@@ -38,3 +38,6 @@ ratatui = ["envs", "dep:gymnasium_tui", "gymnasium_tui/envs", "gymnasium_tui/run
 name = "gymnasium"
 path = "src/main.rs"
 doc = false
+
+[lints]
+workspace = true

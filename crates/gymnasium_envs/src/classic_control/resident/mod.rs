@@ -1,20 +1,27 @@
 //! Shared surface for the GPU-resident "wedge" environments (feature `cubecl-wgpu`): the
-//! [`ResidentPixelEnv`] and [`ResidentContinuousEnv`] traits every on-device env implements, the
-//! env-agnostic [`DeviceStep`] transition signals, and the private per-concern owners the resident
+//! `ResidentPixelEnv` and `ResidentContinuousEnv` traits every on-device env implements, the
+//! env-agnostic `DeviceStep` transition signals, and the private per-concern owners the resident
 //! environments' kernels and constructors share.
 //!
 //! A resident env holds its whole state as device tensors and exposes an on-device observation
-//! (a pixel render for [`ResidentPixelEnv`], a packed state vector for [`ResidentContinuousEnv`])
-//! plus a fully-on-device step (action lease in → reward/terminated/truncated/first leases out).
-//! Nothing crosses to the host between steps, so a consumer (e.g. oniro's conv-DQN or continuous
-//! actor-critic collector) can observe → act → step entirely on the GPU. Generic trainers are
-//! written once over a trait and monomorphized per env: pixel envs over [`ResidentPixelEnv`]
-//! ([`crate::classic_control::cart_pole_cubecl::WgpuResidentCartPole`],
-//! [`crate::classic_control::flappy_cubecl::WgpuResidentFlappy`]),
-//! continuous-action envs over [`ResidentContinuousEnv`]
-//! ([`crate::classic_control::pendulum_cubecl::WgpuResidentPendulum`],
-//! [`crate::classic_control::mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous`],
-//! [`crate::classic_control::point_mass_cubecl::WgpuResidentPointMass`]).
+//! (a pixel render for `ResidentPixelEnv`, a packed state vector for `ResidentContinuousEnv`)
+//! plus device-driven transitions (action lease in → reward/terminated/truncated/first leases
+//! out). The checked `step_device` door keeps the action payload on-device but synchronously reads
+//! reusable validation flags before mutation; the additive unsafe `step_device_unchecked` doors
+//! provide the no-validation/deferred-validation path for callers that can prove raw-handle and
+//! value invariants. Generic trainers are written once over a trait and monomorphized per env:
+//! pixel envs over `ResidentPixelEnv`
+//! (`crate::classic_control::cart_pole_cubecl::WgpuResidentCartPole`,
+//! `crate::classic_control::flappy_cubecl::WgpuResidentFlappy`),
+//! continuous-action envs over `ResidentContinuousEnv`
+//! (`crate::classic_control::pendulum_cubecl::WgpuResidentPendulum`,
+//! `crate::classic_control::mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous`,
+//! `crate::classic_control::point_mass_cubecl::WgpuResidentPointMass`).
+//!
+//! The unchecked doors are inherent methods on these five concrete WGPU types on purpose: their
+//! exact action domain, shape, and raw-handle provenance preconditions differ by environment.
+//! The generic traits remain checked, so generic resident consumers cannot silently skip the
+//! synchronous validation readback and no unsafe precondition is hidden behind trait dispatch.
 //!
 //! # Private seam map
 //!
@@ -34,15 +41,17 @@
 //!   behind rollout summaries and validation-flag reads.
 //! - Rendering stays a per-environment private kernel plus handle producer (e.g. CartPole's
 //!   `render_pixels`, Flappy's `render_flappy`) behind the public
-//!   [`ResidentPixelEnv::render_packed_buffer`] lease door; there is no shared render owner
+//!   `ResidentPixelEnv::render_packed_buffer` lease door; there is no shared render owner
 //!   because no two environments share a drawing policy.
 //!
 //! `runtime`'s grid/extent helpers are also used by `cart_pole_cubecl`'s `cubecl-cpu` physics
 //! backend, so this module compiles under EITHER `cubecl-cpu` or `cubecl-wgpu` (see its two-armed
 //! `pub mod resident` declaration in `mod.rs`) — but everything else here (the traits,
-//! [`DeviceStep`], `lease`, `simulation`, `host`) is `cubecl-wgpu`-only, matching the
+//! `DeviceStep`, `lease`, `simulation`, `host`) is `cubecl-wgpu`-only, matching the
 //! pre-refactor reachability exactly (no dead-code surface added to a `cubecl-cpu`-only build).
 
+#[cfg(all(test, feature = "cubecl-wgpu"))]
+mod failure_disposition;
 #[cfg(feature = "cubecl-wgpu")]
 mod host;
 #[cfg(feature = "cubecl-wgpu")]
@@ -51,22 +60,24 @@ mod runtime;
 #[cfg(feature = "cubecl-wgpu")]
 mod simulation;
 
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub(super) use runtime::catch_provider_panic;
 #[cfg(feature = "cubecl-wgpu")]
-pub(super) use runtime::{
-    catch_provider_panic, fresh_u32_flag_buffer, runtime_client, validate_buffer_bytes,
-};
+pub(super) use runtime::{fresh_u32_flag_buffer, runtime_client, validate_buffer_bytes};
 pub(super) use runtime::{launch_dims, validate_launch_elements};
 
 #[cfg(feature = "cubecl-wgpu")]
 pub(super) use lease::{
     resident_lease, validate_device_continuous_action_buffer,
     validate_device_discrete_action_buffer, validate_host_discrete_action_row,
-    validate_host_discrete_action_rows,
+    validate_host_discrete_action_rows, ActionValidationSpec,
 };
 
 #[cfg(feature = "cubecl-wgpu")]
 pub(super) use host::read_device_values;
 
+#[cfg(all(test, feature = "cubecl-wgpu"))]
+pub(crate) use simulation::ResidentFailureStage;
 #[cfg(feature = "cubecl-wgpu")]
 pub(super) use simulation::{hash_draw, ResidentCore};
 
@@ -262,8 +273,8 @@ impl DeviceStep {
     }
 }
 
-/// A GPU-resident environment whose observation is an on-device pixel render, drivable fully
-/// on-device. Implemented by each wedge env so a single generic trainer (see oniro's pixel DQN)
+/// A GPU-resident environment whose observation is an on-device pixel render, drivable by a
+/// device action lease. Implemented by each wedge env so a single generic trainer (see oniro's pixel DQN)
 /// can be monomorphized over any of them. Associated consts describe the fixed render + action
 /// shapes so the consumer can size its replay buffer and conv net without a host round-trip.
 #[cfg(feature = "cubecl-wgpu")]
@@ -337,9 +348,12 @@ pub trait ResidentPixelEnv {
     /// consumer can check it against its own device before binding it to a kernel.
     fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer>;
 
-    /// One resident step driven by a DEVICE action lease (`[N]` `u32`, straight from an on-device
-    /// policy). Advances the resident state + `done` in place; returns this transition's
-    /// reward/terminated/truncated/first signals (device — batch-read at rollout end).
+    /// One checked resident step driven by a DEVICE action lease (`[N]` `u32`, straight from an
+    /// on-device policy). The action remains device-resident, but validation is synchronous: a
+    /// provider kernel overwrites reusable validity flags and those flags are read on the host
+    /// before the environment kernel launches. Thus invalid values return `Err` without mutating
+    /// resident state; valid calls include that validation readback. Transition signals remain
+    /// device leases, and output readback is caller-controlled.
     ///
     /// The action's shape, dtype, recorded device selector and exact discrete values are validated
     /// before the environment kernel launch, so an action-validation `Err` leaves resident state
@@ -349,7 +363,7 @@ pub trait ResidentPixelEnv {
 }
 
 /// A GPU-resident CONTINUOUS-action environment whose observation is an on-device packed state
-/// vector, drivable fully on-device. The continuous sibling of [`ResidentPixelEnv`]: implemented by
+/// vector, drivable by a device action lease. The continuous sibling of [`ResidentPixelEnv`]: implemented by
 /// each resident continuous-control env so a single generic actor-critic trainer (see oniro's
 /// resident SAC/PPO/TD-MPC2) is monomorphized over any of them. Associated consts describe the
 /// fixed observation width and the (symmetric) action bounds so the consumer can size its policy /
@@ -456,10 +470,12 @@ pub trait ResidentContinuousEnv {
     /// consumer can check it against its own device before binding it to a kernel.
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer>;
 
-    /// One resident step driven by a DEVICE `f32` action lease (`[N, ACT_DIM]` torque/force
-    /// values, straight from an on-device policy). Advances the resident state + `done` in place;
-    /// returns this transition's reward/terminated/truncated/first signals (device — batch-read at
-    /// rollout end).
+    /// One checked resident step driven by a DEVICE `f32` action lease (`[N, ACT_DIM]`
+    /// torque/force values, straight from an on-device policy). The action remains device-resident,
+    /// but validation is synchronous: reusable validity flags are read on the host before the
+    /// environment kernel launches. Thus invalid values return `Err` without mutating resident
+    /// state; valid calls include that validation readback. Transition signals remain device
+    /// leases, and output readback is caller-controlled.
     ///
     /// The action's shape, dtype, recorded device selector and exact per-dimension values are
     /// validated before the environment kernel launch, so an action-validation `Err` leaves

@@ -18,6 +18,9 @@ modules are outside the selected registration-module traversal. The expected
 warning set is owned by `examples/generate_registration/provenance.rs` and any
 error or unreviewed fallback fails verification.
 
+The checked-in generator pin is
+`cebed42c458bce28404228170a67393d443586cc` for Gymnasium `1.3.0`.
+
 ## One provenance command
 
 `generate_registration --check` is the authoritative provenance gate. One
@@ -55,8 +58,8 @@ and never modifies committed artifacts. Generator invocations run with
 never carry ANSI escapes.
 
 ```bash
-cargo run -p gymnasium_sys --example generate_registration --features python -- --check
-GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test -p gymnasium_sys --features python generated_registration_bindings_are_current_when_requested
+cargo run --locked -p gymnasium_sys --example generate_registration --features python -- --check
+GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test --locked -p gymnasium_sys --features python generated_registration_bindings_are_current_when_requested
 ```
 
 The requested drift test delegates to the same implementation
@@ -64,20 +67,23 @@ The requested drift test delegates to the same implementation
 check; `GYMNASIUM_RS_CHECK_GENERATED_SYS` is only the request gate that keeps
 unrequested local `cargo test` runs hermetic. CI provisions a checkout of the
 pinned generator revision (`.github/workflows/rust.yml` reads
-`pyo3_bindgen_commit.txt`, checks out that revision, and points
-`PYO3_BINDGEN_MANIFEST_DIR` at it) and then requests the gate, so a missing
-generator, secret, or Gymnasium input turns CI red instead of skipping.
+`pyo3_bindgen_commit.txt`, checks out that revision into a clean checkout, and
+points `PYO3_BINDGEN_MANIFEST_DIR` at it) and then requests the gate, so a
+missing generator, secret, or Gymnasium input turns CI red instead of skipping.
+The dirty ambient sibling checkout is local discovery convenience only and is
+never provenance evidence.
 `crates/gymnasium_sys/tests/provenance.rs` pins the fail-instead-of-skip
 contract with failure-injection tests.
 
 ## Generator selection
 
-By default the generator is the sibling `../pyo3_bindgen` checkout through
-Cargo; set `PYO3_BINDGEN_MANIFEST_DIR` to use another checkout (for example,
-one provisioned at the pinned revision). Set `PYO3_BINDGEN_BIN` to use an
-already-installed generator binary, in which case `PYO3_BINDGEN_BIN_REVISION`
-must declare the exact revision the binary was built from — an unattributed
-binary fails both generation and verification.
+Cargo may discover the sibling `../pyo3_bindgen` checkout by default, but
+provenance requires a clean checkout at the exact revision in
+`pyo3_bindgen_commit.txt`, selected with `PYO3_BINDGEN_MANIFEST_DIR`. A dirty
+or mismatched ambient sibling is rejected and is never evidence. Set
+`PYO3_BINDGEN_BIN` to use an already-installed generator binary, in which case
+`PYO3_BINDGEN_BIN_REVISION` must declare the exact revision the binary was
+built from — an unattributed binary fails both generation and verification.
 
 Regeneration is a deliberate revision selection, not routine upkeep: this
 repository intentionally commits a hard generator pin (unlike sibling
@@ -87,7 +93,7 @@ report, warnings, Gymnasium version pin, generator revision pin), and
 committing them as one change:
 
 ```bash
-cargo run -p gymnasium_sys --example generate_registration --features python
+cargo run --locked -p gymnasium_sys --example generate_registration --features python
 ```
 
 Use `-o/--output`, `--report`, `--package-version`, or `--generator-commit` to

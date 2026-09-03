@@ -1,9 +1,17 @@
+use std::borrow::Cow;
+
 use crate::{
     backend::{DType, TensorLike},
+    space::Space,
     Env, GymnasiumError, Result, Wrapper,
 };
 
 /// Wrapper that clips actions to a fixed range.
+///
+/// The wrapper accepts the full input domain of the inner action space and clamps each value
+/// before stepping. When that space provides [`Space::unbounded_like`], the wrapper publishes its
+/// unbounded counterpart so accepted out-of-bounds inputs are represented accurately; spaces
+/// without such a counterpart remain unchanged.
 pub struct ActionClipping<T: PartialOrd + Copy> {
     /// Minimum value for each action.
     min: T,
@@ -77,6 +85,22 @@ impl<T: PartialOrd + Copy> ActionClipping<T> {
 }
 
 impl<E: Env<ActionDType = T>, T: PartialOrd + Copy + DType> Wrapper<E> for ActionClipping<T> {
+    /// Clipping accepts values outside a bounded inner space, so publish an unbounded counterpart
+    /// when the inner space can provide one and otherwise preserve the existing metadata.
+    fn action_space<'a>(
+        &self,
+        _env: &'a E,
+        space: Cow<'a, E::ActionSpace>,
+    ) -> Cow<'a, E::ActionSpace>
+    where
+        E::ActionSpace: Clone,
+    {
+        match space.unbounded_like() {
+            Some(unbounded) => Cow::Owned(unbounded),
+            None => space,
+        }
+    }
+
     fn wrap_action(&self, _env: &E, action: &mut <E as Env>::ActionTensorLike) -> Result<()> {
         // An invalid range (inverted or NaN) is rejected before the action is
         // read or written, so the caller's action tensor is untouched on error.

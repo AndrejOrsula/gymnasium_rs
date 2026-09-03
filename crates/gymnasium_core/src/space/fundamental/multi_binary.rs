@@ -1,6 +1,6 @@
 use crate::space::{
-    with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
-    SpaceSemantics,
+    try_reserve_space, with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue,
+    SpaceSampleUniform, SpaceSemantics,
 };
 use crate::{backend::TensorLike, GymnasiumError, Result};
 
@@ -72,9 +72,9 @@ where
     T: TensorLike<u8>,
 {
     fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
-        let data = rand::distr::Distribution::sample_iter(&self.dist, rng)
-            .take(self.num_elements())
-            .collect::<Vec<u8>>();
+        let num_elements = self.num_elements();
+        let mut data = try_reserve_space(num_elements, "a MultiBinary space sample")?;
+        data.extend((0..num_elements).map(|_| rand::distr::Distribution::sample(&self.dist, rng)));
         T::from_shape_vec(self.shape.as_slice(), data)
     }
 }

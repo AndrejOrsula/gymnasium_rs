@@ -1040,7 +1040,7 @@ mod tests {
             envs::classic_control::{
                 AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig,
                 MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv,
-                PendulumConfig, PendulumEnv,
+                PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv,
             },
             Env,
         };
@@ -1076,5 +1076,6 @@ mod tests {
             0xC0FF_EE04
         );
         snapshot_seeded_reset!(AcrobotEnv, AcrobotConfig, "acrobot", 0xC0FF_EE05);
+        snapshot_seeded_reset!(PointMassEnv, PointMassConfig, "pointmass", 0xC0FF_EE06);
     }
 }

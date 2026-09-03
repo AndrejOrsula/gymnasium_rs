@@ -97,6 +97,30 @@ impl CartPoleConfig {
 
 impl_classic_config!(CartPoleConfig, CartPoleState);
 
+/// Validate every configuration invariant shared by scalar and accelerated
+/// CartPole implementations before either constructs state or acquires a
+/// provider runtime.
+pub(super) fn validate_cart_pole_config(cfg: &CartPoleConfig) -> GymnasiumResult<()> {
+    // One reset range feeds all four state fields, so it must fit the
+    // tightest per-field domain (the pole angle's); the positions' wider
+    // `[-2 * X_THRESHOLD, 2 * X_THRESHOLD]` domain then holds a fortiori.
+    let x_domain = -(X_THRESHOLD * 2.0)..=(X_THRESHOLD * 2.0);
+    let theta_domain = -(THETA_THRESHOLD_RADIANS * 2.0)..=(THETA_THRESHOLD_RADIANS * 2.0);
+    validate_reset_range(
+        "CartPole",
+        cfg.reset_low,
+        cfg.reset_high,
+        theta_domain.clone(),
+    )?;
+    if let Some(state) = cfg.initial_state {
+        validate_state_field("CartPole", "x", state.x, x_domain)?;
+        validate_finite_config("CartPole", "initial_state x_dot", state.x_dot)?;
+        validate_state_field("CartPole", "theta", state.theta, theta_domain)?;
+        validate_finite_config("CartPole", "initial_state theta_dot", state.theta_dot)?;
+    }
+    Ok(())
+}
+
 pub struct CartPoleEnv {
     cfg: CartPoleConfig,
     action_space: DiscreteSpace,
@@ -193,23 +217,7 @@ impl Env for CartPoleEnv {
     where
         Self: Sized,
     {
-        // One reset range feeds all four state fields, so it must fit the
-        // tightest per-field domain (the pole angle's); the positions' wider
-        // `[-2 * X_THRESHOLD, 2 * X_THRESHOLD]` domain then holds a fortiori.
-        let x_domain = -(X_THRESHOLD * 2.0)..=(X_THRESHOLD * 2.0);
-        let theta_domain = -(THETA_THRESHOLD_RADIANS * 2.0)..=(THETA_THRESHOLD_RADIANS * 2.0);
-        validate_reset_range(
-            "CartPole",
-            cfg.reset_low,
-            cfg.reset_high,
-            theta_domain.clone(),
-        )?;
-        if let Some(state) = cfg.initial_state {
-            validate_state_field("CartPole", "x", state.x, x_domain)?;
-            validate_finite_config("CartPole", "initial_state x_dot", state.x_dot)?;
-            validate_state_field("CartPole", "theta", state.theta, theta_domain)?;
-            validate_finite_config("CartPole", "initial_state theta_dot", state.theta_dot)?;
-        }
+        validate_cart_pole_config(&cfg)?;
 
         let high = [
             X_THRESHOLD * 2.0,
@@ -343,7 +351,11 @@ fn cart_track(x: f64) -> String {
     const WIDTH: usize = 33;
     let normalized = ((x + X_THRESHOLD) / (2.0 * X_THRESHOLD)).clamp(0.0, 1.0);
     let cart_index = (normalized * (WIDTH - 1) as f64).round() as usize;
-    let mut chars = vec!['-'; WIDTH];
-    chars[cart_index] = 'C';
-    chars.into_iter().collect()
+    // Built directly into the output string: the previous form allocated a
+    // `Vec<char>` and then collected it into a second allocation.
+    let mut track = String::with_capacity(WIDTH);
+    for index in 0..WIDTH {
+        track.push(if index == cart_index { 'C' } else { '-' });
+    }
+    track
 }

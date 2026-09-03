@@ -10,21 +10,30 @@ use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyDict, PyDictMethods, PyList};
 
+use super::limits::PythonConversionBudget;
 use super::transition::{observation_to_py, split_batched_observations};
 use crate::{gymnasium_error_to_py, numpy_array_bool, numpy_array_object, ClassicObservation};
 
 pub(super) fn info_to_py(py: Python<'_>, info: Info) -> PyResult<Py<PyAny>> {
-    let dict = PyDict::new(py);
-    for (key, value) in info {
-        dict.set_item(key, info_value_to_py(py, value)?)?;
-    }
-    Ok(dict.into_any().unbind())
+    let mut budget = PythonConversionBudget::default();
+    budget.with_depth("info", |budget| {
+        let dict = PyDict::new(py);
+        budget.charge_elements(info.len(), "info")?;
+        for (key, value) in info {
+            budget.charge_string_bytes(key.len(), "info")?;
+            dict.set_item(key, info_value_to_py(py, value, budget)?)?;
+        }
+        Ok(dict.into_any().unbind())
+    })
 }
 
 pub(super) fn vector_info_to_py(py: Python<'_>, infos: &VectorInfo) -> PyResult<Py<PyAny>> {
-    Ok(vector_info_dict(py, infos, "vector reset info", false)?
-        .into_any()
-        .unbind())
+    let mut budget = PythonConversionBudget::default();
+    Ok(
+        vector_info_dict(py, infos, "vector reset info", false, &mut budget)?
+            .into_any()
+            .unbind(),
+    )
 }
 
 fn vector_info_dict<'py>(
@@ -32,28 +41,39 @@ fn vector_info_dict<'py>(
     infos: &VectorInfo,
     context: &str,
     reserve_terminal_keys: bool,
+    budget: &mut PythonConversionBudget,
 ) -> PyResult<Bound<'py, PyDict>> {
-    validate_vector_info_namespace(infos, context, reserve_terminal_keys)?;
-    let dict = PyDict::new(py);
-    for (key, values) in infos.values() {
-        let mut column = Vec::with_capacity(infos.num_envs());
-        let mut mask = Vec::with_capacity(infos.num_envs());
-        for value in values {
-            if let Some(value) = value.clone() {
-                column.push(info_value_to_py(py, value)?);
-                mask.push(true);
-            } else {
-                column.push(py.None());
-                mask.push(false);
-            }
+    budget.with_depth(context, |budget| {
+        // Charge the complete key vocabulary before namespace validation can
+        // format generated mask names. This keeps oversized provider-facing
+        // strings from being materialized before the limit is checked.
+        for key in infos.values().keys() {
+            budget.charge_string_bytes(key.len(), context)?;
+            budget.charge_string_bytes(1, context)?; // generated `_key`
         }
-        dict.set_item(key, numpy_array_object(py, column)?)?;
-        dict.set_item(
-            format!("_{key}"),
-            numpy_array_bool(py, &[infos.num_envs()], mask)?,
-        )?;
-    }
-    Ok(dict)
+        validate_vector_info_namespace(infos, context, reserve_terminal_keys)?;
+        let dict = PyDict::new(py);
+        for (key, values) in infos.values() {
+            budget.charge_elements(values.len(), context)?;
+            let mut column = Vec::with_capacity(infos.num_envs());
+            let mut mask = Vec::with_capacity(infos.num_envs());
+            for value in values {
+                if let Some(value) = value.clone() {
+                    column.push(info_value_to_py(py, value, budget)?);
+                    mask.push(true);
+                } else {
+                    column.push(py.None());
+                    mask.push(false);
+                }
+            }
+            dict.set_item(key, numpy_array_object(py, column)?)?;
+            dict.set_item(
+                format!("_{key}"),
+                numpy_array_bool(py, &[infos.num_envs()], mask)?,
+            )?;
+        }
+        Ok(dict)
+    })
 }
 
 fn validate_vector_info_namespace(
@@ -73,9 +93,13 @@ fn validate_vector_info_namespace(
         }
     }
 
+    // One reusable buffer instead of a fresh `String` per key.
+    let mut mask_key = String::new();
     for key in infos.values().keys() {
-        let mask_key = format!("_{key}");
-        if infos.values().contains_key(&mask_key) {
+        mask_key.clear();
+        mask_key.push('_');
+        mask_key.push_str(key);
+        if infos.values().contains_key(mask_key.as_str()) {
             return Err(PyValueError::new_err(format!(
                 "{context} key '{mask_key}' collides with the generated presence mask for '{key}'"
             )));
@@ -97,7 +121,8 @@ where
         .worker_steps(expected_num_envs)
         .map_err(gymnasium_error_to_py)?;
 
-    let dict = vector_info_dict(py, &step.infos, "vector step info", true)?;
+    let mut budget = PythonConversionBudget::default();
+    let dict = vector_info_dict(py, &step.infos, "vector step info", true, &mut budget)?;
     let mut same_step_final_mask = Vec::with_capacity(expected_num_envs);
     for worker_step in worker_steps {
         same_step_final_mask.push(worker_step.kind() == VectorWorkerStepKind::SameStepAutoReset);
@@ -110,13 +135,26 @@ where
             )
         })?;
         let worker_observations = split_batched_observations(final_observations)?;
+        // The mask and the split observations must describe the same workers.
+        // Producers guarantee this, but the pairing below moves each observation
+        // out, so prove the widths agree rather than letting a short split
+        // silently shorten `final_obs` against its own presence mask.
+        if worker_observations.len() != same_step_final_mask.len() {
+            return Err(PyValueError::new_err(format!(
+                "same-step autoreset produced {} final observation(s) for {} worker(s)",
+                worker_observations.len(),
+                same_step_final_mask.len()
+            )));
+        }
         let mut values = Vec::with_capacity(expected_num_envs);
-        for (worker_index, is_final) in same_step_final_mask.iter().copied().enumerate() {
+        // The split observations are owned here, so each one moves rather than
+        // being cloned out of the vector.
+        for (observation, is_final) in worker_observations
+            .into_iter()
+            .zip(same_step_final_mask.iter().copied())
+        {
             if is_final {
-                values.push(observation_to_py(
-                    py,
-                    worker_observations[worker_index].clone(),
-                )?);
+                values.push(observation_to_py(py, observation)?);
             } else {
                 values.push(py.None());
             }
@@ -139,7 +177,7 @@ where
             .map_err(gymnasium_error_to_py)?;
         dict.set_item(
             "final_info",
-            vector_info_dict(py, &final_infos, "vector final info", false)?,
+            vector_info_dict(py, &final_infos, "vector final info", false, &mut budget)?,
         )?;
         dict.set_item(
             "_final_info",
@@ -150,28 +188,54 @@ where
     Ok(dict.into_any().unbind())
 }
 
-fn info_value_to_py(py: Python<'_>, value: InfoValue) -> PyResult<Py<PyAny>> {
+fn info_value_to_py(
+    py: Python<'_>,
+    value: InfoValue,
+    budget: &mut PythonConversionBudget,
+) -> PyResult<Py<PyAny>> {
     match value {
-        InfoValue::Null => Ok(py.None()),
-        InfoValue::Bool(value) => Ok(value.into_pyobject(py)?.to_owned().into_any().unbind()),
-        InfoValue::I64(value) => Ok(value.into_pyobject(py)?.into_any().unbind()),
-        InfoValue::U64(value) => Ok(value.into_pyobject(py)?.into_any().unbind()),
-        InfoValue::F64(value) => Ok(value.into_pyobject(py)?.into_any().unbind()),
-        InfoValue::String(value) => Ok(value.into_pyobject(py)?.into_any().unbind()),
-        InfoValue::List(values) => {
+        InfoValue::Null => {
+            budget.charge_elements(1, "info")?;
+            Ok(py.None())
+        }
+        InfoValue::Bool(value) => {
+            budget.charge_elements(1, "info")?;
+            Ok(value.into_pyobject(py)?.to_owned().into_any().unbind())
+        }
+        InfoValue::I64(value) => {
+            budget.charge_elements(1, "info")?;
+            Ok(value.into_pyobject(py)?.into_any().unbind())
+        }
+        InfoValue::U64(value) => {
+            budget.charge_elements(1, "info")?;
+            Ok(value.into_pyobject(py)?.into_any().unbind())
+        }
+        InfoValue::F64(value) => {
+            budget.charge_elements(1, "info")?;
+            Ok(value.into_pyobject(py)?.into_any().unbind())
+        }
+        InfoValue::String(value) => {
+            budget.charge_elements(1, "info")?;
+            budget.charge_string_bytes(value.len(), "info")?;
+            Ok(value.into_pyobject(py)?.into_any().unbind())
+        }
+        InfoValue::List(values) => budget.with_depth("info", |budget| {
+            budget.charge_elements(values.len(), "info")?;
             let values = values
                 .into_iter()
-                .map(|value| info_value_to_py(py, value))
+                .map(|value| info_value_to_py(py, value, budget))
                 .collect::<PyResult<Vec<_>>>()?;
             Ok(PyList::new(py, values)?.into_any().unbind())
-        }
-        InfoValue::Map(values) => {
+        }),
+        InfoValue::Map(values) => budget.with_depth("info", |budget| {
+            budget.charge_elements(values.len(), "info")?;
             let dict = PyDict::new(py);
             for (key, value) in values {
-                dict.set_item(key, info_value_to_py(py, value)?)?;
+                budget.charge_string_bytes(key.len(), "info")?;
+                dict.set_item(key, info_value_to_py(py, value, budget)?)?;
             }
             Ok(dict.into_any().unbind())
-        }
+        }),
     }
 }
 
@@ -231,5 +295,27 @@ mod tests {
             infos.get("details").unwrap()[0],
             Some(InfoValue::Map(_))
         ));
+    }
+
+    #[test]
+    fn info_conversion_rejects_excessive_depth_and_string_bytes() {
+        Python::initialize();
+
+        let mut nested = InfoValue::Null;
+        for _ in 0..70 {
+            nested = InfoValue::List(vec![nested]);
+        }
+        let mut deep = Info::new();
+        deep.insert("nested", nested);
+        Python::attach(|py| {
+            let error = info_to_py(py, deep).expect_err("excessive info depth must be rejected");
+            assert!(error.to_string().contains("depth"), "{error}");
+
+            let mut oversized = Info::new();
+            oversized.insert("value", InfoValue::String("x".repeat(1024 * 1024 + 1)));
+            let error =
+                info_to_py(py, oversized).expect_err("oversized info string must be rejected");
+            assert!(error.to_string().contains("string byte"), "{error}");
+        });
     }
 }

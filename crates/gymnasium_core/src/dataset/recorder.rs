@@ -11,10 +11,11 @@ use super::{
 };
 use crate::{
     backend::{DType, TensorLike},
-    split_batched_tensor, Env, GymnasiumError, GymnasiumResult, Info, VectorEnv, VectorResetReturn,
-    VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
+    split_batched_tensor, ActiveEpisodeLimit, Env, GymnasiumError, GymnasiumResult, Info,
+    InfoValue, VectorEnv, VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource,
+    VectorStepReturn, VectorWorkerStep,
 };
-use std::marker::PhantomData;
+use std::{marker::PhantomData, mem::size_of};
 
 #[derive(Clone, Debug)]
 pub struct ScalarTrajectoryRecorder<E>
@@ -76,6 +77,39 @@ where
         self.inner.take_completed()
     }
 
+    /// Number of transitions currently retained by the active episode.
+    #[must_use]
+    pub fn active_episode_transitions(&self) -> usize {
+        self.inner.active_episode_transitions()
+    }
+
+    /// Deterministic logical bytes currently retained by the active episode.
+    #[must_use]
+    pub fn active_episode_bytes(&self) -> usize {
+        self.inner.active_episode_bytes()
+    }
+
+    /// Largest transition count accepted for any active episode, including an
+    /// episode whose terminal transition has just been committed.
+    #[must_use]
+    pub fn peak_active_episode_transitions(&self) -> usize {
+        self.inner.peak_active_episode_transitions()
+    }
+
+    /// Largest deterministic logical byte count accepted for any active
+    /// episode, including an episode whose terminal transition has just been
+    /// committed.
+    #[must_use]
+    pub fn peak_active_episode_bytes(&self) -> usize {
+        self.inner.peak_active_episode_bytes()
+    }
+
+    /// Number of active episodes currently retained by this recorder.
+    #[must_use]
+    pub fn active_episode_count(&self) -> usize {
+        self.inner.active_episode_count()
+    }
+
     #[must_use]
     pub fn into_trajectory_batch(
         self,
@@ -88,6 +122,10 @@ where
 #[derive(Clone, Debug)]
 pub struct VectorTrajectoryRecorder<O, A, R> {
     workers: Vec<WorkerTrajectoryRecorder<O, A, R>>,
+    /// Reused classification and operation staging buffers. They are cleared on every call and
+    /// before returning an error, so an incomplete step never leaks into a later commit.
+    worker_steps: Vec<VectorWorkerStep>,
+    prepared_operations: Vec<Vec<PreparedWorkerOperation<O, A, R>>>,
 }
 
 impl<O, A, R> VectorTrajectoryRecorder<O, A, R>
@@ -104,6 +142,8 @@ where
                     WorkerTrajectoryRecorder::new(Some(worker_index), options.clone())
                 })
                 .collect(),
+            worker_steps: Vec::with_capacity(num_workers),
+            prepared_operations: (0..num_workers).map(|_| Vec::with_capacity(2)).collect(),
         }
     }
 
@@ -174,102 +214,116 @@ where
                 env.num_envs()
             )));
         }
-        let worker_steps = step.worker_steps_for(env)?;
-
-        let actions = split_recorder_batched_tensor::<A, V::BatchedActionTensorLike>(
-            "actions",
-            actions,
-            num_workers,
-        )?;
-        let observations = split_recorder_batched_tensor::<O, V::BatchedTensorLike>(
-            "step observations",
-            &step.observations,
-            num_workers,
-        )?;
-        let final_observations = if step.final_observation_mask.iter().any(|value| *value) {
-            let final_observations = step.final_observations.as_ref().ok_or_else(|| {
-                GymnasiumError::ValueError(
-                    "final_observation_mask contains true but final_observations is missing"
-                        .to_string(),
-                )
+        self.clear_step_staging();
+        let staged = (|| {
+            step.for_each_worker_step_for(env, |_, worker_step| {
+                self.worker_steps.push(worker_step);
+                Ok(())
             })?;
-            Some(split_recorder_batched_tensor::<O, V::BatchedTensorLike>(
-                "final observations",
-                final_observations,
+
+            let actions = split_recorder_batched_tensor::<A, V::BatchedActionTensorLike>(
+                "actions",
+                actions,
                 num_workers,
-            )?)
-        } else {
-            None
-        };
-        let infos = step.infos.to_infos();
-        let final_infos = step.final_infos.to_infos();
-        let mut prepared_operations = Vec::with_capacity(num_workers);
+            )?;
+            let observations = split_recorder_batched_tensor::<O, V::BatchedTensorLike>(
+                "step observations",
+                &step.observations,
+                num_workers,
+            )?;
+            let final_observations = if step.final_observation_mask.iter().any(|value| *value) {
+                let final_observations = step.final_observations.as_ref().ok_or_else(|| {
+                    GymnasiumError::ValueError(
+                        "final_observation_mask contains true but final_observations is missing"
+                            .to_string(),
+                    )
+                })?;
+                Some(split_recorder_batched_tensor::<O, V::BatchedTensorLike>(
+                    "final observations",
+                    final_observations,
+                    num_workers,
+                )?)
+            } else {
+                None
+            };
+            let infos = step.infos.to_infos();
+            let final_infos = step.final_infos.to_infos();
+            for worker_index in 0..num_workers {
+                let worker_step = self.worker_steps[worker_index];
+                let worker_operations = &mut self.prepared_operations[worker_index];
 
-        for (worker_index, worker_step) in worker_steps.into_iter().enumerate() {
-            let mut worker_operations = Vec::with_capacity(2);
-
-            if worker_step.records_transition() {
-                let observation_source =
-                    worker_step.transition_observation_source().ok_or_else(|| {
+                if worker_step.records_transition() {
+                    let observation_source =
+                        worker_step.transition_observation_source().ok_or_else(|| {
+                            GymnasiumError::ValueError(format!(
+                                "worker {worker_index} has no transition observation source"
+                            ))
+                        })?;
+                    let observation = match observation_source {
+                        VectorStepObservationSource::Observations => &observations[worker_index],
+                        VectorStepObservationSource::FinalObservations => final_observations
+                            .as_ref()
+                            .and_then(|observations| observations.get(worker_index))
+                            .ok_or_else(|| {
+                                GymnasiumError::ValueError(format!(
+                                    "worker {worker_index} needs a final observation"
+                                ))
+                            })?,
+                    };
+                    let info_source = worker_step.transition_info_source().ok_or_else(|| {
                         GymnasiumError::ValueError(format!(
-                            "worker {worker_index} has no transition observation source"
+                            "worker {worker_index} has no transition info source"
                         ))
                     })?;
-                let observation = match observation_source {
-                    VectorStepObservationSource::Observations => &observations[worker_index],
-                    VectorStepObservationSource::FinalObservations => final_observations
-                        .as_ref()
-                        .and_then(|observations| observations.get(worker_index))
-                        .ok_or_else(|| {
-                            GymnasiumError::ValueError(format!(
-                                "worker {worker_index} needs a final observation"
-                            ))
-                        })?,
-                };
-                let info_source = worker_step.transition_info_source().ok_or_else(|| {
-                    GymnasiumError::ValueError(format!(
-                        "worker {worker_index} has no transition info source"
-                    ))
-                })?;
-                let info = match info_source {
-                    VectorStepInfoSource::Infos => &infos[worker_index],
-                    VectorStepInfoSource::FinalInfos => &final_infos[worker_index],
-                };
+                    let info = match info_source {
+                        VectorStepInfoSource::Infos => &infos[worker_index],
+                        VectorStepInfoSource::FinalInfos => &final_infos[worker_index],
+                    };
 
-                let transition = self.workers[worker_index].stage_step(StepRecordRef::new(
-                    &actions[worker_index],
-                    observation,
-                    step.rewards[worker_index],
-                    worker_step.terminated(),
-                    worker_step.truncated(),
-                    info,
-                ))?;
-                worker_operations.push(PreparedWorkerOperation::Step(transition));
+                    let transition = self.workers[worker_index].stage_step(StepRecordRef::new(
+                        &actions[worker_index],
+                        observation,
+                        step.rewards[worker_index],
+                        worker_step.terminated(),
+                        worker_step.truncated(),
+                        info,
+                    ))?;
+                    worker_operations.push(PreparedWorkerOperation::Step(transition));
+                }
+
+                if worker_step.records_reset() {
+                    let observation = observations.get(worker_index).ok_or_else(|| {
+                        GymnasiumError::ValueError(format!(
+                            "worker {worker_index} has no reset observation"
+                        ))
+                    })?;
+                    let info = infos.get(worker_index).ok_or_else(|| {
+                        GymnasiumError::ValueError(format!(
+                            "worker {worker_index} has no reset info"
+                        ))
+                    })?;
+                    let reset = self.workers[worker_index].stage_reset(observation, info)?;
+                    worker_operations.push(PreparedWorkerOperation::Reset(reset));
+                }
             }
+            Ok(())
+        })();
 
-            if worker_step.records_reset() {
-                let observation = observations.get(worker_index).ok_or_else(|| {
-                    GymnasiumError::ValueError(format!(
-                        "worker {worker_index} has no reset observation"
-                    ))
-                })?;
-                let info = infos.get(worker_index).ok_or_else(|| {
-                    GymnasiumError::ValueError(format!("worker {worker_index} has no reset info"))
-                })?;
-                let reset = self.workers[worker_index].stage_reset(observation, info)?;
-                worker_operations.push(PreparedWorkerOperation::Reset(reset));
-            }
-
-            prepared_operations.push((worker_index, worker_operations));
+        if let Err(error) = staged {
+            self.clear_step_staging();
+            return Err(error);
         }
 
-        for (worker_index, operations) in prepared_operations {
-            let worker = &mut self.workers[worker_index];
-            for operation in operations {
+        for (worker, operations) in self
+            .workers
+            .iter_mut()
+            .zip(self.prepared_operations.iter_mut())
+        {
+            for operation in operations.drain(..) {
                 worker.commit(operation);
             }
         }
-
+        self.worker_steps.clear();
         Ok(())
     }
 
@@ -301,6 +355,58 @@ where
             .collect()
     }
 
+    /// Largest active transition count across workers.
+    #[must_use]
+    pub fn max_active_episode_transitions(&self) -> usize {
+        self.workers
+            .iter()
+            .map(WorkerTrajectoryRecorder::active_episode_transitions)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Largest logical active-episode byte count across workers.
+    #[must_use]
+    pub fn max_active_episode_bytes(&self) -> usize {
+        self.workers
+            .iter()
+            .map(WorkerTrajectoryRecorder::active_episode_bytes)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Largest transition count accepted for any active episode, including an
+    /// episode whose terminal transition has just been committed.
+    #[must_use]
+    pub fn peak_active_episode_transitions(&self) -> usize {
+        self.workers
+            .iter()
+            .map(WorkerTrajectoryRecorder::peak_active_episode_transitions)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Largest deterministic logical byte count accepted for any active
+    /// episode, including an episode whose terminal transition has just been
+    /// committed.
+    #[must_use]
+    pub fn peak_active_episode_bytes(&self) -> usize {
+        self.workers
+            .iter()
+            .map(WorkerTrajectoryRecorder::peak_active_episode_bytes)
+            .max()
+            .unwrap_or(0)
+    }
+
+    /// Number of active episodes currently retained across workers.
+    #[must_use]
+    pub fn active_episode_count(&self) -> usize {
+        self.workers
+            .iter()
+            .filter(|worker| worker.active_episode_count() != 0)
+            .count()
+    }
+
     #[must_use]
     pub fn into_trajectory_batch(self, metadata: DatasetMetadata) -> TrajectoryBatch<O, A, R> {
         TrajectoryBatch::new(
@@ -323,6 +429,13 @@ where
                 worker_count
             ))
         })
+    }
+
+    fn clear_step_staging(&mut self) {
+        self.worker_steps.clear();
+        for operations in &mut self.prepared_operations {
+            operations.clear();
+        }
     }
 }
 
@@ -349,6 +462,7 @@ where
     split_batched_tensor::<A, T>(tensor, num_workers, single_shape)
 }
 
+#[derive(Clone, Debug)]
 enum PreparedWorkerOperation<O, A, R> {
     Reset(ResetRecord<O>),
     Step(Transition<O, A, R>),
@@ -359,6 +473,9 @@ struct WorkerTrajectoryRecorder<O, A, R> {
     worker_index: Option<usize>,
     options: RecorderOptions,
     current: Option<Episode<O, A, R>>,
+    current_bytes: usize,
+    peak_active_episode_transitions: usize,
+    peak_active_episode_bytes: usize,
     completed: Vec<Episode<O, A, R>>,
 }
 
@@ -373,6 +490,9 @@ where
             worker_index,
             options,
             current: None,
+            current_bytes: 0,
+            peak_active_episode_transitions: 0,
+            peak_active_episode_bytes: 0,
             completed: Vec::new(),
         }
     }
@@ -390,10 +510,13 @@ where
     where
         T: TensorLike<O>,
     {
-        Ok(ResetRecord {
+        let reset = ResetRecord {
             observation: TensorRecord::from_tensor(observation)?,
             info: self.options.info_filter.filter(info),
-        })
+        };
+        let observed = empty_episode_logical_bytes::<O, A, R>(&reset);
+        self.check_bytes(observed)?;
+        Ok(reset)
     }
 
     fn commit_reset(&mut self, reset: ResetRecord<O>) {
@@ -407,6 +530,12 @@ where
             reset,
             transitions: Vec::new(),
         });
+        self.current_bytes = self
+            .current
+            .as_ref()
+            .map(episode_logical_bytes)
+            .unwrap_or_default();
+        self.observe_active_episode();
     }
 
     fn record_step<OT, AT>(
@@ -442,6 +571,21 @@ where
         OT: TensorLike<O>,
         AT: TensorLike<A>,
     {
+        let Some(current) = self.current.as_ref() else {
+            return Err(GymnasiumError::EnvLifecycleError(
+                "Cannot record a transition before recording a reset observation".to_string(),
+            ));
+        };
+        let transition_index = current.transitions.len();
+        if transition_index >= self.options.max_active_episode_transitions() {
+            return Err(active_episode_limit_error(
+                self.worker_index,
+                ActiveEpisodeLimit::Transitions,
+                self.options.max_active_episode_transitions(),
+                transition_index.saturating_add(1),
+            ));
+        }
+
         let observation = TensorRecord::from_tensor(step.observation)?;
         let final_observation =
             if self.options.store_final_observation && (step.terminated || step.truncated) {
@@ -459,14 +603,9 @@ where
             info: self.options.info_filter.filter(step.info),
         };
 
-        let Some(current) = self.current.as_ref() else {
-            return Err(GymnasiumError::EnvLifecycleError(
-                "Cannot record a transition before recording a reset observation".to_string(),
-            ));
-        };
         EpisodeContinuity::resume(current)
             .admit_transition(
-                current.transitions.len(),
+                transition_index,
                 transition.observation.shape(),
                 transition.action.shape(),
                 transition.terminated,
@@ -477,6 +616,18 @@ where
                     "{error}; the transition was staged only and the active episode was not modified"
                 ))
             })?;
+
+        let observed = self
+            .current_bytes
+            .saturating_add(transition_logical_bytes(&transition));
+        if observed > self.options.max_active_episode_bytes() {
+            return Err(active_episode_limit_error(
+                self.worker_index,
+                ActiveEpisodeLimit::Bytes,
+                self.options.max_active_episode_bytes(),
+                observed,
+            ));
+        }
 
         Ok(transition)
     }
@@ -490,11 +641,24 @@ where
 
     fn commit_step(&mut self, transition: Transition<O, A, R>) {
         let done = transition.terminated || transition.truncated;
+        // Accumulate the one new transition instead of re-walking every
+        // transition already committed to this episode. `commit_reset` seeds
+        // `current_bytes` with the empty-episode base, and
+        // `episode_logical_bytes` is that base plus each transition's bytes
+        // added in the same order, so the running total matches the full walk.
+        let added_bytes = transition_logical_bytes(&transition);
         self.current
             .as_mut()
             .expect("staged transition requires an active episode")
             .transitions
             .push(transition);
+
+        let committed_bytes = self.current_bytes.saturating_add(added_bytes);
+        let committed_transitions = self.current.as_ref().map_or(0, Episode::len);
+        self.peak_active_episode_transitions = self
+            .peak_active_episode_transitions
+            .max(committed_transitions);
+        self.peak_active_episode_bytes = self.peak_active_episode_bytes.max(committed_bytes);
 
         if done {
             let episode = self
@@ -502,6 +666,9 @@ where
                 .take()
                 .expect("staged transition left an active episode");
             self.completed.push(episode);
+            self.current_bytes = 0;
+        } else {
+            self.current_bytes = committed_bytes;
         }
     }
 
@@ -511,6 +678,48 @@ where
 
     fn take_completed(&mut self) -> Vec<Episode<O, A, R>> {
         std::mem::take(&mut self.completed)
+    }
+
+    fn active_episode_transitions(&self) -> usize {
+        self.current.as_ref().map_or(0, Episode::len)
+    }
+
+    fn active_episode_bytes(&self) -> usize {
+        self.current_bytes
+    }
+
+    fn peak_active_episode_transitions(&self) -> usize {
+        self.peak_active_episode_transitions
+    }
+
+    fn peak_active_episode_bytes(&self) -> usize {
+        self.peak_active_episode_bytes
+    }
+
+    fn active_episode_count(&self) -> usize {
+        usize::from(self.current.is_some())
+    }
+
+    fn observe_active_episode(&mut self) {
+        self.peak_active_episode_transitions = self
+            .peak_active_episode_transitions
+            .max(self.active_episode_transitions());
+        self.peak_active_episode_bytes = self
+            .peak_active_episode_bytes
+            .max(self.active_episode_bytes());
+    }
+
+    fn check_bytes(&self, observed: usize) -> GymnasiumResult<()> {
+        let limit = self.options.max_active_episode_bytes();
+        if observed > limit {
+            return Err(active_episode_limit_error(
+                self.worker_index,
+                ActiveEpisodeLimit::Bytes,
+                limit,
+                observed,
+            ));
+        }
+        Ok(())
     }
 
     fn into_completed_episodes(mut self) -> Vec<Episode<O, A, R>> {
@@ -523,4 +732,105 @@ where
     fn into_trajectory_batch(self, metadata: DatasetMetadata) -> TrajectoryBatch<O, A, R> {
         TrajectoryBatch::new(metadata, self.into_completed_episodes())
     }
+}
+
+fn active_episode_limit_error(
+    worker_index: Option<usize>,
+    resource: ActiveEpisodeLimit,
+    limit: usize,
+    observed: usize,
+) -> GymnasiumError {
+    GymnasiumError::ActiveEpisodeLimitExceeded {
+        worker_index,
+        resource,
+        limit: u64::try_from(limit).unwrap_or(u64::MAX),
+        observed: u64::try_from(observed).unwrap_or(u64::MAX),
+    }
+}
+
+fn saturating_add_bytes(total: &mut usize, value: usize) {
+    *total = total.saturating_add(value);
+}
+
+fn tensor_logical_bytes<T>(tensor: &TensorRecord<T>) -> usize {
+    tensor
+        .shape
+        .len()
+        .saturating_mul(size_of::<usize>())
+        .saturating_add(tensor.values.len().saturating_mul(size_of::<T>()))
+}
+
+fn info_value_logical_bytes(value: &InfoValue) -> usize {
+    let mut total = size_of::<InfoValue>();
+    match value {
+        InfoValue::String(string) => saturating_add_bytes(&mut total, string.len()),
+        InfoValue::List(values) => {
+            saturating_add_bytes(
+                &mut total,
+                values.len().saturating_mul(size_of::<InfoValue>()),
+            );
+            for value in values {
+                saturating_add_bytes(&mut total, info_value_logical_bytes(value));
+            }
+        }
+        InfoValue::Map(values) => {
+            saturating_add_bytes(
+                &mut total,
+                size_of::<std::collections::BTreeMap<String, InfoValue>>(),
+            );
+            for (key, value) in values {
+                saturating_add_bytes(&mut total, size_of::<(String, InfoValue)>());
+                saturating_add_bytes(&mut total, key.len());
+                saturating_add_bytes(&mut total, info_value_logical_bytes(value));
+            }
+        }
+        InfoValue::Null
+        | InfoValue::Bool(_)
+        | InfoValue::I64(_)
+        | InfoValue::U64(_)
+        | InfoValue::F64(_) => {}
+    }
+    total
+}
+
+fn info_logical_bytes(info: &Info) -> usize {
+    let mut total = size_of::<Info>();
+    for (key, value) in info.iter() {
+        saturating_add_bytes(&mut total, size_of::<(String, InfoValue)>());
+        saturating_add_bytes(&mut total, key.len());
+        saturating_add_bytes(&mut total, info_value_logical_bytes(value));
+    }
+    total
+}
+
+fn reset_record_logical_bytes<O>(reset: &ResetRecord<O>) -> usize {
+    size_of::<ResetRecord<O>>()
+        .saturating_add(tensor_logical_bytes(&reset.observation))
+        .saturating_add(info_logical_bytes(&reset.info))
+}
+
+fn empty_episode_logical_bytes<O, A, R>(reset: &ResetRecord<O>) -> usize {
+    size_of::<Episode<O, A, R>>().saturating_add(reset_record_logical_bytes(reset))
+}
+
+fn transition_logical_bytes<O, A, R>(transition: &Transition<O, A, R>) -> usize {
+    size_of::<Transition<O, A, R>>()
+        .saturating_add(tensor_logical_bytes(&transition.action))
+        .saturating_add(tensor_logical_bytes(&transition.observation))
+        .saturating_add(
+            transition
+                .final_observation
+                .as_ref()
+                .map_or(0, tensor_logical_bytes),
+        )
+        .saturating_add(info_logical_bytes(&transition.info))
+}
+
+fn episode_logical_bytes<O, A, R>(episode: &Episode<O, A, R>) -> usize {
+    let mut total =
+        size_of::<Episode<O, A, R>>().saturating_add(reset_record_logical_bytes(&episode.reset));
+    for transition in &episode.transitions {
+        saturating_add_bytes(&mut total, transition_logical_bytes(transition));
+    }
+    total
 }

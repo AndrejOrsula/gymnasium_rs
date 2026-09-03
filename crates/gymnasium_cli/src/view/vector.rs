@@ -19,7 +19,7 @@ use gymnasium_tui::{
 use rand::{rngs::StdRng, SeedableRng};
 
 use super::support::{close_once, render_interval, tile_seed, visual_from_output};
-use crate::{cleanup, CliError, CliResult};
+use crate::{cleanup, formatting::escape_terminal_text, CliError, CliResult};
 
 struct VectorWorker {
     index: usize,
@@ -133,7 +133,7 @@ impl VectorLiveApp {
             .map(
                 |(index, ((observation, (scene, text)), seed))| VectorWorker {
                     index,
-                    title: format!("{env_id} #{index}"),
+                    title: escape_terminal_text(&format!("{env_id} #{index}")),
                     observation,
                     rng: StdRng::seed_from_u64(seed),
                     reward: 0.0,

@@ -59,6 +59,23 @@ fn view_path_is_explicitly_unavailable_without_ratatui() {
 }
 
 #[test]
+#[cfg(not(all(feature = "envs", feature = "ratatui")))]
+fn view_feature_gate_escapes_env_id_controls() {
+    let output = gymnasium(&["view", "rs/test-\u{1b}"]);
+
+    assert!(!output.status.success(), "stdout: {}", stdout(&output));
+    let error = stderr(&output);
+    assert!(error.contains(r"\u{1b}"), "ESC must be visible: {error:?}");
+    assert!(
+        error
+            .lines()
+            .flat_map(str::chars)
+            .all(|character| !character.is_control()),
+        "stderr contains a terminal control: {error:?}"
+    );
+}
+
+#[test]
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 fn view_renders_headless_ratatui_grid() {
     let output = gymnasium(&[

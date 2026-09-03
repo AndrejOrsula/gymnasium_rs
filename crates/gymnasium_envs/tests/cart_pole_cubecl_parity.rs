@@ -1,5 +1,8 @@
-//! Parity, lane-independence, determinism and autoreset-invariant tests for the
-//! CubeCL CartPole. Only compiled/run under `--features cubecl-cpu`.
+//! Experimental CubeCL CPU CartPole parity tests.
+//!
+//! The kernel runtime tests are ignored by default because they require an
+//! equipped CubeCL/MLIR JIT runner. The isolated probe keeps a native JIT fault
+//! from taking down the ordinary test suite.
 #![cfg(feature = "cubecl-cpu")]
 
 use gymnasium_core::{
@@ -13,49 +16,45 @@ use std::{process::Command, sync::OnceLock};
 
 const INIT: CartPoleState = CartPoleState::new(0.0, 0.0, 0.05, 0.0);
 const CUBECL_PROBE_CHILD: &str = "GYMNASIUM_RS_CUBECL_CPU_PROBE_CHILD";
-const CUBECL_REQUIRED: &str = "GYMNASIUM_RS_REQUIRE_CUBECL_CPU";
 
-fn cubecl_cpu_runtime_available() -> bool {
-    static AVAILABLE: OnceLock<bool> = OnceLock::new();
-    *AVAILABLE.get_or_init(|| {
+fn require_cubecl_cpu_runtime() {
+    static PROBED: OnceLock<()> = OnceLock::new();
+    PROBED.get_or_init(|| {
         let output = Command::new(std::env::current_exe().expect("test executable should resolve"))
             .args([
                 "--exact",
                 "cubecl_cpu_runtime_probe",
+                "--ignored",
                 "--nocapture",
                 "--test-threads=1",
             ])
             .env(CUBECL_PROBE_CHILD, "1")
             .output()
             .expect("CubeCL CPU probe subprocess should start");
-        if output.status.success() {
-            return true;
-        }
-
-        let details = format!(
-            "CubeCL CPU JIT probe failed with {}\nstdout:\n{}\nstderr:\n{}",
-            output.status,
-            String::from_utf8_lossy(&output.stdout),
-            String::from_utf8_lossy(&output.stderr)
-        );
-        if std::env::var_os(CUBECL_REQUIRED).is_some() {
+        if !output.status.success() {
+            let details = format!(
+                "CubeCL CPU JIT probe failed with {}\nstdout:\n{}\nstderr:\n{}",
+                output.status,
+                String::from_utf8_lossy(&output.stdout),
+                String::from_utf8_lossy(&output.stderr)
+            );
             panic!("{details}");
         }
-        eprintln!("SKIP {details}");
-        false
-    })
+    });
 }
 
 /// Probe the native CubeCL/MLIR JIT in an isolated process. Some hosts have a
 /// linkable CubeCL toolchain but crash inside LLVM during first-kernel
 /// compilation; isolation prevents that native fault from taking down every
-/// unrelated Rust test. Equipped CI/release hosts can set
-/// `GYMNASIUM_RS_REQUIRE_CUBECL_CPU=1` to turn probe failure into a hard error.
+/// unrelated Rust test. This is an internal child entrypoint, not standalone
+/// parity evidence.
 #[test]
+#[ignore = "internal probe; requires an equipped CubeCL CPU/MLIR JIT runner"]
 fn cubecl_cpu_runtime_probe() {
-    if std::env::var_os(CUBECL_PROBE_CHILD).is_none() {
-        return;
-    }
+    assert!(
+        std::env::var_os(CUBECL_PROBE_CHILD).is_some(),
+        "internal probe is not standalone evidence; run a named parity test so the isolated child marker is installed"
+    );
 
     let cfg = CartPoleConfig::default().with_initial_state(INIT);
     let mut env = CubeCartPoleVectorEnv::new(cfg, 1, VectorAutoResetMode::Disabled).unwrap();
@@ -82,10 +81,9 @@ fn lane_obs(batched: &Observation, num_envs: usize) -> Vec<Vec<f32>> {
 /// The kernel's f64 physics must track the scalar oracle's f64 physics to <=1e-4
 /// across a full trajectory that ends in termination (only divergence: trig ULPs).
 #[test]
+#[ignore = "requires an equipped CubeCL CPU/MLIR JIT runner"]
 fn cube_cart_pole_matches_scalar_trajectory_within_1e_4() {
-    if !cubecl_cpu_runtime_available() {
-        return;
-    }
+    require_cubecl_cpu_runtime();
     let cfg = CartPoleConfig::default().with_initial_state(INIT);
     let mut kernel =
         CubeCartPoleVectorEnv::new(cfg.clone(), 1, VectorAutoResetMode::Disabled).unwrap();
@@ -124,10 +122,9 @@ fn cube_cart_pole_matches_scalar_trajectory_within_1e_4() {
 /// Distinct per-lane action streams must produce distinct, independently-correct
 /// trajectories within one batched kernel launch.
 #[test]
+#[ignore = "requires an equipped CubeCL CPU/MLIR JIT runner"]
 fn cube_cart_pole_lanes_are_independent() {
-    if !cubecl_cpu_runtime_available() {
-        return;
-    }
+    require_cubecl_cpu_runtime();
     let cfg = CartPoleConfig::default().with_initial_state(INIT);
     let mut kernel =
         CubeCartPoleVectorEnv::new(cfg.clone(), 3, VectorAutoResetMode::Disabled).unwrap();
@@ -168,10 +165,9 @@ fn cube_cart_pole_lanes_are_independent() {
 /// Same seed + same actions reproduce bit-for-bit (host RNG + kernel both
 /// deterministic). Exact equality, not a tolerance.
 #[test]
+#[ignore = "requires an equipped CubeCL CPU/MLIR JIT runner"]
 fn cube_cart_pole_is_run_to_run_deterministic() {
-    if !cubecl_cpu_runtime_available() {
-        return;
-    }
+    require_cubecl_cpu_runtime();
     let run = || {
         let cfg = CartPoleConfig::default().with_seed(7);
         let mut env = CubeCartPoleVectorEnv::new(cfg, 4, VectorAutoResetMode::NextStep).unwrap();
@@ -191,10 +187,9 @@ fn cube_cart_pole_is_run_to_run_deterministic() {
 /// the terminating transition at t; the reset is deferred to t+1 (reward 0,
 /// auto_reset_mask set) and does not clobber t's emitted values.
 #[test]
+#[ignore = "requires an equipped CubeCL CPU/MLIR JIT runner"]
 fn cube_cart_pole_nextstep_autoreset_delivers_terminal_then_reset() {
-    if !cubecl_cpu_runtime_available() {
-        return;
-    }
+    require_cubecl_cpu_runtime();
     // x_new = 2.39 + 0.02*1.0 = 2.41 > 2.4 -> terminates in exactly one step.
     let init = CartPoleState::new(2.39, 1.0, 0.0, 0.0);
     let cfg = CartPoleConfig::default().with_initial_state(init);
@@ -215,6 +210,11 @@ fn cube_cart_pole_nextstep_autoreset_delivers_terminal_then_reset() {
         tobs[0][0] > 2.4,
         "observations at t are the terminal obs (x>2.4)"
     );
+    let t_final_obs = lane_obs(t.final_observations.as_ref().unwrap(), 1);
+    assert_eq!(
+        t_final_obs[0], tobs[0],
+        "NextStep final observation reuses the terminal primary row"
+    );
 
     // Step t+1: the deferred reset, as a placeholder row.
     let r = env.step(batched_actions(&[1])).unwrap();
@@ -229,12 +229,45 @@ fn cube_cart_pole_nextstep_autoreset_delivers_terminal_then_reset() {
     );
 }
 
+/// SameStep keeps a distinct terminal row while Disabled publishes that row as
+/// both the primary and final observation.
+#[test]
+#[ignore = "requires an equipped CubeCL CPU/MLIR JIT runner"]
+fn cube_cart_pole_final_observation_modes_preserve_primary_rows() {
+    require_cubecl_cpu_runtime();
+    let init = CartPoleState::new(2.39, 1.0, 0.0, 0.0);
+    let cfg = CartPoleConfig::default().with_initial_state(init);
+
+    let mut same =
+        CubeCartPoleVectorEnv::new(cfg.clone(), 1, VectorAutoResetMode::SameStep).unwrap();
+    same.reset(VectorResetOptions::new()).unwrap();
+    let same_step = same.step(batched_actions(&[1])).unwrap();
+    assert!(same_step.final_observation_mask[0]);
+    assert!(same_step.auto_reset_mask[0]);
+    let same_primary = lane_obs(&same_step.observations, 1);
+    let same_final = lane_obs(same_step.final_observations.as_ref().unwrap(), 1);
+    assert!((same_primary[0][0] - 2.39).abs() <= 1e-4);
+    assert!(same_final[0][0] > 2.4);
+    assert_ne!(same_primary[0], same_final[0]);
+
+    let mut disabled = CubeCartPoleVectorEnv::new(cfg, 1, VectorAutoResetMode::Disabled).unwrap();
+    disabled.reset(VectorResetOptions::new()).unwrap();
+    let disabled_step = disabled.step(batched_actions(&[1])).unwrap();
+    assert!(disabled_step.final_observation_mask[0]);
+    assert!(!disabled_step.auto_reset_mask[0]);
+    let disabled_primary = lane_obs(&disabled_step.observations, 1);
+    let disabled_final = lane_obs(disabled_step.final_observations.as_ref().unwrap(), 1);
+    assert_eq!(
+        disabled_primary[0], disabled_final[0],
+        "Disabled final observation reuses the terminal primary row"
+    );
+}
+
 /// Trait-conformance: the core strict checker must pass for every auto-reset mode.
 #[test]
+#[ignore = "requires an equipped CubeCL CPU/MLIR JIT runner"]
 fn cube_cart_pole_passes_strict_vector_checker() {
-    if !cubecl_cpu_runtime_available() {
-        return;
-    }
+    require_cubecl_cpu_runtime();
     for mode in [
         VectorAutoResetMode::NextStep,
         VectorAutoResetMode::SameStep,
@@ -251,10 +284,9 @@ fn cube_cart_pole_passes_strict_vector_checker() {
 /// Every lane must execute: all share INIT + the same action, so each must match
 /// the scalar step (a non-executed lane would read stale `empty()` memory).
 #[test]
+#[ignore = "requires an equipped CubeCL CPU/MLIR JIT runner"]
 fn cube_cart_pole_tiles_large_num_envs_across_cubes() {
-    if !cubecl_cpu_runtime_available() {
-        return;
-    }
+    require_cubecl_cpu_runtime();
     let n = 100;
     let cfg = CartPoleConfig::default().with_initial_state(INIT);
     let mut kernel =
@@ -280,10 +312,9 @@ fn cube_cart_pole_tiles_large_num_envs_across_cubes() {
 /// NextStep -> terminating step is a Transition, the t+1 row is NextStepAutoReset;
 /// SameStep -> the terminating step itself is a SameStepAutoReset.
 #[test]
+#[ignore = "requires an equipped CubeCL CPU/MLIR JIT runner"]
 fn cube_cart_pole_termination_worker_step_kinds() {
-    if !cubecl_cpu_runtime_available() {
-        return;
-    }
+    require_cubecl_cpu_runtime();
     let init = CartPoleState::new(2.39, 1.0, 0.0, 0.0); // terminates in one step
 
     let cfg = CartPoleConfig::default().with_initial_state(init);

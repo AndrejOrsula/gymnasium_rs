@@ -20,6 +20,59 @@ fn watch_help_lists_deterministic_format_overrides() {
 }
 
 #[test]
+fn watch_help_lists_finite_admission_limits_and_defaults() {
+    let output = gymnasium(&["watch", "--help"]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let help = stdout(&output);
+    for (option, default) in [
+        ("--max-record-bytes", "[default: 1048576]"),
+        ("--max-total-bytes", "[default: 268435456]"),
+        ("--max-records", "[default: 1000000]"),
+        ("--max-episodes", "[default: 100000]"),
+        ("--max-batches", "[default: 100000]"),
+        ("--max-rows", "[default: 10000000]"),
+        ("--max-transitions-per-episode", "[default: 4096]"),
+        ("--max-json-depth", "[default: 64]"),
+        ("--max-json-elements", "[default: 1000000]"),
+        ("--max-tensor-elements", "[default: 1000000]"),
+        ("--max-string-bytes", "[default: 1048576]"),
+        ("--max-cache-bytes", "[default: 8388608]"),
+        ("--max-indexed-frames", "[default: 10000000]"),
+        ("--max-series", "[default: 256]"),
+        ("--max-values-per-row", "[default: 256]"),
+        ("--max-points-per-series", "[default: 100000]"),
+        ("--max-total-points", "[default: 1000000]"),
+    ] {
+        assert!(help.contains(option), "missing {option} in stdout: {help}");
+        assert!(
+            help.contains(default),
+            "missing {default} in stdout: {help}"
+        );
+    }
+    assert!(
+        help.contains("logical JSON bytes"),
+        "cache semantics missing: {help}"
+    );
+    assert!(
+        help.contains("not a process-memory limit"),
+        "cache scope missing: {help}"
+    );
+    for alias in [
+        "--max-row-bytes",
+        "--max-indexed-records",
+        "--max-indexed-episodes",
+        "--max-indexed-rows",
+        "--max-active-bytes",
+        "--max-frames",
+        "--max-series-points",
+    ] {
+        assert!(help.contains(alias), "missing {alias} in stdout: {help}");
+    }
+    assert!(!help.contains("--follow"), "stdout: {help}");
+}
+
+#[test]
 #[cfg(not(all(feature = "dataset", feature = "ratatui")))]
 fn watch_requires_precise_dataset_and_ratatui_features() {
     let output = gymnasium(&["watch", "artifact.jsonl"]);

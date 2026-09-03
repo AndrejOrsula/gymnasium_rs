@@ -40,8 +40,9 @@ impl RunningMeanStd {
     /// [`GymnasiumError::ValueError`] and leaves the statistics unchanged.
     ///
     /// Every element must be finite. Non-finite samples are rejected before the estimator is
-    /// resized or its count is advanced. The complete Welford update is staged on local vectors
-    /// and committed only after all arithmetic remains finite.
+    /// resized or its count is advanced. The complete Welford update validates every dimension
+    /// first, then recomputes the same pure arithmetic while committing, so an arithmetic error
+    /// leaves the estimator unchanged without staging full-size replacement vectors.
     pub(crate) fn update(&mut self, sample: &[f64]) -> Result<()> {
         if let Some(index) = sample.iter().position(|value| !value.is_finite()) {
             return Err(GymnasiumError::ValueError(format!(
@@ -61,62 +62,32 @@ impl RunningMeanStd {
             )));
         }
 
-        let next_count = self.count.checked_add(1).ok_or_else(|| {
-            GymnasiumError::ValueError(
-                "RunningMeanStd sample count overflow: cannot accept another sample".to_string(),
-            )
-        })?;
-        let count = next_count as f64;
-        let mut next_mean = if self.mean.is_empty() && n > 0 {
-            vec![0.0; n]
-        } else {
-            self.mean.clone()
-        };
-        let mut next_m2 = if self.m2.is_empty() && n > 0 {
-            vec![0.0; n]
-        } else {
-            self.m2.clone()
-        };
+        let next_count = checked_next_count(self.count)?;
+        let needs_dimensions = self.mean.is_empty() && n > 0;
 
+        // Validate the complete update before changing either vector. For an established
+        // estimator each dimension is independent; for the first sample the prior values are
+        // the implicit zero vectors that will be installed after this pass succeeds.
         for (index, &x) in sample.iter().enumerate() {
-            let mean = next_mean[index];
-            let m2 = next_m2[index];
-            let delta = x - mean;
-            if !delta.is_finite() {
-                return Err(GymnasiumError::ValueError(format!(
-                    "RunningMeanStd mean update overflow at index {index}"
-                )));
-            }
-            let updated_mean = mean + delta / count;
-            if !updated_mean.is_finite() {
-                return Err(GymnasiumError::ValueError(format!(
-                    "RunningMeanStd mean became non-finite at index {index}"
-                )));
-            }
-            let delta2 = x - updated_mean;
-            if !delta2.is_finite() {
-                return Err(GymnasiumError::ValueError(format!(
-                    "RunningMeanStd variance update overflow at index {index}"
-                )));
-            }
-            let increment = delta * delta2;
-            if !increment.is_finite() || increment < 0.0 {
-                return Err(GymnasiumError::ValueError(format!(
-                    "RunningMeanStd variance update became invalid at index {index}"
-                )));
-            }
-            let updated_m2 = m2 + increment;
-            if !updated_m2.is_finite() || updated_m2 < 0.0 {
-                return Err(GymnasiumError::ValueError(format!(
-                    "RunningMeanStd m2 became invalid at index {index}"
-                )));
-            }
-            next_mean[index] = updated_mean;
-            next_m2[index] = updated_m2;
+            let (mean, m2) = if needs_dimensions {
+                (0.0, 0.0)
+            } else {
+                (self.mean[index], self.m2[index])
+            };
+            checked_welford_update(mean, m2, next_count, x, index)?;
         }
 
-        self.mean = next_mean;
-        self.m2 = next_m2;
+        if needs_dimensions {
+            self.mean = vec![0.0; n];
+            self.m2 = vec![0.0; n];
+        }
+        for (index, &x) in sample.iter().enumerate() {
+            let (updated_mean, updated_m2) =
+                checked_welford_update(self.mean[index], self.m2[index], next_count, x, index)
+                    .expect("validated Welford update must remain finite");
+            self.mean[index] = updated_mean;
+            self.m2[index] = updated_m2;
+        }
         self.count = next_count;
         Ok(())
     }
@@ -124,10 +95,9 @@ impl RunningMeanStd {
     /// Normalize `values` in place: `(x - mean) / sqrt(m2/count + epsilon)` per dimension.
     ///
     /// Identity (no-op) while `count == 0` (no statistics established yet). Every value must be
-    /// finite. The normalized values are staged and copied back only after all arithmetic is
-    /// finite, so an error leaves the input slice unchanged. `values` is zipped against the
-    /// established `mean`/`m2`, so elements beyond the established dimensionality (or when
-    /// `values` is shorter) are simply not visited.
+    /// finite. Every arithmetic result is validated before the input slice is mutated, so an error
+    /// leaves it unchanged. `values` is zipped against the established `mean`/`m2`, so elements
+    /// beyond the established dimensionality (or when `values` is shorter) are simply not visited.
     pub(crate) fn normalize_in_place(&self, values: &mut [f64], epsilon: f64) -> Result<()> {
         validate_epsilon(epsilon)?;
         if let Some(index) = values.iter().position(|value| !value.is_finite()) {
@@ -139,12 +109,10 @@ impl RunningMeanStd {
             return Ok(());
         }
         let count = self.count as f64;
-        let mut normalized = values.to_vec();
-        for ((output, &value), (&mean, &m2)) in normalized
-            .iter_mut()
-            .zip(values.iter())
-            .zip(self.mean.iter().zip(self.m2.iter()))
-        {
+        // Validate every arithmetic result before mutating the caller's slice. A second pass
+        // writes the already-proven transform directly, avoiding a full-size staging allocation
+        // while retaining the method's all-or-nothing mutation contract.
+        for ((&value, &mean), &m2) in values.iter().zip(self.mean.iter()).zip(self.m2.iter()) {
             let variance = m2 / count;
             if !variance.is_finite() || variance < 0.0 {
                 return Err(GymnasiumError::ValueError(
@@ -170,48 +138,14 @@ impl RunningMeanStd {
                     "RunningMeanStd normalization became non-finite".to_string(),
                 ));
             }
-            *output = normalized_value;
         }
-        values.copy_from_slice(&normalized);
-        Ok(())
-    }
 
-    /// Scale a finite scalar by the running standard deviation without subtracting the mean.
-    /// This is the reward-normalization transform.
-    pub(crate) fn scale_value(&self, value: f64, epsilon: f64) -> Result<f64> {
-        validate_epsilon(epsilon)?;
-        if !value.is_finite() {
-            return Err(GymnasiumError::ValueError(
-                "RunningMeanStd value to scale must be finite".to_string(),
-            ));
+        for ((value, &mean), &m2) in values.iter_mut().zip(self.mean.iter()).zip(self.m2.iter()) {
+            let variance = m2 / count;
+            let variance_with_epsilon = variance + epsilon;
+            *value = (*value - mean) / variance_with_epsilon.sqrt();
         }
-        if self.count == 0 {
-            return Ok(value);
-        }
-        let (&m2, _) = self.m2.first().zip(self.mean.first()).ok_or_else(|| {
-            GymnasiumError::ValueError(
-                "RunningMeanStd has no scalar dimension to scale".to_string(),
-            )
-        })?;
-        let variance = m2 / self.count as f64;
-        if !variance.is_finite() || variance < 0.0 {
-            return Err(GymnasiumError::ValueError(
-                "RunningMeanStd variance became invalid while scaling".to_string(),
-            ));
-        }
-        let variance_with_epsilon = variance + epsilon;
-        if !variance_with_epsilon.is_finite() || variance_with_epsilon <= 0.0 {
-            return Err(GymnasiumError::ValueError(
-                "RunningMeanStd variance plus epsilon became invalid while scaling".to_string(),
-            ));
-        }
-        let normalized = value / variance_with_epsilon.sqrt();
-        if !normalized.is_finite() {
-            return Err(GymnasiumError::ValueError(
-                "RunningMeanStd scaling became non-finite".to_string(),
-            ));
-        }
-        Ok(normalized)
+        Ok(())
     }
 
     /// Per-dimension running mean.
@@ -227,6 +161,40 @@ impl RunningMeanStd {
     /// Number of samples folded into the running statistics so far.
     pub(crate) fn count(&self) -> u64 {
         self.count
+    }
+
+    /// Consume the estimator and return its owned statistics buffers.
+    pub(crate) fn into_parts(self) -> (Vec<f64>, Vec<f64>, u64) {
+        (self.mean, self.m2, self.count)
+    }
+
+    /// Install a validated dim-1 state without constructing replacement vectors on every update.
+    ///
+    /// The reward wrappers run their complete arithmetic validation before calling this method;
+    /// the only allocation is the first transition that establishes the scalar dimension.
+    pub(crate) fn commit_scalar(&mut self, mean: f64, m2: f64, count: u64) {
+        if self.mean.is_empty() {
+            self.mean.push(mean);
+            self.m2.push(m2);
+        } else {
+            debug_assert_eq!(self.mean.len(), 1);
+            debug_assert_eq!(self.m2.len(), 1);
+            self.mean[0] = mean;
+            self.m2[0] = m2;
+        }
+        self.count = count;
+    }
+
+    /// Rebuilds an estimator from parts that a validated estimator produced.
+    ///
+    /// This skips the checks in [`RunningMeanStd::from_parts`]. Callers must own the
+    /// parts and must only ever have written them from an already validated
+    /// estimator, so re-checking them each step would prove a property the caller
+    /// already established. Use [`RunningMeanStd::from_parts`] for any externally
+    /// supplied state.
+    pub(crate) fn from_validated_parts(mean: Vec<f64>, m2: Vec<f64>, count: u64) -> Self {
+        debug_assert_eq!(mean.len(), m2.len(), "validated parts must agree in length");
+        Self { mean, m2, count }
     }
 
     /// Validated resurrection of previously snapshotted parts (e.g. from a wrapper's
@@ -272,6 +240,93 @@ impl RunningMeanStd {
         }
         Ok(Self { mean, m2, count })
     }
+}
+
+/// Compute one Welford dimension without allocating or mutating an estimator.
+///
+/// Callers that need to preserve all-or-nothing state can run this pure helper for every input
+/// first, then repeat it while committing the already-proven values. The scalar reward wrappers
+/// also use it to avoid manufacturing a one-element `RunningMeanStd` for every reward.
+pub(crate) fn checked_welford_update(
+    mean: f64,
+    m2: f64,
+    next_count: u64,
+    x: f64,
+    index: usize,
+) -> Result<(f64, f64)> {
+    let count = next_count as f64;
+    let delta = x - mean;
+    if !delta.is_finite() {
+        return Err(GymnasiumError::ValueError(format!(
+            "RunningMeanStd mean update overflow at index {index}"
+        )));
+    }
+    let updated_mean = mean + delta / count;
+    if !updated_mean.is_finite() {
+        return Err(GymnasiumError::ValueError(format!(
+            "RunningMeanStd mean became non-finite at index {index}"
+        )));
+    }
+    let delta2 = x - updated_mean;
+    if !delta2.is_finite() {
+        return Err(GymnasiumError::ValueError(format!(
+            "RunningMeanStd variance update overflow at index {index}"
+        )));
+    }
+    let increment = delta * delta2;
+    if !increment.is_finite() || increment < 0.0 {
+        return Err(GymnasiumError::ValueError(format!(
+            "RunningMeanStd variance update became invalid at index {index}"
+        )));
+    }
+    let updated_m2 = m2 + increment;
+    if !updated_m2.is_finite() || updated_m2 < 0.0 {
+        return Err(GymnasiumError::ValueError(format!(
+            "RunningMeanStd m2 became invalid at index {index}"
+        )));
+    }
+    Ok((updated_mean, updated_m2))
+}
+
+/// Advance a sample count without allowing it to wrap.
+pub(crate) fn checked_next_count(count: u64) -> Result<u64> {
+    count.checked_add(1).ok_or_else(|| {
+        GymnasiumError::ValueError(
+            "RunningMeanStd sample count overflow: cannot accept another sample".to_string(),
+        )
+    })
+}
+
+/// Scale a finite scalar by a validated dim-1 running variance without allocating.
+pub(crate) fn checked_scale_value(value: f64, m2: f64, count: u64, epsilon: f64) -> Result<f64> {
+    validate_epsilon(epsilon)?;
+    if !value.is_finite() {
+        return Err(GymnasiumError::ValueError(
+            "RunningMeanStd value to scale must be finite".to_string(),
+        ));
+    }
+    if count == 0 {
+        return Ok(value);
+    }
+    let variance = m2 / count as f64;
+    if !variance.is_finite() || variance < 0.0 {
+        return Err(GymnasiumError::ValueError(
+            "RunningMeanStd variance became invalid while scaling".to_string(),
+        ));
+    }
+    let variance_with_epsilon = variance + epsilon;
+    if !variance_with_epsilon.is_finite() || variance_with_epsilon <= 0.0 {
+        return Err(GymnasiumError::ValueError(
+            "RunningMeanStd variance plus epsilon became invalid while scaling".to_string(),
+        ));
+    }
+    let normalized = value / variance_with_epsilon.sqrt();
+    if !normalized.is_finite() {
+        return Err(GymnasiumError::ValueError(
+            "RunningMeanStd scaling became non-finite".to_string(),
+        ));
+    }
+    Ok(normalized)
 }
 
 /// Validate the numerical-stability epsilon used by all normalizers.
@@ -423,6 +478,24 @@ mod tests {
         assert!(matches!(err, GymnasiumError::ValueError(_)));
         assert!(values[0].is_nan(), "the rejected NaN must remain unchanged");
         assert_eq!(values[1], before[1], "other values must remain unchanged");
+    }
+
+    #[test]
+    fn normalize_in_place_validates_later_arithmetic_before_mutation() {
+        let estimator = RunningMeanStd {
+            mean: vec![0.0, 0.0],
+            m2: vec![0.0, f64::INFINITY],
+            count: 1,
+        };
+        let mut values = [1.0, 2.0];
+        let before = values;
+
+        let error = estimator
+            .normalize_in_place(&mut values, 1e-8)
+            .expect_err("a non-finite later variance must be rejected");
+
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert_eq!(values, before, "no value may change before all checks pass");
     }
 
     #[test]

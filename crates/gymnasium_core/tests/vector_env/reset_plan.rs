@@ -6,7 +6,7 @@ use gymnasium_core::{
 };
 use std::collections::BTreeMap;
 
-use crate::{actions, sync_env};
+use crate::{actions, sync_env, sync_env_n, values};
 
 #[test]
 fn vector_reset_options_resolve_masks_seeds_and_invalid_combinations() {
@@ -160,6 +160,55 @@ fn sync_vector_reset_preserves_worker_context_for_inner_errors() {
     ));
     env.reset(VectorResetOptions::new()).unwrap();
     env.step(actions(&[0, 1])).unwrap();
+}
+
+#[test]
+fn sync_vector_reset_batching_failure_keeps_publication_atomic() {
+    let mut env = sync_env_n(3, 10, VectorAutoResetMode::Disabled);
+    env.envs_mut()[1].malformed_reset_observation = true;
+
+    let error = match env.reset(VectorResetOptions::new()) {
+        Ok(_) => panic!("a malformed reset observation must fail batching"),
+        Err(error) => error,
+    };
+    match error {
+        GymnasiumError::VectorOperationError {
+            operation,
+            failed_worker,
+            committed_workers,
+            disposition,
+            ..
+        } => {
+            assert_eq!(operation, VectorOperation::Reset);
+            assert_eq!(failed_worker, None);
+            assert_eq!(committed_workers, vec![0, 1, 2]);
+            assert_eq!(disposition, MutationDisposition::Poisoned);
+        }
+        error => panic!("expected a poisoned batching error, got {error:?}"),
+    }
+    assert_eq!(
+        env.envs()
+            .iter()
+            .map(|worker| worker.state)
+            .collect::<Vec<_>>(),
+        vec![Some(0), Some(0), Some(0)],
+        "providers may have reset, but wrapper publication waits for batch success"
+    );
+
+    assert!(matches!(
+        env.reset(VectorResetOptions::new().with_reset_mask([true, false, false])),
+        Err(GymnasiumError::VectorOperationError {
+            operation: VectorOperation::Reset,
+            disposition: MutationDisposition::Poisoned,
+            ..
+        })
+    ));
+
+    env.envs_mut()[1].malformed_reset_observation = false;
+    let reset = env
+        .reset(VectorResetOptions::new())
+        .expect("a full reset recovers the poisoned vector");
+    assert_eq!(values(&reset.observations), vec![0.0, 0.0, 0.0]);
 }
 
 #[test]

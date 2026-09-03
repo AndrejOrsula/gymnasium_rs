@@ -119,6 +119,12 @@ fn disabled_autoreset_requires_reset_masks_after_worker_done() {
     env.reset(VectorResetOptions::new()).unwrap();
     let done_step = env.step(actions(&[0, 1])).unwrap();
     assert_eq!(done_step.terminations, vec![true, true]);
+    assert_eq!(done_step.final_observation_mask, vec![true, true]);
+    assert_eq!(
+        values(done_step.final_observations.as_ref().unwrap()),
+        values(&done_step.observations),
+        "Disabled publishes the terminal row as both primary and final observation"
+    );
 
     let err = error_string(env.step(actions(&[0, 1])));
     assert!(err.contains("reset with a reset mask"));

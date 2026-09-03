@@ -1,6 +1,6 @@
 use crate::space::{
-    with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
-    SpaceSemantics,
+    try_reserve_space, with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue,
+    SpaceSampleUniform, SpaceSemantics,
 };
 use crate::{
     backend::{DType, TensorLike},
@@ -90,11 +90,12 @@ where
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
-        let data = self
-            .dist
-            .iter()
-            .map(|dist| rand::distr::Distribution::sample(dist, rng))
-            .collect::<Vec<V>>();
+        let mut data = try_reserve_space(self.dist.len(), "a MultiDiscrete space sample")?;
+        data.extend(
+            self.dist
+                .iter()
+                .map(|dist| rand::distr::Distribution::sample(dist, rng)),
+        );
         T::from_shape_vec(self.shape.as_slice(), data)
     }
 }

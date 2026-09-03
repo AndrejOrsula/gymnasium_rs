@@ -5,6 +5,8 @@ use pyo3::{
 };
 use std::{borrow::Cow, marker::PhantomData};
 
+use super::limits::{optional_shape, PythonConversionBudget};
+
 pub struct PyTensor<T: DType> {
     object: Py<PyAny>,
     shape: Vec<usize>,
@@ -26,6 +28,11 @@ impl<T: DType> PyTensor<T> {
     where
         T: for<'a> FromPyObject<'a, 'py>,
     {
+        // Inspect caller-provided shape metadata before invoking an arbitrary
+        // `tolist()` implementation. A declared product that is too large
+        // must fail without materializing the provider's object graph.
+        let shape_budget = PythonConversionBudget::default();
+        let declared_shape = optional_shape(object, "tensor", &shape_budget)?;
         let converted = if object.hasattr("tolist").map_err(|err| {
             GymnasiumError::TypeError(format!(
                 "Python object tolist availability check failed: {err}"
@@ -38,26 +45,16 @@ impl<T: DType> PyTensor<T> {
             object.clone()
         };
 
-        let shape = if object.hasattr("shape").map_err(|err| {
-            GymnasiumError::TypeError(format!(
-                "Python object shape availability check failed: {err}"
-            ))
-        })? {
-            object
-                .getattr("shape")
-                .map_err(|err| {
-                    GymnasiumError::TypeError(format!("Python object shape access failed: {err}"))
-                })?
-                .extract::<Vec<usize>>()
-                .map_err(|err| {
-                    GymnasiumError::TypeError(format!("Python object shape is invalid: {err}"))
-                })?
+        let shape = if let Some(shape) = declared_shape {
+            shape
         } else {
-            infer_shape::<T>(&converted)?
+            let mut budget = PythonConversionBudget::default();
+            infer_shape::<T>(&converted, &mut budget)?
         };
 
         let mut values = Vec::new();
-        flatten_values::<T>(&converted, &mut values)?;
+        let mut budget = PythonConversionBudget::default();
+        flatten_values::<T>(&converted, &mut values, &mut budget)?;
         let expected = element_count(&shape)?;
         if values.len() != expected {
             return Err(GymnasiumError::TypeError(format!(
@@ -80,7 +77,7 @@ impl<T: DType> PyTensor<T> {
     #[cfg(all(feature = "python", not(feature = "numpy")))]
     pub(crate) fn from_py_any_with_context<'py>(
         object: &Bound<'py, PyAny>,
-        context: &str,
+        context: std::fmt::Arguments<'_>,
     ) -> Result<Self>
     where
         T: for<'a> FromPyObject<'a, 'py>,
@@ -117,6 +114,7 @@ where
     where
         Self: Sized,
     {
+        PythonConversionBudget::default().validate_nested_shape(shape, "tensor")?;
         let expected = element_count(shape)?;
         if data.len() != expected {
             return Err(GymnasiumError::ValueError(format!(
@@ -153,6 +151,7 @@ where
             // `tolist()` for an object that can no longer satisfy this tensor's
             // recorded contract.
             validate_live_shape_metadata(object, &self.shape)?;
+            PythonConversionBudget::default().validate_shape(&self.shape, "tensor")?;
             let converted = if object.hasattr("tolist").map_err(|err| {
                 GymnasiumError::TypeError(format!(
                     "Python tensor tolist availability check failed: {err}"
@@ -169,7 +168,8 @@ where
             // well as the pre-conversion guard above.
             validate_live_shape_metadata(object, &self.shape)?;
             let mut values = Vec::new();
-            flatten_values::<T>(&converted, &mut values)?;
+            let mut budget = PythonConversionBudget::default();
+            flatten_values::<T>(&converted, &mut values, &mut budget)?;
             let expected = element_count(&self.shape)?;
             if values.len() != expected {
                 return Err(GymnasiumError::TypeError(format!(
@@ -188,7 +188,10 @@ where
 }
 
 #[cfg(all(feature = "python", not(feature = "numpy")))]
-fn with_python_tensor_context(err: GymnasiumError, context: &str) -> GymnasiumError {
+fn with_python_tensor_context(
+    err: GymnasiumError,
+    context: std::fmt::Arguments<'_>,
+) -> GymnasiumError {
     match err {
         GymnasiumError::TypeError(message) => {
             GymnasiumError::TypeError(format!("{context}: {message}"))
@@ -224,23 +227,10 @@ where
 }
 
 fn validate_live_shape_metadata(object: &Bound<'_, PyAny>, recorded: &[usize]) -> Result<()> {
-    if !object.hasattr("shape").map_err(|err| {
-        GymnasiumError::TypeError(format!(
-            "Python tensor shape availability check failed: {err}"
-        ))
-    })? {
+    let budget = PythonConversionBudget::default();
+    let Some(live) = optional_shape(object, "tensor", &budget)? else {
         return Ok(());
-    }
-
-    let live = object
-        .getattr("shape")
-        .map_err(|err| {
-            GymnasiumError::TypeError(format!("Python tensor shape access failed: {err}"))
-        })?
-        .extract::<Vec<usize>>()
-        .map_err(|err| {
-            GymnasiumError::TypeError(format!("Python tensor shape is invalid: {err}"))
-        })?;
+    };
     if live != recorded {
         return Err(GymnasiumError::TypeError(format!(
             "Python tensor live shape metadata {live:?} disagrees with recorded shape metadata \
@@ -265,7 +255,8 @@ fn validate_realized_shape<'py, T>(converted: &Bound<'py, PyAny>, recorded: &[us
 where
     T: for<'a> FromPyObject<'a, 'py>,
 {
-    let observed = infer_shape::<T>(converted)?;
+    let mut budget = PythonConversionBudget::default();
+    let observed = infer_shape::<T>(converted, &mut budget)?;
     let observable = match recorded.iter().position(|&dim| dim == 0) {
         Some(index) => &recorded[..=index],
         None => recorded,
@@ -279,20 +270,28 @@ where
     Ok(())
 }
 
-fn infer_shape<'py, T>(object: &Bound<'py, PyAny>) -> Result<Vec<usize>>
+fn infer_shape<'py, T>(
+    object: &Bound<'py, PyAny>,
+    budget: &mut PythonConversionBudget,
+) -> Result<Vec<usize>>
 where
     T: for<'a> FromPyObject<'a, 'py>,
 {
     if object.extract::<T>().is_ok() {
+        budget.charge_elements(1, "tensor")?;
         return Ok(Vec::new());
     }
 
     if let Ok(list) = object.cast::<PyList>() {
-        return infer_sequence_shape::<T, _>(list.len(), |index| list.get_item(index));
+        return budget.with_object(object, "tensor", |budget| {
+            infer_sequence_shape::<T, _>(list.len(), |index| list.get_item(index), budget)
+        });
     }
 
     if let Ok(tuple) = object.cast::<PyTuple>() {
-        return infer_sequence_shape::<T, _>(tuple.len(), |index| tuple.get_item(index));
+        return budget.with_object(object, "tensor", |budget| {
+            infer_sequence_shape::<T, _>(tuple.len(), |index| tuple.get_item(index), budget)
+        });
     }
 
     Err(GymnasiumError::TypeError(format!(
@@ -301,20 +300,25 @@ where
     )))
 }
 
-fn infer_sequence_shape<'py, T, F>(len: usize, mut item: F) -> Result<Vec<usize>>
+fn infer_sequence_shape<'py, T, F>(
+    len: usize,
+    mut item: F,
+    budget: &mut PythonConversionBudget,
+) -> Result<Vec<usize>>
 where
     T: for<'a> FromPyObject<'a, 'py>,
     F: FnMut(usize) -> pyo3::PyResult<Bound<'py, PyAny>>,
 {
+    budget.charge_elements(len, "tensor")?;
     if len == 0 {
         return Ok(vec![0]);
     }
 
     let first = item(0)?;
-    let child_shape = infer_shape::<T>(&first)?;
+    let child_shape = infer_shape::<T>(&first, budget)?;
     for index in 1..len {
         let next = item(index)?;
-        let next_shape = infer_shape::<T>(&next)?;
+        let next_shape = infer_shape::<T>(&next, budget)?;
         if next_shape != child_shape {
             return Err(GymnasiumError::TypeError(format!(
                 "Python sequence has ragged shape: first child {child_shape:?}, child {index} \
@@ -326,32 +330,44 @@ where
     let mut shape = Vec::with_capacity(child_shape.len() + 1);
     shape.push(len);
     shape.extend(child_shape);
+    budget.validate_shape(&shape, "tensor")?;
     Ok(shape)
 }
 
-fn flatten_values<'py, T>(object: &Bound<'py, PyAny>, values: &mut Vec<T>) -> Result<()>
+fn flatten_values<'py, T>(
+    object: &Bound<'py, PyAny>,
+    values: &mut Vec<T>,
+    budget: &mut PythonConversionBudget,
+) -> Result<()>
 where
     T: for<'a> FromPyObject<'a, 'py>,
 {
     if let Ok(value) = object.extract::<T>() {
+        budget.charge_elements(1, "tensor")?;
         values.push(value);
         return Ok(());
     }
 
     if let Ok(list) = object.cast::<PyList>() {
-        for index in 0..list.len() {
-            let item = list.get_item(index)?;
-            flatten_values::<T>(&item, values)?;
-        }
-        return Ok(());
+        return budget.with_object(object, "tensor", |budget| {
+            budget.charge_elements(list.len(), "tensor")?;
+            for index in 0..list.len() {
+                let item = list.get_item(index)?;
+                flatten_values::<T>(&item, values, budget)?;
+            }
+            Ok(())
+        });
     }
 
     if let Ok(tuple) = object.cast::<PyTuple>() {
-        for index in 0..tuple.len() {
-            let item = tuple.get_item(index)?;
-            flatten_values::<T>(&item, values)?;
-        }
-        return Ok(());
+        return budget.with_object(object, "tensor", |budget| {
+            budget.charge_elements(tuple.len(), "tensor")?;
+            for index in 0..tuple.len() {
+                let item = tuple.get_item(index)?;
+                flatten_values::<T>(&item, values, budget)?;
+            }
+            Ok(())
+        });
     }
 
     Err(GymnasiumError::TypeError(format!(

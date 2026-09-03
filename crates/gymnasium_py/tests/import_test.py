@@ -25,6 +25,54 @@ def test_envs_feature_diagnostic_when_unavailable():
         gymnasium_rs.make("rs/classic_control/cart_pole")
 
 
+def test_vector_envs_unavailable_does_not_inspect_seed_or_allocate_workers():
+    if gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is enabled")
+
+    class SelfToList:
+        def __init__(self):
+            self.calls = 0
+
+        def __index__(self):
+            self.calls += 1
+            raise AssertionError("seed provider was inspected")
+
+        def tolist(self):
+            self.calls += 1
+            return self
+
+    seed = SelfToList()
+    with pytest.raises(RuntimeError, match="envs"):
+        gymnasium_rs.make_vec(
+            "rs/classic_control/cart_pole",
+            num_envs=10**12,
+            seed=seed,
+        )
+    assert seed.calls == 0
+
+
+def test_vector_envs_unavailable_does_not_coerce_auto_reset_mode():
+    if gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is enabled")
+
+    class HostileAutoResetMode:
+        def __init__(self):
+            self.calls = 0
+
+        def __str__(self):
+            self.calls += 1
+            raise AssertionError("auto-reset mode was coerced")
+
+    auto_reset_mode = HostileAutoResetMode()
+    with pytest.raises(RuntimeError, match="envs"):
+        gymnasium_rs.make_vec(
+            "rs/classic_control/cart_pole",
+            num_envs=1,
+            auto_reset_mode=auto_reset_mode,
+        )
+    assert auto_reset_mode.calls == 0
+
+
 def test_unknown_env_reports_useful_error_when_envs_enabled():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
@@ -132,6 +180,176 @@ def test_rust_pendulum_env_exposes_continuous_gymnasium_contract():
         assert not action_warnings, action_warnings
     finally:
         env.close()
+
+
+def test_rust_point_mass_scalar_actions_follow_the_advertised_shape():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    env = gymnasium_rs.make("rs/classic_control/point_mass", seed=7)
+    try:
+        assert isinstance(env.action_space, gym.spaces.Box)
+        assert env.action_space.shape == (2,)
+        assert np.array_equal(
+            env.action_space.low, np.array([-1.0, -2.0], dtype=np.float32)
+        )
+        assert np.array_equal(
+            env.action_space.high, np.array([1.0, 2.0], dtype=np.float32)
+        )
+        assert env.observation_space.shape == (4,)
+
+        observation, info = env.reset(seed=11)
+        assert observation.shape == (4,)
+        assert info == {}
+
+        observation, reward, terminated, truncated, info = env.step(
+            np.array([0.25, -0.5], dtype=np.float32)
+        )
+        assert observation.shape == (4,)
+        assert isinstance(float(reward), float)
+        assert not terminated
+        assert not truncated
+        assert info == {}
+
+        observation, reward, terminated, truncated, info = env.step([0.25, -0.5])
+        assert observation.shape == (4,)
+        assert isinstance(float(reward), float)
+        assert not terminated
+        assert not truncated
+        assert info == {}
+
+        observation, reward, terminated, truncated, info = env.step((0.25, -0.5))
+        assert observation.shape == (4,)
+        assert isinstance(float(reward), float)
+        assert not terminated
+        assert not truncated
+        assert info == {}
+
+        with pytest.raises(ValueError, match=r"shape.*\[2\]"):
+            env.step(np.array([0.25], dtype=np.float32))
+        with pytest.raises(ValueError, match=r"shape.*\[2\]"):
+            env.step(np.array([0.25, -0.5, 0.75], dtype=np.float32))
+    finally:
+        env.close()
+
+
+def test_rust_point_mass_vector_actions_follow_the_advertised_shape():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    envs = gymnasium_rs.make_vec(
+        "rs/classic_control/point_mass",
+        num_envs=2,
+        seed=7,
+    )
+    try:
+        assert isinstance(envs.single_action_space, gym.spaces.Box)
+        assert envs.single_action_space.shape == (2,)
+        assert np.array_equal(
+            envs.single_action_space.low, np.array([-1.0, -2.0], dtype=np.float32)
+        )
+        assert np.array_equal(
+            envs.single_action_space.high, np.array([1.0, 2.0], dtype=np.float32)
+        )
+        assert envs.action_space.shape == (2, 2)
+        assert envs.single_observation_space.shape == (4,)
+        assert envs.observation_space.shape == (2, 4)
+
+        observations, infos = envs.reset(seed=[11, 13])
+        assert observations.shape == (2, 4)
+        assert infos == {}
+
+        observations, rewards, terminations, truncations, infos = envs.step(
+            np.array([[0.25, -0.5], [-0.75, 1.5]], dtype=np.float32)
+        )
+        assert observations.shape == (2, 4)
+        assert rewards.shape == (2,)
+        assert terminations.shape == (2,)
+        assert truncations.shape == (2,)
+        assert isinstance(infos, dict)
+
+        observations, rewards, terminations, truncations, infos = envs.step(
+            [[0.25, -0.5], [-0.75, 1.5]]
+        )
+        assert observations.shape == (2, 4)
+        assert rewards.shape == (2,)
+        assert terminations.shape == (2,)
+        assert truncations.shape == (2,)
+        assert isinstance(infos, dict)
+
+        observations, rewards, terminations, truncations, infos = envs.step(
+            ((0.25, -0.5), (-0.75, 1.5))
+        )
+        assert observations.shape == (2, 4)
+        assert rewards.shape == (2,)
+        assert terminations.shape == (2,)
+        assert truncations.shape == (2,)
+        assert isinstance(infos, dict)
+
+        with pytest.raises(ValueError, match=r"index 1.*shape.*\[2\]"):
+            envs.step(np.array([[0.0, 0.0], [0.5]], dtype=object))
+        with pytest.raises(ValueError, match="exactly 2 actions"):
+            envs.step(np.array([[0.0, 0.0]], dtype=np.float32))
+    finally:
+        envs.close()
+
+
+def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    for env_id in gymnasium_rs.available_env_ids():
+        env = gymnasium_rs.make(env_id, seed=101)
+        try:
+            assert isinstance(env.action_space, (gym.spaces.Box, gym.spaces.Discrete))
+            assert isinstance(env.observation_space, gym.spaces.Box)
+
+            observation, info = env.reset(seed=103)
+            assert isinstance(observation, np.ndarray)
+            assert observation.shape == env.observation_space.shape
+            assert observation.dtype == np.float32
+            assert info == {}
+
+            action = env.action_space.sample()
+            observation, reward, terminated, truncated, info = env.step(action)
+            assert observation.shape == env.observation_space.shape
+            assert observation.dtype == np.float32
+            assert isinstance(float(reward), float)
+            assert isinstance(terminated, bool)
+            assert isinstance(truncated, bool)
+            assert info == {}
+        finally:
+            env.close()
+
+        envs = gymnasium_rs.make_vec(env_id, num_envs=2, seed=[107, 109])
+        try:
+            assert isinstance(
+                envs.single_action_space, (gym.spaces.Box, gym.spaces.Discrete)
+            )
+            assert isinstance(envs.single_observation_space, gym.spaces.Box)
+            sampled_batch = envs.action_space.sample()
+            assert sampled_batch.shape == envs.action_space.shape
+            actions = np.stack(
+                [envs.single_action_space.sample() for _ in range(envs.num_envs)]
+            )
+            assert actions.shape == envs.action_space.shape
+
+            observations, infos = envs.reset(seed=[113, 127])
+            assert isinstance(observations, np.ndarray)
+            assert observations.shape == envs.observation_space.shape
+            assert observations.dtype == np.float32
+            assert infos == {}
+
+            observations, rewards, terminations, truncations, infos = envs.step(actions)
+            assert observations.shape == envs.observation_space.shape
+            assert observations.dtype == np.float32
+            assert rewards.shape == (envs.num_envs,)
+            assert rewards.dtype == np.float32
+            assert terminations.shape == (envs.num_envs,)
+            assert truncations.shape == (envs.num_envs,)
+            assert isinstance(infos, dict)
+        finally:
+            envs.close()
 
 
 def test_native_env_ids_are_registered_under_gym_id_re_compliant_public_ids():
@@ -286,6 +504,77 @@ def test_vector_partial_reset_forwards_per_worker_seeds_without_reconstruction()
         envs.close()
 
 
+def test_reset_option_maps_are_bounded_before_copy_or_native_reset(monkeypatch):
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    envs = gymnasium_rs.make_vec(
+        "rs/classic_control/cart_pole", num_envs=2, seed=[3, 5]
+    )
+    scalar = gymnasium_rs.make("rs/classic_control/cart_pole", seed=3)
+    envs.reset()
+    scalar.reset()
+    element_limit = gymnasium_rs.PYTHON_CONVERSION_MAX_ELEMENTS
+    string_limit = gymnasium_rs.PYTHON_CONVERSION_MAX_STRING_BYTES
+    try:
+        monkeypatch.setattr(gymnasium_rs, "PYTHON_CONVERSION_MAX_ELEMENTS", 2)
+        with pytest.raises(ValueError, match="reset options element budget exceeded"):
+            envs.reset(options={"reset_mask": [True, False], "a": 1, "b": 2})
+        with pytest.raises(ValueError, match="reset options element budget exceeded"):
+            scalar.reset(options={"a": 1, "b": 2, "c": 3})
+
+        monkeypatch.setattr(
+            gymnasium_rs, "PYTHON_CONVERSION_MAX_ELEMENTS", element_limit
+        )
+        monkeypatch.setattr(gymnasium_rs, "PYTHON_CONVERSION_MAX_STRING_BYTES", 4)
+        with pytest.raises(
+            ValueError, match="reset options string byte budget exceeded"
+        ):
+            scalar.reset(options={"ééé": None})
+
+        class DictSubclassWithHostileHooks(dict):
+            def __iter__(self):
+                raise AssertionError("dict subclass iterator must not run")
+
+            def keys(self):
+                raise AssertionError("dict subclass keys hook must not run")
+
+            def get(self, *_args, **_kwargs):
+                raise AssertionError("dict subclass get hook must not run")
+
+            def items(self):
+                raise AssertionError("dict subclass items hook must not run")
+
+        class StringSubclassWithHostileHooks(str):
+            def __len__(self):
+                raise AssertionError("string subclass length hook must not run")
+
+            def encode(self, *_args, **_kwargs):
+                raise AssertionError("string subclass encode hook must not run")
+
+            def __eq__(self, _other):
+                raise AssertionError("string subclass equality hook must not run")
+
+            def __format__(self, _format_spec):
+                raise AssertionError("string subclass format hook must not run")
+
+            __hash__ = str.__hash__
+
+        monkeypatch.setattr(
+            gymnasium_rs, "PYTHON_CONVERSION_MAX_STRING_BYTES", string_limit
+        )
+        observations, infos = envs.reset(
+            options=DictSubclassWithHostileHooks(
+                {StringSubclassWithHostileHooks("reset_mask"): [True, False]}
+            )
+        )
+        assert observations.shape == (2, 4)
+        assert infos == {}
+    finally:
+        scalar.close()
+        envs.close()
+
+
 def test_rust_vector_next_step_terminal_info_matches_latest_gymnasium_contract():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
@@ -384,3 +673,24 @@ def test_invalid_action_becomes_python_value_error():
     with pytest.raises(ValueError, match="action rejected"):
         env.step(99)
     env.close()
+
+
+def test_recursive_action_cycle_is_rejected_without_process_failure():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    env = gymnasium_rs.make("rs/classic_control/cart_pole", seed=3)
+    try:
+        env.reset()
+        action = []
+        action.append(action)
+        with pytest.raises(ValueError, match="cyclic"):
+            env.step(action)
+
+        first = []
+        second = [first]
+        first.append(second)
+        with pytest.raises(ValueError, match="cyclic"):
+            env.step(first)
+    finally:
+        env.close()

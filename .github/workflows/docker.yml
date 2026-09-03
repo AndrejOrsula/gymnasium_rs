@@ -14,20 +14,96 @@ concurrency:
   group: "${{ github.workflow }} @ ${{ github.event.pull_request.head.label || github.head_ref || github.ref }}"
   cancel-in-progress: true
 
+env:
+  PACKAGE_VERSION: "0.1.0"
+
 jobs:
+  # GHCR is the required release container target.
+  # Docker Hub is deliberately not a release target, so no optional credential branch can make a release
+  # appear green while publishing only part of its declared image set.
+  release_credentials:
+    permissions:
+      contents: read
+      packages: write
+    runs-on: ubuntu-latest
+    env:
+      GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Require GHCR credential on release events
+        if: ${{ github.event_name == 'release' }}
+        shell: bash
+        run: |
+          if [[ -z "${GITHUB_TOKEN}" ]]; then
+            echo "::error::GITHUB_TOKEN is required to publish the GHCR release image"
+            exit 1
+          fi
+          case "${RELEASE_TAG}" in
+            "${PACKAGE_VERSION}"|"v${PACKAGE_VERSION}") ;;
+            *)
+              echo "::error::release tag ${RELEASE_TAG} does not identify the ${PACKAGE_VERSION} container"
+              exit 1
+              ;;
+          esac
+
   docker:
+    needs: release_credentials
     permissions:
       packages: write
       contents: read
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Check release version against workspace manifests
+        if: ${{ github.event_name == 'release' }}
+        run: python3 .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
 
       ## Image-resolution policy truth table for the .docker helper scripts
       - name: Test image resolution truth table
         run: bash .docker/test_image_resolution.bash
 
-      ## Login to Docker Hub and/or GitHub container registry
+      ## Extract metadata (tags, labels) from Git reference and GitHub events for the Docker image
+      - name: Extract metadata
+        id: metadata
+        uses: docker/metadata-action@v6
+        with:
+          images: ghcr.io/${{ github.repository }}
+          tags: |
+            type=ref,event=branch
+            type=ref,event=pr
+            type=raw,value=${{ env.PACKAGE_VERSION }},enable=${{ github.event_name == 'release' }}
+
+      ## Load the exact image that will be smoked and, on a release, pushed.
+      - name: Build and load image
+        id: build_image
+        uses: docker/build-push-action@v7
+        with:
+          context: .
+          load: true
+          push: false
+          tags: ${{ steps.metadata.outputs.tags }}
+          labels: ${{ steps.metadata.outputs.labels }}
+
+      - name: Smoke container startup, CLI, installed Python, and WGPU boundary
+        env:
+          IMAGE_TAGS: ${{ steps.metadata.outputs.tags }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          image="$(printf '%s\n' "${IMAGE_TAGS}" | sed -n '1p')"
+          if [[ -z "${image}" ]]; then
+            echo "::error::docker metadata produced no image tag"
+            exit 1
+          fi
+          docker run --rm "${image}" true
+          docker run --rm "${image}" bash -ceu 'gymnasium list | grep -Fx rs/classic_control/point_mass'
+          docker run --rm "${image}" python3 .github/scripts/container_smoke.py
+          docker run --rm "${image}" cargo test --locked -p gymnasium_envs --no-default-features \
+              --features cubecl-wgpu --test resident_contract container_wgpu_runtime_is_operational_or_fails_closed -- \
+              --exact --nocapture
+
+      ## GHCR is the only required release registry. Docker Hub publication is
+      ## intentionally unsupported until it has its own explicit release gate.
       - name: Login to GitHub container registry
         if: ${{ github.event_name == 'release' }}
         uses: docker/login-action@v4
@@ -35,31 +111,53 @@ jobs:
           registry: ghcr.io
           username: ${{ github.actor }}
           password: ${{ secrets.GITHUB_TOKEN }}
-      - name: Login to Docker Hub
+
+      - name: Push exact smoked image to GHCR
+        id: publish_image
+        if: ${{ github.event_name == 'release' }}
         env:
-          DOCKERHUB_USERNAME: ${{ secrets.DOCKERHUB_USERNAME }}
-          DOCKERHUB_PASSWORD: ${{ secrets.DOCKERHUB_PASSWORD }}
-        if: ${{ github.event_name == 'release' && env.DOCKERHUB_USERNAME != '' && env.DOCKERHUB_PASSWORD != '' }}
-        id: login-dockerhub
-        uses: docker/login-action@v4
-        with:
-          username: ${{ secrets.DOCKERHUB_USERNAME }}
-          password: ${{ secrets.DOCKERHUB_PASSWORD }}
+          IMAGE_TAGS: ${{ steps.metadata.outputs.tags }}
+          VERSION_IMAGE: ghcr.io/${{ github.repository }}:${{ env.PACKAGE_VERSION }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          local_id="$(docker image inspect --format '{{.Id}}' "${VERSION_IMAGE,,}")"
+          while IFS= read -r image; do
+            if [[ -n "${image}" ]]; then
+              docker push "${image}"
+            fi
+          done <<< "${IMAGE_TAGS}"
+          remote_digest="$(
+            docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "${VERSION_IMAGE,,}" | jq -er '.'
+          )"
+          docker pull "${VERSION_IMAGE,,}@${remote_digest}"
+          remote_id="$(
+            docker image inspect --format '{{.Id}}' "${VERSION_IMAGE,,}@${remote_digest}"
+          )"
+          if [[ "${remote_id}" != "${local_id}" ]]; then
+            echo "::error::GHCR image ${remote_id} does not match smoked image ${local_id}"
+            exit 1
+          fi
+          echo "digest=${remote_digest}" >> "${GITHUB_OUTPUT}"
 
-      ## Extract metadata (tags, labels) from Git reference and GitHub events for the Docker image
-      - name: Extract metadata
-        id: metadata
-        uses: docker/metadata-action@v6
-        with:
-          images: |
-            name=ghcr.io/${{ github.repository }},enable=true
-            name=${{ github.repository }},enable=${{ steps.login-dockerhub.outcome == 'success' }}
-
-      ## Build and push if the workflow was triggered by a release
-      - name: Build (and push on release)
-        uses: docker/build-push-action@v7
-        with:
-          context: .
-          push: ${{ github.event_name == 'release' }}
-          tags: ${{ steps.metadata.outputs.tags }}
-          labels: ${{ steps.metadata.outputs.labels }}
+      - name: Verify required GHCR release target
+        if: ${{ github.event_name == 'release' }}
+        env:
+          IMAGE: ghcr.io/${{ github.repository }}:${{ env.PACKAGE_VERSION }}
+          EXPECTED_DIGEST: ${{ steps.publish_image.outputs.digest }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          if [[ -z "${EXPECTED_DIGEST}" ]]; then
+            echo "::error::docker publication did not return a registry digest"
+            exit 1
+          fi
+          actual_digest="$(
+            docker buildx imagetools inspect --format '{{json .Manifest.Digest}}' "${IMAGE,,}" |
+              jq -er '.'
+          )"
+          if [[ "${actual_digest}" != "${EXPECTED_DIGEST}" ]]; then
+            echo "::error::GHCR digest ${actual_digest} does not match published digest ${EXPECTED_DIGEST}"
+            exit 1
+          fi
+          echo "GHCR release target ${IMAGE,,} verified at ${actual_digest}"

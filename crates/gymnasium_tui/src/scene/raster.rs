@@ -254,11 +254,26 @@ pub(super) fn polygon_scanline_spans(
         return Vec::new();
     }
 
-    let Some((minimum_y, maximum_y)) = points
-        .iter()
-        .map(|point| point.1)
-        .min_by(f64::total_cmp)
-        .zip(points.iter().map(|point| point.1).max_by(f64::total_cmp))
+    // One pass for both bounds; the previous form walked every point twice.
+    let Some((minimum_y, maximum_y)) =
+        points
+            .iter()
+            .map(|point| point.1)
+            .fold(None::<(f64, f64)>, |bounds, y| match bounds {
+                None => Some((y, y)),
+                Some((minimum, maximum)) => Some((
+                    if f64::total_cmp(&y, &minimum).is_lt() {
+                        y
+                    } else {
+                        minimum
+                    },
+                    if f64::total_cmp(&y, &maximum).is_gt() {
+                        y
+                    } else {
+                        maximum
+                    },
+                )),
+            })
     else {
         return Vec::new();
     };
@@ -266,16 +281,19 @@ pub(super) fn polygon_scanline_spans(
         return Vec::new();
     };
 
-    let mut spans = Vec::new();
+    // Convex shapes emit one span per scanline row, so the row count is the
+    // common-case size. Concave shapes can emit several per row and simply grow
+    // past it; this is a starting hint, not a bound.
+    let mut spans = Vec::with_capacity(y_end.saturating_sub(y_start).saturating_add(1));
     let mut intersections = Vec::with_capacity(points.len());
     for y in y_start..=y_end {
         let scan_y = y as f64;
         intersections.clear();
-        for (&(x1, y1), &(x2, y2)) in points
-            .iter()
-            .zip(points.iter().cycle().skip(1))
-            .take(points.len())
-        {
+        // Index the wrap-around edge directly instead of rebuilding a
+        // zip/cycle/take iterator chain for every scanline.
+        for edge in 0..points.len() {
+            let (x1, y1) = points[edge];
+            let (x2, y2) = points[(edge + 1) % points.len()];
             if (y1 <= scan_y && scan_y < y2) || (y2 <= scan_y && scan_y < y1) {
                 let intersection = x1 + (scan_y - y1) * (x2 - x1) / (y2 - y1);
                 if intersection.is_finite() {

@@ -7,7 +7,7 @@
 use crate::env::ResetOptions;
 use crate::{
     backend::{DType, TensorLike},
-    space::SpaceCheck,
+    space::{try_reserve_space, SpaceCheck},
     GymnasiumError, MutationDisposition, Result, Space, VectorOperation,
 };
 
@@ -124,6 +124,15 @@ where
 {
     /// Validate shape-independent vector-return structure.
     pub fn validate_structure(&self, expected: usize) -> Result<()> {
+        self.validate_structure_fields(expected)?;
+
+        for worker_index in 0..expected {
+            self.worker_step_unchecked(worker_index)?;
+        }
+        Ok(())
+    }
+
+    fn validate_structure_fields(&self, expected: usize) -> Result<()> {
         self.validate_worker_lengths(expected)?;
 
         let has_any_final = self.final_observation_mask.iter().any(|value| *value);
@@ -141,10 +150,6 @@ where
                 ));
             }
             _ => {}
-        }
-
-        for worker_index in 0..expected {
-            self.worker_step_unchecked(worker_index)?;
         }
         Ok(())
     }
@@ -232,18 +237,60 @@ where
     /// Classify every worker after one whole-return validation pass.
     pub fn worker_steps(&self, expected: usize) -> Result<Vec<VectorWorkerStep>> {
         self.validate_structure(expected)?;
-        (0..expected)
-            .map(|worker_index| self.worker_step_unchecked(worker_index))
-            .collect()
+        let mut workers = try_reserve_space(expected, "vector worker step classifications")?;
+        for worker_index in 0..expected {
+            workers.push(self.worker_step_unchecked(worker_index)?);
+        }
+        Ok(workers)
     }
 
-    /// Validate this return against its producer and classify every worker in one pass.
+    /// Visit each classified worker without allocating a per-call classification vector.
+    pub(crate) fn for_each_worker_step<F>(&self, expected: usize, mut visit: F) -> Result<()>
+    where
+        F: FnMut(usize, VectorWorkerStep) -> Result<()>,
+    {
+        self.validate_structure_fields(expected)?;
+        for worker_index in 0..expected {
+            let worker = self.worker_step_unchecked(worker_index)?;
+            visit(worker_index, worker)?;
+        }
+        Ok(())
+    }
+
+    /// Visit each classified worker while allowing the callback to update this return.
+    ///
+    /// Callers that need all-or-nothing mutation must complete a separate read-only
+    /// [`Self::for_each_worker_step`] pass first; this seam only removes the temporary
+    /// classification vector from the commit pass.
+    pub(crate) fn for_each_worker_step_mut<F>(
+        &mut self,
+        expected: usize,
+        mut visit: F,
+    ) -> Result<()>
+    where
+        F: FnMut(usize, VectorWorkerStep, &mut Self) -> Result<()>,
+    {
+        self.validate_structure_fields(expected)?;
+        for worker_index in 0..expected {
+            let worker = self.worker_step_unchecked(worker_index)?;
+            visit(worker_index, worker, self)?;
+        }
+        Ok(())
+    }
+
+    /// Validate this return against its producer, then visit each classified worker without
+    /// allocating a per-call classification vector.
     #[cfg(feature = "dataset")]
-    pub(crate) fn worker_steps_for(&self, env: &V) -> Result<Vec<VectorWorkerStep>> {
+    pub(crate) fn for_each_worker_step_for<F>(&self, env: &V, mut visit: F) -> Result<()>
+    where
+        F: FnMut(usize, VectorWorkerStep) -> Result<()>,
+    {
         self.validate_for(env)?;
-        (0..env.num_envs())
-            .map(|worker_index| self.worker_step_unchecked(worker_index))
-            .collect()
+        for worker_index in 0..env.num_envs() {
+            let worker = self.worker_step_unchecked(worker_index)?;
+            visit(worker_index, worker)?;
+        }
+        Ok(())
     }
 
     fn worker_step_unchecked(&self, worker_index: usize) -> Result<VectorWorkerStep> {

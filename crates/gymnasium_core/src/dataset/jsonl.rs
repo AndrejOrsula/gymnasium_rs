@@ -1,8 +1,9 @@
 use super::writer::{
-    fail_transactional_writer, finish_buffered_writer, AtomicFilePublisher, TrajectoryWriter,
+    fail_transactional_writer, finish_buffered_writer, validate_direct_output_path,
+    AtomicFilePublisher, TrajectoryWriter,
 };
-use super::{DatasetMetadata, Episode, TrajectoryBatch, DATASET_SCHEMA_VERSION};
-use crate::{GymnasiumError, GymnasiumResult};
+use super::{DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch, DATASET_SCHEMA_VERSION};
+use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult};
 use std::{
     fs::{File, OpenOptions},
     io::{BufRead, BufReader, BufWriter, Write},
@@ -18,13 +19,20 @@ pub struct JsonlTrajectoryWriter<W: Write> {
 /// Streaming reader for batches written by [`JsonlTrajectoryWriter`].
 ///
 /// Appended files are returned one batch at a time. Physical blank lines are
-/// ignored but still count toward line-numbered diagnostics.
+/// ignored but still count toward line-numbered diagnostics. A physical I/O or
+/// size-limit error terminally invalidates this reader because part of the
+/// offending line may already have been consumed; later reads fail instead of
+/// interpreting a suffix as a new record.
 pub struct JsonlTrajectoryReader<B: BufRead> {
     reader: B,
-    line: String,
+    line: Vec<u8>,
     line_number: usize,
     byte_offset: u64,
+    record_count: usize,
+    episode_count: usize,
+    limits: DatasetLimits,
     saw_metadata: bool,
+    physical_read_failed: bool,
     pending_metadata: Option<(DatasetMetadata, JsonlRecordLocation)>,
 }
 
@@ -89,6 +97,26 @@ where
     /// record payload (including metadata schema versions) but cannot enforce
     /// stream-order rules for a single line.
     pub fn parse_line(line: &str) -> GymnasiumResult<Self> {
+        Self::parse_line_with_limits(line, DatasetLimits::default())
+    }
+
+    /// Parses one record after applying the supplied resource budget.
+    ///
+    /// A non-materializing lexical preflight runs before `serde_json` so line,
+    /// nesting, aggregate-element, tensor-element, and string budgets reject
+    /// hostile input before typed vectors or strings are allocated. The record
+    /// and episode budgets apply to this one record as well as to streams. The
+    /// final typed deserializer still allocates the accepted payload, bounded
+    /// by the configured record and structural budgets; custom `O`, `A`, or
+    /// `R` deserializers may impose additional allocations outside this
+    /// contract.
+    pub fn parse_line_with_limits(
+        line: &str,
+        limits: impl Into<DatasetLimits>,
+    ) -> GymnasiumResult<Self> {
+        let limits = limits.into();
+        let preflight = preflight_json(line, &limits, None)?;
+        check_single_record_limits(preflight.kind, &limits)?;
         let record = serde_json::from_str::<JsonlRecord<DatasetMetadata, Episode<O, A, R>>>(line)
             .map_err(|err| {
             GymnasiumError::ValueError(format!("Failed to deserialize trajectory record: {err}"))
@@ -119,8 +147,18 @@ impl JsonlTrajectoryWriter<File> {
         })
     }
 
+    /// Opens a direct append stream.
+    ///
+    /// Append mode is intentionally non-transactional: bytes become visible
+    /// as they are flushed, and this writer makes no atomic-publication or
+    /// crash-durability guarantee. The destination parent must already be a
+    /// trusted, stable, pre-existing real directory, and final symlink/reparse
+    /// targets (including symlink ancestors) are rejected before opening it.
+    /// The same platform-specific missing-name alias policy as transactional
+    /// writers applies.
     pub fn append(path: impl AsRef<Path>) -> GymnasiumResult<Self> {
-        let writer = OpenOptions::new().create(true).append(true).open(path)?;
+        let path = validate_direct_output_path(path.as_ref())?;
+        let writer = OpenOptions::new().create(true).append(true).open(&path)?;
         let needs_separator = writer.metadata()?.len() > 0;
         Ok(Self {
             writer: Some(BufWriter::new(writer)),
@@ -188,7 +226,7 @@ where
             Ok(()) => {
                 tracing::debug!(
                     format = "jsonl",
-                    env_id = %batch.metadata().env_id(),
+                    env_id = batch.metadata().env_id(),
                     episode_count = batch.len(),
                     "trajectory batch write completed"
                 );
@@ -231,7 +269,18 @@ where
 impl JsonlTrajectoryReader<BufReader<File>> {
     /// Opens a trajectory JSONL file for buffered streaming reads.
     pub fn open(path: impl AsRef<Path>) -> GymnasiumResult<Self> {
-        Ok(Self::new(BufReader::new(File::open(path)?)))
+        Self::open_with_limits(path, DatasetLimits::default())
+    }
+
+    /// Opens a trajectory JSONL file with an explicit resource budget.
+    pub fn open_with_limits(
+        path: impl AsRef<Path>,
+        limits: impl Into<DatasetLimits>,
+    ) -> GymnasiumResult<Self> {
+        Ok(Self::new_with_limits(
+            BufReader::new(File::open(path)?),
+            limits,
+        ))
     }
 }
 
@@ -242,14 +291,41 @@ where
     /// Wraps an existing buffered reader at physical line one.
     #[must_use]
     pub fn new(reader: B) -> Self {
+        Self::new_with_limits(reader, DatasetLimits::default())
+    }
+
+    /// Wraps an existing buffered reader with an explicit resource budget.
+    ///
+    /// Physical lines are copied in bounded chunks using [`BufRead::fill_buf`]
+    /// and [`BufRead::consume`], so a line over the configured record limit is
+    /// rejected before the rest of that line is materialized.
+    #[must_use]
+    pub fn new_with_limits(reader: B, limits: impl Into<DatasetLimits>) -> Self {
         Self {
             reader,
-            line: String::new(),
+            line: Vec::new(),
             line_number: 0,
             byte_offset: 0,
+            record_count: 0,
+            episode_count: 0,
+            limits: limits.into(),
             saw_metadata: false,
+            physical_read_failed: false,
             pending_metadata: None,
         }
+    }
+
+    /// Replaces this reader's resource budget.
+    #[must_use]
+    pub fn with_limits(mut self, limits: impl Into<DatasetLimits>) -> Self {
+        self.limits = limits.into();
+        self
+    }
+
+    /// Returns the budget used by this reader.
+    #[must_use]
+    pub const fn limits(&self) -> &DatasetLimits {
+        &self.limits
     }
 
     /// Returns the underlying reader, discarding any buffered lookahead
@@ -266,21 +342,59 @@ where
         A: serde::de::DeserializeOwned,
         R: serde::de::DeserializeOwned,
     {
+        if self.physical_read_failed {
+            return Err(GymnasiumError::ValueError(
+                "JSONL reader cannot continue after a physical input error".to_string(),
+            ));
+        }
+
         loop {
-            self.line.clear();
-            let byte_offset = self.byte_offset;
-            let byte_len = self.reader.read_line(&mut self.line)?;
-            if byte_len == 0 {
+            let physical_line = self.read_physical_line().inspect_err(|_| {
+                self.physical_read_failed = true;
+            })?;
+            let Some((byte_offset, byte_len)) = physical_line else {
                 return Ok(None);
-            }
-            self.byte_offset += byte_len as u64;
-            self.line_number = self.line_number.saturating_add(1);
-            if self.line.trim().is_empty() {
+            };
+            let line_number = self.line_number;
+            let line = std::str::from_utf8(&self.line).map_err(|err| {
+                GymnasiumError::ValueError(format!(
+                    "Failed to decode trajectory record at line {line_number} as UTF-8: {err}"
+                ))
+            })?;
+            if line.trim().is_empty() {
                 continue;
             }
 
+            check_count(
+                DatasetLimit::Records,
+                self.record_count,
+                self.limits.max_records(),
+                line_number,
+            )?;
+            self.record_count = self.record_count.checked_add(1).ok_or_else(|| {
+                limit_error(DatasetLimit::Records, u64::MAX, u64::MAX, Some(line_number))
+            })?;
+
+            let preflight = preflight_json(line, &self.limits, Some(line_number))?;
+            if preflight.kind == JsonlRecordKind::Episode {
+                check_count(
+                    DatasetLimit::Episodes,
+                    self.episode_count,
+                    self.limits.max_episodes(),
+                    line_number,
+                )?;
+                self.episode_count = self.episode_count.checked_add(1).ok_or_else(|| {
+                    limit_error(
+                        DatasetLimit::Episodes,
+                        u64::MAX,
+                        u64::MAX,
+                        Some(line_number),
+                    )
+                })?;
+            }
+
             let record =
-                serde_json::from_str::<JsonlRecord<DatasetMetadata, Episode<O, A, R>>>(&self.line)
+                serde_json::from_str::<JsonlRecord<DatasetMetadata, Episode<O, A, R>>>(line)
                     .map_err(|err| {
                         GymnasiumError::ValueError(format!(
                             "Failed to deserialize trajectory record at line {}: {err}",
@@ -388,12 +502,160 @@ where
             }
         }
     }
+
+    fn read_physical_line(&mut self) -> GymnasiumResult<Option<(u64, usize)>> {
+        self.line.clear();
+        let byte_offset = self.byte_offset;
+        loop {
+            let (take, has_newline, next_line_number, next_offset) = {
+                let buffer = self.reader.fill_buf()?;
+                if buffer.is_empty() {
+                    if self.line.is_empty() {
+                        return Ok(None);
+                    }
+                    self.line_number = self
+                        .line_number
+                        .checked_add(1)
+                        .ok_or_else(line_number_overflow)?;
+                    return Ok(Some((byte_offset, self.line.len())));
+                }
+                let next_line_number = self
+                    .line_number
+                    .checked_add(1)
+                    .ok_or_else(line_number_overflow)?;
+                let newline = buffer.iter().position(|byte| *byte == b'\n');
+                let take = newline.map_or(Ok(buffer.len()), |index| {
+                    index.checked_add(1).ok_or_else(line_number_overflow)
+                })?;
+
+                let remaining_record = self
+                    .limits
+                    .max_record_bytes()
+                    .saturating_sub(self.line.len());
+                if take > remaining_record {
+                    return Err(limit_error(
+                        DatasetLimit::RecordBytes,
+                        u64::try_from(self.limits.max_record_bytes()).unwrap_or(u64::MAX),
+                        u64::try_from(self.limits.max_record_bytes())
+                            .unwrap_or(u64::MAX)
+                            .saturating_add(1),
+                        Some(next_line_number),
+                    ));
+                }
+
+                let take_u64 = u64::try_from(take).unwrap_or(u64::MAX);
+                let next_offset = self.byte_offset.checked_add(take_u64).ok_or_else(|| {
+                    limit_error(
+                        DatasetLimit::TotalBytes,
+                        self.limits.max_total_bytes(),
+                        u64::MAX,
+                        Some(next_line_number),
+                    )
+                })?;
+                if next_offset > self.limits.max_total_bytes() {
+                    return Err(limit_error(
+                        DatasetLimit::TotalBytes,
+                        self.limits.max_total_bytes(),
+                        next_offset,
+                        Some(next_line_number),
+                    ));
+                }
+
+                self.line.extend_from_slice(&buffer[..take]);
+                (take, newline.is_some(), next_line_number, next_offset)
+            };
+
+            self.reader.consume(take);
+            self.byte_offset = next_offset;
+            if has_newline {
+                self.line_number = next_line_number;
+                return Ok(Some((byte_offset, self.line.len())));
+            }
+        }
+    }
+}
+
+fn limit_error(
+    resource: DatasetLimit,
+    limit: u64,
+    observed: u64,
+    line_number: Option<usize>,
+) -> GymnasiumError {
+    GymnasiumError::DatasetLimitExceeded {
+        resource,
+        limit,
+        observed,
+        location: DatasetLimitLocation::new(line_number),
+    }
+}
+
+fn line_number_overflow() -> GymnasiumError {
+    GymnasiumError::ValueError("JSONL physical line number overflow".to_string())
+}
+
+fn check_record_bytes(
+    byte_len: usize,
+    limits: &DatasetLimits,
+    line_number: Option<usize>,
+) -> GymnasiumResult<()> {
+    let observed = u64::try_from(byte_len).unwrap_or(u64::MAX);
+    let limit = u64::try_from(limits.max_record_bytes()).unwrap_or(u64::MAX);
+    if byte_len > limits.max_record_bytes() {
+        return Err(limit_error(
+            DatasetLimit::RecordBytes,
+            limit,
+            observed,
+            line_number,
+        ));
+    }
+    if observed > limits.max_total_bytes() {
+        return Err(limit_error(
+            DatasetLimit::TotalBytes,
+            limits.max_total_bytes(),
+            observed,
+            line_number,
+        ));
+    }
+    Ok(())
+}
+
+fn check_count(
+    resource: DatasetLimit,
+    count: usize,
+    limit: usize,
+    line_number: usize,
+) -> GymnasiumResult<()> {
+    if count >= limit {
+        let observed = count
+            .checked_add(1)
+            .map_or(u64::MAX, |value| u64::try_from(value).unwrap_or(u64::MAX));
+        return Err(limit_error(
+            resource,
+            u64::try_from(limit).unwrap_or(u64::MAX),
+            observed,
+            Some(line_number),
+        ));
+    }
+    Ok(())
+}
+
+fn check_single_record_limits(
+    kind: JsonlRecordKind,
+    limits: &DatasetLimits,
+) -> GymnasiumResult<()> {
+    if limits.max_records() == 0 {
+        return Err(limit_error(DatasetLimit::Records, 0, 1, None));
+    }
+    if kind == JsonlRecordKind::Episode && limits.max_episodes() == 0 {
+        return Err(limit_error(DatasetLimit::Episodes, 0, 1, None));
+    }
+    Ok(())
 }
 
 fn log_batch_read<O, A, R>(batch: &TrajectoryBatch<O, A, R>) {
     tracing::debug!(
         format = "jsonl",
-        env_id = %batch.metadata().env_id(),
+        env_id = batch.metadata().env_id(),
         episode_count = batch.len(),
         "trajectory batch read completed"
     );
@@ -410,6 +672,671 @@ fn validate_jsonl_metadata(metadata: &DatasetMetadata, line_number: usize) -> Gy
     Ok(())
 }
 
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum JsonlRecordKind {
+    Unknown,
+    Metadata,
+    Episode,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+struct JsonPreflight {
+    kind: JsonlRecordKind,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum JsonContext {
+    Record,
+    Type,
+    Payload,
+    Reset,
+    Transition,
+    TransitionsArray,
+    Tensor,
+    TensorValues,
+    Info,
+    InfoValues,
+    InfoDynamic,
+    Other,
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum JsonStringKind {
+    Other,
+    Type,
+    Payload,
+    Reset,
+    Observation,
+    Info,
+    Action,
+    FinalObservation,
+    Values,
+    Transitions,
+    Metadata,
+    Episode,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct JsonValueSummary {
+    string_kind: JsonStringKind,
+}
+
+struct JsonPreflightScanner<'a> {
+    bytes: &'a [u8],
+    position: usize,
+    limits: &'a DatasetLimits,
+    line_number: Option<usize>,
+    json_elements: usize,
+    transition_elements: usize,
+    record_kind: JsonlRecordKind,
+    enforce_episode_paths: bool,
+}
+
+fn preflight_json(
+    line: &str,
+    limits: &DatasetLimits,
+    line_number: Option<usize>,
+) -> GymnasiumResult<JsonPreflight> {
+    check_record_bytes(line.len(), limits, line_number)?;
+    let first_pass = JsonPreflightScanner::new(line, limits, line_number, false).scan()?;
+    // Identify the tagged wire record before applying tensor/transition path
+    // budgets. Metadata and unknown payload objects may contain custom keys
+    // with those names, so they stay governed by generic JSON limits.
+    if first_pass.kind == JsonlRecordKind::Episode {
+        JsonPreflightScanner::new(line, limits, line_number, true).scan()?;
+    }
+    Ok(JsonPreflight {
+        kind: first_pass.kind,
+    })
+}
+
+impl<'a> JsonPreflightScanner<'a> {
+    fn new(
+        line: &'a str,
+        limits: &'a DatasetLimits,
+        line_number: Option<usize>,
+        enforce_episode_paths: bool,
+    ) -> Self {
+        Self {
+            bytes: line.as_bytes(),
+            position: 0,
+            limits,
+            line_number,
+            json_elements: 0,
+            transition_elements: 0,
+            record_kind: JsonlRecordKind::Unknown,
+            enforce_episode_paths,
+        }
+    }
+
+    fn scan(mut self) -> GymnasiumResult<JsonPreflight> {
+        self.skip_whitespace();
+        self.parse_value(JsonContext::Record, 0)?;
+        self.skip_whitespace();
+        if self.position != self.bytes.len() {
+            return self.syntax_error("trailing characters after the JSON value");
+        }
+        Ok(JsonPreflight {
+            kind: self.record_kind,
+        })
+    }
+
+    fn parse_value(
+        &mut self,
+        context: JsonContext,
+        depth: usize,
+    ) -> GymnasiumResult<JsonValueSummary> {
+        self.skip_whitespace();
+        let Some(byte) = self.bytes.get(self.position).copied() else {
+            return self.syntax_error("expected a JSON value");
+        };
+        match byte {
+            b'{' => self.parse_object(context, depth),
+            b'[' => self.parse_array(context, depth),
+            b'"' => {
+                let string = self.parse_string()?;
+                Ok(JsonValueSummary {
+                    string_kind: string.kind,
+                })
+            }
+            b'-' | b'0'..=b'9' => {
+                self.parse_number()?;
+                Ok(JsonValueSummary {
+                    string_kind: JsonStringKind::Other,
+                })
+            }
+            b't' => {
+                self.parse_literal(b"true")?;
+                Ok(JsonValueSummary {
+                    string_kind: JsonStringKind::Other,
+                })
+            }
+            b'f' => {
+                self.parse_literal(b"false")?;
+                Ok(JsonValueSummary {
+                    string_kind: JsonStringKind::Other,
+                })
+            }
+            b'n' => {
+                self.parse_literal(b"null")?;
+                Ok(JsonValueSummary {
+                    string_kind: JsonStringKind::Other,
+                })
+            }
+            _ => self.syntax_error("unexpected byte while parsing a JSON value"),
+        }
+    }
+
+    fn parse_object(
+        &mut self,
+        context: JsonContext,
+        parent_depth: usize,
+    ) -> GymnasiumResult<JsonValueSummary> {
+        let depth = parent_depth.checked_add(1).ok_or_else(|| {
+            limit_error(
+                DatasetLimit::JsonDepth,
+                u64::try_from(self.limits.max_json_depth()).unwrap_or(u64::MAX),
+                u64::MAX,
+                self.line_number,
+            )
+        })?;
+        self.check_limit(DatasetLimit::JsonDepth, depth, self.limits.max_json_depth())?;
+        self.position += 1;
+        self.skip_whitespace();
+        if self.take_if(b'}') {
+            return Ok(JsonValueSummary {
+                string_kind: JsonStringKind::Other,
+            });
+        }
+
+        loop {
+            self.bump_json_elements()?;
+            let key = self.parse_string()?;
+            self.skip_whitespace();
+            self.expect_byte(b':')?;
+            let child_context = if self.enforce_episode_paths {
+                match (context, key.kind) {
+                    (JsonContext::Record, JsonStringKind::Type) => JsonContext::Type,
+                    (JsonContext::Record, JsonStringKind::Payload) => JsonContext::Payload,
+                    (JsonContext::Payload, JsonStringKind::Reset) => JsonContext::Reset,
+                    (JsonContext::Payload, JsonStringKind::Transitions) => {
+                        JsonContext::TransitionsArray
+                    }
+                    (JsonContext::Reset, JsonStringKind::Observation) => JsonContext::Tensor,
+                    (JsonContext::Reset, JsonStringKind::Info) => JsonContext::Info,
+                    (JsonContext::Transition, JsonStringKind::Action)
+                    | (JsonContext::Transition, JsonStringKind::Observation)
+                    | (JsonContext::Transition, JsonStringKind::FinalObservation) => {
+                        JsonContext::Tensor
+                    }
+                    (JsonContext::Transition, JsonStringKind::Info) => JsonContext::Info,
+                    (JsonContext::Tensor, JsonStringKind::Values) => JsonContext::TensorValues,
+                    (JsonContext::Info, JsonStringKind::Values) => JsonContext::InfoValues,
+                    (JsonContext::InfoValues, _) => JsonContext::InfoDynamic,
+                    (JsonContext::InfoDynamic, _) => JsonContext::InfoDynamic,
+                    _ => JsonContext::Other,
+                }
+            } else if context == JsonContext::Record && key.kind == JsonStringKind::Type {
+                JsonContext::Type
+            } else {
+                JsonContext::Other
+            };
+            let value = self.parse_value(child_context, depth)?;
+            if context == JsonContext::Record && key.kind == JsonStringKind::Type {
+                self.record_kind = match (self.record_kind, value.string_kind) {
+                    (_, JsonStringKind::Episode) | (JsonlRecordKind::Episode, _) => {
+                        JsonlRecordKind::Episode
+                    }
+                    (_, JsonStringKind::Metadata) => JsonlRecordKind::Metadata,
+                    (kind, _) => kind,
+                };
+            }
+            self.skip_whitespace();
+            if self.take_if(b'}') {
+                break;
+            }
+            self.expect_byte(b',')?;
+            self.skip_whitespace();
+            if self.bytes.get(self.position) == Some(&b'}') {
+                return self.syntax_error("trailing comma in a JSON object");
+            }
+        }
+
+        Ok(JsonValueSummary {
+            string_kind: JsonStringKind::Other,
+        })
+    }
+
+    fn parse_array(
+        &mut self,
+        context: JsonContext,
+        parent_depth: usize,
+    ) -> GymnasiumResult<JsonValueSummary> {
+        let depth = parent_depth.checked_add(1).ok_or_else(|| {
+            limit_error(
+                DatasetLimit::JsonDepth,
+                u64::try_from(self.limits.max_json_depth()).unwrap_or(u64::MAX),
+                u64::MAX,
+                self.line_number,
+            )
+        })?;
+        self.check_limit(DatasetLimit::JsonDepth, depth, self.limits.max_json_depth())?;
+        self.position += 1;
+        self.skip_whitespace();
+        let mut length = 0_usize;
+        if self.take_if(b']') {
+            return Ok(JsonValueSummary {
+                string_kind: JsonStringKind::Other,
+            });
+        }
+
+        loop {
+            let next_length = length.checked_add(1).ok_or_else(|| {
+                limit_error(
+                    DatasetLimit::JsonElements,
+                    u64::try_from(self.limits.max_json_elements()).unwrap_or(u64::MAX),
+                    u64::MAX,
+                    self.line_number,
+                )
+            })?;
+            self.bump_json_elements()?;
+            match context {
+                JsonContext::TensorValues => self.check_limit(
+                    DatasetLimit::TensorElements,
+                    next_length,
+                    self.limits.max_tensor_elements(),
+                )?,
+                JsonContext::TransitionsArray => {
+                    let transition_elements = self.bump_transition_elements()?;
+                    self.check_limit(
+                        DatasetLimit::TransitionsPerEpisode,
+                        transition_elements,
+                        self.limits.max_transitions_per_episode(),
+                    )?;
+                }
+                _ => {}
+            }
+            let element_context = match context {
+                JsonContext::TransitionsArray => JsonContext::Transition,
+                _ => JsonContext::Other,
+            };
+            self.parse_value(element_context, depth)?;
+            length = next_length;
+            self.skip_whitespace();
+            if self.take_if(b']') {
+                break;
+            }
+            self.expect_byte(b',')?;
+            self.skip_whitespace();
+            if self.bytes.get(self.position) == Some(&b']') {
+                return self.syntax_error("trailing comma in a JSON array");
+            }
+        }
+
+        Ok(JsonValueSummary {
+            string_kind: JsonStringKind::Other,
+        })
+    }
+
+    fn parse_string(&mut self) -> GymnasiumResult<JsonString> {
+        self.expect_byte(b'"')?;
+        let mut segment_start = self.position;
+        let mut decoded_bytes = 0_usize;
+        let mut keyword = KeywordBuffer::new();
+        loop {
+            let Some(byte) = self.bytes.get(self.position).copied() else {
+                return self.syntax_error("unterminated JSON string");
+            };
+            match byte {
+                b'"' => {
+                    self.add_string_segment(
+                        &mut decoded_bytes,
+                        &mut keyword,
+                        segment_start,
+                        self.position,
+                    )?;
+                    self.position += 1;
+                    return Ok(JsonString {
+                        kind: keyword.kind(),
+                    });
+                }
+                b'\\' => {
+                    self.add_string_segment(
+                        &mut decoded_bytes,
+                        &mut keyword,
+                        segment_start,
+                        self.position,
+                    )?;
+                    self.position += 1;
+                    self.parse_escape(&mut decoded_bytes, &mut keyword)?;
+                    segment_start = self.position;
+                }
+                0..=0x1f => return self.syntax_error("control byte in a JSON string"),
+                _ => self.position += 1,
+            }
+        }
+    }
+
+    fn parse_escape(
+        &mut self,
+        decoded_bytes: &mut usize,
+        keyword: &mut KeywordBuffer,
+    ) -> GymnasiumResult<()> {
+        let Some(escape) = self.bytes.get(self.position).copied() else {
+            return self.syntax_error("unterminated JSON escape");
+        };
+        self.position += 1;
+        match escape {
+            b'"' | b'\\' | b'/' | b'b' | b'f' | b'n' | b'r' | b't' => {
+                keyword.push(match escape {
+                    b'b' => 8,
+                    b'f' => 12,
+                    b'n' => b'\n',
+                    b'r' => b'\r',
+                    b't' => b'\t',
+                    value => value,
+                });
+                self.add_string_bytes(decoded_bytes, 1)
+            }
+            b'u' => {
+                let first = self.parse_hex_quad()?;
+                let code_point = if (0xD800..=0xDBFF).contains(&first) {
+                    let marker_end = self
+                        .position
+                        .checked_add(2)
+                        .ok_or_else(|| self.syntax_error_value("truncated Unicode escape"))?;
+                    if self.bytes.get(self.position..marker_end) != Some(b"\\u") {
+                        return self
+                            .syntax_error("high surrogate is not followed by a low surrogate");
+                    }
+                    self.position = marker_end;
+                    let second = self.parse_hex_quad()?;
+                    if !(0xDC00..=0xDFFF).contains(&second) {
+                        return self.syntax_error("invalid low surrogate in a JSON string");
+                    }
+                    0x1_0000 + ((u32::from(first) - 0xD800) << 10) + u32::from(second) - 0xDC00
+                } else if (0xDC00..=0xDFFF).contains(&first) {
+                    return self.syntax_error("unpaired low surrogate in a JSON string");
+                } else {
+                    u32::from(first)
+                };
+                let width = char::from_u32(code_point)
+                    .ok_or_else(|| self.syntax_error_value("invalid Unicode scalar value"))?
+                    .len_utf8();
+                if code_point <= 0x7f {
+                    keyword.push(u8::try_from(code_point).unwrap_or_default());
+                } else {
+                    keyword.invalidate();
+                }
+                self.add_string_bytes(decoded_bytes, width)
+            }
+            _ => self.syntax_error("invalid escape in a JSON string"),
+        }
+    }
+
+    fn parse_hex_quad(&mut self) -> GymnasiumResult<u16> {
+        let end = self
+            .position
+            .checked_add(4)
+            .ok_or_else(|| self.syntax_error_value("truncated Unicode escape"))?;
+        let Some(digits) = self.bytes.get(self.position..end) else {
+            return self.syntax_error("truncated Unicode escape");
+        };
+        let mut value = 0_u16;
+        for digit in digits {
+            let nibble = match digit {
+                b'0'..=b'9' => digit - b'0',
+                b'a'..=b'f' => digit - b'a' + 10,
+                b'A'..=b'F' => digit - b'A' + 10,
+                _ => return self.syntax_error("invalid hexadecimal Unicode escape"),
+            };
+            value = (value << 4) | u16::from(nibble);
+        }
+        self.position = end;
+        Ok(value)
+    }
+
+    fn add_string_segment(
+        &self,
+        decoded_bytes: &mut usize,
+        keyword: &mut KeywordBuffer,
+        start: usize,
+        end: usize,
+    ) -> GymnasiumResult<()> {
+        let segment = std::str::from_utf8(&self.bytes[start..end]).map_err(|err| {
+            GymnasiumError::ValueError(format!(
+                "Invalid UTF-8 in JSON string at byte {}: {err}",
+                start
+            ))
+        })?;
+        for byte in segment.bytes() {
+            keyword.push(byte);
+        }
+        self.add_string_bytes(decoded_bytes, segment.len())
+    }
+
+    fn add_string_bytes(&self, decoded_bytes: &mut usize, amount: usize) -> GymnasiumResult<()> {
+        let next = decoded_bytes.checked_add(amount).ok_or_else(|| {
+            limit_error(
+                DatasetLimit::StringBytes,
+                u64::try_from(self.limits.max_string_bytes()).unwrap_or(u64::MAX),
+                u64::MAX,
+                self.line_number,
+            )
+        })?;
+        if next > self.limits.max_string_bytes() {
+            return Err(limit_error(
+                DatasetLimit::StringBytes,
+                u64::try_from(self.limits.max_string_bytes()).unwrap_or(u64::MAX),
+                u64::try_from(next).unwrap_or(u64::MAX),
+                self.line_number,
+            ));
+        }
+        *decoded_bytes = next;
+        Ok(())
+    }
+
+    fn parse_number(&mut self) -> GymnasiumResult<()> {
+        if self.take_if(b'-') && self.bytes.get(self.position).is_none() {
+            return self.syntax_error("truncated JSON number");
+        }
+        match self.bytes.get(self.position).copied() {
+            Some(b'0') => self.position += 1,
+            Some(b'1'..=b'9') => {
+                self.position += 1;
+                while matches!(self.bytes.get(self.position), Some(b'0'..=b'9')) {
+                    self.position += 1;
+                }
+            }
+            _ => return self.syntax_error("invalid JSON number"),
+        }
+        if self.take_if(b'.') {
+            let start = self.position;
+            while matches!(self.bytes.get(self.position), Some(b'0'..=b'9')) {
+                self.position += 1;
+            }
+            if start == self.position {
+                return self.syntax_error("JSON number fraction has no digits");
+            }
+        }
+        if self.take_if(b'e') || self.take_if(b'E') {
+            let _ = self.take_if(b'+') || self.take_if(b'-');
+            let start = self.position;
+            while matches!(self.bytes.get(self.position), Some(b'0'..=b'9')) {
+                self.position += 1;
+            }
+            if start == self.position {
+                return self.syntax_error("JSON number exponent has no digits");
+            }
+        }
+        Ok(())
+    }
+
+    fn parse_literal(&mut self, literal: &[u8]) -> GymnasiumResult<()> {
+        let end = self
+            .position
+            .checked_add(literal.len())
+            .ok_or_else(|| self.syntax_error_value("truncated JSON literal"))?;
+        if self.bytes.get(self.position..end) != Some(literal) {
+            return self.syntax_error("invalid JSON literal");
+        }
+        self.position = end;
+        Ok(())
+    }
+
+    fn bump_json_elements(&mut self) -> GymnasiumResult<()> {
+        let next = self.json_elements.checked_add(1).ok_or_else(|| {
+            limit_error(
+                DatasetLimit::JsonElements,
+                u64::try_from(self.limits.max_json_elements()).unwrap_or(u64::MAX),
+                u64::MAX,
+                self.line_number,
+            )
+        })?;
+        if next > self.limits.max_json_elements() {
+            return Err(limit_error(
+                DatasetLimit::JsonElements,
+                u64::try_from(self.limits.max_json_elements()).unwrap_or(u64::MAX),
+                u64::try_from(next).unwrap_or(u64::MAX),
+                self.line_number,
+            ));
+        }
+        self.json_elements = next;
+        Ok(())
+    }
+
+    fn bump_transition_elements(&mut self) -> GymnasiumResult<usize> {
+        let next = self.transition_elements.checked_add(1).ok_or_else(|| {
+            limit_error(
+                DatasetLimit::TransitionsPerEpisode,
+                u64::try_from(self.limits.max_transitions_per_episode()).unwrap_or(u64::MAX),
+                u64::MAX,
+                self.line_number,
+            )
+        })?;
+        self.transition_elements = next;
+        Ok(next)
+    }
+
+    fn check_limit(
+        &self,
+        resource: DatasetLimit,
+        observed: usize,
+        limit: usize,
+    ) -> GymnasiumResult<()> {
+        if observed > limit {
+            return Err(limit_error(
+                resource,
+                u64::try_from(limit).unwrap_or(u64::MAX),
+                u64::try_from(observed).unwrap_or(u64::MAX),
+                self.line_number,
+            ));
+        }
+        Ok(())
+    }
+
+    fn skip_whitespace(&mut self) {
+        while matches!(
+            self.bytes.get(self.position),
+            Some(b' ' | b'\n' | b'\r' | b'\t')
+        ) {
+            self.position += 1;
+        }
+    }
+
+    fn take_if(&mut self, expected: u8) -> bool {
+        if self.bytes.get(self.position) == Some(&expected) {
+            self.position += 1;
+            true
+        } else {
+            false
+        }
+    }
+
+    fn expect_byte(&mut self, expected: u8) -> GymnasiumResult<()> {
+        if self.take_if(expected) {
+            Ok(())
+        } else {
+            self.syntax_error("unexpected byte in JSON structure")
+        }
+    }
+
+    fn syntax_error<T>(&self, message: &str) -> GymnasiumResult<T> {
+        Err(GymnasiumError::ValueError(format!(
+            "Failed to preflight JSON trajectory record at byte {}{}: {message}",
+            self.position,
+            self.line_number
+                .map_or(String::new(), |line| format!(" on line {line}")),
+        )))
+    }
+
+    fn syntax_error_value(&self, message: &str) -> GymnasiumError {
+        GymnasiumError::ValueError(format!(
+            "Failed to preflight JSON trajectory record at byte {}{}: {message}",
+            self.position,
+            self.line_number
+                .map_or(String::new(), |line| format!(" on line {line}")),
+        ))
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+struct JsonString {
+    kind: JsonStringKind,
+}
+
+struct KeywordBuffer {
+    bytes: [u8; 24],
+    length: usize,
+    valid: bool,
+}
+
+impl KeywordBuffer {
+    fn new() -> Self {
+        Self {
+            bytes: [0; 24],
+            length: 0,
+            valid: true,
+        }
+    }
+
+    fn push(&mut self, byte: u8) {
+        if !self.valid {
+            return;
+        }
+        if let Some(slot) = self.bytes.get_mut(self.length) {
+            *slot = byte;
+            self.length += 1;
+        } else {
+            self.valid = false;
+        }
+    }
+
+    fn invalidate(&mut self) {
+        self.valid = false;
+    }
+
+    fn kind(&self) -> JsonStringKind {
+        if !self.valid {
+            return JsonStringKind::Other;
+        }
+        match &self.bytes[..self.length] {
+            b"type" => JsonStringKind::Type,
+            b"payload" => JsonStringKind::Payload,
+            b"reset" => JsonStringKind::Reset,
+            b"observation" => JsonStringKind::Observation,
+            b"info" => JsonStringKind::Info,
+            b"action" => JsonStringKind::Action,
+            b"final_observation" => JsonStringKind::FinalObservation,
+            b"values" => JsonStringKind::Values,
+            b"transitions" => JsonStringKind::Transitions,
+            b"metadata" => JsonStringKind::Metadata,
+            b"episode" => JsonStringKind::Episode,
+            _ => JsonStringKind::Other,
+        }
+    }
+}
+
 #[derive(serde::Deserialize, serde::Serialize)]
 #[serde(tag = "type", content = "payload", rename_all = "snake_case")]
 enum JsonlRecord<M, E> {
@@ -423,9 +1350,13 @@ mod jsonl_reader_tests {
         AutoResetMode, DatasetMetadata, Episode, Info, ResetRecord, TensorRecord, TrajectoryBatch,
         Transition, DATASET_SCHEMA_VERSION,
     };
-    use super::{JsonlRecord, JsonlTrajectoryReader, JsonlTrajectoryWriter};
+    use super::{DatasetLimits, JsonlRecord, JsonlTrajectoryReader, JsonlTrajectoryWriter};
+    use crate::GymnasiumError;
     use std::time::{SystemTime, UNIX_EPOCH};
-    use std::{fs, io::Cursor};
+    use std::{
+        fs,
+        io::{self, BufRead, Cursor, Read},
+    };
 
     type TestBatch = TrajectoryBatch<i64, i64, f64>;
 
@@ -476,6 +1407,55 @@ mod jsonl_reader_tests {
         bytes
     }
 
+    struct ShrinkingChunkReader {
+        bytes: Vec<u8>,
+        position: usize,
+        fill_calls: usize,
+        last_len: usize,
+    }
+
+    impl ShrinkingChunkReader {
+        fn new(bytes: Vec<u8>) -> Self {
+            Self {
+                bytes,
+                position: 0,
+                fill_calls: 0,
+                last_len: 0,
+            }
+        }
+    }
+
+    impl Read for ShrinkingChunkReader {
+        fn read(&mut self, output: &mut [u8]) -> io::Result<usize> {
+            let available = self.fill_buf()?;
+            let count = available.len().min(output.len());
+            output[..count].copy_from_slice(&available[..count]);
+            self.consume(count);
+            Ok(count)
+        }
+    }
+
+    impl BufRead for ShrinkingChunkReader {
+        fn fill_buf(&mut self) -> io::Result<&[u8]> {
+            let remaining = &self.bytes[self.position..];
+            let chunk_len = if self.fill_calls.is_multiple_of(2) {
+                remaining.len().min(16)
+            } else {
+                remaining.len().min(1)
+            };
+            self.fill_calls += 1;
+            self.last_len = chunk_len;
+            Ok(&remaining[..chunk_len])
+        }
+
+        fn consume(&mut self, amount: usize) {
+            assert!(amount <= self.last_len);
+            self.position += amount;
+            self.fill_calls = 0;
+            self.last_len = 0;
+        }
+    }
+
     #[test]
     fn jsonl_reader_round_trips_one_batch_and_finishes_with_none() {
         let expected = batch("single", 1, 2.5);
@@ -488,6 +1468,271 @@ mod jsonl_reader_tests {
         );
         assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), None);
         assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), None);
+    }
+
+    #[test]
+    fn jsonl_reader_uses_each_bufread_chunk_before_refilling() {
+        let expected = batch("changing-buffer", 1, 2.5);
+        let bytes = write_batches(&[&expected]);
+        let mut reader = JsonlTrajectoryReader::new(ShrinkingChunkReader::new(bytes));
+
+        assert_eq!(
+            reader.next_batch::<i64, i64, f64>().unwrap(),
+            Some(expected)
+        );
+        assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), None);
+    }
+
+    #[test]
+    fn jsonl_reader_is_terminal_after_a_chunked_physical_limit_error() {
+        let expected = batch("must-not-resynchronize", 1, 2.5);
+        let mut bytes = vec![b' '; 16];
+        bytes.extend(write_batches(&[&expected]));
+        let limits = DatasetLimits::default().with_max_record_bytes(16);
+        let mut reader =
+            JsonlTrajectoryReader::new_with_limits(ShrinkingChunkReader::new(bytes), limits);
+
+        let first = reader
+            .next_record::<i64, i64, f64>()
+            .expect_err("the physical line must exceed the record limit");
+        assert!(matches!(first, GymnasiumError::DatasetLimitExceeded { .. }));
+
+        let retry = reader
+            .next_record::<i64, i64, f64>()
+            .expect_err("a partial physical line must never be reinterpreted as a new record");
+        assert!(retry
+            .to_string()
+            .contains("cannot continue after a physical input error"));
+    }
+
+    #[test]
+    fn jsonl_reader_rejects_an_oversized_record_before_deserialization() {
+        let limits = DatasetLimits::default().with_max_record_bytes(8);
+        let mut reader = JsonlTrajectoryReader::new_with_limits(
+            Cursor::new(b"{\"type\":\"metadata\"}\n".to_vec()),
+            limits,
+        );
+
+        let error = reader
+            .next_record::<i64, i64, f64>()
+            .expect_err("the physical record exceeds the configured bound");
+        assert!(matches!(error, GymnasiumError::DatasetLimitExceeded { .. }));
+        assert!(error.to_string().contains("record bytes"), "{error}");
+        assert!(error.to_string().contains("physical line 1"), "{error}");
+        assert_eq!(reader.into_inner().position(), 0);
+    }
+
+    #[test]
+    fn jsonl_reader_enforces_total_bytes_before_the_next_record() {
+        let bytes = write_batches(&[&batch("bounded", 1, 1.0)]);
+        let first_line_len = bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+        let limits = DatasetLimits::default().with_max_total_bytes(first_line_len as u64);
+        let mut reader = JsonlTrajectoryReader::new_with_limits(Cursor::new(bytes), limits);
+
+        assert!(reader.next_record::<i64, i64, f64>().unwrap().is_some());
+        let error = reader
+            .next_record::<i64, i64, f64>()
+            .expect_err("the second physical record exceeds the stream byte budget");
+        assert!(matches!(error, GymnasiumError::DatasetLimitExceeded { .. }));
+        assert!(error.to_string().contains("total bytes"), "{error}");
+    }
+
+    #[test]
+    fn jsonl_reader_enforces_record_and_episode_counts_before_deserialization() {
+        let bytes = write_batches(&[&batch("counts", 1, 1.0)]);
+
+        let mut record_reader = JsonlTrajectoryReader::new_with_limits(
+            Cursor::new(bytes.clone()),
+            DatasetLimits::default().with_max_records(1),
+        );
+        record_reader
+            .next_record::<i64, i64, f64>()
+            .unwrap()
+            .unwrap();
+        let error = record_reader
+            .next_record::<i64, i64, f64>()
+            .expect_err("the episode is the second record");
+        assert!(matches!(error, GymnasiumError::DatasetLimitExceeded { .. }));
+        assert!(error.to_string().contains("record count"), "{error}");
+
+        let mut episode_reader = JsonlTrajectoryReader::new_with_limits(
+            Cursor::new(bytes),
+            DatasetLimits::default().with_max_episodes(0),
+        );
+        episode_reader
+            .next_record::<i64, i64, f64>()
+            .unwrap()
+            .unwrap();
+        let error = episode_reader
+            .next_record::<i64, i64, f64>()
+            .expect_err("the episode exceeds the episode budget");
+        assert!(matches!(error, GymnasiumError::DatasetLimitExceeded { .. }));
+        assert!(error.to_string().contains("episode count"), "{error}");
+
+        let duplicate_transitions =
+            r#"{"type":"episode","payload":{"transitions":[0],"transitions":[1]}}"#;
+        let error = super::JsonlTrajectoryRecord::<i64, i64, f64>::parse_line_with_limits(
+            duplicate_transitions,
+            DatasetLimits::default().with_max_transitions_per_episode(1),
+        )
+        .expect_err("duplicate transitions arrays must share the episode budget");
+        assert!(matches!(error, GymnasiumError::DatasetLimitExceeded { .. }));
+        assert!(
+            error.to_string().contains("transitions per episode"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn jsonl_parser_enforces_json_depth_elements_tensor_and_string_limits() {
+        let cases = [
+            (
+                r#"{"outer":{}}"#,
+                DatasetLimits::default().with_max_json_depth(1),
+                "JSON depth",
+            ),
+            (
+                r#"{"first":1,"second":2}"#,
+                DatasetLimits::default().with_max_json_elements(1),
+                "JSON element count",
+            ),
+            (
+                r#"{"type":"episode","payload":{"reset":{"observation":{"shape":[1],"values":[0,1]}}}}"#,
+                DatasetLimits::default().with_max_tensor_elements(1),
+                "tensor element count",
+            ),
+            (
+                r#"{"type":"episode","payload":{"transitions":[0,1]}}"#,
+                DatasetLimits::default().with_max_transitions_per_episode(1),
+                "transitions per episode",
+            ),
+            (
+                r#"{"text":"abcdef"}"#,
+                DatasetLimits::default().with_max_string_bytes(5),
+                "string bytes",
+            ),
+        ];
+
+        for (line, limits, resource) in cases {
+            let error =
+                super::JsonlTrajectoryRecord::<i64, i64, f64>::parse_line_with_limits(line, limits)
+                    .expect_err("the preflight budget must reject the input");
+            assert!(
+                matches!(error, GymnasiumError::DatasetLimitExceeded { .. }),
+                "{error}"
+            );
+            assert!(error.to_string().contains(resource), "{error}");
+        }
+    }
+
+    #[test]
+    fn jsonl_preflight_counts_escaped_structural_names_and_values() {
+        let cases = [
+            (
+                r#"{"type":"episode","payload":{"transiti\u006fns":[0]}}"#,
+                DatasetLimits::default().with_max_transitions_per_episode(0),
+                "transitions per episode",
+            ),
+            (
+                r#"{"type":"episode","payload":{"reset":{"observation":{"shape":[1],"val\u0075es":[0]}}}}"#,
+                DatasetLimits::default().with_max_tensor_elements(0),
+                "tensor element count",
+            ),
+            (
+                r#"{"t\u0079pe":"epis\u006fde"}"#,
+                DatasetLimits::default().with_max_episodes(0),
+                "episode count",
+            ),
+        ];
+
+        for (line, limits, resource) in cases {
+            let mut reader = JsonlTrajectoryReader::new_with_limits(Cursor::new(line), limits);
+            let error = reader
+                .next_record::<i64, i64, f64>()
+                .expect_err("escaped structural strings still select the budget");
+            assert!(
+                matches!(error, GymnasiumError::DatasetLimitExceeded { .. }),
+                "{error}"
+            );
+            assert!(error.to_string().contains(resource), "{error}");
+        }
+
+        let error = super::JsonlTrajectoryRecord::<i64, i64, f64>::parse_line_with_limits(
+            r#"{"t\u0079pe":"epis\u006fde"}"#,
+            DatasetLimits::default().with_max_episodes(0),
+        )
+        .expect_err("single-record parsing must enforce its episode budget");
+        assert!(matches!(error, GymnasiumError::DatasetLimitExceeded { .. }));
+        assert!(error.to_string().contains("episode count"), "{error}");
+    }
+
+    #[test]
+    fn jsonl_preflight_limits_only_dataset_tensor_and_transition_paths() {
+        use super::super::InfoValue;
+        use std::collections::BTreeMap;
+
+        let mut nested = BTreeMap::new();
+        nested.insert(
+            "values".to_string(),
+            InfoValue::List(vec![InfoValue::I64(1), InfoValue::I64(2)]),
+        );
+        nested.insert(
+            "transitions".to_string(),
+            InfoValue::List(vec![InfoValue::I64(1), InfoValue::I64(2)]),
+        );
+        let mut info = Info::new();
+        info.insert("custom", InfoValue::Map(nested));
+
+        let mut episode = episode(1, 1.0);
+        episode.reset.info = info.clone();
+        episode.transitions[0].info = info;
+        let batch = TrajectoryBatch::new(
+            DatasetMetadata::new("nested-info", "rs/test"),
+            vec![episode],
+        );
+        let bytes = write_batches(&[&batch]);
+        let limits = DatasetLimits::default()
+            .with_max_tensor_elements(1)
+            .with_max_transitions_per_episode(1);
+        let mut reader = JsonlTrajectoryReader::new_with_limits(Cursor::new(bytes), limits);
+
+        assert!(reader
+            .next_batch::<i64, i64, f64>()
+            .expect("nested custom info should not consume dataset budgets")
+            .is_some());
+
+        let metadata = r#"{"type":"metadata","payload":{"name":"custom","env_id":"rs/test","gymnasium_rs_version":"0.1.0","package_version":null,"created_unix_seconds":0,"schema_version":1,"tags":{"values":"custom","transitions":"custom"}}}"#;
+        let parsed = super::JsonlTrajectoryRecord::<i64, i64, f64>::parse_line_with_limits(
+            metadata,
+            DatasetLimits::default()
+                .with_max_tensor_elements(0)
+                .with_max_transitions_per_episode(0),
+        )
+        .expect("metadata custom keys should not consume episode budgets");
+        assert!(matches!(parsed, super::JsonlTrajectoryRecord::Metadata(_)));
+    }
+
+    #[test]
+    fn jsonl_preflight_checks_duplicate_structural_keys_before_deserialization() {
+        let line = r#"{"type":"episode","payload":{"reset":{"observation":{"shape":[1],"values":[0],"val\u0075es":[0,1]}}}}"#;
+        let limits = DatasetLimits::default().with_max_tensor_elements(1);
+        let error =
+            super::JsonlTrajectoryRecord::<i64, i64, f64>::parse_line_with_limits(line, limits)
+                .expect_err("duplicate structural keys must not bypass tensor limits");
+        assert!(matches!(error, GymnasiumError::DatasetLimitExceeded { .. }));
+        assert!(
+            error.to_string().contains("tensor element count"),
+            "{error}"
+        );
+
+        let duplicate_type = r#"{"t\u0079pe":"episode","type":"metadata","payload":{}}"#;
+        let error = super::JsonlTrajectoryRecord::<i64, i64, f64>::parse_line_with_limits(
+            duplicate_type,
+            DatasetLimits::default().with_max_episodes(0),
+        )
+        .expect_err("an escaped duplicate episode tag must not bypass the episode limit");
+        assert!(matches!(error, GymnasiumError::DatasetLimitExceeded { .. }));
+        assert!(error.to_string().contains("episode count"), "{error}");
     }
 
     #[test]

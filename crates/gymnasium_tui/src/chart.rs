@@ -207,23 +207,22 @@ impl Widget for &TrendChart<'_> {
             return;
         }
 
-        let mut datasets = prepared
-            .series
-            .iter()
-            .enumerate()
-            .map(|(index, series)| {
-                Dataset::default()
-                    .name(series.name.clone())
-                    .data(&series.points)
-                    .marker(Marker::Braille)
-                    .graph_type(GraphType::Line)
-                    .style(Style::default().fg(PALETTE[index % PALETTE.len()]))
-            })
-            .collect::<Vec<_>>();
+        // Reserve the optional threshold slot up front so the push below cannot
+        // force a reallocation of the exactly-sized collection.
+        let mut datasets = Vec::with_capacity(prepared.series.len() + 1);
+        datasets.extend(prepared.series.iter().enumerate().map(|(index, series)| {
+            Dataset::default()
+                // Borrowed from `prepared`, which outlives these datasets.
+                .name(series.name.as_str())
+                .data(&series.points)
+                .marker(Marker::Braille)
+                .graph_type(GraphType::Line)
+                .style(Style::default().fg(PALETTE[index % PALETTE.len()]))
+        }));
         if let Some(threshold) = &prepared.threshold {
             datasets.push(
                 Dataset::default()
-                    .name(threshold.name.clone())
+                    .name(threshold.name.as_str())
                     .data(&threshold.points)
                     .marker(Marker::Braille)
                     .graph_type(GraphType::Line)

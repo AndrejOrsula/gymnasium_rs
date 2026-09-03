@@ -119,7 +119,7 @@ fn gymnasium_tui_manifest_matches_supported_feature_policy() {
         "ratatui-widgets = { workspace = true }",
         "thiserror = { workspace = true }",
         "insta = { workspace = true }",
-        "default = [\"envs\"]",
+        "default = []",
         "envs = [\"gymnasium/envs\"]",
         "graphics = [\"runner\", \"dep:ratatui-image\"]",
         "runner = [\"dep:ratatui\"]",
@@ -211,7 +211,7 @@ fn python_project_metadata_matches_release_target() {
         "Python package should keep the documented CPython support floor"
     );
     assert!(
-        pyproject.contains("dependencies = [\"gymnasium>=1.3.0,<2.0\"]"),
+        pyproject.contains("\"gymnasium>=1.3.0,<2.0\""),
         "Python package should keep the current Gymnasium compatibility bound"
     );
     assert!(

@@ -10,6 +10,8 @@
 //! same name and the same signature, so downstream code never mentions a
 //! backend-specific type.
 
+#[cfg(feature = "numpy")]
+use super::limits::PythonConversionBudget;
 use super::transition::render_env_output;
 use crate::{DynSpaceSampleUniform, GymnasiumError, RenderMode, RenderOutput, Result, Space};
 use pyo3::types::PyAnyMethods;
@@ -37,7 +39,7 @@ impl<T: numpy::Element> ObsElement for T {}
 pub(crate) fn extract_obs<T>(
     output: &pyo3::Bound<'_, pyo3::types::PyTuple>,
     index: usize,
-    context: &str,
+    context: std::fmt::Arguments<'_>,
 ) -> Result<ObsTensor<T>>
 where
     T: numpy::Element + 'static,
@@ -78,6 +80,12 @@ where
         .clone()
         .cast_into()
         .map_err(|err| GymnasiumError::TypeError(format!("NumPy {label} is invalid: {err}")))?;
+
+    let budget = PythonConversionBudget::default();
+    let shape = value.as_any().getattr("shape").map_err(|err| {
+        GymnasiumError::TypeError(format!("NumPy {label} shape is invalid: {err}"))
+    })?;
+    super::limits::extract_shape(&shape, label, &budget)?;
 
     value
         .to_owned()
@@ -185,7 +193,7 @@ impl<T> ObsElement for T where
 pub(crate) fn extract_obs<T>(
     output: &pyo3::Bound<'_, pyo3::types::PyTuple>,
     index: usize,
-    context: &str,
+    context: std::fmt::Arguments<'_>,
 ) -> Result<ObsTensor<T>>
 where
     T: crate::DType + for<'py> pyo3::IntoPyObject<'py> + for<'a, 'py> pyo3::FromPyObject<'a, 'py>,
@@ -215,13 +223,25 @@ where
 {
     use crate::backend::TensorLike;
 
-    let value = super::tensor::PyTensor::<T>::from_py_any(value).map_err(|err| {
-        GymnasiumError::TypeError(format!("Python object {label} is invalid: {err}"))
-    })?;
+    let value = super::tensor::PyTensor::<T>::from_py_any(value)
+        .map_err(|err| wrap_python_box_bound_error(err, label))?;
 
-    value.to_vec().map_err(|err| {
-        GymnasiumError::TypeError(format!("Python object {label} is invalid: {err}"))
-    })
+    value
+        .to_vec()
+        .map_err(|err| wrap_python_box_bound_error(err, label))
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+fn wrap_python_box_bound_error(err: GymnasiumError, label: &str) -> GymnasiumError {
+    match err {
+        GymnasiumError::TypeError(message) => {
+            GymnasiumError::TypeError(format!("Python object {label} is invalid: {message}"))
+        }
+        GymnasiumError::ValueError(message) => {
+            GymnasiumError::ValueError(format!("Python object {label} is invalid: {message}"))
+        }
+        err => GymnasiumError::TypeError(format!("Python object {label} is invalid: {err}")),
+    }
 }
 
 /// Validate an observation against the observation space.
@@ -269,7 +289,7 @@ pub(crate) fn render_output(
         ensure_uint8_render_dtype(&render_output, adapter_name)?;
         let render_output = super::tensor::PyTensor::<u8>::from_py_any_with_context(
             &render_output,
-            &format!("{adapter_name} render output"),
+            format_args!("{adapter_name} render output"),
         )?;
         Ok(RenderOutput::opaque(render_output))
     })

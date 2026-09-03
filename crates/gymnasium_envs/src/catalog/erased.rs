@@ -176,6 +176,18 @@ impl AnyNativeContinuousEnv {
         crate::classic_control::continuous_action(action)
     }
 
+    /// Build a continuous action tensor using this environment's advertised action shape.
+    ///
+    /// The scalar [`Self::continuous_action`] convenience remains one-dimensional for
+    /// compatibility. Python and other shape-aware adapters use this helper when an
+    /// environment advertises more than one action component.
+    pub fn continuous_action_values(&self, values: Vec<f32>) -> GymnasiumResult<ContinuousAction> {
+        gymnasium_core::backend::TensorLike::from_shape_vec(
+            <Self as Env>::action_space(self).shape(),
+            values,
+        )
+    }
+
     /// Render one frame and convert it to text.
     ///
     /// Non-text render output (none/scene/RGB/opaque) is an

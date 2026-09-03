@@ -7,7 +7,8 @@ use num_traits::{Float, ToPrimitive};
 use crate::{
     env::Env,
     wrappers::stats::{
-        checked_discounted_return, validate_epsilon, validate_gamma, RunningMeanStd,
+        checked_discounted_return, checked_next_count, checked_scale_value, checked_welford_update,
+        validate_epsilon, validate_gamma, RunningMeanStd,
     },
     wrappers::Wrapper,
     GymnasiumError, Result,
@@ -185,16 +186,17 @@ impl<E: Env> Wrapper<E> for NormalizeReward<E> {
         }
         let discounted_return = checked_discounted_return(self.discounted_return, self.gamma, r)?;
 
-        // Fold the discounted return (a single scalar, i.e. a dim-1 sample) into the shared
-        // Welford estimator; `mean[0]`/`m2[0]` map directly onto this wrapper's scalar
-        // `mean`/`m2` fields.
-        let mut staged = RunningMeanStd::from_parts(vec![self.mean], vec![self.m2], self.count)?;
-        staged.update(&[discounted_return])?;
+        // Fold the discounted return with the shared scalar Welford arithmetic. Keeping the
+        // scalar fields in their native form avoids constructing one-element vectors on every
+        // reward while retaining the same validation and commit ordering.
+        let next_count = checked_next_count(self.count)?;
+        let (next_mean, next_m2) =
+            checked_welford_update(self.mean, self.m2, next_count, discounted_return, 0)?;
 
         // Unlike `NormalizeObservation`, the reward itself (not the discounted return) is
         // rescaled, and only by the running standard deviation — no mean-centering — so this
         // does not go through `RunningMeanStd::normalize_in_place`.
-        let normalized = staged.scale_value(r, self.epsilon)?;
+        let normalized = checked_scale_value(r, next_m2, next_count, self.epsilon)?;
         let converted = num_traits::cast::<f64, E::RewardType>(normalized).ok_or_else(|| {
             GymnasiumError::TypeError(
                 "NormalizeReward normalized value cannot be represented by the reward dtype"
@@ -209,9 +211,9 @@ impl<E: Env> Wrapper<E> for NormalizeReward<E> {
 
         *reward = converted;
         self.discounted_return = discounted_return;
-        self.mean = staged.mean()[0];
-        self.m2 = staged.m2()[0];
-        self.count = staged.count();
+        self.mean = next_mean;
+        self.m2 = next_m2;
+        self.count = next_count;
         Ok(())
     }
 

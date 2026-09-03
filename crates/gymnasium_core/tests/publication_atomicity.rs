@@ -109,6 +109,21 @@ fn jsonl_create_replaces_only_after_finish_and_cleans_temp() {
     fs::remove_file(destination).unwrap();
 }
 
+#[cfg(windows)]
+#[test]
+fn windows_replaces_existing_destination_with_movefileex() {
+    let destination = unique_destination("jsonl");
+    fs::write(&destination, b"old destination").unwrap();
+
+    let mut writer = JsonlTrajectoryWriter::create(&destination).unwrap();
+    writer.write_batch(&empty_batch::<i64, i64, f64>()).unwrap();
+    writer.finish().unwrap();
+
+    assert_ne!(fs::read(&destination).unwrap(), b"old destination");
+    assert!(temporary_outputs(&destination).is_empty());
+    fs::remove_file(destination).unwrap();
+}
+
 #[test]
 fn jsonl_serialization_failure_preserves_destination_and_cleans_temp() {
     let destination = unique_destination("jsonl");
@@ -140,6 +155,462 @@ fn jsonl_append_remains_nontransactional() {
     assert!(destination.exists());
     assert!(temporary_outputs(&destination).is_empty());
     fs::remove_file(destination).unwrap();
+}
+
+#[test]
+fn jsonl_create_rejects_missing_parent_before_staging() {
+    let parent = unique_destination("missing-parent");
+    let destination = parent.join("trajectory.jsonl");
+
+    let error = match JsonlTrajectoryWriter::create(&destination) {
+        Ok(_) => panic!("a missing output parent must be rejected"),
+        Err(error) => error,
+    };
+
+    assert!(error.to_string().contains("parent"), "{error}");
+    assert!(error.to_string().contains("pre-exist"), "{error}");
+    assert!(!parent.exists());
+}
+
+#[test]
+fn public_preflight_rejects_missing_parent_before_any_output_is_opened() {
+    let parent = unique_destination("public-missing-parent");
+    let destination = parent.join("trajectory.jsonl");
+
+    let error = gymnasium_core::preflight_output_paths(&[destination.as_path()]).unwrap_err();
+
+    assert!(error.to_string().contains("parent"), "{error}");
+    assert!(error.to_string().contains("pre-exist"), "{error}");
+    assert!(!parent.exists());
+}
+
+#[cfg(unix)]
+#[test]
+fn jsonl_create_rejects_symlink_destination_without_following_or_staging() {
+    use std::os::unix::fs::symlink;
+
+    let destination = unique_destination("jsonl");
+    let target = unique_destination("target");
+    fs::write(&target, b"target contents").unwrap();
+    symlink(&target, &destination).unwrap();
+
+    let error = match JsonlTrajectoryWriter::create(&destination) {
+        Ok(_) => panic!("a symlink destination must be rejected"),
+        Err(error) => error,
+    };
+
+    assert!(error.to_string().contains("symlink"), "{error}");
+    assert!(fs::symlink_metadata(&destination)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read(&target).unwrap(), b"target contents");
+    assert!(temporary_outputs(&destination).is_empty());
+    fs::remove_file(destination).unwrap();
+    fs::remove_file(target).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn jsonl_create_rejects_reparse_destination_without_following_or_staging() {
+    use std::os::windows::fs::symlink_file;
+
+    let destination = unique_destination("jsonl");
+    let target = unique_destination("target");
+    fs::write(&target, b"target contents").unwrap();
+    match symlink_file(&target, &destination) {
+        Ok(()) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            eprintln!("skipping reparse-point regression: {error}");
+            fs::remove_file(target).unwrap();
+            return;
+        }
+        Err(error) => panic!("failed to create test reparse point: {error}"),
+    }
+
+    let error = match JsonlTrajectoryWriter::create(&destination) {
+        Ok(_) => panic!("a reparse-point destination must be rejected"),
+        Err(error) => error,
+    };
+
+    assert!(error.to_string().contains("reparse"), "{error}");
+    assert_eq!(fs::read(&target).unwrap(), b"target contents");
+    assert!(temporary_outputs(&destination).is_empty());
+    fs::remove_file(destination).unwrap();
+    fs::remove_file(target).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn jsonl_create_rejects_symlink_ancestor_before_dotdot_resolution() {
+    use std::os::unix::fs::symlink;
+
+    let root = unique_destination("path-root");
+    let sandbox = root.join("sandbox");
+    let outside = root.join("outside");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&sandbox).unwrap();
+    fs::create_dir(&outside).unwrap();
+    symlink(&outside, sandbox.join("link")).unwrap();
+
+    let destination = sandbox.join("link").join("..").join("victim.jsonl");
+    let resolved_victim = root.join("victim.jsonl");
+    fs::write(&resolved_victim, b"old victim").unwrap();
+
+    let result = JsonlTrajectoryWriter::create(&destination);
+    let error = match result {
+        Ok(writer) => {
+            drop(writer);
+            panic!("a symlink ancestor followed by `..` must be rejected")
+        }
+        Err(error) => error,
+    };
+
+    assert!(error.to_string().contains(".."), "{error}");
+    assert_eq!(fs::read(&resolved_victim).unwrap(), b"old victim");
+    fs::remove_file(resolved_victim).unwrap();
+    fs::remove_file(sandbox.join("link")).unwrap();
+    fs::remove_dir(outside).unwrap();
+    fs::remove_dir(sandbox).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn jsonl_create_rejects_symlink_ancestor_without_following() {
+    use std::os::unix::fs::symlink;
+
+    let root = unique_destination("ancestor-root");
+    let sandbox = root.join("sandbox");
+    let outside = root.join("outside");
+    let outside_nested = outside.join("nested");
+    fs::create_dir(&root).unwrap();
+    fs::create_dir(&sandbox).unwrap();
+    fs::create_dir(&outside).unwrap();
+    fs::create_dir(&outside_nested).unwrap();
+    symlink(&outside, sandbox.join("link")).unwrap();
+
+    let destination = sandbox.join("link").join("nested").join("victim.jsonl");
+    let resolved_victim = outside_nested.join("victim.jsonl");
+    fs::write(&resolved_victim, b"old victim").unwrap();
+
+    let error = match JsonlTrajectoryWriter::create(&destination) {
+        Ok(writer) => {
+            drop(writer);
+            panic!("a symlink ancestor must be rejected")
+        }
+        Err(error) => error,
+    };
+
+    assert!(error.to_string().contains("symlink"), "{error}");
+    assert_eq!(fs::read(&resolved_victim).unwrap(), b"old victim");
+    fs::remove_file(resolved_victim).unwrap();
+    fs::remove_file(sandbox.join("link")).unwrap();
+    fs::remove_dir(outside_nested).unwrap();
+    fs::remove_dir(outside).unwrap();
+    fs::remove_dir(sandbox).unwrap();
+    fs::remove_dir(root).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn jsonl_append_rejects_symlink_destination_without_following() {
+    use std::os::unix::fs::symlink;
+
+    let destination = unique_destination("append");
+    let target = unique_destination("append-target");
+    fs::write(&target, b"target contents").unwrap();
+    symlink(&target, &destination).unwrap();
+
+    let error = match JsonlTrajectoryWriter::append(&destination) {
+        Ok(writer) => {
+            drop(writer);
+            panic!("append must reject a symlink destination")
+        }
+        Err(error) => error,
+    };
+
+    assert!(error.to_string().contains("symlink"), "{error}");
+    assert!(fs::symlink_metadata(&destination)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read(&target).unwrap(), b"target contents");
+    fs::remove_file(destination).unwrap();
+    fs::remove_file(target).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_rejects_non_ascii_missing_names_before_staging() {
+    let parent = unique_destination("unix-unicode-parent");
+    fs::create_dir(&parent).unwrap();
+    let destination = parent.join("trajectory-café.jsonl");
+
+    let error = match JsonlTrajectoryWriter::create(&destination) {
+        Ok(writer) => {
+            drop(writer);
+            panic!("non-ASCII missing names must be rejected conservatively")
+        }
+        Err(error) => error,
+    };
+
+    assert!(
+        error.to_string().contains("normalization aliases"),
+        "{error}"
+    );
+    assert!(temporary_outputs(&destination).is_empty());
+    fs::remove_dir(parent).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn unix_missing_ascii_case_aliases_are_rejected_conservatively() {
+    let parent = unique_destination("unix-case-parent");
+    fs::create_dir(&parent).unwrap();
+    let first = parent.join("trajectory.jsonl");
+    let second = parent.join("TRAJECTORY.JSONL");
+
+    let error =
+        gymnasium_core::preflight_output_paths(&[first.as_path(), second.as_path()]).unwrap_err();
+
+    assert!(error.to_string().contains("alias"), "{error}");
+    assert!(!first.exists());
+    assert!(!second.exists());
+    fs::remove_dir(parent).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn windows_short_name_and_dos_device_aliases_are_rejected() {
+    let parent = unique_destination("windows-alias-parent");
+    fs::create_dir(&parent).unwrap();
+
+    let long_name = parent.join("trajectory-long-output.jsonl");
+    let short_name = parent.join("TRAJEC~1.JSONL");
+    let error =
+        gymnasium_core::preflight_output_paths(&[long_name.as_path(), short_name.as_path()])
+            .unwrap_err();
+    assert!(error.to_string().contains("short-name"), "{error}");
+    assert!(!long_name.exists());
+    assert!(!short_name.exists());
+
+    for name in ["NUL .txt", "COM1 .rs", "CONIN$", "CONOUT$"] {
+        let destination = parent.join(name);
+        let error = gymnasium_core::preflight_output_paths(&[destination.as_path()]).unwrap_err();
+        assert!(error.to_string().contains("reserved device"), "{error}");
+        assert!(!destination.exists());
+    }
+
+    fs::remove_dir(parent).unwrap();
+}
+
+#[cfg(windows)]
+#[test]
+fn jsonl_append_rejects_reparse_destination_without_following() {
+    use std::os::windows::fs::symlink_file;
+
+    let destination = unique_destination("append");
+    let target = unique_destination("append-target");
+    fs::write(&target, b"target contents").unwrap();
+    match symlink_file(&target, &destination) {
+        Ok(()) => {}
+        Err(error)
+            if matches!(
+                error.kind(),
+                std::io::ErrorKind::PermissionDenied | std::io::ErrorKind::Unsupported
+            ) =>
+        {
+            eprintln!("skipping append reparse-point regression: {error}");
+            fs::remove_file(target).unwrap();
+            return;
+        }
+        Err(error) => panic!("failed to create test reparse point: {error}"),
+    }
+
+    let error = match JsonlTrajectoryWriter::append(&destination) {
+        Ok(writer) => {
+            drop(writer);
+            panic!("append must reject a reparse destination")
+        }
+        Err(error) => error,
+    };
+
+    assert!(error.to_string().contains("reparse"), "{error}");
+    assert_eq!(fs::read(&target).unwrap(), b"target contents");
+    fs::remove_file(destination).unwrap();
+    fs::remove_file(target).unwrap();
+}
+
+#[cfg(all(windows, feature = "arrow"))]
+#[test]
+fn windows_missing_case_aliases_are_rejected_before_publication() {
+    use gymnasium_core::GymnasiumError;
+
+    let first = unique_destination("jsonl");
+    let first_name = first.file_name().unwrap().to_string_lossy();
+    let second = first.with_file_name(first_name.to_ascii_uppercase());
+    assert_ne!(first, second);
+    let batch = empty_batch::<f32, usize, f32>();
+
+    let error = batch
+        .write_jsonl_and_arrow(Some(&first), Some(&second))
+        .unwrap_err();
+    match error {
+        GymnasiumError::DatasetPublicationError {
+            published_paths,
+            failed_path,
+            ..
+        } => {
+            assert!(published_paths.is_empty());
+            assert!(failed_path.is_none());
+        }
+        other => panic!("expected structured publication error, got {other:?}"),
+    }
+    assert!(!first.exists());
+    assert!(temporary_outputs(&first).is_empty());
+}
+
+#[cfg(all(windows, feature = "arrow"))]
+#[test]
+fn windows_trailing_dot_aliases_are_rejected_before_publication() {
+    use gymnasium_core::GymnasiumError;
+
+    let first = unique_destination("jsonl");
+    let first_name = first.file_name().unwrap().to_string_lossy();
+    let second = first.with_file_name(format!("{first_name}."));
+    let batch = empty_batch::<f32, usize, f32>();
+
+    let error = batch
+        .write_jsonl_and_arrow(Some(&first), Some(&second))
+        .unwrap_err();
+    match error {
+        GymnasiumError::DatasetPublicationError {
+            published_paths,
+            failed_path,
+            source,
+        } => {
+            assert!(published_paths.is_empty());
+            assert!(failed_path.is_none());
+            assert!(source.to_string().contains("trailing"), "{source}");
+        }
+        other => panic!("expected structured publication error, got {other:?}"),
+    }
+    assert!(!first.exists());
+    assert!(temporary_outputs(&first).is_empty());
+}
+
+#[cfg(unix)]
+#[test]
+fn unpublished_temporary_output_is_owner_only_and_cleaned() {
+    use std::os::unix::fs::PermissionsExt;
+
+    let destination = unique_destination("jsonl");
+    fs::write(&destination, b"old destination").unwrap();
+
+    {
+        let writer = JsonlTrajectoryWriter::create(&destination).unwrap();
+        let temporary = temporary_outputs(&destination);
+        assert_eq!(temporary.len(), 1);
+        assert_eq!(
+            fs::symlink_metadata(&temporary[0])
+                .unwrap()
+                .permissions()
+                .mode()
+                & 0o777,
+            0o600
+        );
+        drop(writer);
+    }
+
+    assert_eq!(fs::read(&destination).unwrap(), b"old destination");
+    assert!(temporary_outputs(&destination).is_empty());
+    fs::remove_file(destination).unwrap();
+}
+
+#[cfg(unix)]
+#[test]
+fn target_symlink_created_during_write_is_rejected_without_replacement() {
+    use std::os::unix::fs::symlink;
+
+    let destination = unique_destination("jsonl");
+    let target = unique_destination("target");
+    fs::write(&destination, b"old destination").unwrap();
+    fs::write(&target, b"target contents").unwrap();
+
+    let mut writer = JsonlTrajectoryWriter::create(&destination).unwrap();
+    writer.write_batch(&empty_batch::<i64, i64, f64>()).unwrap();
+    fs::remove_file(&destination).unwrap();
+    symlink(&target, &destination).unwrap();
+
+    let error = writer.finish().unwrap_err();
+    assert!(error.to_string().contains("symlink"), "{error}");
+    assert!(fs::symlink_metadata(&destination)
+        .unwrap()
+        .file_type()
+        .is_symlink());
+    assert_eq!(fs::read(&target).unwrap(), b"target contents");
+    assert!(temporary_outputs(&destination).is_empty());
+    fs::remove_file(destination).unwrap();
+    fs::remove_file(target).unwrap();
+}
+
+#[cfg(any(unix, windows))]
+#[test]
+fn target_replacement_created_during_write_is_rejected() {
+    let destination = unique_destination("jsonl");
+    let replacement = unique_destination("replacement");
+    fs::write(&destination, b"old destination").unwrap();
+    fs::write(&replacement, b"replacement contents").unwrap();
+
+    let mut writer = JsonlTrajectoryWriter::create(&destination).unwrap();
+    writer.write_batch(&empty_batch::<i64, i64, f64>()).unwrap();
+    fs::remove_file(&destination).unwrap();
+    fs::rename(&replacement, &destination).unwrap();
+
+    let error = writer.finish().unwrap_err();
+    assert!(error.to_string().contains("target changed"), "{error}");
+    assert_eq!(fs::read(&destination).unwrap(), b"replacement contents");
+    assert!(temporary_outputs(&destination).is_empty());
+    fs::remove_file(destination).unwrap();
+}
+
+#[cfg(all(any(unix, windows), feature = "arrow"))]
+#[test]
+fn hardlinked_outputs_are_rejected_before_any_publication() {
+    use gymnasium_core::GymnasiumError;
+
+    let first = unique_destination("jsonl");
+    let second = unique_destination("arrow");
+    fs::write(&first, b"old destination").unwrap();
+    fs::hard_link(&first, &second).unwrap();
+    let batch = empty_batch::<f32, usize, f32>();
+
+    let error = batch
+        .write_jsonl_and_arrow(Some(&first), Some(&second))
+        .unwrap_err();
+    match error {
+        GymnasiumError::DatasetPublicationError {
+            published_paths,
+            failed_path,
+            ..
+        } => {
+            assert!(published_paths.is_empty());
+            assert!(failed_path.is_none());
+        }
+        other => panic!("expected structured publication error, got {other:?}"),
+    }
+    assert_eq!(fs::read(&first).unwrap(), b"old destination");
+    assert_eq!(fs::read(&second).unwrap(), b"old destination");
+    assert!(temporary_outputs(&first).is_empty());
+    assert!(temporary_outputs(&second).is_empty());
+    fs::remove_file(first).unwrap();
+    fs::remove_file(second).unwrap();
 }
 
 #[cfg(feature = "arrow")]
@@ -215,8 +686,8 @@ fn multi_format_failure_reports_already_published_path() {
     use gymnasium_core::GymnasiumError;
 
     let jsonl = unique_destination("jsonl");
-    let missing_parent = unique_destination("missing-dir");
-    let arrow = missing_parent.join("trajectory.arrow");
+    let arrow = unique_destination("arrow-directory");
+    fs::create_dir(&arrow).unwrap();
     let batch = empty_batch::<f32, usize, f32>();
 
     let error = batch
@@ -229,7 +700,7 @@ fn multi_format_failure_reports_already_published_path() {
             ..
         } => {
             assert_eq!(published_paths, vec![jsonl.clone()]);
-            assert_eq!(failed_path, Some(arrow));
+            assert_eq!(failed_path, Some(arrow.clone()));
         }
         other => panic!("expected structured publication error, got {other:?}"),
     }
@@ -237,4 +708,5 @@ fn multi_format_failure_reports_already_published_path() {
     let mut reader = JsonlTrajectoryReader::open(&jsonl).unwrap();
     assert!(reader.next_batch::<f32, usize, f32>().unwrap().is_some());
     fs::remove_file(jsonl).unwrap();
+    fs::remove_dir(arrow).unwrap();
 }

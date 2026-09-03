@@ -233,9 +233,11 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
     fn wrap_step_return(&mut self, _env: &V, step_return: &mut VectorStepReturn<V>) -> Result<()> {
         let num_envs = step_return.rewards.len();
         self.ensure_sized(num_envs)?;
-        let workers = step_return.worker_steps(num_envs)?;
 
-        for (index, worker) in workers.into_iter().enumerate() {
+        // Complete the read-only classification before mutating counters or infos. The commit
+        // pass below reclassifies through the same seam without allocating a worker vector.
+        step_return.for_each_worker_step(num_envs, |_, _| Ok(()))?;
+        step_return.for_each_worker_step_mut(num_envs, |index, worker, step_return| {
             // The whole return is validated once before this loop, so no lane can index a short
             // mask and validation cost does not grow quadratically with vector width.
             if !worker.records_transition() {
@@ -244,7 +246,7 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
                 // reward and the step itself must not be counted — but this *is* where the lane's
                 // new episode begins, so its counters restart here.
                 self.restart(index);
-                continue;
+                return Ok(());
             }
 
             // Mirrors the scalar wrapper's `to_f64().unwrap_or(0.0)`, including its treatment of a
@@ -269,7 +271,8 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
                     self.restart(index);
                 }
             }
-        }
+            Ok(())
+        })?;
 
         Ok(())
     }

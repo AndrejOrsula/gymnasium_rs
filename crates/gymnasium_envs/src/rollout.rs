@@ -11,7 +11,8 @@ use rand::SeedableRng;
 
 use crate::{
     catalog::{
-        AnyNativeEnv, AnyNativeVectorEnv, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig,
+        AnyNativeEnv, AnyNativeVectorEnv, NativeCapability, NativeEnvCatalog, NativeEnvConfig,
+        NativeVectorEnvConfig,
     },
     classic_control::{render_mode_produces_text, DiscreteAction},
     preview::run_with_cleanup,
@@ -233,10 +234,11 @@ impl NativeVectorRolloutConfig {
 /// A recorded scalar rollout over a Rust-native environment.
 ///
 /// This is the materialized interface: it holds every per-step summary plus
-/// the complete trajectory batch in memory, so its footprint grows with the
-/// recorded step and episode counts and it makes no bounded-memory claim. Use
-/// [`NativeRolloutRecorder::record_rollout_to`] to stream completed episodes
-/// through a [`TrajectoryWriter`] with bounded buffering instead.
+/// the complete trajectory batch in memory, so total retained materialized data
+/// grows with the recorded step and episode counts. Its active episode uses the
+/// finite [`RecorderOptions`] bounds, but the completed episodes and summaries
+/// are not bounded. Use [`NativeRolloutRecorder::record_rollout_to`] to stream
+/// completed episodes through a [`TrajectoryWriter`] with bounded buffering.
 #[derive(Clone, Debug)]
 pub struct NativeRecordedRollout {
     spec: EnvSpec,
@@ -347,10 +349,12 @@ impl NativeRecordedStep {
 /// A recorded vector rollout over Rust-native environments.
 ///
 /// This is the materialized interface: it holds every per-step summary plus
-/// the complete trajectory batch in memory, so its footprint grows with the
-/// recorded step and episode counts and it makes no bounded-memory claim. Use
+/// the complete trajectory batch in memory, so total retained materialized data
+/// grows with the recorded step and episode counts. Each active worker episode
+/// uses the finite [`RecorderOptions`] bounds, but completed episodes and
+/// summaries are not bounded. Use
 /// [`NativeRolloutRecorder::record_vector_rollout_to`] to stream completed
-/// episodes through a [`TrajectoryWriter`] with bounded buffering instead.
+/// episodes through a [`TrajectoryWriter`] with bounded buffering.
 #[derive(Clone, Debug)]
 pub struct NativeRecordedVectorRollout {
     spec: EnvSpec,
@@ -513,15 +517,29 @@ impl NativeRecordedVectorStep {
 /// A rollout streamed through [`NativeRolloutRecorder::record_rollout_to`] or
 /// [`NativeRolloutRecorder::record_vector_rollout_to`] buffers completed
 /// episodes only until they reach `completed_episodes_per_chunk`, then writes
-/// them as one [`TrajectoryBatch`] chunk. Because every worker can complete an
-/// episode on the same step, a written chunk may exceed the limit by at most
+/// them as one [`TrajectoryBatch`] chunk. Each active episode is bounded by
+/// `max_active_episode_transitions` and the deterministic logical byte budget
+/// `max_active_episode_bytes`; exceeding either bound returns an error without
+/// truncating the episode. Because every worker can complete an episode on the
+/// same step, a written chunk may exceed the episode threshold by at most
 /// `num_envs - 1` episodes.
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct NativeRolloutChunking {
     completed_episodes_per_chunk: usize,
+    max_active_episode_transitions: usize,
+    max_active_episode_bytes: usize,
 }
 
 impl NativeRolloutChunking {
+    /// Default number of completed episodes collected before a chunk write.
+    pub const DEFAULT_COMPLETED_EPISODES_PER_CHUNK: usize = 64;
+    /// Default finite transition bound for each active episode.
+    pub const DEFAULT_MAX_ACTIVE_EPISODE_TRANSITIONS: usize =
+        RecorderOptions::DEFAULT_MAX_ACTIVE_EPISODE_TRANSITIONS;
+    /// Default finite logical retained-byte bound for each active episode.
+    pub const DEFAULT_MAX_ACTIVE_EPISODE_BYTES: usize =
+        RecorderOptions::DEFAULT_MAX_ACTIVE_EPISODE_BYTES;
+
     /// Validated constructor: rejects zero-episode chunks before any
     /// environment or buffer exists.
     pub fn new(completed_episodes_per_chunk: usize) -> GymnasiumResult<Self> {
@@ -534,21 +552,80 @@ impl NativeRolloutChunking {
         }
         Ok(Self {
             completed_episodes_per_chunk,
+            max_active_episode_transitions: Self::DEFAULT_MAX_ACTIVE_EPISODE_TRANSITIONS,
+            max_active_episode_bytes: Self::DEFAULT_MAX_ACTIVE_EPISODE_BYTES,
         })
+    }
+
+    /// Sets the maximum number of transitions retained by one active episode.
+    pub fn with_max_active_episode_transitions(mut self, limit: usize) -> GymnasiumResult<Self> {
+        if limit == 0 {
+            return Err(GymnasiumError::InvalidConfigError(
+                "Streamed rollout active episodes require at least one transition".to_string(),
+            ));
+        }
+        self.max_active_episode_transitions = limit;
+        Ok(self)
+    }
+
+    /// Alias matching dataset reader terminology.
+    pub fn with_max_transitions_per_episode(self, limit: usize) -> GymnasiumResult<Self> {
+        self.with_max_active_episode_transitions(limit)
+    }
+
+    /// Sets the maximum deterministic logical bytes retained by one active episode.
+    pub fn with_max_active_episode_bytes(mut self, limit: usize) -> GymnasiumResult<Self> {
+        if limit == 0 {
+            return Err(GymnasiumError::InvalidConfigError(
+                "Streamed rollout active episodes require positive logical retained bytes"
+                    .to_string(),
+            ));
+        }
+        self.max_active_episode_bytes = limit;
+        Ok(self)
+    }
+
+    /// Alias using the shorter episode-byte terminology.
+    pub fn with_max_bytes_per_episode(self, limit: usize) -> GymnasiumResult<Self> {
+        self.with_max_active_episode_bytes(limit)
     }
 
     #[must_use]
     pub const fn completed_episodes_per_chunk(&self) -> usize {
         self.completed_episodes_per_chunk
     }
+
+    #[must_use]
+    pub const fn max_active_episode_transitions(&self) -> usize {
+        self.max_active_episode_transitions
+    }
+
+    #[must_use]
+    pub const fn max_transitions_per_episode(&self) -> usize {
+        self.max_active_episode_transitions()
+    }
+
+    #[must_use]
+    pub const fn max_active_episode_bytes(&self) -> usize {
+        self.max_active_episode_bytes
+    }
+
+    #[must_use]
+    pub const fn max_bytes_per_episode(&self) -> usize {
+        self.max_active_episode_bytes()
+    }
 }
 
 /// Report of a rollout streamed through an existing [`TrajectoryWriter`].
 ///
-/// Active-episode memory policy: the streamed operations retain at most
+/// Active-episode payload policy: the streamed operations retain at most
 /// [`max_live_episodes`](Self::max_live_episodes) active episodes (one per
-/// worker) plus at most one chunk of completed episodes; they never
-/// materialize per-step summaries or the full batch.
+/// worker), each within the configured transition and logical-byte bounds,
+/// plus at most one chunk of completed episodes. The final write may also
+/// contain active episodes that were still incomplete; they are not retained
+/// after the write. The streamed path never materializes per-step summaries or
+/// the full batch in its retained state. Logical-byte accounting excludes
+/// allocator capacity and temporary staging allocations.
 /// [`peak_buffered_completed_episodes`](Self::peak_buffered_completed_episodes)
 /// is the deterministic proxy for the completed-episode buffer's peak size.
 #[derive(Clone, Debug)]
@@ -559,6 +636,10 @@ pub struct NativeStreamedRolloutReport {
     episodes_written: usize,
     peak_buffered_completed_episodes: usize,
     max_live_episodes: usize,
+    peak_active_episode_transitions: usize,
+    peak_active_episode_bytes: usize,
+    max_active_episode_transitions: usize,
+    max_active_episode_bytes: usize,
 }
 
 impl NativeStreamedRolloutReport {
@@ -582,8 +663,9 @@ impl NativeStreamedRolloutReport {
         self.episodes_written
     }
 
-    /// Largest number of completed episodes that were buffered before a chunk
-    /// write drained them.
+    /// Largest number of completed episodes buffered before a chunk write
+    /// drained them. Active episodes included only in the final batch are not
+    /// counted as completed buffered episodes.
     #[must_use]
     pub const fn peak_buffered_completed_episodes(&self) -> usize {
         self.peak_buffered_completed_episodes
@@ -595,30 +677,84 @@ impl NativeStreamedRolloutReport {
     pub const fn max_live_episodes(&self) -> usize {
         self.max_live_episodes
     }
+
+    /// Largest transition count accepted for any active episode. This includes
+    /// a terminal transition committed just before that episode was moved to
+    /// the completed buffer.
+    #[must_use]
+    pub const fn peak_active_episode_transitions(&self) -> usize {
+        self.peak_active_episode_transitions
+    }
+
+    /// Largest logical byte count accepted for any active episode. This includes
+    /// a terminal transition committed just before that episode was moved to
+    /// the completed buffer.
+    #[must_use]
+    pub const fn peak_active_episode_bytes(&self) -> usize {
+        self.peak_active_episode_bytes
+    }
+
+    /// Configured transition bound for each active episode.
+    #[must_use]
+    pub const fn max_active_episode_transitions(&self) -> usize {
+        self.max_active_episode_transitions
+    }
+
+    /// Configured logical retained-byte bound for each active episode.
+    #[must_use]
+    pub const fn max_active_episode_bytes(&self) -> usize {
+        self.max_active_episode_bytes
+    }
 }
 
 /// Buffer accounting and chunk publication for the streamed rollout paths.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum StreamObserverMode {
+    None,
+    Step,
+    Full,
+}
+
 struct StreamProgress {
     episodes_per_chunk: usize,
     max_live_episodes: usize,
+    max_active_episode_transitions: usize,
+    max_active_episode_bytes: usize,
     chunks_written: usize,
     episodes_written: usize,
     peak_buffered_completed_episodes: usize,
+    peak_active_episode_transitions: usize,
+    peak_active_episode_bytes: usize,
 }
 
 impl StreamProgress {
-    const fn new(episodes_per_chunk: usize, max_live_episodes: usize) -> Self {
+    const fn new(
+        episodes_per_chunk: usize,
+        max_live_episodes: usize,
+        max_active_episode_transitions: usize,
+        max_active_episode_bytes: usize,
+    ) -> Self {
         Self {
             episodes_per_chunk,
             max_live_episodes,
+            max_active_episode_transitions,
+            max_active_episode_bytes,
             chunks_written: 0,
             episodes_written: 0,
             peak_buffered_completed_episodes: 0,
+            peak_active_episode_transitions: 0,
+            peak_active_episode_bytes: 0,
         }
     }
 
     fn observe_buffered(&mut self, buffered: usize) {
         self.peak_buffered_completed_episodes = self.peak_buffered_completed_episodes.max(buffered);
+    }
+
+    fn observe_active(&mut self, transitions: usize, bytes: usize) {
+        self.peak_active_episode_transitions =
+            self.peak_active_episode_transitions.max(transitions);
+        self.peak_active_episode_bytes = self.peak_active_episode_bytes.max(bytes);
     }
 
     fn write_chunk<W>(
@@ -642,16 +778,20 @@ impl StreamProgress {
     }
 
     /// Writes the final batch (including any still-active episode). At least
-    /// one batch is always written so empty rollouts remain readable.
+    /// one batch is always written so empty rollouts remain readable. The
+    /// active count is supplied separately so final active episodes do not
+    /// inflate completed-buffer metrics.
     fn finish<W>(
         &mut self,
         writer: &mut W,
         final_batch: &TrajectoryBatch<f32, usize, f32>,
+        final_active_episodes: usize,
     ) -> GymnasiumResult<()>
     where
         W: TrajectoryWriter<f32, usize, f32>,
     {
-        self.observe_buffered(final_batch.len());
+        let completed_in_final_batch = final_batch.len().saturating_sub(final_active_episodes);
+        self.observe_buffered(completed_in_final_batch);
         if final_batch.is_empty() && self.chunks_written > 0 {
             return Ok(());
         }
@@ -676,6 +816,10 @@ impl StreamProgress {
             episodes_written: self.episodes_written,
             peak_buffered_completed_episodes: self.peak_buffered_completed_episodes,
             max_live_episodes: self.max_live_episodes,
+            peak_active_episode_transitions: self.peak_active_episode_transitions,
+            peak_active_episode_bytes: self.peak_active_episode_bytes,
+            max_active_episode_transitions: self.max_active_episode_transitions,
+            max_active_episode_bytes: self.max_active_episode_bytes,
         }
     }
 }
@@ -699,8 +843,11 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
     /// Records a scalar rollout and materializes it completely in memory.
     ///
     /// The returned [`NativeRecordedRollout`] holds all per-step summaries and
-    /// the full trajectory batch; memory grows with the recorded step count.
-    /// Use [`Self::record_rollout_to`] for bounded buffering.
+    /// the full trajectory batch. Total retained materialized data grows with
+    /// the recorded step and episode counts; the active episode itself still
+    /// uses the finite [`RecorderOptions`] bounds, while completed episodes and
+    /// summaries are not bounded. Use [`Self::record_rollout_to`] for bounded
+    /// completed-episode buffering and no retained summaries.
     pub fn record_rollout(
         &self,
         cfg: NativeRolloutConfig,
@@ -743,7 +890,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                     String::new()
                 };
 
-                let mut steps = Vec::new();
+                let mut steps = Vec::with_capacity(step_capacity_hint(cfg.steps()));
                 for step_index in 1..=cfg.steps() {
                     let action: DiscreteAction = env.action_space().sample(&mut rng)?;
                     let step = env.step(action.clone())?;
@@ -805,9 +952,12 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
     /// Records a vector rollout and materializes it completely in memory.
     ///
     /// The returned [`NativeRecordedVectorRollout`] holds all per-step
-    /// summaries and the full trajectory batch; memory grows with the recorded
-    /// step and episode counts. Use [`Self::record_vector_rollout_to`] for
-    /// bounded buffering.
+    /// summaries and the full trajectory batch. Total retained materialized
+    /// data grows with the recorded step and episode counts; each active worker
+    /// episode still uses the finite [`RecorderOptions`] bounds, while completed
+    /// episodes and summaries are not bounded. Use
+    /// [`Self::record_vector_rollout_to`] for bounded completed-episode buffering
+    /// and no retained summaries.
     pub fn record_vector_rollout(
         &self,
         cfg: NativeVectorRolloutConfig,
@@ -854,7 +1004,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                     vec![String::new(); cfg.num_envs()]
                 };
 
-                let mut steps = Vec::new();
+                let mut steps = Vec::with_capacity(step_capacity_hint(cfg.steps()));
                 for step_index in 1..=cfg.steps() {
                     let actions: DiscreteAction = env.batched_action_space().sample(&mut rng)?;
                     let step = env.step(actions.clone())?;
@@ -932,11 +1082,11 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
     /// Streams a scalar rollout through an existing [`TrajectoryWriter`] in
     /// completed-episode chunks instead of materializing it.
     ///
-    /// Memory stays bounded by the chunking policy: at most one active episode
-    /// plus up to one chunk of completed episodes are buffered, and no
-    /// per-step summaries or render output are captured. Small rollouts
-    /// produce the same episodes as [`Self::record_rollout`] under the same
-    /// configuration. This operation does not call
+    /// Active-episode payload stays bounded by the chunking policy: at most one
+    /// active episode, within its configured transition and logical-byte bounds,
+    /// plus one chunk of completed episodes is buffered, and no per-step summaries or render
+    /// output are retained. Small rollouts produce the same episodes as
+    /// [`Self::record_rollout`] under the same configuration. This operation does not call
     /// [`TrajectoryWriter::finish`]; the caller owns finalization, and for
     /// transactional writers no destination is published until the caller
     /// finishes the writer. On error, writer finalization is not attempted;
@@ -951,6 +1101,56 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
     where
         W: TrajectoryWriter<f32, usize, f32>,
     {
+        self.record_rollout_to_with_observer_inner(
+            cfg,
+            chunking,
+            writer,
+            |_observation, _render_text| Ok(()),
+            |_step| Ok(()),
+            StreamObserverMode::None,
+        )
+    }
+
+    /// Streams a scalar rollout and invokes observers for the reset and each
+    /// accepted step. Observer values are transient views; the route does not
+    /// retain summaries or render output after the callback returns.
+    pub fn record_rollout_to_with_observer<W, ResetObserver, StepObserver>(
+        &self,
+        cfg: NativeRolloutConfig,
+        chunking: NativeRolloutChunking,
+        writer: &mut W,
+        observe_reset: ResetObserver,
+        observe_step: StepObserver,
+    ) -> GymnasiumResult<NativeStreamedRolloutReport>
+    where
+        W: TrajectoryWriter<f32, usize, f32>,
+        ResetObserver: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
+        StepObserver: FnMut(&NativeRecordedStep) -> GymnasiumResult<()>,
+    {
+        self.record_rollout_to_with_observer_inner(
+            cfg,
+            chunking,
+            writer,
+            observe_reset,
+            observe_step,
+            StreamObserverMode::Full,
+        )
+    }
+
+    fn record_rollout_to_with_observer_inner<W, ResetObserver, StepObserver>(
+        &self,
+        cfg: NativeRolloutConfig,
+        chunking: NativeRolloutChunking,
+        writer: &mut W,
+        mut observe_reset: ResetObserver,
+        mut observe_step: StepObserver,
+        observer_mode: StreamObserverMode,
+    ) -> GymnasiumResult<NativeStreamedRolloutReport>
+    where
+        W: TrajectoryWriter<f32, usize, f32>,
+        ResetObserver: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
+        StepObserver: FnMut(&NativeRecordedStep) -> GymnasiumResult<()>,
+    {
         let span = tracing::info_span!(
             "gymnasium.rollout.record_to",
             environment_id = cfg.env_id(),
@@ -962,12 +1162,33 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             telemetry_schema = TELEMETRY_SCHEMA_VERSION,
         );
         let _entered = span.enter();
-        let mut progress = StreamProgress::new(chunking.completed_episodes_per_chunk(), 1);
-        let spec = self
+        let mut progress = StreamProgress::new(
+            chunking.completed_episodes_per_chunk(),
+            1,
+            chunking.max_active_episode_transitions(),
+            chunking.max_active_episode_bytes(),
+        );
+        let descriptor = self
             .catalog
-            .spec(cfg.env_id())
-            .map_err(|error| progress.abort_error(error))?
-            .clone();
+            .descriptor(cfg.env_id())
+            .map_err(|error| progress.abort_error(error))?;
+        let spec = descriptor.spec().clone();
+        match descriptor.capabilities().streaming_recording_scalar() {
+            NativeCapability::Supported => {}
+            NativeCapability::Unsupported { reason } => {
+                return Err(progress.abort_error(
+                    GymnasiumError::UnsupportedEnvironmentCapability {
+                        environment_id: spec.id().to_string(),
+                        capability: reason,
+                    },
+                ));
+            }
+            NativeCapability::RequiresFeature { feature } => {
+                return Err(progress.abort_error(GymnasiumError::DependencyError(format!(
+                    "Native scalar streaming trajectory recording requires Cargo feature '{feature}'"
+                ))));
+            }
+        }
         let metadata = metadata_from_spec(&cfg, &spec);
         let env = self
             .catalog
@@ -981,25 +1202,86 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             env,
             |env| {
                 let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
-                let mut recorder =
-                    ScalarTrajectoryRecorder::<AnyNativeEnv>::new(RecorderOptions::default());
+                let mut recorder = ScalarTrajectoryRecorder::<AnyNativeEnv>::new(
+                    RecorderOptions::default()
+                        .with_max_active_episode_transitions(
+                            chunking.max_active_episode_transitions(),
+                        )
+                        .with_max_active_episode_bytes(chunking.max_active_episode_bytes()),
+                );
 
                 let reset = env.reset()?;
+                let reset_observation = if observer_mode == StreamObserverMode::Full {
+                    Some(TensorRecord::from_tensor(&reset.observation)?)
+                } else {
+                    None
+                };
                 recorder.record_reset(&reset.observation, &reset.info)?;
+                if observer_mode == StreamObserverMode::Full {
+                    let reset_render_text = if render_mode_produces_text(cfg.render_mode()) {
+                        env.render_text()?
+                    } else {
+                        String::new()
+                    };
+                    observe_reset(
+                        reset_observation
+                            .as_ref()
+                            .expect("full observer mode stages reset observation"),
+                        &reset_render_text,
+                    )?;
+                }
+                progress.observe_active(
+                    recorder.peak_active_episode_transitions(),
+                    recorder.peak_active_episode_bytes(),
+                );
 
                 let mut recorded_steps = 0_u64;
-                for _ in 1..=cfg.steps() {
+                for step_index in 1..=cfg.steps() {
                     let action: DiscreteAction = env.action_space().sample(&mut rng)?;
                     let step = env.step(action.clone())?;
-                    recorder.record_step(
-                        &action,
-                        &step.observation,
-                        step.reward,
-                        step.terminated,
-                        step.truncated,
-                        &step.info,
-                    )?;
-                    recorded_steps += 1;
+                    if observer_mode == StreamObserverMode::Full {
+                        let action_record = TensorRecord::from_tensor(&action)?;
+                        let observation_record = TensorRecord::from_tensor(&step.observation)?;
+                        recorder.record_step(
+                            &action,
+                            &step.observation,
+                            step.reward,
+                            step.terminated,
+                            step.truncated,
+                            &step.info,
+                        )?;
+                        recorded_steps += 1;
+                        let render_text = if render_mode_produces_text(cfg.render_mode()) {
+                            env.render_text()?
+                        } else {
+                            String::new()
+                        };
+                        let summary = NativeRecordedStep {
+                            step_index,
+                            action: action_record,
+                            observation: observation_record,
+                            reward: step.reward,
+                            terminated: step.terminated,
+                            truncated: step.truncated,
+                            info: step.info,
+                            render_text,
+                        };
+                        observe_step(&summary)?;
+                    } else {
+                        recorder.record_step(
+                            &action,
+                            &step.observation,
+                            step.reward,
+                            step.terminated,
+                            step.truncated,
+                            &step.info,
+                        )?;
+                        recorded_steps += 1;
+                    }
+                    progress.observe_active(
+                        recorder.peak_active_episode_transitions(),
+                        recorder.peak_active_episode_bytes(),
+                    );
 
                     let buffered = recorder.completed_episodes().len();
                     progress.observe_buffered(buffered);
@@ -1013,8 +1295,9 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                     }
                 }
 
+                let final_active_episodes = recorder.active_episode_count();
                 let final_batch = recorder.into_trajectory_batch(metadata.clone());
-                progress.finish(writer, &final_batch)?;
+                progress.finish(writer, &final_batch, final_active_episodes)?;
                 Ok(recorded_steps)
             },
             |env: &mut AnyNativeEnv| env.close(),
@@ -1034,10 +1317,13 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
     /// Streams a vector rollout through an existing [`TrajectoryWriter`] in
     /// completed-episode chunks instead of materializing it.
     ///
-    /// Memory stays bounded by the chunking policy and the worker count: at
-    /// most `num_envs` active episodes plus up to one chunk of completed
-    /// episodes are buffered, and no per-step summaries or render output are
-    /// captured. Small rollouts produce the same episodes as
+    /// Active-episode payload stays bounded by the chunking policy and the worker
+    /// count: at most `num_envs` active episodes, each within its configured
+    /// transition and logical-byte bounds, plus one chunk of completed episodes
+    /// buffered, and no per-step summaries or render output are retained. The
+    /// logical-byte accounting excludes allocator capacity and temporary staging
+    /// allocations.
+    /// Small rollouts produce the same episodes as
     /// [`Self::record_vector_rollout`] under the same configuration; chunked
     /// outputs preserve each worker's episode order. This operation does not
     /// call [`TrajectoryWriter::finish`]; the caller owns finalization, and
@@ -1054,6 +1340,91 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
     where
         W: TrajectoryWriter<f32, usize, f32>,
     {
+        self.record_vector_rollout_to_with_observer_inner(
+            cfg,
+            chunking,
+            writer,
+            |_observations, _render_texts| Ok(()),
+            |_step| Ok(()),
+            |_step_index, _worker_steps| Ok(()),
+            StreamObserverMode::None,
+        )
+    }
+
+    /// Streams a vector rollout while invoking `observe` after each accepted
+    /// step. The observer receives the one-based step index and worker-step
+    /// classifications without retaining rollout summaries.
+    pub fn record_vector_rollout_to_with_step_observer<W, F>(
+        &self,
+        cfg: NativeVectorRolloutConfig,
+        chunking: NativeRolloutChunking,
+        writer: &mut W,
+        mut observe: F,
+    ) -> GymnasiumResult<NativeStreamedRolloutReport>
+    where
+        W: TrajectoryWriter<f32, usize, f32>,
+        F: FnMut(u64, &[VectorWorkerStep]) -> GymnasiumResult<()>,
+    {
+        self.record_vector_rollout_to_with_observer_inner(
+            cfg,
+            chunking,
+            writer,
+            |_observations, _render_texts| Ok(()),
+            |_step| Ok(()),
+            move |step_index, worker_steps| observe(step_index, worker_steps),
+            StreamObserverMode::Step,
+        )
+    }
+
+    /// Streams a vector rollout and invokes observers for the reset and each
+    /// accepted step. Observer values are transient views; the route does not
+    /// retain summaries or render output after the callback returns.
+    pub fn record_vector_rollout_to_with_observer<W, ResetObserver, StepObserver>(
+        &self,
+        cfg: NativeVectorRolloutConfig,
+        chunking: NativeRolloutChunking,
+        writer: &mut W,
+        observe_reset: ResetObserver,
+        observe_step: StepObserver,
+    ) -> GymnasiumResult<NativeStreamedRolloutReport>
+    where
+        W: TrajectoryWriter<f32, usize, f32>,
+        ResetObserver: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
+        StepObserver: FnMut(&NativeRecordedVectorStep) -> GymnasiumResult<()>,
+    {
+        self.record_vector_rollout_to_with_observer_inner(
+            cfg,
+            chunking,
+            writer,
+            observe_reset,
+            observe_step,
+            |_step_index, _worker_steps| Ok(()),
+            StreamObserverMode::Full,
+        )
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn record_vector_rollout_to_with_observer_inner<
+        W,
+        ResetObserver,
+        FullStepObserver,
+        StepObserver,
+    >(
+        &self,
+        cfg: NativeVectorRolloutConfig,
+        chunking: NativeRolloutChunking,
+        writer: &mut W,
+        mut observe_reset: ResetObserver,
+        mut observe_full_step: FullStepObserver,
+        mut observe_step: StepObserver,
+        observer_mode: StreamObserverMode,
+    ) -> GymnasiumResult<NativeStreamedRolloutReport>
+    where
+        W: TrajectoryWriter<f32, usize, f32>,
+        ResetObserver: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
+        FullStepObserver: FnMut(&NativeRecordedVectorStep) -> GymnasiumResult<()>,
+        StepObserver: FnMut(u64, &[VectorWorkerStep]) -> GymnasiumResult<()>,
+    {
         let span = tracing::info_span!(
             "gymnasium.rollout.record_to",
             environment_id = cfg.env_id(),
@@ -1067,13 +1438,33 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             telemetry_schema = TELEMETRY_SCHEMA_VERSION,
         );
         let _entered = span.enter();
-        let mut progress =
-            StreamProgress::new(chunking.completed_episodes_per_chunk(), cfg.num_envs());
-        let spec = self
+        let mut progress = StreamProgress::new(
+            chunking.completed_episodes_per_chunk(),
+            cfg.num_envs(),
+            chunking.max_active_episode_transitions(),
+            chunking.max_active_episode_bytes(),
+        );
+        let descriptor = self
             .catalog
-            .spec(cfg.env_id())
-            .map_err(|error| progress.abort_error(error))?
-            .clone();
+            .descriptor(cfg.env_id())
+            .map_err(|error| progress.abort_error(error))?;
+        let spec = descriptor.spec().clone();
+        match descriptor.capabilities().streaming_recording_vector() {
+            NativeCapability::Supported => {}
+            NativeCapability::Unsupported { reason } => {
+                return Err(progress.abort_error(
+                    GymnasiumError::UnsupportedEnvironmentCapability {
+                        environment_id: spec.id().to_string(),
+                        capability: reason,
+                    },
+                ));
+            }
+            NativeCapability::RequiresFeature { feature } => {
+                return Err(progress.abort_error(GymnasiumError::DependencyError(format!(
+                    "Native vector streaming trajectory recording requires Cargo feature '{feature}'"
+                ))));
+            }
+        }
         let metadata = metadata_from_spec(&cfg, &spec)
             .with_tag("num_envs", cfg.num_envs().to_string())
             .with_tag("auto_reset_mode", cfg.auto_reset_mode().as_str());
@@ -1090,21 +1481,91 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             env,
             |env| {
                 let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
+                let recorder_options = RecorderOptions::default()
+                    .with_auto_reset_mode(dataset_auto_reset_mode(cfg.auto_reset_mode()))
+                    .with_max_active_episode_transitions(chunking.max_active_episode_transitions())
+                    .with_max_active_episode_bytes(chunking.max_active_episode_bytes());
                 let mut recorder = VectorTrajectoryRecorder::<f32, usize, f32>::new(
                     cfg.num_envs(),
-                    RecorderOptions::default()
-                        .with_auto_reset_mode(dataset_auto_reset_mode(cfg.auto_reset_mode())),
+                    recorder_options,
                 );
 
                 let reset = env.reset(VectorResetOptions::new())?;
+                let reset_observations = if observer_mode == StreamObserverMode::Full {
+                    Some(TensorRecord::from_tensor(&reset.observations)?)
+                } else {
+                    None
+                };
                 recorder.record_reset(env, &reset)?;
+                if observer_mode == StreamObserverMode::Full {
+                    let reset_render_texts = if render_mode_produces_text(cfg.render_mode()) {
+                        env.render_texts()?
+                    } else {
+                        vec![String::new(); cfg.num_envs()]
+                    };
+                    observe_reset(
+                        reset_observations
+                            .as_ref()
+                            .expect("full observer mode stages reset observations"),
+                        &reset_render_texts,
+                    )?;
+                }
+                progress.observe_active(
+                    recorder.peak_active_episode_transitions(),
+                    recorder.peak_active_episode_bytes(),
+                );
 
                 let mut recorded_steps = 0_u64;
-                for _ in 1..=cfg.steps() {
+                for step_index in 1..=cfg.steps() {
                     let actions: DiscreteAction = env.batched_action_space().sample(&mut rng)?;
                     let step = env.step(actions.clone())?;
-                    recorder.record_step(env, &actions, &step)?;
-                    recorded_steps += 1;
+                    if observer_mode == StreamObserverMode::Full {
+                        let action_record = TensorRecord::from_tensor(&actions)?;
+                        let observation_record = TensorRecord::from_tensor(&step.observations)?;
+                        recorder.record_step(env, &actions, &step)?;
+                        recorded_steps += 1;
+                        let worker_steps = step.worker_steps(cfg.num_envs())?;
+                        let render_texts = if render_mode_produces_text(cfg.render_mode()) {
+                            env.render_texts()?
+                        } else {
+                            vec![String::new(); cfg.num_envs()]
+                        };
+                        let infos = step.infos.to_infos();
+                        let final_infos = step.final_infos.to_infos();
+                        let final_observations = step
+                            .final_observations
+                            .as_ref()
+                            .map(TensorRecord::from_tensor)
+                            .transpose()?;
+                        let summary = NativeRecordedVectorStep {
+                            step_index,
+                            actions: action_record,
+                            observations: observation_record,
+                            rewards: step.rewards.clone(),
+                            terminations: step.terminations.clone(),
+                            truncations: step.truncations.clone(),
+                            auto_reset_mask: step.auto_reset_mask,
+                            final_observation_mask: step.final_observation_mask,
+                            infos,
+                            final_observations,
+                            final_infos,
+                            worker_steps,
+                            render_texts,
+                        };
+                        observe_full_step(&summary)?;
+                    } else if observer_mode == StreamObserverMode::Step {
+                        recorder.record_step(env, &actions, &step)?;
+                        recorded_steps += 1;
+                        let worker_steps = step.worker_steps(cfg.num_envs())?;
+                        observe_step(step_index, &worker_steps)?;
+                    } else {
+                        recorder.record_step(env, &actions, &step)?;
+                        recorded_steps += 1;
+                    }
+                    progress.observe_active(
+                        recorder.peak_active_episode_transitions(),
+                        recorder.peak_active_episode_bytes(),
+                    );
 
                     let buffered = recorder.completed_episodes().count();
                     progress.observe_buffered(buffered);
@@ -1124,8 +1585,9 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                     }
                 }
 
+                let final_active_episodes = recorder.active_episode_count();
                 let final_batch = recorder.into_trajectory_batch(metadata.clone());
-                progress.finish(writer, &final_batch)?;
+                progress.finish(writer, &final_batch, final_active_episodes)?;
                 Ok(recorded_steps)
             },
             |env: &mut AnyNativeVectorEnv| env.close(),
@@ -1166,6 +1628,17 @@ impl NativeRolloutMetadata for NativeVectorRolloutConfig {
     fn tags(&self) -> &[(String, String)] {
         self.tags()
     }
+}
+
+/// Starting capacity for a rollout's step buffer.
+///
+/// The requested step count is caller-supplied and unbounded, and an episode can
+/// end early, so this is a bounded starting hint rather than an exact size. It
+/// avoids the first handful of reallocations without letting a large request
+/// reserve a large buffer up front.
+fn step_capacity_hint(steps: u64) -> usize {
+    const MAX_HINT: u64 = 1024;
+    usize::try_from(steps.min(MAX_HINT)).unwrap_or(0)
 }
 
 fn metadata_from_spec<C>(cfg: &C, spec: &EnvSpec) -> DatasetMetadata

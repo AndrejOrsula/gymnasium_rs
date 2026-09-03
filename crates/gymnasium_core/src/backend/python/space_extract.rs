@@ -5,9 +5,13 @@ use crate::{
 };
 use pyo3::{
     exceptions::PyAttributeError,
-    types::{PyAnyMethods, PyList, PyListMethods, PyTuple, PyTupleMethods},
+    types::{
+        PyAnyMethods, PyList, PyListMethods, PyString, PyStringMethods, PyTuple, PyTupleMethods,
+    },
     Bound, PyAny,
 };
+
+use super::limits::{extract_shape, optional_shape, PythonConversionBudget};
 
 pub(crate) struct PythonSpaceClass {
     pub(crate) name: String,
@@ -34,19 +38,23 @@ pub(crate) fn classify_space(
 }
 
 fn classify_space_inner(space: &Bound<'_, PyAny>) -> Result<PythonSpaceClass> {
+    let mut budget = PythonConversionBudget::default();
     let class = space.getattr("__class__")?;
-    let name = class.getattr("__name__")?.extract::<String>()?;
+    let name =
+        extract_bounded_class_name(&class.getattr("__name__")?, "space class name", &mut budget)?;
     let mro = class
         .getattr("__mro__")?
         .cast_into::<PyTuple>()
         .map_err(|err| GymnasiumError::TypeError(err.to_string()))?;
+    budget.charge_elements(mro.len(), "space class MRO")?;
 
     let mut kind = None;
     for index in 0..mro.len() {
-        let base_name = mro
-            .get_item(index)?
-            .getattr("__name__")?
-            .extract::<String>()?;
+        let base_name = extract_bounded_class_name(
+            &mro.get_item(index)?.getattr("__name__")?,
+            "space class MRO name",
+            &mut budget,
+        )?;
         kind = match base_name.as_str() {
             "Box" => Some(PythonSpaceKind::Box),
             "Discrete" => Some(PythonSpaceKind::Discrete),
@@ -60,6 +68,31 @@ fn classify_space_inner(space: &Bound<'_, PyAny>) -> Result<PythonSpaceClass> {
     }
 
     Ok(PythonSpaceClass { name, kind })
+}
+
+fn extract_bounded_class_name(
+    value: &Bound<'_, PyAny>,
+    context: &str,
+    budget: &mut PythonConversionBudget,
+) -> Result<String> {
+    let value = value.cast::<PyString>().map_err(|err| {
+        GymnasiumError::TypeError(format!("Python {context} is not a string: {err}"))
+    })?;
+
+    // `to_str()` may ask CPython to create a cached UTF-8 representation. A
+    // Unicode scalar needs at least one UTF-8 byte, so reject an over-budget
+    // code-point count before that conversion. For admitted values the cache
+    // is bounded by four times the byte budget; charge its exact byte length
+    // before copying it into Rust ownership.
+    let code_points = value.len()?;
+    if code_points > budget.limits().max_string_bytes() {
+        budget.charge_string_bytes(code_points, context)?;
+    }
+    let value = value.to_str().map_err(|err| {
+        GymnasiumError::TypeError(format!("Python {context} is not valid UTF-8: {err}"))
+    })?;
+    budget.charge_string_bytes(value.len(), context)?;
+    Ok(value.to_owned())
 }
 
 pub(crate) fn extract_python_env_space<'py>(
@@ -104,9 +137,17 @@ pub(crate) fn extract_multibinary_space(
         Some(PythonSpaceKind::MultiBinary) => {
             let n = get_python_space_attr(space, space_label, PythonSpaceKind::MultiBinary, "n")?;
             if let Ok(n) = n.extract::<usize>() {
+                let budget = PythonConversionBudget::default();
+                budget
+                    .validate_shape(&[n], "MultiBinary.n")
+                    .map_err(|err| with_python_space_context(err, space_label))?;
                 MultiBinarySpace::flat(n)
             } else {
                 let n = extract_usize_array(&n, "MultiBinary.n")
+                    .map_err(|err| with_python_space_context(err, space_label))?;
+                let budget = PythonConversionBudget::default();
+                budget
+                    .validate_shape(&n.values, "MultiBinary.n")
                     .map_err(|err| with_python_space_context(err, space_label))?;
                 MultiBinarySpace::new(n.values)
             }
@@ -180,7 +221,8 @@ where
 
     match space_class.kind {
         Some(PythonSpaceKind::Box) => {
-            let shape = extract_python_box_shape(space, space_label)?;
+            let shape_budget = PythonConversionBudget::default();
+            let shape = extract_python_box_shape(space, space_label, &shape_budget)?;
             let low = get_python_box_attr(space, space_label, "low")?;
             let high = get_python_box_attr(space, space_label, "high")?;
             let (low_values, high_values) = extract_bounds(&low, &high)
@@ -208,9 +250,13 @@ where
     }
 }
 
-fn extract_python_box_shape(space: &Bound<'_, PyAny>, space_label: &str) -> Result<Vec<usize>> {
+fn extract_python_box_shape(
+    space: &Bound<'_, PyAny>,
+    space_label: &str,
+    budget: &PythonConversionBudget,
+) -> Result<Vec<usize>> {
     let shape = get_python_box_attr(space, space_label, "shape")?;
-    shape.extract::<Vec<usize>>().map_err(|err| {
+    extract_shape(&shape, &format!("{space_label}.Box"), budget).map_err(|err| {
         GymnasiumError::SpaceError(format!("{space_label}.Box.shape is invalid: {err}"))
     })
 }
@@ -374,6 +420,9 @@ struct PythonUsizeArray {
 }
 
 fn extract_usize_array(object: &Bound<'_, PyAny>, label: &str) -> Result<PythonUsizeArray> {
+    let shape_budget = PythonConversionBudget::default();
+    let declared_shape = optional_shape(object, label, &shape_budget)?;
+    let has_declared_shape = declared_shape.is_some();
     let converted = if object.hasattr("tolist").map_err(|err| {
         GymnasiumError::TypeError(format!("{label}.tolist availability check failed: {err}"))
     })? {
@@ -384,9 +433,15 @@ fn extract_usize_array(object: &Bound<'_, PyAny>, label: &str) -> Result<PythonU
         object.clone()
     };
 
-    let shape = infer_usize_shape(&converted, label)?;
+    let shape = if let Some(shape) = declared_shape {
+        shape
+    } else {
+        let mut budget = PythonConversionBudget::default();
+        infer_usize_shape(&converted, label, &mut budget)?
+    };
     let mut values = Vec::new();
-    flatten_usize_values(&converted, label, &mut values)?;
+    let mut budget = PythonConversionBudget::default();
+    flatten_usize_values(&converted, label, &mut values, &mut budget)?;
     let expected = num_elements(&shape)?;
     if values.len() != expected {
         return Err(GymnasiumError::TypeError(format!(
@@ -395,20 +450,43 @@ fn extract_usize_array(object: &Bound<'_, PyAny>, label: &str) -> Result<PythonU
         )));
     }
 
+    if has_declared_shape {
+        let mut budget = PythonConversionBudget::default();
+        let realized = infer_usize_shape(&converted, label, &mut budget)?;
+        let observable = match shape.iter().position(|&dim| dim == 0) {
+            Some(index) => &shape[..=index],
+            None => &shape,
+        };
+        if realized != observable {
+            return Err(GymnasiumError::TypeError(format!(
+                "{label} realized shape {realized:?} disagrees with declared shape {shape:?}"
+            )));
+        }
+    }
+
     Ok(PythonUsizeArray { shape, values })
 }
 
-fn infer_usize_shape(object: &Bound<'_, PyAny>, label: &str) -> Result<Vec<usize>> {
+fn infer_usize_shape(
+    object: &Bound<'_, PyAny>,
+    label: &str,
+    budget: &mut PythonConversionBudget,
+) -> Result<Vec<usize>> {
     if object.extract::<usize>().is_ok() {
+        budget.charge_elements(1, label)?;
         return Ok(Vec::new());
     }
 
     if let Ok(list) = object.cast::<PyList>() {
-        return infer_usize_sequence_shape(list.len(), |index| list.get_item(index), label);
+        return budget.with_object(object, label, |budget| {
+            infer_usize_sequence_shape(list.len(), |index| list.get_item(index), label, budget)
+        });
     }
 
     if let Ok(tuple) = object.cast::<PyTuple>() {
-        return infer_usize_sequence_shape(tuple.len(), |index| tuple.get_item(index), label);
+        return budget.with_object(object, label, |budget| {
+            infer_usize_sequence_shape(tuple.len(), |index| tuple.get_item(index), label, budget)
+        });
     }
 
     Err(GymnasiumError::TypeError(format!(
@@ -416,19 +494,25 @@ fn infer_usize_shape(object: &Bound<'_, PyAny>, label: &str) -> Result<Vec<usize
     )))
 }
 
-fn infer_usize_sequence_shape<'py, F>(len: usize, mut item: F, label: &str) -> Result<Vec<usize>>
+fn infer_usize_sequence_shape<'py, F>(
+    len: usize,
+    mut item: F,
+    label: &str,
+    budget: &mut PythonConversionBudget,
+) -> Result<Vec<usize>>
 where
     F: FnMut(usize) -> pyo3::PyResult<Bound<'py, PyAny>>,
 {
+    budget.charge_elements(len, label)?;
     if len == 0 {
         return Ok(vec![0]);
     }
 
     let first = item(0)?;
-    let child_shape = infer_usize_shape(&first, label)?;
+    let child_shape = infer_usize_shape(&first, label, budget)?;
     for index in 1..len {
         let next = item(index)?;
-        let next_shape = infer_usize_shape(&next, label)?;
+        let next_shape = infer_usize_shape(&next, label, budget)?;
         if next_shape != child_shape {
             return Err(GymnasiumError::TypeError(format!(
                 "{label} has ragged shape: first child {child_shape:?}, child {index} \
@@ -440,6 +524,7 @@ where
     let mut shape = Vec::with_capacity(child_shape.len() + 1);
     shape.push(len);
     shape.extend(child_shape);
+    budget.validate_shape(&shape, label)?;
     Ok(shape)
 }
 
@@ -447,24 +532,32 @@ fn flatten_usize_values(
     object: &Bound<'_, PyAny>,
     label: &str,
     values: &mut Vec<usize>,
+    budget: &mut PythonConversionBudget,
 ) -> Result<()> {
     if let Ok(value) = object.extract::<usize>() {
+        budget.charge_elements(1, label)?;
         values.push(value);
         return Ok(());
     }
 
     if let Ok(list) = object.cast::<PyList>() {
-        for index in 0..list.len() {
-            flatten_usize_values(&list.get_item(index)?, label, values)?;
-        }
-        return Ok(());
+        return budget.with_object(object, label, |budget| {
+            budget.charge_elements(list.len(), label)?;
+            for index in 0..list.len() {
+                flatten_usize_values(&list.get_item(index)?, label, values, budget)?;
+            }
+            Ok(())
+        });
     }
 
     if let Ok(tuple) = object.cast::<PyTuple>() {
-        for index in 0..tuple.len() {
-            flatten_usize_values(&tuple.get_item(index)?, label, values)?;
-        }
-        return Ok(());
+        return budget.with_object(object, label, |budget| {
+            budget.charge_elements(tuple.len(), label)?;
+            for index in 0..tuple.len() {
+                flatten_usize_values(&tuple.get_item(index)?, label, values, budget)?;
+            }
+            Ok(())
+        });
     }
 
     Err(GymnasiumError::TypeError(format!(

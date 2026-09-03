@@ -18,7 +18,10 @@ use gymnasium_tui::{
 use super::scalar::ScalarLiveApp;
 use super::vector::VectorLiveApp;
 use super::ViewState;
-use crate::{CliError, CliResult};
+use crate::{
+    formatting::{escape_terminal_text, escape_terminal_text_preserving_newlines},
+    CliError, CliResult,
+};
 
 enum LiveViewApp {
     Scalar(ScalarLiveApp),
@@ -122,10 +125,23 @@ pub(super) fn render_headless_view(
     height: u16,
 ) -> CliResult<String> {
     let preview = gymnasium::envs::NativeTextPreview::render(catalog, state.preview_config())?;
+    // One pass over the frames produces both escaped fields; the previous form
+    // walked the frame list three times and built two separate collections.
+    let escaped = preview
+        .frames()
+        .iter()
+        .map(|frame| {
+            (
+                escape_terminal_text(frame.title()),
+                escape_terminal_text_preserving_newlines(frame.text()),
+            )
+        })
+        .collect::<Vec<_>>();
     let tiles = preview
         .frames()
         .iter()
-        .map(|frame| HeadlessTextTile::new(frame.title(), frame.text()).focused(frame.focused()))
+        .zip(&escaped)
+        .map(|(frame, (title, text))| HeadlessTextTile::new(title, text).focused(frame.focused()))
         .collect::<Vec<_>>();
     Ok(render_text_grid(&tiles, width, height))
 }

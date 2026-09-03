@@ -1,15 +1,36 @@
 //! Dataset-gated rollout recording smokes: the native rollout recorder and the
 //! catalog convenience surface capture scalar and vector rollouts (trajectory
 //! batches, worker-step semantics, render-text capture rules) for every
-//! catalog env.
+//! discrete-action catalog env. Continuous recording remains explicitly
+//! unsupported by the catalog.
 #![cfg(feature = "dataset")]
 
-use gymnasium_core::RenderMode;
-#[cfg(feature = "dataset")]
-use gymnasium_core::VectorWorkerStepKind;
-use gymnasium_envs::{NativeEnvCatalog, NativeEnvKind, CART_POLE_ID};
-#[cfg(feature = "dataset")]
-use gymnasium_envs::{NativeRolloutConfig, NativeRolloutRecorder, NativeVectorRolloutConfig};
+use gymnasium_core::{
+    GymnasiumError, GymnasiumResult, RenderMode, TrajectoryBatch, TrajectoryWriter,
+    VectorWorkerStepKind,
+};
+use gymnasium_envs::{
+    NativeCapability, NativeEnvCatalog, NativeRolloutChunking, NativeRolloutConfig,
+    NativeRolloutRecorder, NativeVectorRolloutConfig, CART_POLE_ID,
+};
+
+#[derive(Default)]
+struct StreamingCapabilityWriter {
+    writes: usize,
+    episodes: usize,
+}
+
+impl TrajectoryWriter<f32, usize, f32> for StreamingCapabilityWriter {
+    fn write_batch(&mut self, batch: &TrajectoryBatch<f32, usize, f32>) -> GymnasiumResult<()> {
+        self.writes += 1;
+        self.episodes += batch.len();
+        Ok(())
+    }
+
+    fn finish(&mut self) -> GymnasiumResult<()> {
+        Ok(())
+    }
+}
 
 #[test]
 #[cfg(feature = "dataset")]
@@ -75,23 +96,23 @@ fn native_vector_rollout_steps_expose_worker_step_semantics_for_summaries() {
 
 #[test]
 #[cfg(feature = "dataset")]
-fn native_dataset_smokes_cover_every_catalog_env() {
+fn native_dataset_smokes_cover_every_discrete_catalog_env() {
     let catalog = NativeEnvCatalog::new().unwrap();
     let recorder = NativeRolloutRecorder::new(&catalog);
 
-    for kind in NativeEnvKind::all() {
+    for env_id in catalog.discrete_ids() {
         let scalar = recorder
             .record_rollout(
-                NativeRolloutConfig::new(kind.id(), 2)
+                NativeRolloutConfig::new(env_id, 2)
                     .with_seed(13)
                     .with_render_mode(RenderMode::Text)
-                    .with_metadata_name(format!("{}_scalar_dataset_smoke", kind.id()))
+                    .with_metadata_name(format!("{env_id}_scalar_dataset_smoke"))
                     .with_tag("source", "catalog_wide_dataset_smoke"),
             )
             .unwrap();
-        assert_eq!(scalar.spec().id(), kind.id());
+        assert_eq!(scalar.spec().id(), env_id);
         assert_eq!(scalar.steps().len(), 2);
-        assert_eq!(scalar.trajectory_batch().metadata().env_id(), kind.id());
+        assert_eq!(scalar.trajectory_batch().metadata().env_id(), env_id);
         assert_eq!(scalar.trajectory_batch().len(), 1);
         assert_eq!(
             scalar.trajectory_batch().episodes()[0].transitions().len(),
@@ -100,23 +121,172 @@ fn native_dataset_smokes_cover_every_catalog_env() {
 
         let vector = recorder
             .record_vector_rollout(
-                NativeVectorRolloutConfig::new(kind.id(), 2, 2)
+                NativeVectorRolloutConfig::new(env_id, 2, 2)
                     .with_seed(17)
                     .with_render_mode(RenderMode::Text)
-                    .with_metadata_name(format!("{}_vector_dataset_smoke", kind.id()))
+                    .with_metadata_name(format!("{env_id}_vector_dataset_smoke"))
                     .with_tag("source", "catalog_wide_dataset_smoke"),
             )
             .unwrap();
-        assert_eq!(vector.spec().id(), kind.id());
+        assert_eq!(vector.spec().id(), env_id);
         assert_eq!(vector.num_envs(), 2);
         assert_eq!(vector.steps().len(), 2);
-        assert_eq!(vector.trajectory_batch().metadata().env_id(), kind.id());
+        assert_eq!(vector.trajectory_batch().metadata().env_id(), env_id);
         assert_eq!(vector.trajectory_batch().len(), 2);
         assert!(vector
             .trajectory_batch()
             .episodes()
             .iter()
             .all(|episode| episode.transitions().len() == 2),);
+    }
+}
+
+#[test]
+#[cfg(feature = "dataset")]
+fn native_dataset_rejects_continuous_catalog_envs_explicitly() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    for env_id in catalog.continuous_ids() {
+        let scalar_error = catalog
+            .record_rollout(NativeRolloutConfig::new(env_id, 2))
+            .unwrap_err();
+        assert!(matches!(
+            scalar_error,
+            GymnasiumError::UnsupportedEnvironmentCapability {
+                environment_id,
+                capability: "discrete-action trajectory recording",
+            } if environment_id == env_id
+        ));
+
+        let vector_error = catalog
+            .record_vector_rollout(NativeVectorRolloutConfig::new(env_id, 2, 2))
+            .unwrap_err();
+        assert!(matches!(
+            vector_error,
+            GymnasiumError::UnsupportedEnvironmentCapability {
+                environment_id,
+                capability: "discrete-action vector trajectory recording",
+            } if environment_id == env_id
+        ));
+    }
+}
+
+#[test]
+#[cfg(feature = "dataset")]
+fn native_streaming_recording_capabilities_cover_every_catalog_id() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+
+    for descriptor in catalog.descriptors().unwrap() {
+        let id = descriptor.id();
+        let capabilities = descriptor.capabilities();
+        let mut scalar_writer = StreamingCapabilityWriter::default();
+        let mut vector_writer = StreamingCapabilityWriter::default();
+
+        match descriptor.action_kind() {
+            gymnasium_envs::NativeActionKind::Discrete => {
+                assert_eq!(
+                    capabilities.streaming_recording_scalar(),
+                    NativeCapability::Supported,
+                    "{id} scalar streaming capability"
+                );
+                let scalar = recorder
+                    .record_rollout_to(
+                        NativeRolloutConfig::new(id, 1).with_seed(31),
+                        NativeRolloutChunking::new(1).unwrap(),
+                        &mut scalar_writer,
+                    )
+                    .unwrap_or_else(|error| panic!("{id} scalar streaming failed: {error}"));
+                assert_eq!(scalar.spec().id(), id);
+                assert_eq!(scalar.recorded_steps(), 1);
+                assert_eq!(scalar.episodes_written(), 1);
+                assert!(
+                    scalar_writer.writes > 0,
+                    "{id} scalar route wrote no chunks"
+                );
+                assert_eq!(scalar_writer.episodes, scalar.episodes_written());
+
+                assert_eq!(
+                    capabilities.streaming_recording_vector(),
+                    NativeCapability::Supported,
+                    "{id} vector streaming capability"
+                );
+                let vector = recorder
+                    .record_vector_rollout_to(
+                        NativeVectorRolloutConfig::new(id, 2, 1).with_seed(37),
+                        NativeRolloutChunking::new(1).unwrap(),
+                        &mut vector_writer,
+                    )
+                    .unwrap_or_else(|error| panic!("{id} vector streaming failed: {error}"));
+                assert_eq!(vector.spec().id(), id);
+                assert_eq!(vector.recorded_steps(), 1);
+                assert_eq!(vector.episodes_written(), 2);
+                assert!(
+                    vector_writer.writes > 0,
+                    "{id} vector route wrote no chunks"
+                );
+                assert_eq!(vector_writer.episodes, vector.episodes_written());
+            }
+            gymnasium_envs::NativeActionKind::Continuous => {
+                // The streaming recorder currently samples typed discrete
+                // actions only. Continuous IDs must stay an explicit,
+                // side-effect-free unsupported disposition until that route
+                // exists; do not silently fall back to a scalar entry point.
+                assert!(matches!(
+                    capabilities.streaming_recording_scalar(),
+                    NativeCapability::Unsupported { reason }
+                        if reason == "continuous-action streamed trajectory recording is unsupported by the native catalog"
+                ));
+                assert!(matches!(
+                    capabilities.streaming_recording_vector(),
+                    NativeCapability::Unsupported { reason }
+                        if reason == "continuous-action streamed vector trajectory recording is unsupported by the native catalog"
+                ));
+                let scalar_error = recorder
+                    .record_rollout_to(
+                        NativeRolloutConfig::new(id, 1),
+                        NativeRolloutChunking::new(1).unwrap(),
+                        &mut scalar_writer,
+                    )
+                    .unwrap_err();
+                assert!(matches!(
+                    scalar_error,
+                    GymnasiumError::StreamedRolloutError {
+                        chunks_written: 0,
+                        source,
+                    } if matches!(source.as_ref(), GymnasiumError::UnsupportedEnvironmentCapability {
+                        environment_id,
+                        capability: "continuous-action streamed trajectory recording is unsupported by the native catalog",
+                    } if environment_id == id)
+                ));
+                let vector_error = recorder
+                    .record_vector_rollout_to(
+                        NativeVectorRolloutConfig::new(id, 2, 1),
+                        NativeRolloutChunking::new(1).unwrap(),
+                        &mut vector_writer,
+                    )
+                    .unwrap_err();
+                assert!(matches!(
+                    vector_error,
+                    GymnasiumError::StreamedRolloutError {
+                        chunks_written: 0,
+                        source,
+                    } if matches!(source.as_ref(), GymnasiumError::UnsupportedEnvironmentCapability {
+                        environment_id,
+                        capability: "continuous-action streamed vector trajectory recording is unsupported by the native catalog",
+                    } if environment_id == id)
+                ));
+                assert_eq!(
+                    scalar_writer.writes, 0,
+                    "{id} unsupported scalar mutated writer"
+                );
+                assert_eq!(
+                    vector_writer.writes, 0,
+                    "{id} unsupported vector mutated writer"
+                );
+            }
+            _ => panic!("{id} uses an unknown action family"),
+        }
     }
 }
 

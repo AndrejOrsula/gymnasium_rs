@@ -398,6 +398,111 @@ env = Env()
 
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 #[test]
+fn python_object_env_bounds_space_class_metadata() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+class HugeName:
+    pass
+
+HugeName.__name__ = "x" * 1_048_577
+
+Env = type("Env", (), {})
+env = Env()
+env.action_space = HugeName()
+env.observation_space = HugeName()
+
+class First:
+    pass
+
+class Second:
+    pass
+
+First.__name__ = "a" * 600_000
+Second.__name__ = "b" * 600_000
+
+class Combined(First, Second):
+    pass
+
+mro_env = Env()
+mro_env.action_space = Combined()
+mro_env.observation_space = Combined()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "oversized-space-class-name".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => panic!("oversized Python space class metadata must be rejected"),
+            Err(err) => err,
+        };
+
+        let message = err.to_string();
+        assert!(
+            message.contains("action_space"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains("string byte budget exceeded"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.len() < 4_096,
+            "error copied oversized provider metadata: {} bytes",
+            message.len()
+        );
+
+        let env_object = locals.get_item("mro_env").unwrap().unwrap().unbind();
+        let err = match PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "oversized-space-mro-names".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => panic!("aggregate Python space MRO metadata must be rejected"),
+            Err(err) => err,
+        };
+        let message = err.to_string();
+        assert!(
+            message.contains("action_space"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.contains("string byte budget exceeded"),
+            "unexpected error: {message}"
+        );
+        assert!(
+            message.len() < 4_096,
+            "error copied oversized MRO metadata: {} bytes",
+            message.len()
+        );
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
 fn python_object_env_reports_observation_box_shape_context() {
     use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
     use pyo3::{
@@ -793,6 +898,132 @@ multidiscrete_env = MultiDiscreteEnv()
                 adapter: "PythonEnv<T>",
             } if space_label == "action_space"
         ));
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_multibinary_scalar_n_enforces_conversion_budget() {
+    use gymnasium_core::{PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+MultiBinary = type("MultiBinary", (), {})
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = MultiBinary()
+        self.action_space.n = 1_000_001
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = [-1.0]
+        self.observation_space.high = [1.0]
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let error = match PythonMultiBinaryActionEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-multibinary-scalar-budget".to_owned(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        ) {
+            Ok(_) => panic!("an oversized scalar MultiBinary.n must be rejected"),
+            Err(error) => error,
+        };
+        let message = error.to_string();
+        assert!(
+            message.contains("action_space"),
+            "unexpected error: {message}"
+        );
+        assert!(message.contains("budget"), "unexpected error: {message}");
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_multibinary_array_dimensions_enforce_conversion_budget() {
+    use gymnasium_core::{PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+MultiBinary = type("MultiBinary", (), {})
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self, n):
+        self.action_space = MultiBinary()
+        self.action_space.n = n
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = [-1.0]
+        self.observation_space.high = [1.0]
+
+usize_max = (1 << (8 * __import__("struct").calcsize("P"))) - 1
+list_env = Env([1_000_001])
+tuple_env = Env((usize_max,))
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let assert_rejected = |env_name: &str, env: pyo3::Py<pyo3::types::PyAny>| {
+            let error = match PythonMultiBinaryActionEnv::<f32>::from_py_env(
+                PythonEnvConfig {
+                    env_id: format!("object-multibinary-{env_name}-dimension-budget"),
+                    seed: None,
+                    render_mode: RenderMode::None,
+                },
+                env,
+            ) {
+                Ok(_) => {
+                    panic!("oversized MultiBinary dimensions must be rejected before sampling")
+                }
+                Err(error) => error,
+            };
+            let message = error.to_string();
+            assert!(
+                message.contains("MultiBinary.n"),
+                "unexpected error: {message}"
+            );
+            assert!(message.contains("dimension"), "unexpected error: {message}");
+            assert!(message.contains("budget"), "unexpected error: {message}");
+        };
+
+        let list_env = locals.get_item("list_env").unwrap().unwrap().unbind();
+        assert_rejected("list", list_env);
+
+        let tuple_env = locals.get_item("tuple_env").unwrap().unwrap().unbind();
+        assert_rejected("tuple", tuple_env);
     });
 }
 

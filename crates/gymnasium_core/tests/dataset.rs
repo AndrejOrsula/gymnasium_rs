@@ -4,8 +4,6 @@
 use gymnasium_core::dataset::ArrowIpcTrajectoryWriter;
 use gymnasium_core::dataset::{TrajectoryBatch, TrajectoryWriter};
 #[cfg(feature = "arrow")]
-use gymnasium_core::summarize_arrow_ipc;
-#[cfg(feature = "arrow")]
 use gymnasium_core::DATASET_SCHEMA_VERSION;
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
@@ -15,6 +13,10 @@ use gymnasium_core::{
     SyncVectorEnv, TensorRecord, Transition, VectorAutoResetMode, VectorEnv, VectorResetOptions,
     VectorTrajectoryRecorder,
 };
+#[cfg(feature = "arrow")]
+use gymnasium_core::{summarize_arrow_ipc, summarize_arrow_ipc_with_limits};
+#[cfg(feature = "arrow")]
+use gymnasium_core::{DatasetLimit, DatasetLimits};
 use ndarray::{arr1, Array, IxDyn};
 
 type F32Tensor = Array<f32, IxDyn>;
@@ -237,6 +239,255 @@ fn scalar_recorder_captures_reset_transition_final_observation_and_filtered_info
         transition.final_observation().unwrap().values(),
         &[0.1, 1.1]
     );
+}
+
+#[test]
+fn scalar_recorder_peak_includes_one_step_terminal_episode() {
+    let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(RecorderOptions::new());
+    recorder
+        .record_reset(&observation(&[0.0]), &Info::new())
+        .unwrap();
+    let reset_bytes = recorder.active_episode_bytes();
+
+    recorder
+        .record_step(
+            &action(0),
+            &observation(&[1.0]),
+            1.0,
+            true,
+            false,
+            &Info::new(),
+        )
+        .unwrap();
+
+    assert_eq!(recorder.active_episode_transitions(), 0);
+    assert_eq!(recorder.active_episode_bytes(), 0);
+    assert_eq!(recorder.peak_active_episode_transitions(), 1);
+    assert!(recorder.peak_active_episode_bytes() > reset_bytes);
+}
+
+#[test]
+fn scalar_recorder_active_bytes_accumulate_linearly_across_transitions() {
+    // The active byte total is maintained incrementally rather than by re-walking
+    // the episode on every commit. Identically shaped transitions must therefore
+    // each add exactly the same amount, and the running total must stay equal to
+    // the reset base plus that per-transition amount times the transition count.
+    let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(RecorderOptions::new());
+    recorder
+        .record_reset(&observation(&[0.0]), &Info::new())
+        .unwrap();
+    let reset_bytes = recorder.active_episode_bytes();
+
+    let mut per_transition = None;
+    for index in 1..=8_usize {
+        recorder
+            .record_step(
+                &action(0),
+                &observation(&[index as f32]),
+                1.0,
+                false,
+                false,
+                &Info::new(),
+            )
+            .unwrap();
+
+        assert_eq!(recorder.active_episode_transitions(), index);
+        let observed = recorder.active_episode_bytes();
+        let delta = observed - reset_bytes;
+        let unit = *per_transition.get_or_insert(delta);
+        assert_eq!(
+            delta,
+            unit * index,
+            "active bytes must grow by one identical transition per commit"
+        );
+        assert_eq!(recorder.peak_active_episode_bytes(), observed);
+    }
+}
+
+#[test]
+fn scalar_recorder_bounds_active_episode_transitions_without_truncating() {
+    let options = RecorderOptions::new().with_max_transitions_per_episode(1);
+    let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(options);
+    recorder
+        .record_reset(&observation(&[0.0]), &Info::new())
+        .unwrap();
+    recorder
+        .record_step(
+            &action(0),
+            &observation(&[1.0]),
+            1.0,
+            false,
+            false,
+            &Info::new(),
+        )
+        .unwrap();
+
+    let error = recorder
+        .record_step(
+            &action(1),
+            &observation(&[2.0]),
+            2.0,
+            true,
+            false,
+            &Info::new(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        GymnasiumError::ActiveEpisodeLimitExceeded {
+            worker_index: None,
+            resource: gymnasium_core::ActiveEpisodeLimit::Transitions,
+            limit: 1,
+            observed: 2,
+        }
+    ));
+    assert_eq!(recorder.active_episode_transitions(), 1);
+    assert_eq!(recorder.completed_episodes().len(), 0);
+}
+
+#[test]
+fn scalar_recorder_bounds_active_episode_bytes_without_truncating() {
+    let mut baseline = ScalarTrajectoryRecorder::<CounterEnv>::new(RecorderOptions::new());
+    baseline
+        .record_reset(&observation(&[0.0]), &Info::new())
+        .unwrap();
+    let reset_bytes = baseline.active_episode_bytes();
+
+    let options = RecorderOptions::new().with_max_bytes_per_episode(reset_bytes);
+    let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(options);
+    recorder
+        .record_reset(&observation(&[0.0]), &Info::new())
+        .unwrap();
+    let error = recorder
+        .record_step(
+            &action(0),
+            &observation(&[1.0]),
+            1.0,
+            false,
+            false,
+            &Info::new(),
+        )
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        GymnasiumError::ActiveEpisodeLimitExceeded {
+            worker_index: None,
+            resource: gymnasium_core::ActiveEpisodeLimit::Bytes,
+            ..
+        }
+    ));
+    assert_eq!(recorder.active_episode_transitions(), 0);
+    assert_eq!(recorder.active_episode_bytes(), reset_bytes);
+}
+
+#[test]
+fn scalar_recorder_accepts_exact_logical_active_episode_byte_limit() {
+    let mut baseline = ScalarTrajectoryRecorder::<CounterEnv>::new(RecorderOptions::new());
+    baseline
+        .record_reset(&observation(&[0.0]), &Info::new())
+        .unwrap();
+    baseline
+        .record_step(
+            &action(0),
+            &observation(&[1.0]),
+            1.0,
+            false,
+            false,
+            &Info::new(),
+        )
+        .unwrap();
+    let exact_limit = baseline.active_episode_bytes();
+
+    let options = RecorderOptions::new().with_max_bytes_per_episode(exact_limit);
+    let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(options);
+    recorder
+        .record_reset(&observation(&[0.0]), &Info::new())
+        .unwrap();
+    recorder
+        .record_step(
+            &action(0),
+            &observation(&[1.0]),
+            1.0,
+            false,
+            false,
+            &Info::new(),
+        )
+        .unwrap();
+
+    assert_eq!(recorder.active_episode_bytes(), exact_limit);
+
+    let options = RecorderOptions::new().with_max_bytes_per_episode(exact_limit - 1);
+    let mut below_limit = ScalarTrajectoryRecorder::<CounterEnv>::new(options);
+    below_limit
+        .record_reset(&observation(&[0.0]), &Info::new())
+        .unwrap();
+    let error = below_limit
+        .record_step(
+            &action(0),
+            &observation(&[1.0]),
+            1.0,
+            false,
+            false,
+            &Info::new(),
+        )
+        .unwrap_err();
+    assert!(matches!(
+        error,
+        GymnasiumError::ActiveEpisodeLimitExceeded {
+            worker_index: None,
+            resource: gymnasium_core::ActiveEpisodeLimit::Bytes,
+            limit,
+            observed,
+        } if limit == u64::try_from(exact_limit - 1).unwrap()
+            && observed == u64::try_from(exact_limit).unwrap()
+    ));
+    assert_eq!(below_limit.active_episode_transitions(), 0);
+}
+
+#[test]
+fn vector_recorder_reports_the_worker_that_exceeds_an_active_episode_bound() {
+    let mut recorder = VectorTrajectoryRecorder::<f32, usize, f32>::new(
+        2,
+        RecorderOptions::new().with_max_transitions_per_episode(1),
+    );
+    let mut env = counter_vector_env(3, VectorAutoResetMode::Disabled);
+    let reset = env.reset(VectorResetOptions::new()).unwrap();
+    recorder.record_reset(&env, &reset).unwrap();
+
+    let actions = batched_actions(&[0, 1]);
+    let step = env.step(actions.clone()).unwrap();
+    recorder.record_step(&env, &actions, &step).unwrap();
+    let step = env.step(actions.clone()).unwrap();
+    let error = recorder.record_step(&env, &actions, &step).unwrap_err();
+
+    assert!(matches!(
+        error,
+        GymnasiumError::ActiveEpisodeLimitExceeded {
+            worker_index: Some(0),
+            resource: gymnasium_core::ActiveEpisodeLimit::Transitions,
+            limit: 1,
+            observed: 2,
+        }
+    ));
+    assert_eq!(recorder.max_active_episode_transitions(), 1);
+}
+
+#[test]
+fn vector_recorder_peak_includes_terminal_worker_episodes() {
+    let mut recorder = VectorTrajectoryRecorder::<f32, usize, f32>::new(2, RecorderOptions::new());
+    let mut env = counter_vector_env(1, VectorAutoResetMode::Disabled);
+    let reset = env.reset(VectorResetOptions::new()).unwrap();
+    recorder.record_reset(&env, &reset).unwrap();
+
+    let actions = batched_actions(&[0, 1]);
+    let step = env.step(actions.clone()).unwrap();
+    recorder.record_step(&env, &actions, &step).unwrap();
+
+    assert_eq!(recorder.max_active_episode_transitions(), 0);
+    assert_eq!(recorder.peak_active_episode_transitions(), 1);
+    assert!(recorder.peak_active_episode_bytes() > 0);
+    assert_eq!(recorder.active_episode_count(), 0);
 }
 
 #[test]
@@ -1268,7 +1519,7 @@ mod arrow_ingress {
         ArrayRef, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array,
     };
     use arrow_ipc::writer::FileWriter;
-    use arrow_schema::Schema;
+    use arrow_schema::{DataType, Field, Schema};
     use std::{fs::File, path::PathBuf, sync::Arc};
 
     #[derive(Clone)]
@@ -1349,7 +1600,7 @@ mod arrow_ingress {
         .schema()
     }
 
-    fn write_rows(rows: &[ArrowRow], schema: Arc<Schema>) -> PathBuf {
+    fn make_record_batch(rows: &[ArrowRow], schema: Arc<Schema>) -> RecordBatch {
         let arrays: Vec<ArrayRef> = vec![
             Arc::new(UInt64Array::from(
                 rows.iter().map(|row| row.episode_index).collect::<Vec<_>>(),
@@ -1426,7 +1677,11 @@ mod arrow_ingress {
                 rows.iter().map(|row| row.info.clone()).collect::<Vec<_>>(),
             )),
         ];
-        let batch = RecordBatch::try_new(Arc::clone(&schema), arrays).unwrap();
+        RecordBatch::try_new(schema, arrays).unwrap()
+    }
+
+    fn write_rows(rows: &[ArrowRow], schema: Arc<Schema>) -> PathBuf {
+        let batch = make_record_batch(rows, Arc::clone(&schema));
 
         let path = temp_path("gymnasium_dataset_arrow_ingress", "arrow");
         {
@@ -1436,6 +1691,416 @@ mod arrow_ingress {
             writer.finish().unwrap();
         }
         path
+    }
+
+    fn empty_ipc_bytes(batch_count: usize) -> Vec<u8> {
+        let schema = canonical_schema();
+        let batch = make_record_batch(&[], Arc::clone(&schema));
+        let mut bytes = Vec::new();
+        let mut writer = FileWriter::try_new(&mut bytes, schema.as_ref()).unwrap();
+        for _ in 0..batch_count {
+            writer.write(&batch).unwrap();
+        }
+        writer.finish().unwrap();
+        bytes
+    }
+
+    fn legacy_empty_ipc_bytes(batch_count: usize) -> Vec<u8> {
+        let schema = canonical_schema();
+        let batch = make_record_batch(&[], Arc::clone(&schema));
+        let options =
+            arrow_ipc::writer::IpcWriteOptions::try_new(8, true, arrow_ipc::MetadataVersion::V4)
+                .unwrap();
+        let mut bytes = Vec::new();
+        let mut writer =
+            FileWriter::try_new_with_options(&mut bytes, schema.as_ref(), options).unwrap();
+        for _ in 0..batch_count {
+            writer.write(&batch).unwrap();
+        }
+        writer.finish().unwrap();
+        bytes
+    }
+
+    fn write_schema_only(schema: Arc<Schema>, metadata: Option<(&str, &str)>) -> PathBuf {
+        let path = temp_path("gymnasium_dataset_arrow_schema_fixture", "arrow");
+        let file = File::create(&path).unwrap();
+        let mut writer = FileWriter::try_new(file, schema.as_ref()).unwrap();
+        if let Some((key, value)) = metadata {
+            writer.write_metadata(key, value);
+        }
+        writer.finish().unwrap();
+        path
+    }
+
+    fn footer_bounds(bytes: &[u8]) -> (usize, usize) {
+        let trailer_start = bytes.len() - 10;
+        let footer_len =
+            i32::from_le_bytes(bytes[trailer_start..trailer_start + 4].try_into().unwrap())
+                as usize;
+        (trailer_start - footer_len, trailer_start)
+    }
+
+    fn block_location(bytes: &[u8], block_index: usize) -> usize {
+        let (footer_start, trailer_start) = footer_bounds(bytes);
+        let footer = arrow_ipc::root_as_footer(&bytes[footer_start..trailer_start]).unwrap();
+        let block = footer.recordBatches().unwrap().get(block_index);
+        std::ptr::from_ref(block) as usize - bytes[footer_start..trailer_start].as_ptr() as usize
+            + footer_start
+    }
+
+    fn block_values(bytes: &[u8], block_index: usize) -> (usize, usize, usize) {
+        let (footer_start, trailer_start) = footer_bounds(bytes);
+        let footer = arrow_ipc::root_as_footer(&bytes[footer_start..trailer_start]).unwrap();
+        let block = footer.recordBatches().unwrap().get(block_index);
+        (
+            usize::try_from(block.offset()).unwrap(),
+            usize::try_from(block.metaDataLength()).unwrap(),
+            usize::try_from(block.bodyLength()).unwrap(),
+        )
+    }
+
+    fn patch_block_i64(bytes: &mut [u8], block_index: usize, field_offset: usize, value: i64) {
+        let location = block_location(bytes, block_index) + field_offset;
+        bytes[location..location + 8].copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn patch_buffer_i64(
+        bytes: &mut [u8],
+        block_index: usize,
+        buffer_index: usize,
+        field_offset: usize,
+        value: i64,
+    ) {
+        let (block_offset, metadata_len, _) = block_values(bytes, block_index);
+        let location = {
+            let metadata = &bytes[block_offset..block_offset + metadata_len];
+            let prefix_len = if metadata[..4] == [0xff; 4] { 8 } else { 4 };
+            let message = arrow_ipc::root_as_message(&metadata[prefix_len..]).unwrap();
+            let buffer = message
+                .header_as_record_batch()
+                .unwrap()
+                .buffers()
+                .unwrap()
+                .get(buffer_index);
+            std::ptr::from_ref(buffer) as usize - metadata.as_ptr() as usize + field_offset
+        };
+        bytes[block_offset + location..block_offset + location + 8]
+            .copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn patch_message_i64(bytes: &mut [u8], block_index: usize, field_offset: usize, value: i64) {
+        let (block_offset, metadata_len, _) = block_values(bytes, block_index);
+        let (prefix_len, location) = {
+            let metadata = &bytes[block_offset..block_offset + metadata_len];
+            let prefix_len = if metadata[..4] == [0xff; 4] { 8 } else { 4 };
+            let message = arrow_ipc::root_as_message(&metadata[prefix_len..]).unwrap();
+            (
+                prefix_len,
+                message._tab.loc() + message._tab.vtable().get(field_offset as u16) as usize,
+            )
+        };
+        bytes[block_offset + prefix_len + location..block_offset + prefix_len + location + 8]
+            .copy_from_slice(&value.to_le_bytes());
+    }
+
+    fn patch_record_batch_vector_len(
+        bytes: &mut [u8],
+        block_index: usize,
+        buffer_vector: bool,
+        length: u32,
+    ) {
+        let (block_offset, metadata_len, _) = block_values(bytes, block_index);
+        let location = {
+            let metadata = &bytes[block_offset..block_offset + metadata_len];
+            let prefix_len = if metadata[..4] == [0xff; 4] { 8 } else { 4 };
+            let message = arrow_ipc::root_as_message(&metadata[prefix_len..]).unwrap();
+            let record_batch = message.header_as_record_batch().unwrap();
+            let vector_bytes = if buffer_vector {
+                record_batch.buffers().unwrap().bytes()
+            } else {
+                record_batch.nodes().unwrap().bytes()
+            };
+            vector_bytes.as_ptr() as usize - metadata.as_ptr() as usize - 4
+        };
+        bytes[block_offset + location..block_offset + location + 4]
+            .copy_from_slice(&length.to_le_bytes());
+    }
+
+    fn patch_footer_uoffset(bytes: &mut [u8], field_offset: usize) {
+        let (footer_start, trailer_start) = footer_bounds(bytes);
+        let (table_location, vtable_offset) = {
+            let footer = arrow_ipc::root_as_footer(&bytes[footer_start..trailer_start]).unwrap();
+            let table_location = footer._tab.loc();
+            let relative = i32::from_le_bytes(
+                bytes[footer_start + table_location..footer_start + table_location + 4]
+                    .try_into()
+                    .unwrap(),
+            );
+            (table_location, relative)
+        };
+        let vtable_location =
+            usize::try_from(i64::try_from(table_location).unwrap() - i64::from(vtable_offset))
+                .unwrap();
+        bytes[footer_start + vtable_location + field_offset
+            ..footer_start + vtable_location + field_offset + 2]
+            .copy_from_slice(&0_u16.to_le_bytes());
+    }
+
+    fn patch_footer_metadata_field(bytes: &mut [u8], value: bool) {
+        let (footer_start, trailer_start) = footer_bounds(bytes);
+        let (table_location, vtable_offset, slot) = {
+            let footer = arrow_ipc::root_as_footer(&bytes[footer_start..trailer_start]).unwrap();
+            let metadata = footer.custom_metadata().unwrap();
+            let entry = metadata.get(0);
+            let slot = if value {
+                arrow_ipc::KeyValue::VT_VALUE
+            } else {
+                arrow_ipc::KeyValue::VT_KEY
+            };
+            let table_location = entry._tab.loc();
+            let relative = i32::from_le_bytes(
+                bytes[footer_start + table_location..footer_start + table_location + 4]
+                    .try_into()
+                    .unwrap(),
+            );
+            (table_location, relative, usize::from(slot))
+        };
+        let vtable_location =
+            usize::try_from(i64::try_from(table_location).unwrap() - i64::from(vtable_offset))
+                .unwrap();
+        bytes[footer_start + vtable_location + slot..footer_start + vtable_location + slot + 2]
+            .copy_from_slice(&0_u16.to_le_bytes());
+    }
+
+    fn assert_malformed_fixture(bytes: Vec<u8>, expected: &str) {
+        let path = temp_path("gymnasium_dataset_arrow_malformed", "arrow");
+        std::fs::write(&path, &bytes).unwrap();
+        let error = summarize_arrow_ipc(&path).unwrap_err();
+        assert!(
+            error.to_string().contains(expected),
+            "expected `{expected}` in `{error}`"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arrow_preflight_rejects_missing_and_unknown_metadata_before_conversion() {
+        let canonical = canonical_schema();
+        let mut missing_metadata = canonical.metadata().clone();
+        missing_metadata.remove("gymnasium_rs.arrow_schema");
+        let missing_schema = Arc::new(Schema::new_with_metadata(
+            canonical.fields().clone(),
+            missing_metadata,
+        ));
+        let path = write_schema_only(missing_schema, None);
+        let error = summarize_arrow_ipc(&path).unwrap_err();
+        assert!(
+            error.to_string().contains("gymnasium_rs.arrow_schema"),
+            "{error}"
+        );
+        std::fs::remove_file(path).unwrap();
+
+        let path = write_schema_only(canonical, Some(("untrusted.key", "value")));
+        let error = summarize_arrow_ipc(&path).unwrap_err();
+        assert!(
+            error.to_string().contains("unknown key `untrusted.key`"),
+            "{error}"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arrow_preflight_rejects_extra_and_retyped_schema_fields() {
+        let canonical = canonical_schema();
+        let mut extra_fields = canonical.fields().iter().cloned().collect::<Vec<_>>();
+        extra_fields.push(Field::new("extra", DataType::UInt64, false).into());
+        let extra_schema = Arc::new(Schema::new_with_metadata(
+            extra_fields,
+            canonical.metadata().clone(),
+        ));
+        let path = write_schema_only(extra_schema, None);
+        let error = summarize_arrow_ipc(&path).unwrap_err();
+        assert!(error.to_string().contains("expected exactly 18"), "{error}");
+        std::fs::remove_file(path).unwrap();
+
+        let retyped_fields = canonical
+            .fields()
+            .iter()
+            .enumerate()
+            .map(|(index, field)| {
+                if index == 0 {
+                    Field::new(field.name(), DataType::UInt32, field.is_nullable())
+                } else {
+                    field.as_ref().clone()
+                }
+            })
+            .collect::<Vec<_>>();
+        let retyped_schema = Arc::new(Schema::new_with_metadata(
+            retyped_fields,
+            canonical.metadata().clone(),
+        ));
+        let path = write_schema_only(retyped_schema, None);
+        let error = summarize_arrow_ipc(&path).unwrap_err();
+        assert!(error.to_string().contains("unsupported type"), "{error}");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arrow_preflight_rejects_missing_footer_metadata_value() {
+        let path = temp_path("gymnasium_dataset_arrow_footer_metadata", "arrow");
+        {
+            let schema = canonical_schema();
+            let file = File::create(&path).unwrap();
+            let mut writer = FileWriter::try_new(file, schema.as_ref()).unwrap();
+            writer.write_metadata("gymnasium_rs.env_id", "fixture");
+            writer.finish().unwrap();
+        }
+        let mut bytes = std::fs::read(&path).unwrap();
+        patch_footer_metadata_field(&mut bytes, true);
+        std::fs::write(&path, &bytes).unwrap();
+        let error = summarize_arrow_ipc(&path).unwrap_err();
+        assert!(error.to_string().contains("missing its value"), "{error}");
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arrow_preflight_rejects_oversized_footer_metadata_value() {
+        let oversized = "x".repeat(128);
+        let path = write_schema_only(
+            canonical_schema(),
+            Some(("gymnasium_rs.env_id", oversized.as_str())),
+        );
+        let error = summarize_arrow_ipc_with_limits(
+            &path,
+            DatasetLimits::default().with_max_string_bytes(64),
+        )
+        .unwrap_err();
+        match error {
+            GymnasiumError::DatasetLimitExceeded {
+                resource: DatasetLimit::StringBytes,
+                location,
+                ..
+            } => assert_eq!(location.batch_index(), None),
+            other => panic!("expected a typed footer string limit error, got {other}"),
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arrow_preflight_bounds_unknown_metadata_keys_before_rejection() {
+        let oversized = "x".repeat(128);
+        let path = write_schema_only(canonical_schema(), Some((oversized.as_str(), "value")));
+        let error = summarize_arrow_ipc_with_limits(
+            &path,
+            DatasetLimits::default().with_max_string_bytes(64),
+        )
+        .unwrap_err();
+        match error {
+            GymnasiumError::DatasetLimitExceeded {
+                resource: DatasetLimit::StringBytes,
+                location,
+                ..
+            } => assert_eq!(location.batch_index(), None),
+            other => panic!("expected a typed unknown-key string limit error, got {other}"),
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arrow_preflight_rejects_missing_footer_schema_and_record_batches() {
+        let mut missing_schema = empty_ipc_bytes(0);
+        patch_footer_uoffset(&mut missing_schema, arrow_ipc::Footer::VT_SCHEMA as usize);
+        assert_malformed_fixture(missing_schema, "footer is missing its schema");
+
+        let mut missing_batches = empty_ipc_bytes(0);
+        patch_footer_uoffset(
+            &mut missing_batches,
+            arrow_ipc::Footer::VT_RECORDBATCHES as usize,
+        );
+        assert_malformed_fixture(missing_batches, "has no record-batch blocks");
+    }
+
+    #[test]
+    fn arrow_preflight_rejects_bad_block_prefix_spans_and_descriptors() {
+        let mut bad_prefix = empty_ipc_bytes(1);
+        let (block_offset, _, _) = block_values(&bad_prefix, 0);
+        let prefix_offset = if bad_prefix[block_offset..block_offset + 4] == [0xff; 4] {
+            block_offset + 4
+        } else {
+            block_offset
+        };
+        bad_prefix[prefix_offset..prefix_offset + 4].copy_from_slice(&i32::MAX.to_le_bytes());
+        assert_malformed_fixture(bad_prefix, "does not match the padded metadata block");
+
+        let mut bad_descriptor = empty_ipc_bytes(1);
+        patch_buffer_i64(&mut bad_descriptor, 0, 0, 0, i64::MAX);
+        assert_malformed_fixture(bad_descriptor, "buffer span");
+
+        let mut bad_nodes = empty_ipc_bytes(1);
+        patch_record_batch_vector_len(&mut bad_nodes, 0, false, 19);
+        assert_malformed_fixture(bad_nodes, "field nodes");
+
+        let mut bad_buffers = empty_ipc_bytes(1);
+        patch_record_batch_vector_len(&mut bad_buffers, 0, true, 49);
+        assert_malformed_fixture(bad_buffers, "buffer descriptors");
+
+        let mut bad_body_length = empty_ipc_bytes(1);
+        patch_message_i64(
+            &mut bad_body_length,
+            0,
+            arrow_ipc::Message::VT_BODYLENGTH as usize,
+            8,
+        );
+        assert_malformed_fixture(bad_body_length, "body length does not match");
+    }
+
+    #[test]
+    fn arrow_preflight_rejects_overlapping_and_footer_crossing_blocks() {
+        let mut duplicate = empty_ipc_bytes(2);
+        let (first_offset, _, _) = block_values(&duplicate, 0);
+        patch_block_i64(&mut duplicate, 1, 0, i64::try_from(first_offset).unwrap());
+        assert_malformed_fixture(duplicate, "duplicates a previous block offset");
+
+        let mut footer_crossing = empty_ipc_bytes(1);
+        patch_block_i64(&mut footer_crossing, 0, 16, i64::MAX);
+        assert_malformed_fixture(footer_crossing, "record-batch span");
+
+        let mut eos_crossing = empty_ipc_bytes(1);
+        let (_, _, body_len) = block_values(&eos_crossing, 0);
+        patch_block_i64(
+            &mut eos_crossing,
+            0,
+            16,
+            i64::try_from(body_len.checked_add(8).unwrap()).unwrap(),
+        );
+        assert_malformed_fixture(eos_crossing, "end-of-stream marker");
+
+        let mut missing_eos = empty_ipc_bytes(0);
+        let (footer_start, _) = footer_bounds(&missing_eos);
+        missing_eos[footer_start - 8..footer_start].fill(0);
+        assert_malformed_fixture(missing_eos, "missing its valid end-of-stream marker");
+
+        let mut leading_magic = empty_ipc_bytes(1);
+        patch_block_i64(&mut leading_magic, 0, 0, 0);
+        assert_malformed_fixture(leading_magic, "leading Arrow magic");
+    }
+
+    #[test]
+    fn arrow_summary_accepts_legacy_v4_eos_after_ff_body_suffix() {
+        let mut bytes = legacy_empty_ipc_bytes(1);
+        let (footer_start, _) = footer_bounds(&bytes);
+        let (block_offset, metadata_len, body_len) = block_values(&bytes, 0);
+        let body_end = block_offset + metadata_len + body_len;
+        assert_eq!(body_end, footer_start - 4);
+        assert!(body_len >= 4);
+        bytes[body_end - 4..body_end].fill(0xff);
+
+        let path = temp_path("gymnasium_dataset_arrow_legacy_eos", "arrow");
+        std::fs::write(&path, bytes).unwrap();
+        let summary = summarize_arrow_ipc(&path).unwrap();
+        assert_eq!(summary.num_batches(), 1);
+        assert_eq!(summary.num_rows(), 0);
+        std::fs::remove_file(path).unwrap();
     }
 
     #[test]
@@ -1537,5 +2202,205 @@ mod arrow_ingress {
         assert_eq!(summary.num_reset_rows(), 4);
         assert_eq!(summary.num_transition_rows(), 2);
         std::fs::remove_file(path).unwrap();
+    }
+
+    fn assert_arrow_limit(rows: &[ArrowRow], limits: DatasetLimits, resource: DatasetLimit) {
+        let path = write_rows(rows, canonical_schema());
+        let error = summarize_arrow_ipc_with_limits(&path, limits).unwrap_err();
+        match error {
+            GymnasiumError::DatasetLimitExceeded {
+                resource: actual,
+                location,
+                ..
+            } => {
+                assert_eq!(actual, resource);
+                if resource == DatasetLimit::TotalBytes
+                    || (resource == DatasetLimit::JsonDepth && limits.max_json_depth() <= 1)
+                    || (resource == DatasetLimit::JsonElements && limits.max_json_elements() == 0)
+                {
+                    assert_eq!(location.batch_index(), None);
+                } else {
+                    assert_eq!(location.batch_index(), Some(0), "resource {resource}");
+                }
+            }
+            other => panic!("expected a typed {resource} limit error, got {other}"),
+        }
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arrow_summary_enforces_each_configured_ingress_budget() {
+        let rows = [reset_row(0), transition_row(0, 0, false)];
+        assert_arrow_limit(
+            &rows,
+            DatasetLimits::default().with_max_batches(0),
+            DatasetLimit::Batches,
+        );
+        assert_arrow_limit(
+            &rows,
+            DatasetLimits::default().with_max_rows(1),
+            DatasetLimit::Rows,
+        );
+        assert_arrow_limit(
+            &rows,
+            DatasetLimits::default().with_max_episodes(0),
+            DatasetLimit::Episodes,
+        );
+        assert_arrow_limit(
+            &rows,
+            DatasetLimits::default().with_max_transitions_per_episode(0),
+            DatasetLimit::TransitionsPerEpisode,
+        );
+        assert_arrow_limit(
+            &rows,
+            DatasetLimits::default().with_max_tensor_elements(0),
+            DatasetLimit::TensorElements,
+        );
+        let mut long_string = vec![reset_row(0)];
+        long_string[0].reset_info =
+            Some(format!(r#"{{"values":{{"text":"{}"}}}}"#, "a".repeat(80)));
+        assert_arrow_limit(
+            &long_string,
+            DatasetLimits::default().with_max_string_bytes(64),
+            DatasetLimit::StringBytes,
+        );
+        assert_arrow_limit(
+            &rows,
+            DatasetLimits::default().with_max_json_depth(1),
+            DatasetLimit::JsonDepth,
+        );
+        assert_arrow_limit(
+            &rows,
+            DatasetLimits::default().with_max_json_elements(0),
+            DatasetLimit::JsonElements,
+        );
+        assert_arrow_limit(
+            &rows,
+            DatasetLimits::default().with_max_record_bytes(1),
+            DatasetLimit::RecordBytes,
+        );
+        assert_arrow_limit(
+            &rows,
+            DatasetLimits::default().with_max_total_bytes(0),
+            DatasetLimit::TotalBytes,
+        );
+    }
+
+    #[test]
+    fn arrow_summary_accepts_multiple_empty_batches_and_checks_indices() {
+        let batch = TrajectoryBatch::<f32, usize, f32>::new(
+            DatasetMetadata::new("multiple", "rs/test"),
+            Vec::new(),
+        );
+        let path = temp_path("gymnasium_dataset_arrow_multiple", "arrow");
+        let mut writer = ArrowIpcTrajectoryWriter::create(&path, &batch).unwrap();
+        writer.write_batch(&batch).unwrap();
+        writer.write_batch(&batch).unwrap();
+        writer.finish().unwrap();
+
+        let summary = summarize_arrow_ipc_with_limits(
+            &path,
+            DatasetLimits::default()
+                .with_max_batches(2)
+                .with_max_rows(0),
+        )
+        .unwrap();
+        assert_eq!(summary.num_batches(), 2);
+        assert_eq!(summary.num_rows(), 0);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arrow_summary_accepts_multiple_nonempty_batches_with_split_lifecycle() {
+        let schema = canonical_schema();
+        let first = make_record_batch(
+            &[reset_row(0), transition_row(0, 0, true)],
+            Arc::clone(&schema),
+        );
+        let second = make_record_batch(
+            &[reset_row(0), transition_row(0, 0, true)],
+            Arc::clone(&schema),
+        );
+        let path = temp_path("gymnasium_dataset_arrow_multiple_nonempty", "arrow");
+        {
+            let file = File::create(&path).unwrap();
+            let mut writer = FileWriter::try_new(file, schema.as_ref()).unwrap();
+            writer.write(&first).unwrap();
+            writer.write(&second).unwrap();
+            writer.finish().unwrap();
+        }
+
+        let summary = summarize_arrow_ipc(&path).unwrap();
+        assert_eq!(summary.num_batches(), 2);
+        assert_eq!(summary.num_rows(), 4);
+        assert_eq!(summary.num_reset_rows(), 2);
+        assert_eq!(summary.num_transition_rows(), 2);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arrow_summary_rejects_episode_continuation_across_batches() {
+        let schema = canonical_schema();
+        let first = make_record_batch(
+            &[reset_row(0), transition_row(0, 0, false)],
+            Arc::clone(&schema),
+        );
+        let second = make_record_batch(&[transition_row(0, 1, true)], Arc::clone(&schema));
+        let path = temp_path("gymnasium_dataset_arrow_cross_batch_episode", "arrow");
+        {
+            let file = File::create(&path).unwrap();
+            let mut writer = FileWriter::try_new(file, schema.as_ref()).unwrap();
+            writer.write(&first).unwrap();
+            writer.write(&second).unwrap();
+            writer.finish().unwrap();
+        }
+
+        let error = summarize_arrow_ipc(&path).unwrap_err();
+        assert!(
+            error.to_string().contains("without a preceding reset row"),
+            "{error}"
+        );
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arrow_summary_decodes_escaped_json_strings_before_string_budgeting() {
+        let mut rows = vec![reset_row(0)];
+        rows[0].reset_info = Some(r#"{"values":{"text":{"String":"\u00e9"}}}"#.to_string());
+        let path = write_rows(&rows, canonical_schema());
+        let limits = DatasetLimits::default().with_max_string_bytes(64);
+        let summary = summarize_arrow_ipc_with_limits(&path, limits).unwrap();
+        assert_eq!(summary.num_rows(), 1);
+        std::fs::remove_file(path).unwrap();
+    }
+
+    #[test]
+    fn arrow_summary_bounds_ascii_and_multibyte_json_strings_before_scanning_suffixes() {
+        let limits = DatasetLimits::default().with_max_string_bytes(64);
+
+        let mut near_limit = vec![reset_row(0)];
+        near_limit[0].reset_info = Some(format!(
+            r#"{{"values":{{"text":{{"String":"{}"}}}}}}"#,
+            "é".repeat(32)
+        ));
+        let path = write_rows(&near_limit, canonical_schema());
+        summarize_arrow_ipc_with_limits(&path, limits).unwrap();
+        std::fs::remove_file(path).unwrap();
+
+        for text in ["a".repeat(64 * 1024), "é".repeat(32 * 1024)] {
+            let mut rows = vec![reset_row(0)];
+            rows[0].reset_info = Some(format!(r#"{{"values":{{"text":{{"String":"{text}"}}}}}}"#));
+            let path = write_rows(&rows, canonical_schema());
+            let error = summarize_arrow_ipc_with_limits(&path, limits).unwrap_err();
+            match error {
+                GymnasiumError::DatasetLimitExceeded {
+                    resource: DatasetLimit::StringBytes,
+                    location,
+                    ..
+                } => assert_eq!(location.batch_index(), Some(0)),
+                other => panic!("expected a typed string limit error, got {other}"),
+            }
+            std::fs::remove_file(path).unwrap();
+        }
     }
 }

@@ -5,7 +5,7 @@ use gymnasium::{
 use crate::{
     availability::python_envs_unavailable,
     cleanup::run_with_cleanup,
-    formatting::{render_text_if_available, summarize_tensor},
+    formatting::{escape_terminal_text, render_text_if_available, summarize_tensor},
     pacing::{frame_interval, Pacer},
     CliResult,
 };
@@ -18,12 +18,12 @@ pub(super) fn list_envs(aliases: bool) -> CliResult<()> {
     let catalog = catalog()?;
 
     for id in catalog.ids() {
-        println!("{id}");
+        println!("{}", escape_terminal_text(id));
     }
 
     if aliases {
         for (alias, id) in catalog.aliases() {
-            println!("{alias} -> {id}");
+            println!("{}", escape_terminal_text(&format!("{alias} -> {id}")));
         }
     }
 
@@ -59,14 +59,14 @@ pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> 
         }
     };
 
-    println!("env_id: {}", descriptor.id());
+    println!("env_id: {}", escape_terminal_text(descriptor.id()));
     println!(
         "check: {}",
         if report.is_ok() { "ok" } else { "issues-found" }
     );
     println!("issues: {}", report.issues().len());
     for issue in report.issues() {
-        println!("issue: {issue}");
+        println!("issue: {}", escape_terminal_text(&issue.to_string()));
     }
     Ok(())
 }
@@ -150,7 +150,7 @@ where
     let mut pacer = Pacer::new(frame_interval);
 
     let reset = env.reset()?;
-    println!("env_id: {env_id}");
+    println!("env_id: {}", escape_terminal_text(env_id));
     println!(
         "reset: {}",
         summarize_tensor::<f32, gymnasium::envs::Observation>(&reset.observation)

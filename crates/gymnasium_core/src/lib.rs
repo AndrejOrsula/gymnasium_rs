@@ -16,17 +16,19 @@ pub use backend::burn::{burn_tensor_from_shape_vec_on, BurnTensor};
 pub use backend::{BackendKind, DType, DeviceKind, TensorLike, TensorMetadata};
 #[cfg(feature = "cubecl-wgpu")]
 pub use backend::{CubeClWgpuBuffer, DeviceDType};
-#[cfg(all(feature = "dataset", feature = "arrow"))]
-pub use dataset::{
-    summarize_arrow_ipc, ArrowColumnSummary, ArrowIpcSummary, ArrowIpcTrajectoryWriter,
-};
 #[cfg(feature = "dataset")]
 pub use dataset::{
-    AutoResetMode, DatasetMetadata, Episode, EpisodeView, InfoFilter, InfoValueKind,
-    JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord, JsonlTrajectoryWriter,
-    RecorderOptions, ResetRecord, ScalarTrajectoryRecorder, StepRecordRef, TensorRecord,
-    TrajectoryBatch, TrajectoryWriter, Transition, TransitionView, TransitionViewIter,
-    VectorTrajectoryRecorder, DATASET_SCHEMA_VERSION,
+    pin_output_paths, preflight_output_paths, ActiveEpisodeLimit, AutoResetMode, DatasetLimits,
+    DatasetMetadata, Episode, EpisodeView, InfoFilter, InfoValueKind, JsonlRecordLocation,
+    JsonlTrajectoryReader, JsonlTrajectoryRecord, JsonlTrajectoryWriter, RecorderOptions,
+    ResetRecord, ScalarTrajectoryRecorder, StepRecordRef, TensorRecord, TrajectoryBatch,
+    TrajectoryWriter, Transition, TransitionView, TransitionViewIter, VectorTrajectoryRecorder,
+    DATASET_SCHEMA_VERSION,
+};
+#[cfg(all(feature = "dataset", feature = "arrow"))]
+pub use dataset::{
+    summarize_arrow_ipc, summarize_arrow_ipc_with_limits, ArrowColumnSummary, ArrowIpcSummary,
+    ArrowIpcTrajectoryWriter,
 };
 pub use env::{
     batch_tensors, check_env, check_vector_env, split_batched_tensor, BatchSpace, BoxDynEnv,
@@ -48,6 +50,8 @@ pub use space::{
     DictSpace, DynSpaceSampleUniform, MultiBinarySpace, MultiDiscreteSpace, Space, SpaceCheck,
     SpaceCheckIssue, TextSpace, TupleSpace,
 };
+#[cfg(feature = "dataset")]
+pub use utils::error::{DatasetLimit, DatasetLimitLocation};
 pub use utils::{
     error::{
         EnvironmentOperation, GymnasiumError, MutationDisposition, PythonSpaceKind, VectorOperation,

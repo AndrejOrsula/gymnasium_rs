@@ -2,6 +2,35 @@
 use std::path::PathBuf;
 use thiserror::Error;
 
+/// Run one synchronous provider call while converting a recoverable Rust unwind into a typed
+/// source error. This intentionally does not claim to contain process aborts, foreign faults, or
+/// asynchronous failures.
+pub(crate) fn catch_provider_call<T, F>(
+    operation: EnvironmentOperation,
+    call: F,
+) -> std::result::Result<T, GymnasiumError>
+where
+    F: FnOnce() -> std::result::Result<T, GymnasiumError>,
+{
+    match std::panic::catch_unwind(std::panic::AssertUnwindSafe(call)) {
+        Ok(result) => result,
+        Err(payload) => Err(GymnasiumError::ValueError(format!(
+            "{operation} provider panicked: {}",
+            panic_message(payload.as_ref())
+        ))),
+    }
+}
+
+fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
+    if let Some(message) = payload.downcast_ref::<&'static str>() {
+        message
+    } else if let Some(message) = payload.downcast_ref::<String>() {
+        message.as_str()
+    } else {
+        "non-string panic payload"
+    }
+}
+
 /// Observable mutation disposition after a failed operation.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
@@ -13,7 +42,7 @@ pub enum MutationDisposition {
     ProviderUnknown,
 }
 
-/// Mutating operation performed through an opaque scalar environment boundary.
+/// Operation classified by an opaque scalar environment boundary.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum EnvironmentOperation {
@@ -21,6 +50,8 @@ pub enum EnvironmentOperation {
     Step,
     Render,
     Close,
+    /// Fallible mutable-access request on a lifecycle-aware owner.
+    InnerMut,
 }
 
 impl std::fmt::Display for EnvironmentOperation {
@@ -30,6 +61,7 @@ impl std::fmt::Display for EnvironmentOperation {
             Self::Step => "step",
             Self::Render => "render",
             Self::Close => "close",
+            Self::InnerMut => "inner_mut",
         })
     }
 }
@@ -52,6 +84,7 @@ impl std::fmt::Display for MutationDisposition {
 pub enum VectorOperation {
     Reset,
     Step,
+    Render,
     Close,
 }
 
@@ -60,6 +93,7 @@ impl std::fmt::Display for VectorOperation {
         formatter.write_str(match self {
             Self::Reset => "reset",
             Self::Step => "step",
+            Self::Render => "render",
             Self::Close => "close",
         })
     }
@@ -93,6 +127,122 @@ impl std::fmt::Display for PythonSpaceKind {
     }
 }
 
+/// Dataset resource budget that rejected an input.
+#[cfg(feature = "dataset")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum DatasetLimit {
+    RecordBytes,
+    TotalBytes,
+    Records,
+    Batches,
+    Rows,
+    Episodes,
+    TransitionsPerEpisode,
+    JsonDepth,
+    JsonElements,
+    TensorElements,
+    StringBytes,
+}
+
+/// Resource bound for one recorder-owned active episode.
+#[cfg(feature = "dataset")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum ActiveEpisodeLimit {
+    Transitions,
+    Bytes,
+}
+
+#[cfg(feature = "dataset")]
+impl std::fmt::Display for ActiveEpisodeLimit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::Transitions => "transitions",
+            Self::Bytes => "logical retained bytes",
+        })
+    }
+}
+
+/// Optional physical location attached to a dataset limit error.
+#[cfg(feature = "dataset")]
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct DatasetLimitLocation {
+    line_number: Option<usize>,
+    batch_index: Option<usize>,
+    row_index: Option<usize>,
+}
+
+#[cfg(feature = "dataset")]
+impl DatasetLimitLocation {
+    #[must_use]
+    pub const fn new(line_number: Option<usize>) -> Self {
+        Self {
+            line_number,
+            batch_index: None,
+            row_index: None,
+        }
+    }
+
+    /// Returns a location in an Arrow record batch.
+    #[must_use]
+    pub const fn arrow(batch_index: usize, row_index: Option<usize>) -> Self {
+        Self {
+            line_number: None,
+            batch_index: Some(batch_index),
+            row_index,
+        }
+    }
+
+    #[must_use]
+    pub const fn line_number(self) -> Option<usize> {
+        self.line_number
+    }
+
+    #[must_use]
+    pub const fn batch_index(self) -> Option<usize> {
+        self.batch_index
+    }
+
+    #[must_use]
+    pub const fn row_index(self) -> Option<usize> {
+        self.row_index
+    }
+}
+
+#[cfg(feature = "dataset")]
+impl std::fmt::Display for DatasetLimitLocation {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match (self.batch_index, self.row_index, self.line_number) {
+            (Some(batch_index), Some(row_index), _) => {
+                write!(formatter, "Arrow batch {batch_index} row {row_index}")
+            }
+            (Some(batch_index), None, _) => write!(formatter, "Arrow batch {batch_index}"),
+            (None, _, Some(line_number)) => write!(formatter, "physical line {line_number}"),
+            (None, _, None) => formatter.write_str("the supplied record"),
+        }
+    }
+}
+
+#[cfg(feature = "dataset")]
+impl std::fmt::Display for DatasetLimit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::RecordBytes => "record bytes",
+            Self::TotalBytes => "total bytes",
+            Self::Records => "record count",
+            Self::Batches => "record-batch count",
+            Self::Rows => "row count",
+            Self::Episodes => "episode count",
+            Self::TransitionsPerEpisode => "transitions per episode",
+            Self::JsonDepth => "JSON depth",
+            Self::JsonElements => "JSON element count",
+            Self::TensorElements => "tensor element count",
+            Self::StringBytes => "string bytes",
+        })
+    }
+}
+
 /// Error type for `gymnasium` operations.
 #[derive(Error, Debug)]
 #[non_exhaustive]
@@ -116,6 +266,24 @@ pub enum GymnasiumError {
     TypeError(String),
     #[error("Value error: {0}")]
     ValueError(String),
+    #[cfg(feature = "dataset")]
+    #[error("Dataset {resource} limit exceeded: observed {observed}, limit {limit} at {location}")]
+    DatasetLimitExceeded {
+        resource: DatasetLimit,
+        limit: u64,
+        observed: u64,
+        location: DatasetLimitLocation,
+    },
+    #[cfg(feature = "dataset")]
+    #[error(
+        "Active episode for worker index {worker_index:?} exceeded its {resource} limit: observed {observed}, limit {limit}"
+    )]
+    ActiveEpisodeLimitExceeded {
+        worker_index: Option<usize>,
+        resource: ActiveEpisodeLimit,
+        limit: u64,
+        observed: u64,
+    },
     #[error("Environment lifecycle error: {0}")]
     EnvLifecycleError(String),
     #[error("Environment check failed: {0}")]
@@ -179,6 +347,16 @@ pub enum GymnasiumError {
     DatasetPublicationError {
         published_paths: Vec<PathBuf>,
         failed_path: Option<PathBuf>,
+        #[source]
+        source: Box<GymnasiumError>,
+    },
+    #[cfg(feature = "dataset")]
+    /// The destination replacement completed, but parent-directory durability could not be confirmed.
+    #[error(
+        "Dataset output `{path}` was published, but parent-directory durability is unknown: {source}"
+    )]
+    DatasetPublicationDurabilityUnknown {
+        path: PathBuf,
         #[source]
         source: Box<GymnasiumError>,
     },

@@ -3,7 +3,9 @@
 //! fully on-device on a genuinely different task (sparse-reward energy-pumping, not dense
 //! stabilisation). State (`position`, `velocity`) + a per-lane step counter live as device handles
 //! held across steps; [`WgpuResidentMountainCarContinuous::step_device`] takes a CONTINUOUS `f32`
-//! force action handle and runs physics + reward + autoreset on-device with zero host sync.
+//! force action handle and runs physics + reward + autoreset on-device. Its checked door
+//! synchronously reads reusable validation flags; [`WgpuResidentMountainCarContinuous::step_device_unchecked`]
+//! omits that readback when the caller proves the action contract.
 //! [`ResidentContinuousEnv::obs_packed_buffer`] emits `[N, 2] = [position, velocity]`
 //! (the observation IS the state, unlike Pendulum's `[cos θ, sin θ, θ̇]`).
 //!
@@ -26,10 +28,12 @@ use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, GymnasiumResult};
 
+#[cfg(test)]
+use super::resident::ResidentFailureStage;
 use super::resident::{
     catch_provider_panic, fresh_u32_flag_buffer, hash_draw, launch_dims, resident_lease,
     validate_buffer_bytes, validate_device_continuous_action_buffer, validate_launch_elements,
-    DeviceStep, ResidentContinuousEnv, ResidentCore,
+    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore,
 };
 
 /// Units per cube (mirrors the resident Pendulum block); bounds the cubecl thread count.
@@ -190,7 +194,8 @@ fn classify_mcc_boundary(
 /// across steps; [`Self::step_device`] runs one on-device step (physics + reward + goal/step-cap
 /// autoreset) driven by a CONTINUOUS `f32` force lease, and
 /// [`ResidentContinuousEnv::obs_packed_buffer`] emits the
-/// `[N, 2]` `[position, velocity]` observation — both without a host round-trip. Implements
+/// `[N, 2]` `[position, velocity]` observation without an observation host round-trip. The checked
+/// action door still reads reusable validation flags. Implements
 /// [`ResidentContinuousEnv`], so oniro's resident SAC/PPO/TD-MPC2 trainers are monomorphised over it
 /// exactly as over [`super::pendulum_cubecl::WgpuResidentPendulum`].
 ///
@@ -229,7 +234,6 @@ impl WgpuResidentMountainCarContinuous {
 
     /// Fallible constructor with an explicit WGPU device selector.
     pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
-        <Self as ResidentContinuousEnv>::action_bounds()?;
         let obs_elements =
             validate_launch_elements(num_envs, Self::OBS_DIM, "MountainCarContinuous observation")?;
         validate_buffer_bytes(
@@ -237,7 +241,14 @@ impl WgpuResidentMountainCarContinuous {
             core::mem::size_of::<f32>(),
             "MountainCarContinuous observation",
         )?;
-        let core = ResidentCore::try_new_on(num_envs, 2, seed, device)?;
+        let (low, high) = <Self as ResidentContinuousEnv>::action_bounds()?;
+        let core = ResidentCore::try_new_on(
+            num_envs,
+            2,
+            seed,
+            device,
+            ActionValidationSpec::Continuous { low, high },
+        )?;
         let step_count =
             catch_provider_panic("MountainCarContinuous auxiliary allocation", || {
                 let client = core.client();
@@ -251,10 +262,21 @@ impl WgpuResidentMountainCarContinuous {
         self.core.device()
     }
 
+    /// Last known resident mutation disposition. Provider failures are terminally gated as
+    /// `ProviderUnknown` or `Poisoned`; checked action-validation errors leave this unchanged.
+    pub const fn disposition(&self) -> gymnasium_core::MutationDisposition {
+        self.core.disposition()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_failure(&mut self, stage: ResidentFailureStage) {
+        self.core.inject_failure(stage);
+    }
+
     /// Launch one on-device autoreset step from an already-on-device `f32` action handle (`[N]`
     /// f32 bytes), advance the resident state + `done` in place, and return this transition's
     /// reward/terminated/truncated/first device signals.
-    fn launch_step_handle(&mut self, action_h: Handle) -> DeviceStep {
+    fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep> {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
         // step-cap `step_count` extra (10th storage buffer) — stays here. The ONE packed `[N, 2]`
@@ -279,24 +301,47 @@ impl WgpuResidentMountainCarContinuous {
                     ArrayArg::from_raw_parts(b.out_reward.clone(), n),
                     ArrayArg::from_raw_parts(b.out_first.clone(), n),
                 );
-            });
+            })?;
+        #[cfg(test)]
+        let step = self
+            .core
+            .finish_family_step(step, "MountainCarContinuous post-commit output boundary")?;
 
-        let client = self.core.client();
-        let out_terminated = client.empty(n * core::mem::size_of::<u32>());
-        let out_truncated = client.empty(n * core::mem::size_of::<u32>());
-        let (cubes, dim) = launch_dims(n as u32, MCC_CUBE_BLOCK);
-        unsafe {
-            classify_mcc_boundary::launch::<WgpuRuntime>(
-                &client,
-                cubes,
-                dim,
-                ArrayArg::from_raw_parts(self.core.state.clone(), n * 2),
-                ArrayArg::from_raw_parts(step.terminated.clone(), n),
-                ArrayArg::from_raw_parts(out_terminated.clone(), n),
-                ArrayArg::from_raw_parts(out_truncated.clone(), n),
-            );
-        }
-        step.with_end_flags(out_terminated, out_truncated)
+        let classified =
+            catch_provider_panic("MountainCarContinuous boundary classification", || {
+                let client = self.core.client();
+                let out_terminated = client.empty(n * core::mem::size_of::<u32>());
+                let out_truncated = client.empty(n * core::mem::size_of::<u32>());
+                let (cubes, dim) = launch_dims(n as u32, MCC_CUBE_BLOCK);
+                unsafe {
+                    classify_mcc_boundary::launch::<WgpuRuntime>(
+                        &client,
+                        cubes,
+                        dim,
+                        ArrayArg::from_raw_parts(self.core.state.clone(), n * 2),
+                        ArrayArg::from_raw_parts(step.terminated.clone(), n),
+                        ArrayArg::from_raw_parts(out_terminated.clone(), n),
+                        ArrayArg::from_raw_parts(out_truncated.clone(), n),
+                    );
+                }
+                #[cfg(test)]
+                if self
+                    .core
+                    .take_failure_if(ResidentFailureStage::ClassificationPanic)
+                {
+                    panic!("MountainCarContinuous classification failure injection");
+                }
+                Ok((out_terminated, out_truncated))
+            });
+        let (out_terminated, out_truncated) = match classified {
+            Ok(buffers) => buffers,
+            Err(source) => {
+                return Err(self
+                    .core
+                    .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source));
+            }
+        };
+        Ok(step.with_end_flags(out_terminated, out_truncated))
     }
 
     /// The CURRENT resident state as one row-major `[N, 2]` device obs buffer
@@ -306,22 +351,27 @@ impl WgpuResidentMountainCarContinuous {
     /// Private producer detail: consumers take the typed
     /// [`ResidentContinuousEnv::obs_packed_buffer`] lease, which attaches the shape/dtype/device
     /// this bare handle cannot carry.
-    fn obs_packed_handle(&self) -> Handle {
-        let client = self.core.client();
-        let n = self.core.num_envs;
-        let obs_dim = <Self as ResidentContinuousEnv>::OBS_DIM;
-        let out = client.empty(n * obs_dim * core::mem::size_of::<f32>());
-        let (cubes, dim) = launch_dims(n as u32, MCC_CUBE_BLOCK);
-        unsafe {
-            pack_obs_mcc::launch::<WgpuRuntime>(
-                &client,
-                cubes,
-                dim,
-                ArrayArg::from_raw_parts(self.core.state.clone(), n * 2),
-                ArrayArg::from_raw_parts(out.clone(), n * obs_dim),
-            );
-        }
-        out
+    fn obs_packed_handle(&self) -> GymnasiumResult<Handle> {
+        catch_provider_panic(
+            "MountainCarContinuous observation allocation and pack",
+            || {
+                let client = self.core.client();
+                let n = self.core.num_envs;
+                let obs_dim = <Self as ResidentContinuousEnv>::OBS_DIM;
+                let out = client.empty(n * obs_dim * core::mem::size_of::<f32>());
+                let (cubes, dim) = launch_dims(n as u32, MCC_CUBE_BLOCK);
+                unsafe {
+                    pack_obs_mcc::launch::<WgpuRuntime>(
+                        &client,
+                        cubes,
+                        dim,
+                        ArrayArg::from_raw_parts(self.core.state.clone(), n * 2),
+                        ArrayArg::from_raw_parts(out.clone(), n * obs_dim),
+                    );
+                }
+                Ok(out)
+            },
+        )
     }
 
     /// Reset every lane to a fresh on-device init state WITHOUT any host read — the browser-safe
@@ -330,14 +380,27 @@ impl WgpuResidentMountainCarContinuous {
     /// lane `done`) and the returned transition handles are dropped, so nothing crosses to the
     /// host and this never triggers the wasm-unsafe blocking `read_one_unchecked`. A wasm caller
     /// reads the fresh state later via [`ResidentContinuousEnv::obs_packed_buffer`].
+    pub fn try_reset_device(&mut self) -> GymnasiumResult<()> {
+        self.core.reset_flags()?;
+        let result =
+            catch_provider_panic("MountainCarContinuous reset allocation and launch", || {
+                let client = self.core.client();
+                self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
+                // The autoreset action buffer is [N, ACT_DIM] wide (byte-identical at ACT_DIM = 1).
+                let reset_actions =
+                    vec![0.0f32; self.core.num_envs * <Self as ResidentContinuousEnv>::ACT_DIM];
+                self.launch_step_handle(client.create_from_slice(f32::as_bytes(&reset_actions)))
+            });
+        match result {
+            Ok(_) => Ok(()),
+            Err(source) => Err(self.core.reset_failure(source)),
+        }
+    }
+
+    /// Compatibility reset convenience. Use [`Self::try_reset_device`] for a typed provider
+    /// error; this method records a failure in the resident health owner and returns nothing.
     pub fn reset_device(&mut self) {
-        self.core.reset_flags();
-        let client = self.core.client();
-        self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
-        // The autoreset action buffer is [N, ACT_DIM] wide (byte-identical at ACT_DIM = 1).
-        let reset_actions =
-            vec![0.0f32; self.core.num_envs * <Self as ResidentContinuousEnv>::ACT_DIM];
-        let _ = self.launch_step_handle(client.create_from_slice(f32::as_bytes(&reset_actions)));
+        let _ = self.try_reset_device();
     }
 }
 
@@ -373,20 +436,20 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
     /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step). No
     /// host read — the next `obs_packed_buffer`/`step_device` sees the fresh states.
     fn reset(&mut self) {
-        self.core.reset_flags();
-        let client = self.core.client();
-        self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
-        // The autoreset action buffer is [N, ACT_DIM] wide (byte-identical at ACT_DIM = 1).
-        let reset_actions = vec![0.0f32; self.core.num_envs * Self::ACT_DIM];
-        let _ = self.launch_step_handle(client.create_from_slice(f32::as_bytes(&reset_actions)));
+        let _ = self.try_reset_device();
     }
 
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::Render)?;
+        let handle = self.obs_packed_handle().map_err(|source| {
+            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Render, source)
+        })?;
         // SAFETY (`resident_lease`): `obs_packed_handle` allocates its output from THIS env's own
         // `self.core.client()`, whose selector is `self.core.device()` — the device passed here.
         unsafe {
             resident_lease(
-                self.obs_packed_handle(),
+                handle,
                 vec![self.core.num_envs, Self::OBS_DIM],
                 gymnasium_core::DeviceDType::F32,
                 self.core.device(),
@@ -394,27 +457,71 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
         }
     }
 
-    /// One resident step driven by a DEVICE `f32` action lease (`[N, 1]` force values), for the
-    /// fully-on-device wedge: the action comes straight from an on-device policy and never touches
-    /// the host. Validated before any launch, so an `Err` leaves resident state unchanged.
-    /// Advances the resident state + `done` in place; returns this transition's
-    /// reward/terminated/truncated/first signals (device — batch-read at rollout end).
+    /// One checked resident step driven by a DEVICE `f32` action lease (`[N, 1]` force values).
+    /// The action payload stays on-device, but validation is synchronous: reusable validity flags
+    /// cross to the host before physics launches. An invalid action therefore leaves resident
+    /// state unchanged; a valid call still pays that validation readback. The transition signals
+    /// and packed observation remain device leases.
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        let (low, high) = <Self as ResidentContinuousEnv>::action_bounds()?;
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
         validate_device_continuous_action_buffer(
             &action,
             &[self.core.num_envs, Self::ACT_DIM],
-            low,
-            high,
             self.core.device(),
-        )?;
-        catch_provider_panic("MountainCarContinuous resident step launch", || {
-            let step = self.launch_step_handle(action.into_handle());
-            Ok(step.with_observation(
-                self.obs_packed_handle(),
-                vec![self.core.num_envs, Self::OBS_DIM],
-                gymnasium_core::DeviceDType::F32,
-            ))
-        })
+            self.core.action_validation(),
+        )
+        .map_err(|source| {
+            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
+        })?;
+        // SAFETY: the checked validator above established all action metadata and values.
+        unsafe { self.step_device_unchecked(action) }
+    }
+}
+
+#[cfg(feature = "cubecl-wgpu")]
+impl WgpuResidentMountainCarContinuous {
+    /// Run one resident step without validation or flag readback.
+    ///
+    /// This is the genuinely resident/deferred-validation door. Physics, boundary
+    /// classification, reward, autoreset, and packed observation stay on the selected WGPU
+    /// device; this method performs no host validation or device-to-host readback. Transition
+    /// outputs remain fresh so existing [`DeviceStep`] leases stay valid after later steps.
+    ///
+    /// # Safety
+    ///
+    /// The caller must prove that `action`'s raw handle came from the same
+    /// `WgpuRuntime::client(self.device())` (CubeCL exposes no raw-handle origin/device identity),
+    /// has the actual contiguous `[self.num_envs(), Self::ACT_DIM]` `f32` extent and dtype
+    /// described by its typed lease, contains only finite values in each inclusive per-dimension
+    /// action interval, does not alias any environment-owned state or scratch allocation, and
+    /// remains alive and unmodified for the launch. The typed lease metadata can itself be forged
+    /// through its unsafe constructor, so the caller owns these raw-handle, shape, dtype, and value
+    /// proofs. Violating them can bind foreign memory or propagate invalid values through physics.
+    pub unsafe fn step_device_unchecked(
+        &mut self,
+        action: CubeClWgpuBuffer,
+    ) -> GymnasiumResult<DeviceStep> {
+        let result = catch_provider_panic(
+            "MountainCarContinuous unchecked resident step launch",
+            || {
+                let step = self.launch_step_handle(action.into_handle())?;
+                let observation = self.obs_packed_handle().map_err(|source| {
+                    self.core
+                        .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)
+                })?;
+                Ok(step.with_observation(
+                    observation,
+                    vec![self.core.num_envs, Self::OBS_DIM],
+                    gymnasium_core::DeviceDType::F32,
+                ))
+            },
+        );
+        match result {
+            Ok(step) => Ok(step),
+            Err(source) => Err(self
+                .core
+                .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)),
+        }
     }
 }

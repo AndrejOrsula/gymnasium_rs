@@ -22,7 +22,8 @@ tracing = { workspace = true }
 default = ["ndarray"]
 ndarray = ["dep:ndarray", "gymnasium_core/ndarray"]
 dataset = ["gymnasium_core/dataset", "ndarray"]
-# Opt-in CubeCL perf-tier envs (MLIR JIT). Implies ndarray (observation helpers).
+# Experimental/runtime-dependent CubeCL CPU/MLIR JIT path; not release-supported
+# (parity requires an equipped runner). Implies ndarray (observation helpers).
 cubecl-cpu = ["dep:cubecl", "cubecl/cpu", "ndarray"]
 # Opt-in CubeCL wgpu (GPU) perf-tier — the f32 on-device env path (GPU-resident).
 cubecl-wgpu = ["dep:cubecl", "cubecl/wgpu", "gymnasium_core/cubecl-wgpu", "ndarray"]
@@ -38,6 +39,10 @@ required-features = ["cubecl-wgpu"]
 [[example]]
 name = "pixel_render_scaling"
 required-features = ["cubecl-wgpu"]
+
+[[test]]
+name = "cart_pole_cubecl_parity"
+required-features = ["cubecl-cpu"]
 
 [[test]]
 name = "cart_pole_wgpu_probe"
@@ -58,3 +63,6 @@ required-features = ["ndarray"]
 
 [package.metadata.docs.rs]
 all-features = true
+
+[lints]
+workspace = true

@@ -63,6 +63,18 @@ fn streamed_rollout_chunking_rejects_zero_episode_chunks_at_construction() {
 
     let chunking = NativeRolloutChunking::new(3).unwrap();
     assert_eq!(chunking.completed_episodes_per_chunk(), 3);
+    assert!(NativeRolloutChunking::new(1)
+        .unwrap()
+        .with_max_active_episode_transitions(0)
+        .unwrap_err()
+        .to_string()
+        .contains("at least one transition"));
+    assert!(NativeRolloutChunking::new(1)
+        .unwrap()
+        .with_max_active_episode_bytes(0)
+        .unwrap_err()
+        .to_string()
+        .contains("positive logical retained bytes"));
 }
 
 #[test]
@@ -89,6 +101,8 @@ fn streamed_scalar_rollout_matches_materialized_output_and_reports_bounds() {
     assert_eq!(report.chunks_written(), writer.batches.len());
     assert_eq!(report.episodes_written(), 1);
     assert_eq!(report.max_live_episodes(), 1);
+    assert!(report.peak_active_episode_transitions() <= report.max_active_episode_transitions());
+    assert!(report.peak_active_episode_bytes() <= report.max_active_episode_bytes());
     assert_eq!(
         u64::try_from(materialized.steps().len()).unwrap(),
         report.recorded_steps()
@@ -103,6 +117,102 @@ fn streamed_scalar_rollout_matches_materialized_output_and_reports_bounds() {
     assert_eq!(
         metadata.env_id(),
         materialized.trajectory_batch().metadata().env_id()
+    );
+}
+
+#[test]
+fn streamed_scalar_final_active_episode_is_not_counted_as_completed_buffering() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let mut writer = RecordingWriter::default();
+
+    let report = recorder
+        .record_rollout_to(
+            NativeRolloutConfig::new(CART_POLE_ID, 1),
+            NativeRolloutChunking::new(8).unwrap(),
+            &mut writer,
+        )
+        .unwrap();
+
+    assert_eq!(report.peak_buffered_completed_episodes(), 0);
+    assert_eq!(
+        report.peak_active_episode_transitions(),
+        1,
+        "terminal/final-batch transition must remain visible in the active high-water report"
+    );
+    assert!(report.peak_active_episode_bytes() > 0);
+    assert_eq!(report.episodes_written(), 1);
+    assert_eq!(writer.batches.len(), 1);
+}
+
+#[test]
+fn streamed_scalar_rollout_rejects_an_active_episode_before_truncating() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let chunking = NativeRolloutChunking::new(1)
+        .unwrap()
+        .with_max_active_episode_transitions(1)
+        .unwrap();
+    let mut writer = RecordingWriter::default();
+
+    let error = recorder
+        .record_rollout_to(
+            NativeRolloutConfig::new(CART_POLE_ID, 2).with_seed(4),
+            chunking,
+            &mut writer,
+        )
+        .unwrap_err();
+
+    assert!(matches!(
+        error,
+        GymnasiumError::StreamedRolloutError {
+            chunks_written: 0,
+            ref source,
+        } if matches!(source.as_ref(), GymnasiumError::ActiveEpisodeLimitExceeded {
+            worker_index: None,
+            resource: gymnasium_core::ActiveEpisodeLimit::Transitions,
+            limit: 1,
+            observed: 2,
+        })
+    ));
+    assert!(error.to_string().contains("worker index None"), "{error}");
+    assert!(error
+        .to_string()
+        .contains("writer finalization was not attempted"));
+    assert!(writer.batches.is_empty());
+    assert!(!writer.finished);
+}
+
+#[test]
+fn streamed_vector_peak_includes_terminal_episode_before_finalization() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let cfg = NativeVectorRolloutConfig::new(CART_POLE_ID, 1, 200)
+        .with_seed(9)
+        .with_auto_reset_mode(VectorAutoResetMode::Disabled);
+    let materialized = recorder.record_vector_rollout(cfg.clone()).unwrap();
+    let episode = materialized
+        .trajectory_batch()
+        .episodes()
+        .first()
+        .expect("disabled rollout must retain its terminal episode");
+    assert!(
+        episode
+            .transitions()
+            .last()
+            .is_some_and(|transition| transition.terminated() || transition.truncated()),
+        "the deterministic fixture must terminate before the requested horizon"
+    );
+
+    let mut writer = RecordingWriter::default();
+    let report = recorder
+        .record_vector_rollout_to(cfg, NativeRolloutChunking::new(1_000).unwrap(), &mut writer)
+        .unwrap();
+
+    assert_eq!(
+        report.peak_active_episode_transitions(),
+        episode.len(),
+        "terminal transition must remain visible in the active high-water report"
     );
 }
 
@@ -157,6 +267,8 @@ fn streamed_vector_rollout_bounds_buffered_episodes_across_chunks() {
         report.chunks_written()
     );
     assert_eq!(report.max_live_episodes(), num_envs);
+    assert!(report.peak_active_episode_transitions() <= report.max_active_episode_transitions());
+    assert!(report.peak_active_episode_bytes() <= report.max_active_episode_bytes());
     assert!(
         report.peak_buffered_completed_episodes() < chunk + num_envs,
         "peak buffered completed episodes {} must stay under chunk {} + workers {}",
@@ -411,4 +523,197 @@ fn scalar_rollout_step_summaries_expose_transition_info() {
             "native classic-control transitions currently emit empty info"
         );
     }
+}
+
+#[test]
+fn observer_free_and_step_observer_vector_streams_publish_identical_batches() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let cfg = NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 30)
+        .with_seed(17)
+        .with_auto_reset_mode(VectorAutoResetMode::SameStep);
+    let chunking = NativeRolloutChunking::new(1_000).unwrap();
+
+    let mut plain_writer = RecordingWriter::default();
+    let plain_report = recorder
+        .record_vector_rollout_to(cfg.clone(), chunking, &mut plain_writer)
+        .unwrap();
+
+    let mut observed_writer = RecordingWriter::default();
+    let mut observed_steps = 0_u64;
+    let observed_report = recorder
+        .record_vector_rollout_to_with_step_observer(
+            cfg,
+            chunking,
+            &mut observed_writer,
+            |step_index, workers| {
+                observed_steps += 1;
+                assert_eq!(step_index, observed_steps);
+                assert_eq!(workers.len(), 2);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+    assert_eq!(observed_steps, observed_report.recorded_steps());
+    assert_eq!(
+        plain_report.recorded_steps(),
+        observed_report.recorded_steps()
+    );
+    assert_eq!(
+        plain_report.episodes_written(),
+        observed_report.episodes_written()
+    );
+    assert_eq!(
+        streamed_episodes(&plain_writer),
+        streamed_episodes(&observed_writer)
+    );
+}
+
+#[test]
+fn observer_free_and_full_observer_vector_streams_publish_identical_batches() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let cfg = NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 30)
+        .with_seed(17)
+        .with_auto_reset_mode(VectorAutoResetMode::SameStep);
+    let chunking = NativeRolloutChunking::new(1_000).unwrap();
+
+    let mut plain_writer = RecordingWriter::default();
+    let plain_report = recorder
+        .record_vector_rollout_to(cfg.clone(), chunking, &mut plain_writer)
+        .unwrap();
+
+    let mut observed_writer = RecordingWriter::default();
+    let mut observed_steps = 0_u64;
+    let mut observed_resets = 0_u64;
+    let observed_report = recorder
+        .record_vector_rollout_to_with_observer(
+            cfg,
+            chunking,
+            &mut observed_writer,
+            |reset_observations, reset_render_texts| {
+                observed_resets += 1;
+                assert_eq!(reset_observations.shape(), &[2, 4]);
+                assert_eq!(reset_render_texts.len(), 2);
+                Ok(())
+            },
+            |step| {
+                observed_steps += 1;
+                assert_eq!(step.step_index(), observed_steps);
+                assert_eq!(step.worker_steps().len(), 2);
+                assert_eq!(step.render_texts().len(), 2);
+                Ok(())
+            },
+        )
+        .unwrap();
+
+    assert_eq!(observed_resets, 1);
+    assert_eq!(observed_steps, observed_report.recorded_steps());
+    assert_eq!(
+        plain_report.recorded_steps(),
+        observed_report.recorded_steps()
+    );
+    assert_eq!(
+        plain_report.episodes_written(),
+        observed_report.episodes_written()
+    );
+    assert_eq!(
+        streamed_episodes(&plain_writer),
+        streamed_episodes(&observed_writer)
+    );
+}
+
+#[test]
+fn observer_free_and_full_scalar_streams_publish_identical_batches() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let cfg = NativeRolloutConfig::new(CART_POLE_ID, 30).with_seed(19);
+    let chunking = NativeRolloutChunking::new(1_000).unwrap();
+
+    let mut plain_writer = RecordingWriter::default();
+    let plain_report = recorder
+        .record_rollout_to(cfg.clone(), chunking, &mut plain_writer)
+        .unwrap();
+
+    let mut observed_writer = RecordingWriter::default();
+    let mut observed_steps = 0_u64;
+    let mut observed_resets = 0_u64;
+    let observed_report = recorder
+        .record_rollout_to_with_observer(
+            cfg,
+            chunking,
+            &mut observed_writer,
+            |_reset_observation, _render_text| {
+                observed_resets += 1;
+                Ok(())
+            },
+            |_step| {
+                observed_steps += 1;
+                Ok(())
+            },
+        )
+        .unwrap();
+
+    assert_eq!(observed_resets, 1);
+    assert_eq!(observed_steps, observed_report.recorded_steps());
+    assert_eq!(
+        plain_report.recorded_steps(),
+        observed_report.recorded_steps()
+    );
+    assert_eq!(
+        plain_report.episodes_written(),
+        observed_report.episodes_written()
+    );
+    assert_eq!(
+        streamed_episodes(&plain_writer),
+        streamed_episodes(&observed_writer)
+    );
+}
+
+#[test]
+fn observer_failure_does_not_publish_a_stream_chunk() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let mut writer = RecordingWriter::default();
+    let error = recorder
+        .record_rollout_to_with_observer(
+            NativeRolloutConfig::new(CART_POLE_ID, 2).with_seed(23),
+            NativeRolloutChunking::new(1_000).unwrap(),
+            &mut writer,
+            |_reset_observation, _render_text| Ok(()),
+            |_step| Err(GymnasiumError::ValueError("observer failure".to_string())),
+        )
+        .unwrap_err();
+
+    assert!(error.to_string().contains("observer failure"), "{error}");
+    assert!(writer.batches.is_empty());
+    assert!(!writer.finished);
+}
+
+#[test]
+fn vector_observer_failure_does_not_publish_a_stream_chunk() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let mut writer = RecordingWriter::default();
+    let error = recorder
+        .record_vector_rollout_to_with_observer(
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 2).with_seed(23),
+            NativeRolloutChunking::new(1_000).unwrap(),
+            &mut writer,
+            |_reset_observations, _reset_render_texts| Ok(()),
+            |_step| {
+                Err(GymnasiumError::ValueError(
+                    "vector observer failure".to_string(),
+                ))
+            },
+        )
+        .unwrap_err();
+
+    assert!(
+        error.to_string().contains("vector observer failure"),
+        "{error}"
+    );
+    assert!(writer.batches.is_empty());
+    assert!(!writer.finished);
 }

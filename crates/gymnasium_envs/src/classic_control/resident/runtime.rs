@@ -13,7 +13,7 @@ use cubecl::server::Handle;
 #[cfg(feature = "cubecl-wgpu")]
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{GymnasiumError, GymnasiumResult};
-#[cfg(feature = "cubecl-wgpu")]
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 use std::panic::{catch_unwind, AssertUnwindSafe};
 
 /// Acquire the WGPU compute client for a device selector — the ONE provider runtime-acquisition
@@ -33,9 +33,10 @@ pub(crate) fn runtime_client(device: &WgpuDevice) -> ComputeClient<WgpuRuntime> 
 /// wrapper so malformed dimensions never acquire a runtime or allocate provider memory.
 ///
 /// CubeCL 0.10 does not expose fallible `client`, `empty`, or `create_from_slice` operations. This
-/// wrapper contains Rust panics from those calls; a process abort, a panic in foreign code, or an
-/// asynchronous device failure remains provider-owned and cannot be made fallible here.
-#[cfg(feature = "cubecl-wgpu")]
+/// wrapper contains Rust panics from those calls on either supported CubeCL backend; a process
+/// abort/SIGSEGV, a panic in foreign code, or an asynchronous device failure remains
+/// provider-owned and cannot be made fallible here.
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub(crate) fn catch_provider_panic<T>(
     operation: &str,
     operation_fn: impl FnOnce() -> GymnasiumResult<T>,
@@ -43,7 +44,7 @@ pub(crate) fn catch_provider_panic<T>(
     match catch_unwind(AssertUnwindSafe(operation_fn)) {
         Ok(result) => result,
         Err(_) => Err(GymnasiumError::DependencyError(format!(
-            "CubeCL/WGPU {operation} panicked; CubeCL does not expose a fallible provider API"
+            "CubeCL provider {operation} panicked; CubeCL does not expose a fallible provider API"
         ))),
     }
 }
@@ -65,8 +66,8 @@ pub(crate) fn validate_buffer_bytes(
 /// Validate an element count before it is narrowed to CubeCL's `u32` launch index.
 ///
 /// The one launch-size-narrowing owner for BOTH CubeCL backends: the wgpu-resident env
-/// constructors and the `cubecl-cpu`/wgpu host-state CartPole physics vector env validate through
-/// it, so no launch path performs an unchecked `usize → u32` conversion.
+/// constructors and the `cubecl-cpu`/wgpu host-state CartPole physics vector env validate
+/// through it, so no launch path performs an unchecked `usize → u32` conversion.
 pub(crate) fn validate_launch_elements(
     num_envs: usize,
     elements_per_env: usize,
@@ -138,7 +139,7 @@ pub(crate) const fn fold_seed(seed: u64) -> u32 {
 /// starts all-1s (`value = 1`, so the very first step is an all-lanes autoreset),
 /// `episode`/`step_count`/`pipe_serial` start all-0s (`value = 0`). Used by every resident env's
 /// `new()`, `reset()` / `reset_device()` (and Flappy's `reset_env()`). Written against the
-/// concrete wgpu client (all four resident envs are wgpu-only today; no second backend to justify
+/// concrete wgpu client (all five resident envs are wgpu-only today; no second backend to justify
 /// a generic `Runtime` bound).
 #[cfg(feature = "cubecl-wgpu")]
 pub(crate) fn fresh_u32_flag_buffer(

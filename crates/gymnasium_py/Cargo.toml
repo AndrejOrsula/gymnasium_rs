@@ -25,8 +25,15 @@ pyo3 = { workspace = true, optional = true }
 [features]
 default = []
 python = ["dep:pyo3", "gymnasium/python"]
+# Rust-side NumPy tensor backend for the `gymnasium` facade. This is distinct
+# from the Python `numpy` package imported by native-env conversion below.
 numpy = ["python", "gymnasium/numpy"]
-ndarray = ["gymnasium/ndarray"]
+# Rust-side ndarray backend for the facade. The Python extension root is
+# `python`-gated, so this implication keeps the named profile non-inert.
+ndarray = ["python", "gymnasium/ndarray"]
+# Native wrappers convert observations, rewards, masks, spaces, and renders
+# through Python's `numpy` module at runtime. The package dependency is declared
+# explicitly in the workspace pyproject; it is not implied by Cargo `numpy`.
 envs = ["python", "ndarray", "gymnasium/envs"]
 
 [lib]
@@ -34,3 +41,6 @@ name = "gymnasium_rs"
 path = "src/lib.rs"
 crate-type = ["cdylib"]
 doc = false
+
+[lints]
+workspace = true

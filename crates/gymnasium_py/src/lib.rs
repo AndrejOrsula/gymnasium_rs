@@ -33,6 +33,10 @@ use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::{PyModule, PyModuleMethods};
 
+use gymnasium::backend::python::{
+    PYTHON_CONVERSION_MAX_ELEMENTS, PYTHON_CONVERSION_MAX_STRING_BYTES,
+};
+
 #[cfg(feature = "envs")]
 mod convert;
 mod modes;
@@ -48,6 +52,7 @@ use vector::PyNativeVectorEnv;
 type ClassicObservation = gymnasium::envs::classic_control::Observation;
 
 #[pyfunction]
+#[cfg_attr(not(feature = "envs"), allow(clippy::unnecessary_wraps))]
 fn available_env_ids() -> PyResult<Vec<String>> {
     #[cfg(feature = "envs")]
     {
@@ -72,6 +77,14 @@ fn gymnasium_rs(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(has_envs, module)?)?;
     module.add("HAS_ENVS", cfg!(feature = "envs"))?;
     module.add(
+        "PYTHON_CONVERSION_MAX_ELEMENTS",
+        PYTHON_CONVERSION_MAX_ELEMENTS,
+    )?;
+    module.add(
+        "PYTHON_CONVERSION_MAX_STRING_BYTES",
+        PYTHON_CONVERSION_MAX_STRING_BYTES,
+    )?;
+    module.add(
         "__all__",
         [
             "NativeEnv",
@@ -79,6 +92,8 @@ fn gymnasium_rs(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
             "available_env_ids",
             "has_envs",
             "HAS_ENVS",
+            "PYTHON_CONVERSION_MAX_ELEMENTS",
+            "PYTHON_CONVERSION_MAX_STRING_BYTES",
         ],
     )?;
     Ok(())

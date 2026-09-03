@@ -332,7 +332,7 @@ impl PtyHarness {
             .try_clone_reader()
             .expect("failed to clone PTY reader");
 
-        let mut command = CommandBuilder::new(env!("CARGO_BIN_EXE_gymnasium"));
+        let mut command = CommandBuilder::new(crate::gymnasium_binary_path());
         command.args(args);
         command.env("TERM", "xterm-256color");
         command.env_remove("GYMNASIUM_TUI_TEST_FAIL_AT");

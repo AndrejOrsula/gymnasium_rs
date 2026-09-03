@@ -175,3 +175,161 @@ fn python_object_tensor_construction_rejects_lying_shape_metadata() {
         assert!(error.to_string().contains("shape"), "{error}");
     });
 }
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_tensor_rejects_identity_cycles_and_excessive_depth() {
+    use gymnasium_core::PyTensor;
+    use pyo3::types::{PyList, PyListMethods};
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let self_cycle = PyList::empty(py);
+        self_cycle.append(self_cycle.as_any()).unwrap();
+        let error = PyTensor::<f32>::from_py_any(self_cycle.as_any())
+            .err()
+            .expect("self-cycle must be rejected");
+        assert!(error.to_string().contains("cyclic"), "{error}");
+
+        let first = PyList::empty(py);
+        let second = PyList::empty(py);
+        first.append(second.as_any()).unwrap();
+        second.append(first.as_any()).unwrap();
+        let error = PyTensor::<f32>::from_py_any(first.as_any())
+            .err()
+            .expect("mutual cycle must be rejected");
+        assert!(error.to_string().contains("cyclic"), "{error}");
+
+        use pyo3::ffi::c_str;
+        let nested = py
+            .eval(
+                c_str!("__import__('functools').reduce(lambda value, _: [value], range(70), 0.0)"),
+                None,
+                None,
+            )
+            .unwrap();
+        let error = PyTensor::<f32>::from_py_any(&nested)
+            .err()
+            .expect("excessive depth must be rejected");
+        assert!(error.to_string().contains("depth"), "{error}");
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_tensor_preflights_huge_declared_shape_before_tolist() {
+    use gymnasium_core::PyTensor;
+    use pyo3::types::PyAnyMethods;
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        use pyo3::ffi::c_str;
+        let object = py
+            .eval(
+                c_str!(
+                    "type('HugeShape', (), {\
+                        'shape': (1_000_001,),\
+                        'calls': 0,\
+                        'tolist': lambda self: setattr(self, 'calls', self.calls + 1)\
+                    })()"
+                ),
+                None,
+                None,
+            )
+            .unwrap();
+        let error = PyTensor::<f32>::from_py_any(&object)
+            .err()
+            .expect("huge declared shape must be rejected");
+        assert!(error.to_string().contains("budget"), "{error}");
+        assert_eq!(
+            object.getattr("calls").unwrap().extract::<usize>().unwrap(),
+            0
+        );
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_tensor_rejects_large_zero_product_shape_before_building_lists() {
+    use gymnasium_core::{PyTensor, TensorLike};
+
+    pyo3::Python::initialize();
+
+    let error =
+        match <PyTensor<f32> as TensorLike<f32>>::from_shape_vec(&[1_000_000, 0], Vec::new()) {
+            Ok(_) => panic!("a zero-product shape must not amplify into a million Python lists"),
+            Err(error) => error,
+        };
+    assert!(error.to_string().contains("structural element"), "{error}");
+    assert!(error.to_string().contains("budget"), "{error}");
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_tensor_accepts_shared_subobjects() {
+    use gymnasium_core::{PyTensor, TensorLike};
+    use pyo3::types::{PyList, PyListMethods};
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let child = PyList::new(py, [1.0_f32, 2.0]).unwrap();
+        let outer = PyList::empty(py);
+        outer.append(child.as_any()).unwrap();
+        outer.append(child.as_any()).unwrap();
+        let tensor = PyTensor::<f32>::from_py_any(outer.as_any()).unwrap();
+        assert_eq!(tensor.shape().as_ref(), &[2, 2]);
+        assert_eq!(tensor.to_vec().unwrap(), vec![1.0, 2.0, 1.0, 2.0]);
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_info_rejects_cycles_depth_and_string_budget() {
+    use gymnasium_core::IntoInfo;
+    use pyo3::types::{PyDict, PyDictMethods, PyList};
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let self_cycle = PyDict::new(py);
+        self_cycle.set_item("self", self_cycle.as_any()).unwrap();
+        let error = self_cycle
+            .unbind()
+            .into_info()
+            .expect_err("self-cycle info must be rejected");
+        assert!(error.to_string().contains("cyclic"), "{error}");
+
+        use pyo3::ffi::c_str;
+        let nested = py
+            .eval(
+                c_str!(
+                    "__import__('functools').reduce(lambda value, _: {'nested': value}, range(70), {})"
+                ),
+                None,
+                None,
+            )
+            .unwrap();
+        let nested = nested.cast::<PyDict>().unwrap().clone().unbind();
+        let error = nested
+            .into_info()
+            .expect_err("excessive info depth must be rejected");
+        assert!(error.to_string().contains("depth"), "{error}");
+
+        let long_value = "x".repeat(1024 * 1024 + 1);
+        let oversized = PyDict::new(py);
+        oversized.set_item("value", long_value).unwrap();
+        let error = oversized
+            .unbind()
+            .into_info()
+            .expect_err("oversized info string must be rejected");
+        assert!(error.to_string().contains("string byte"), "{error}");
+
+        let shared = PyList::new(py, [1_i64, 2]).unwrap();
+        let shared_info = PyDict::new(py);
+        shared_info.set_item("first", shared.as_any()).unwrap();
+        shared_info.set_item("second", shared.as_any()).unwrap();
+        shared_info
+            .unbind()
+            .into_info()
+            .expect("shared noncyclic info values are valid");
+    });
+}

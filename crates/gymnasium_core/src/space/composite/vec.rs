@@ -1,8 +1,8 @@
 use crate::{
     backend::{DType, TensorLike},
     space::{
-        tensor_values, DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue,
-        SpaceSampleUniform, SpaceSemantics,
+        tensor_values, try_reserve_space, DynSpaceSampleUniform, SpaceBatchabilityIssue,
+        SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics,
     },
     GymnasiumError, Result, Space,
 };
@@ -11,6 +11,7 @@ use std::borrow::Cow;
 /// Ordered tuple-style composite space backed by flattened homogeneous tensors.
 pub struct TupleSpace<A: DType, T: TensorLike<A>> {
     members: Vec<DynSpaceSampleUniform<A, T>>,
+    member_shapes: Vec<Vec<usize>>,
     offsets: Vec<(usize, usize)>,
     shape: Vec<usize>,
 }
@@ -19,6 +20,7 @@ impl<A: DType, T: TensorLike<A>> Clone for TupleSpace<A, T> {
     fn clone(&self) -> Self {
         Self {
             members: self.members.clone(),
+            member_shapes: self.member_shapes.clone(),
             offsets: self.offsets.clone(),
             shape: self.shape.clone(),
         }
@@ -35,9 +37,11 @@ impl<A: DType, T: TensorLike<A>> TupleSpace<A, T> {
     ///
     /// Returns an error if any member shape overflows the flattened element count.
     pub fn new(members: Vec<DynSpaceSampleUniform<A, T>>) -> Result<Self> {
-        let (offsets, element_count) = member_offsets(members.iter().map(Space::shape))?;
+        let member_shapes = snapshot_member_shapes(members.iter(), "TupleSpace")?;
+        let (offsets, element_count) = member_offsets(member_shapes.iter().map(Vec::as_slice))?;
         Ok(Self {
             members,
+            member_shapes,
             offsets,
             shape: vec![element_count],
         })
@@ -68,14 +72,49 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for TupleSpace<A, T> {
         &self.shape
     }
 
+    fn unbounded_like(&self) -> Option<Self> {
+        let members = self
+            .members
+            .iter()
+            .map(|member| member.unbounded_like())
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            members,
+            member_shapes: self.member_shapes.clone(),
+            offsets: self.offsets.clone(),
+            shape: self.shape.clone(),
+        })
+    }
+
     fn contains(&self, value: &T) -> bool {
         self.check(value).is_valid()
     }
 
     fn check(&self, value: &T) -> SpaceCheck {
+        let actual_shape = value.shape();
+        if actual_shape.as_ref() != self.shape.as_slice() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongShape {
+                expected: self.shape.clone(),
+                actual: actual_shape.into_owned(),
+            });
+        }
+
+        let member_shapes = match snapshot_member_shapes(self.members.iter(), "TupleSpace") {
+            Ok(shapes) => shapes,
+            Err(err) => {
+                return SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
+                    reason: err.to_string(),
+                })
+            }
+        };
+        if member_shapes != self.member_shapes {
+            return SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
+                reason: "TupleSpace member shape changed after construction".to_string(),
+            });
+        }
         let values =
             match validate_ordered_members(value, &self.shape, self.offsets.iter(), |index| {
-                self.members[index].shape()
+                member_shapes[index].as_slice()
             }) {
                 Ok(values) => values,
                 Err(check) => return check,
@@ -83,8 +122,10 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for TupleSpace<A, T> {
 
         for (index, member) in self.members.iter().enumerate() {
             let (start, end) = self.offsets[index];
-            let member_value = match T::from_shape_vec(member.shape(), values[start..end].to_vec())
-            {
+            let member_value = match T::from_shape_vec(
+                member_shapes[index].as_slice(),
+                values[start..end].to_vec(),
+            ) {
                 Ok(value) => value,
                 Err(err) => {
                     return SpaceCheck::Invalid(SpaceCheckIssue::Nested {
@@ -147,18 +188,68 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for TupleSpace<A, T> {
 
 impl<A: DType, T: TensorLike<A>> SpaceSampleUniform<A, T> for TupleSpace<A, T> {
     fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
-        let mut values = Vec::with_capacity(self.shape[0]);
-        for member in &self.members {
-            values.extend(member.sample(rng)?.to_vec()?);
+        let member_shapes = snapshot_member_shapes(self.members.iter(), "TupleSpace")?;
+        if member_shapes != self.member_shapes {
+            return Err(GymnasiumError::SpaceError(
+                "TupleSpace member shape changed after construction".to_string(),
+            ));
+        }
+        let (offsets, element_count) = member_offsets(member_shapes.iter().map(Vec::as_slice))?;
+        if offsets != self.offsets || element_count != self.shape[0] {
+            return Err(GymnasiumError::SpaceError(
+                "TupleSpace member shape changed after construction".to_string(),
+            ));
+        }
+
+        let mut values = try_reserve_space(element_count, "a TupleSpace sample")?;
+        for (index, member) in self.members.iter().enumerate() {
+            let sampled = member.sample(rng)?;
+            let sampled_shape = sampled.shape();
+            if sampled_shape.as_ref() != member_shapes[index].as_slice() {
+                return Err(GymnasiumError::SpaceError(format!(
+                    "TupleSpace member {index} sample has wrong shape: expected {:?}, got {:?}",
+                    member_shapes[index],
+                    sampled_shape.as_ref(),
+                )));
+            }
+
+            let member_values = sampled.to_vec()?;
+            let expected_len = offsets[index].1 - offsets[index].0;
+            if member_values.len() != expected_len {
+                return Err(GymnasiumError::SpaceError(format!(
+                    "TupleSpace member {index} sample has wrong element count: expected {expected_len}, got {}",
+                    member_values.len(),
+                )));
+            }
+            values.extend(member_values);
         }
         T::from_shape_vec(&self.shape, values)
     }
 }
 
+pub(super) fn snapshot_member_shapes<'a, A, T, I>(
+    members: I,
+    description: &str,
+) -> Result<Vec<Vec<usize>>>
+where
+    A: DType,
+    T: TensorLike<A> + 'a,
+    I: Iterator<Item = &'a DynSpaceSampleUniform<A, T>>,
+{
+    let mut shapes = try_reserve_space(members.size_hint().0, description)?;
+    for member in members {
+        let shape = member.shape();
+        let mut snapshot = try_reserve_space(shape.len(), "a composite member shape")?;
+        snapshot.extend_from_slice(shape.as_ref());
+        shapes.push(snapshot);
+    }
+    Ok(shapes)
+}
+
 pub(super) fn member_offsets<'a>(
     shapes: impl Iterator<Item = &'a [usize]>,
 ) -> Result<(Vec<(usize, usize)>, usize)> {
-    let mut offsets = Vec::new();
+    let mut offsets = try_reserve_space(shapes.size_hint().0, "composite member offsets")?;
     let mut start = 0usize;
     for shape in shapes {
         let len = shape.iter().try_fold(1usize, |acc, dim| {
@@ -184,7 +275,7 @@ pub(super) fn validate_ordered_members<'a, A, T, I, F>(
 where
     A: DType,
     T: TensorLike<A>,
-    I: Iterator<Item = &'a (usize, usize)>,
+    I: Iterator<Item = &'a (usize, usize)> + Clone,
     F: FnMut(usize) -> &'a [usize],
 {
     if value.shape().as_ref() != shape {
@@ -194,21 +285,66 @@ where
         }));
     }
 
+    for (index, (start, end)) in offsets.clone().enumerate() {
+        let expected = match member_shape(index)
+            .iter()
+            .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))
+        {
+            Some(expected) => expected,
+            None => {
+                return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
+                    reason: format!("composite member {index} shape element count overflows usize"),
+                }))
+            }
+        };
+        let actual = match end.checked_sub(*start) {
+            Some(actual) => actual,
+            None => {
+                return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
+                    reason: format!("composite member {index} offset range is invalid"),
+                }))
+            }
+        };
+        if actual != expected {
+            return Err(SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                expected,
+                actual,
+            }));
+        }
+    }
+
     let values = match tensor_values::<A, T>(value) {
         Ok(values) => values,
         Err(reason) => {
             return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
                 reason,
-            }))
+            }));
         }
     };
 
-    for (index, (start, end)) in offsets.enumerate() {
-        let expected = member_shape(index).iter().product::<usize>();
-        if end - start != expected || *end > values.len() {
+    let expected_total = match shape
+        .iter()
+        .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))
+    {
+        Some(expected_total) => expected_total,
+        None => {
+            return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
+                reason: "composite tensor shape element count overflows usize".to_string(),
+            }))
+        }
+    };
+    if values.len() != expected_total {
+        return Err(SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+            expected: expected_total,
+            actual: values.len(),
+        }));
+    }
+
+    for (start, end) in offsets {
+        if *end > values.len() {
             return Err(SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
-                expected,
-                actual: end - start,
+                expected: end - start,
+                actual: values.len().saturating_sub(*start),
             }));
         }
     }

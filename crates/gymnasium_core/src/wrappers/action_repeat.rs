@@ -1,8 +1,9 @@
 use std::num::NonZeroU64;
 
 use crate::{
-    Env, GymnasiumError, Info, InfoValue, RenderOutput, ResetOptions, ResetReturn, Result,
-    StepReturn, ELAPSED_STEPS_KEY,
+    utils::error::catch_provider_call, Env, EnvironmentOperation, GymnasiumError, Info, InfoValue,
+    MutationDisposition, RenderOutput, ResetOptions, ResetReturn, Result, StepReturn,
+    ELAPSED_STEPS_KEY,
 };
 
 /// Time-aggregating [`Env`] adapter that repeats each action for up to `repeat` inner sub-steps
@@ -33,12 +34,20 @@ use crate::{
 /// `repeat = 0` is unrepresentable ([`NonZeroU64`]); [`ActionRepeat::try_new`] rejects it at
 /// construction time.
 ///
-/// `reset`/`reset_with`/`render`/`close` and both spaces are pure delegation.
+/// A failed inner step/reset or a post-step aggregation error records a mutation disposition and
+/// blocks further steps until a reset completes successfully. Close is attempted at most once;
+/// a failed close is terminal. Recoverable Rust unwinds from synchronous provider calls are
+/// converted to typed operation errors. This does not contain process aborts, foreign faults, or
+/// asynchronous failures.
 pub struct ActionRepeat<E: Env> {
     /// Inner [`Env`] instance driven `repeat` times per outer step.
     inner: E,
     /// Maximum number of inner sub-steps executed per outer step.
     repeat: NonZeroU64,
+    /// Last known mutation disposition. A non-unchanged value blocks steps until reset succeeds.
+    disposition: MutationDisposition,
+    close_attempted: bool,
+    close_failed: bool,
 }
 
 impl<E: Env> ActionRepeat<E> {
@@ -48,7 +57,13 @@ impl<E: Env> ActionRepeat<E> {
     /// [`ActionRepeat::try_new`] to validate a plain `u64` at construction time instead.
     #[must_use]
     pub const fn new(inner: E, repeat: NonZeroU64) -> Self {
-        Self { inner, repeat }
+        Self {
+            inner,
+            repeat,
+            disposition: MutationDisposition::Unchanged,
+            close_attempted: false,
+            close_failed: false,
+        }
     }
 
     /// Creates a new [`ActionRepeat`], rejecting `repeat == 0` immediately.
@@ -82,6 +97,69 @@ impl<E: Env> ActionRepeat<E> {
     #[must_use]
     pub fn into_inner(self) -> E {
         self.inner
+    }
+
+    /// Returns the last known mutation disposition of this adapter.
+    #[must_use]
+    pub const fn disposition(&self) -> MutationDisposition {
+        self.disposition
+    }
+
+    fn ensure_step_allowed(&self) -> Result<()> {
+        if self.close_attempted {
+            return Err(environment_operation_error(
+                EnvironmentOperation::Step,
+                MutationDisposition::Closed,
+                GymnasiumError::EnvLifecycleError("step called after close".to_string()),
+            ));
+        }
+        if !matches!(self.disposition, MutationDisposition::Unchanged) {
+            return Err(environment_operation_error(
+                EnvironmentOperation::Step,
+                self.disposition,
+                GymnasiumError::EnvLifecycleError(
+                    "step called while ActionRepeat is poisoned; call reset first".to_string(),
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn ensure_not_closed(&self, operation: EnvironmentOperation) -> Result<()> {
+        if self.close_attempted {
+            Err(environment_operation_error(
+                operation,
+                MutationDisposition::Closed,
+                GymnasiumError::EnvLifecycleError(format!("{operation} called after close")),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn fail_step<T>(
+        &mut self,
+        disposition: MutationDisposition,
+        source: GymnasiumError,
+    ) -> Result<T> {
+        self.disposition = disposition;
+        Err(environment_operation_error(
+            EnvironmentOperation::Step,
+            disposition,
+            source,
+        ))
+    }
+}
+
+fn environment_operation_error(
+    operation: EnvironmentOperation,
+    disposition: MutationDisposition,
+    source: GymnasiumError,
+) -> GymnasiumError {
+    GymnasiumError::EnvironmentOperationError {
+        operation,
+        disposition,
+        source: Box::new(source),
     }
 }
 
@@ -136,14 +214,63 @@ where
     where
         Self: Sized,
     {
-        let mut step = self.inner.step(action.clone())?;
-        let mut total_elapsed = sub_step_elapsed(&step.info)?;
+        self.ensure_step_allowed()?;
+
+        // The action is cloned only for substeps that still have a successor. The
+        // final substep, including the only substep of the default repeat of one,
+        // consumes the caller's value instead of copying it.
+        let repeat = self.repeat.get();
+        let mut pending = Some(action);
+        let action_now = if repeat == 1 {
+            pending.take().expect("the action is taken exactly once")
+        } else {
+            pending.as_ref().expect("the action is still owned").clone()
+        };
+
+        let mut step =
+            match catch_provider_call(EnvironmentOperation::Step, || self.inner.step(action_now)) {
+                Ok(step) => step,
+                Err(source) => {
+                    return self.fail_step(MutationDisposition::ProviderUnknown, source);
+                }
+            };
+        let mut total_elapsed = match sub_step_elapsed(&step.info) {
+            Ok(elapsed) => elapsed,
+            Err(source) => return self.fail_step(MutationDisposition::Poisoned, source),
+        };
         let mut total_reward = step.reward;
         let mut executed = 1;
 
-        while executed < self.repeat.get() && !step.terminated && !step.truncated {
-            step = self.inner.step(action.clone())?;
-            total_elapsed += sub_step_elapsed(&step.info)?;
+        while executed < repeat && !step.terminated && !step.truncated {
+            let action_now = if executed + 1 == repeat {
+                pending.take().expect("the action is taken exactly once")
+            } else {
+                pending.as_ref().expect("the action is still owned").clone()
+            };
+            let next_step = match catch_provider_call(EnvironmentOperation::Step, || {
+                self.inner.step(action_now)
+            }) {
+                Ok(step) => step,
+                Err(source) => {
+                    return self.fail_step(MutationDisposition::PartiallyCommitted, source);
+                }
+            };
+            let next_elapsed = match sub_step_elapsed(&next_step.info) {
+                Ok(elapsed) => elapsed,
+                Err(source) => return self.fail_step(MutationDisposition::Poisoned, source),
+            };
+            total_elapsed = match total_elapsed.checked_add(next_elapsed) {
+                Some(total) => total,
+                None => {
+                    return self.fail_step(
+                        MutationDisposition::Poisoned,
+                        GymnasiumError::ValueError(format!(
+                            "ActionRepeat elapsed-step count overflow: {total_elapsed} + {next_elapsed}"
+                        )),
+                    );
+                }
+            };
+            step = next_step;
             total_reward = total_reward + step.reward;
             executed += 1;
         }
@@ -163,7 +290,19 @@ where
     where
         Self: Sized,
     {
-        let reset = self.inner.reset()?;
+        self.ensure_not_closed(EnvironmentOperation::Reset)?;
+        let reset = match catch_provider_call(EnvironmentOperation::Reset, || self.inner.reset()) {
+            Ok(reset) => reset,
+            Err(source) => {
+                self.disposition = MutationDisposition::ProviderUnknown;
+                return Err(environment_operation_error(
+                    EnvironmentOperation::Reset,
+                    MutationDisposition::ProviderUnknown,
+                    source,
+                ));
+            }
+        };
+        self.disposition = MutationDisposition::Unchanged;
         Ok(ResetReturn {
             observation: reset.observation,
             info: reset.info,
@@ -174,7 +313,22 @@ where
     where
         Self: Sized,
     {
-        let reset = self.inner.reset_with(options)?;
+        self.ensure_not_closed(EnvironmentOperation::Reset)?;
+        let reset = match catch_provider_call(EnvironmentOperation::Reset, || {
+            self.inner.reset_with(options)
+        }) {
+            Ok(reset) => reset,
+            Err(source @ GymnasiumError::UnsupportedResetOptions { .. }) => return Err(source),
+            Err(source) => {
+                self.disposition = MutationDisposition::ProviderUnknown;
+                return Err(environment_operation_error(
+                    EnvironmentOperation::Reset,
+                    MutationDisposition::ProviderUnknown,
+                    source,
+                ));
+            }
+        };
+        self.disposition = MutationDisposition::Unchanged;
         Ok(ResetReturn {
             observation: reset.observation,
             info: reset.info,
@@ -182,7 +336,27 @@ where
     }
 
     fn render(&mut self) -> Result<RenderOutput> {
-        self.inner.render()
+        self.ensure_not_closed(EnvironmentOperation::Render)?;
+        if !matches!(self.disposition, MutationDisposition::Unchanged) {
+            return Err(environment_operation_error(
+                EnvironmentOperation::Render,
+                self.disposition,
+                GymnasiumError::EnvLifecycleError(
+                    "render called while ActionRepeat is poisoned; call reset first".to_string(),
+                ),
+            ));
+        }
+        match catch_provider_call(EnvironmentOperation::Render, || self.inner.render()) {
+            Ok(render) => Ok(render),
+            Err(source) => {
+                self.disposition = MutationDisposition::ProviderUnknown;
+                Err(environment_operation_error(
+                    EnvironmentOperation::Render,
+                    MutationDisposition::ProviderUnknown,
+                    source,
+                ))
+            }
+        }
     }
 
     fn render_fps(&self) -> Option<u32> {
@@ -190,7 +364,32 @@ where
     }
 
     fn close(&mut self) -> Result<()> {
-        self.inner.close()
+        if self.close_attempted {
+            if self.close_failed {
+                return Err(environment_operation_error(
+                    EnvironmentOperation::Close,
+                    MutationDisposition::Closed,
+                    GymnasiumError::EnvLifecycleError(
+                        "close called after a failed close attempt".to_string(),
+                    ),
+                ));
+            }
+            return Ok(());
+        }
+
+        self.close_attempted = true;
+        self.disposition = MutationDisposition::Closed;
+        match catch_provider_call(EnvironmentOperation::Close, || self.inner.close()) {
+            Ok(()) => Ok(()),
+            Err(source) => {
+                self.close_failed = true;
+                Err(environment_operation_error(
+                    EnvironmentOperation::Close,
+                    MutationDisposition::ProviderUnknown,
+                    source,
+                ))
+            }
+        }
     }
 }
 

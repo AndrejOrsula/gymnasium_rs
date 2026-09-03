@@ -11,6 +11,14 @@ use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumRes
 use super::host::read_device_values;
 use super::runtime::{catch_provider_panic, launch_dims, runtime_client, validate_buffer_bytes};
 
+#[cfg(test)]
+use core::cell::Cell;
+
+#[cfg(test)]
+thread_local! {
+    static VALIDATION_PROVIDER_ALLOCATIONS: Cell<usize> = const { Cell::new(0) };
+}
+
 /// Mint a typed lease over a handle a resident producer just allocated.
 ///
 /// The ONE `unsafe` import point the resident environments share: each of them hands out its
@@ -31,6 +39,191 @@ pub(crate) unsafe fn resident_lease(
 ) -> GymnasiumResult<CubeClWgpuBuffer> {
     // SAFETY: forwarded to this function's own caller contract, discharged at each producer.
     unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, device.clone()) }
+}
+
+/// Device-side action-validation resources selected once when a resident environment is built.
+///
+/// The checked action door still synchronizes the validity flags to the host, but it does not
+/// allocate a flag buffer or upload continuous bounds on a hot call. The handles are private so
+/// callers cannot mutate the immutable bounds or accidentally share the scratch buffer across
+/// environments.
+#[derive(Clone, Copy)]
+pub(crate) enum ActionValidationSpec {
+    Discrete {
+        n_actions: usize,
+    },
+    Continuous {
+        low: &'static [f32],
+        high: &'static [f32],
+    },
+}
+
+impl ActionValidationSpec {
+    /// Validate the fixed action layout before the provider runtime is acquired.
+    pub(super) fn validate(self, num_envs: usize) -> GymnasiumResult<usize> {
+        match self {
+            Self::Discrete { n_actions } => {
+                let n_actions = u32::try_from(n_actions).map_err(|_| {
+                    GymnasiumError::InvalidConfigError(format!(
+                        "resident discrete action count {n_actions} exceeds the u32 action representation"
+                    ))
+                })?;
+                if n_actions == 0 {
+                    return Err(GymnasiumError::InvalidConfigError(
+                        "resident discrete action count must be at least 1".to_string(),
+                    ));
+                }
+                let elements = checked_action_elements(&[num_envs], "discrete action")?;
+                validate_buffer_bytes(
+                    elements,
+                    core::mem::size_of::<u32>(),
+                    "action validation scratch",
+                )?;
+                Ok(elements)
+            }
+            Self::Continuous { low, high } => {
+                validate_continuous_bounds(low, high)?;
+                let elements =
+                    checked_action_elements(&[num_envs, low.len()], "continuous action")?;
+                validate_buffer_bytes(
+                    elements,
+                    core::mem::size_of::<u32>(),
+                    "action validation scratch",
+                )?;
+                validate_buffer_bytes(
+                    low.len(),
+                    core::mem::size_of::<f32>(),
+                    "continuous action lower bounds",
+                )?;
+                validate_buffer_bytes(
+                    high.len(),
+                    core::mem::size_of::<f32>(),
+                    "continuous action upper bounds",
+                )?;
+                Ok(elements)
+            }
+        }
+    }
+}
+
+enum ActionValidationKind {
+    Discrete {
+        n_actions: u32,
+    },
+    Continuous {
+        low: &'static [f32],
+        high: &'static [f32],
+        low_handle: Handle,
+        high_handle: Handle,
+    },
+}
+
+/// Per-environment, per-device storage used by the checked action validator.
+pub(crate) struct ActionValidationCache {
+    invalid: Handle,
+    elements: usize,
+    kind: ActionValidationKind,
+}
+
+impl ActionValidationCache {
+    /// Allocate the reusable invalid-flag scratch and, for continuous actions, the immutable
+    /// bound buffers. Callers must run [`ActionValidationSpec::validate`] before entering this
+    /// constructor so all configuration checks precede provider acquisition.
+    pub(super) fn try_new(
+        client: &ComputeClient<WgpuRuntime>,
+        num_envs: usize,
+        spec: ActionValidationSpec,
+        invalid_bytes: usize,
+    ) -> GymnasiumResult<Self> {
+        let elements = spec.validate(num_envs)?;
+        let invalid = validation_empty(client, invalid_bytes);
+        let kind = match spec {
+            ActionValidationSpec::Discrete { n_actions } => {
+                ActionValidationKind::Discrete {
+                    n_actions: u32::try_from(n_actions).map_err(|_| {
+                        GymnasiumError::InvalidConfigError(format!(
+                            "resident discrete action count {n_actions} exceeds the u32 action representation"
+                        ))
+                    })?,
+                }
+            }
+            ActionValidationSpec::Continuous { low, high } => {
+                // These are the only bound uploads for this environment. Every later validation
+                // launch reuses these handles without calling `create_from_slice`.
+                ActionValidationKind::Continuous {
+                    low,
+                    high,
+                    low_handle: validation_upload(client, f32::as_bytes(low)),
+                    high_handle: validation_upload(client, f32::as_bytes(high)),
+                }
+            }
+        };
+        Ok(Self {
+            invalid,
+            elements,
+            kind,
+        })
+    }
+
+    /// Return the cache's fixed continuous bounds, if this is a continuous action cache.
+    pub(super) fn continuous_bounds(&self) -> Option<(&'static [f32], &'static [f32])> {
+        match &self.kind {
+            ActionValidationKind::Discrete { .. } => None,
+            ActionValidationKind::Continuous { low, high, .. } => Some((low, high)),
+        }
+    }
+
+    /// Number of elements represented by the reusable validation scratch.
+    fn elements(&self) -> usize {
+        self.elements
+    }
+
+    /// Discrete action count represented by this cache.
+    fn discrete_count(&self) -> Option<u32> {
+        match &self.kind {
+            ActionValidationKind::Discrete { n_actions } => Some(*n_actions),
+            ActionValidationKind::Continuous { .. } => None,
+        }
+    }
+
+    /// Reusable invalid flag handle. The validation kernels overwrite every element before the
+    /// synchronous read, so a prior invalid call cannot leave stale flags behind.
+    fn invalid_handle(&self) -> Handle {
+        self.invalid.clone()
+    }
+
+    /// Continuous bound handles, retained for every checked call.
+    fn continuous_handles(&self) -> Option<(Handle, Handle)> {
+        match &self.kind {
+            ActionValidationKind::Discrete { .. } => None,
+            ActionValidationKind::Continuous {
+                low_handle,
+                high_handle,
+                ..
+            } => Some((low_handle.clone(), high_handle.clone())),
+        }
+    }
+}
+
+/// Allocate one validation-owned provider buffer. The test-only counter is source-owned evidence
+/// that construction performs the fixed allocation set and hot validation performs none.
+fn validation_empty(client: &ComputeClient<WgpuRuntime>, bytes: usize) -> Handle {
+    #[cfg(test)]
+    VALIDATION_PROVIDER_ALLOCATIONS.with(|count| count.set(count.get() + 1));
+    client.empty(bytes)
+}
+
+/// Upload one immutable validation buffer. Kept separate from the hot validator so its test-only
+/// allocation counter can pin the construction-versus-validation boundary.
+fn validation_upload(client: &ComputeClient<WgpuRuntime>, bytes: &[u8]) -> Handle {
+    #[cfg(test)]
+    VALIDATION_PROVIDER_ALLOCATIONS.with(|count| count.set(count.get() + 1));
+    client.create_from_slice(bytes)
+}
+
+#[cfg(test)]
+fn validation_provider_allocations() -> usize {
+    VALIDATION_PROVIDER_ALLOCATIONS.with(Cell::get)
 }
 
 /// Validate a host-provided discrete action row before any device launch or resident mutation.
@@ -131,6 +324,22 @@ pub(crate) fn validate_host_continuous_action_row(
     Ok(())
 }
 
+fn validate_continuous_bounds(low: &[f32], high: &[f32]) -> GymnasiumResult<()> {
+    if low.is_empty() || low.len() != high.len() {
+        return Err(GymnasiumError::InvalidConfigError(
+            "resident continuous action bounds must contain matching non-empty arrays".to_string(),
+        ));
+    }
+    for (dimension, (&lower, &upper)) in low.iter().zip(high).enumerate() {
+        if !lower.is_finite() || !upper.is_finite() || lower > upper {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "resident continuous action bounds at dimension {dimension} must be finite and ordered, got [{lower}, {upper}]"
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// Device-side validation kernels. `CubeClWgpuBuffer` deliberately carries metadata, not host
 /// values, so the exact value check must inspect the provider buffer itself. Each invocation
 /// writes a private flag slot; there is no shared atomic/racy accumulator.
@@ -223,30 +432,26 @@ fn checked_action_elements(expected_shape: &[usize], label: &str) -> GymnasiumRe
 pub(crate) fn validate_device_discrete_action_buffer(
     action: &CubeClWgpuBuffer,
     expected_shape: &[usize],
-    n_actions: usize,
     expected_device: &WgpuDevice,
+    cache: &ActionValidationCache,
 ) -> GymnasiumResult<()> {
     validate_action_buffer(action, expected_shape, DeviceDType::U32, expected_device)?;
-    let n_actions = u32::try_from(n_actions).map_err(|_| {
-        GymnasiumError::InvalidConfigError(format!(
-            "resident discrete action count {n_actions} exceeds the u32 action representation"
-        ))
+    let n_actions = cache.discrete_count().ok_or_else(|| {
+        GymnasiumError::InvalidConfigError(
+            "resident discrete action validator received a continuous cache".to_string(),
+        )
     })?;
-    if n_actions == 0 {
+    let elements = checked_action_elements(expected_shape, "discrete action")?;
+    if elements != cache.elements() {
         return Err(GymnasiumError::InvalidConfigError(
-            "resident discrete action count must be at least 1".to_string(),
+            "resident discrete action validator cache shape does not match the environment"
+                .to_string(),
         ));
     }
-    let elements = checked_action_elements(expected_shape, "discrete action")?;
-    let invalid_bytes = validate_buffer_bytes(
-        elements,
-        core::mem::size_of::<u32>(),
-        "discrete action validation",
-    )?;
     let action_handle = action.clone_handle();
+    let invalid_handle = cache.invalid_handle();
     catch_provider_panic("discrete action validation", || {
         let client = runtime_client(expected_device);
-        let invalid = client.empty(invalid_bytes);
         let (cubes, dim) = launch_dims(elements as u32, 64);
         unsafe {
             validate_u32_action_values::launch::<WgpuRuntime>(
@@ -254,12 +459,16 @@ pub(crate) fn validate_device_discrete_action_buffer(
                 cubes,
                 dim,
                 ArrayArg::from_raw_parts(action_handle, elements),
-                ArrayArg::from_raw_parts(invalid.clone(), elements),
+                ArrayArg::from_raw_parts(invalid_handle.clone(), elements),
                 n_actions,
             );
         }
-        let invalid =
-            read_device_values::<u32>(&client, invalid, elements, "discrete action validation")?;
+        let invalid = read_device_values::<u32>(
+            &client,
+            invalid_handle,
+            elements,
+            "discrete action validation",
+        )?;
         if let Some(flat_index) = invalid.iter().position(|&flag| flag != 0) {
             return Err(GymnasiumError::SpaceError(format!(
                 "resident device discrete action at flat index {flat_index} is outside [0, {n_actions})"
@@ -275,23 +484,15 @@ pub(crate) fn validate_device_discrete_action_buffer(
 pub(crate) fn validate_device_continuous_action_buffer(
     action: &CubeClWgpuBuffer,
     expected_shape: &[usize],
-    low: &[f32],
-    high: &[f32],
     expected_device: &WgpuDevice,
+    cache: &ActionValidationCache,
 ) -> GymnasiumResult<()> {
     validate_action_buffer(action, expected_shape, DeviceDType::F32, expected_device)?;
-    if low.is_empty() || low.len() != high.len() {
-        return Err(GymnasiumError::InvalidConfigError(
-            "resident continuous action bounds must contain matching non-empty arrays".to_string(),
-        ));
-    }
-    for (dimension, (&lower, &upper)) in low.iter().zip(high).enumerate() {
-        if !lower.is_finite() || !upper.is_finite() || lower > upper {
-            return Err(GymnasiumError::InvalidConfigError(format!(
-                "resident continuous action bounds at dimension {dimension} must be finite and ordered, got [{lower}, {upper}]"
-            )));
-        }
-    }
+    let (low, high) = cache.continuous_bounds().ok_or_else(|| {
+        GymnasiumError::InvalidConfigError(
+            "resident continuous action validator received a discrete cache".to_string(),
+        )
+    })?;
     if expected_shape.last().copied() != Some(low.len()) {
         return Err(GymnasiumError::ValueError(format!(
             "resident continuous action shape {expected_shape:?} does not match {} action bounds",
@@ -299,27 +500,21 @@ pub(crate) fn validate_device_continuous_action_buffer(
         )));
     }
     let elements = checked_action_elements(expected_shape, "continuous action")?;
-    let invalid_bytes = validate_buffer_bytes(
-        elements,
-        core::mem::size_of::<u32>(),
-        "continuous action validation",
-    )?;
-    validate_buffer_bytes(
-        low.len(),
-        core::mem::size_of::<f32>(),
-        "continuous action lower bounds",
-    )?;
-    validate_buffer_bytes(
-        high.len(),
-        core::mem::size_of::<f32>(),
-        "continuous action upper bounds",
-    )?;
+    if elements != cache.elements() {
+        return Err(GymnasiumError::InvalidConfigError(
+            "resident continuous action validator cache shape does not match the environment"
+                .to_string(),
+        ));
+    }
     let action_handle = action.clone_handle();
+    let invalid_handle = cache.invalid_handle();
+    let (low_handle, high_handle) = cache.continuous_handles().ok_or_else(|| {
+        GymnasiumError::InvalidConfigError(
+            "resident continuous action validator is missing bound handles".to_string(),
+        )
+    })?;
     catch_provider_panic("continuous action validation", || {
         let client = runtime_client(expected_device);
-        let low_handle = client.create_from_slice(f32::as_bytes(low));
-        let high_handle = client.create_from_slice(f32::as_bytes(high));
-        let invalid = client.empty(invalid_bytes);
         let (cubes, dim) = launch_dims(elements as u32, 64);
         unsafe {
             validate_f32_action_values::launch::<WgpuRuntime>(
@@ -329,11 +524,15 @@ pub(crate) fn validate_device_continuous_action_buffer(
                 ArrayArg::from_raw_parts(action_handle, elements),
                 ArrayArg::from_raw_parts(low_handle, low.len()),
                 ArrayArg::from_raw_parts(high_handle, high.len()),
-                ArrayArg::from_raw_parts(invalid.clone(), elements),
+                ArrayArg::from_raw_parts(invalid_handle.clone(), elements),
             );
         }
-        let invalid =
-            read_device_values::<u32>(&client, invalid, elements, "continuous action validation")?;
+        let invalid = read_device_values::<u32>(
+            &client,
+            invalid_handle,
+            elements,
+            "continuous action validation",
+        )?;
         if let Some(flat_index) = invalid.iter().position(|&flag| flag != 0) {
             let dimension = flat_index % low.len();
             return Err(GymnasiumError::SpaceError(format!(
@@ -347,7 +546,140 @@ pub(crate) fn validate_device_continuous_action_buffer(
 
 #[cfg(test)]
 mod tests {
-    use super::{validate_host_continuous_action_row, validate_host_discrete_action_row};
+    use super::{
+        validate_device_continuous_action_buffer, validate_device_discrete_action_buffer,
+        validate_host_continuous_action_row, validate_host_discrete_action_row,
+        validation_provider_allocations, ActionValidationCache, ActionValidationSpec,
+    };
+    use cubecl::prelude::*;
+    use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+    use gymnasium_core::{CubeClWgpuBuffer, DeviceDType};
+
+    #[test]
+    fn action_validation_cache_layout_is_checked_before_provider_work() {
+        let discrete = ActionValidationSpec::Discrete { n_actions: 2 };
+        assert_eq!(discrete.validate(4).expect("valid discrete layout"), 4);
+
+        let continuous = ActionValidationSpec::Continuous {
+            low: &[-1.0, -2.0],
+            high: &[1.0, 2.0],
+        };
+        assert_eq!(continuous.validate(4).expect("valid continuous layout"), 8);
+    }
+
+    #[test]
+    fn action_validation_cache_reuses_provider_storage_on_hot_calls() {
+        let client = WgpuRuntime::client(&WgpuDevice::default());
+        let before = validation_provider_allocations();
+        let cache = ActionValidationCache::try_new(
+            &client,
+            2,
+            ActionValidationSpec::Continuous {
+                low: &[-1.0, -2.0],
+                high: &[1.0, 2.0],
+            },
+            2 * 2 * core::mem::size_of::<u32>(),
+        )
+        .expect("valid validation cache");
+        assert_eq!(
+            validation_provider_allocations() - before,
+            3,
+            "one scratch plus immutable lower/upper buffers allocated at construction"
+        );
+
+        let action = unsafe {
+            CubeClWgpuBuffer::try_from_handle(
+                client.create_from_slice(f32::as_bytes(&[0.0, 2.5, 0.0, 2.5])),
+                vec![2, 2],
+                DeviceDType::F32,
+                WgpuDevice::default(),
+            )
+        }
+        .expect("typed test action");
+        let hot_before = validation_provider_allocations();
+        assert!(validate_device_continuous_action_buffer(
+            &action,
+            &[2, 2],
+            &WgpuDevice::default(),
+            &cache,
+        )
+        .is_err());
+        assert_eq!(
+            validation_provider_allocations(),
+            hot_before,
+            "invalid hot validation reuses all provider buffers"
+        );
+
+        let action = unsafe {
+            CubeClWgpuBuffer::try_from_handle(
+                client.create_from_slice(f32::as_bytes(&[0.0, 1.5, 0.0, 1.5])),
+                vec![2, 2],
+                DeviceDType::F32,
+                WgpuDevice::default(),
+            )
+        }
+        .expect("typed valid test action");
+        assert!(validate_device_continuous_action_buffer(
+            &action,
+            &[2, 2],
+            &WgpuDevice::default(),
+            &cache,
+        )
+        .is_ok());
+        assert_eq!(
+            validation_provider_allocations(),
+            hot_before,
+            "valid hot validation reuses all provider buffers"
+        );
+
+        let discrete_before = validation_provider_allocations();
+        let discrete = ActionValidationCache::try_new(
+            &client,
+            2,
+            ActionValidationSpec::Discrete { n_actions: 2 },
+            2 * core::mem::size_of::<u32>(),
+        )
+        .expect("valid discrete validation cache");
+        assert_eq!(
+            validation_provider_allocations() - discrete_before,
+            1,
+            "discrete construction allocates one reusable scratch buffer"
+        );
+        let discrete_action = unsafe {
+            CubeClWgpuBuffer::try_from_handle(
+                client.create_from_slice(u32::as_bytes(&[0, 2])),
+                vec![2],
+                DeviceDType::U32,
+                WgpuDevice::default(),
+            )
+        }
+        .expect("typed discrete test action");
+        let discrete_hot_before = validation_provider_allocations();
+        assert!(validate_device_discrete_action_buffer(
+            &discrete_action,
+            &[2],
+            &WgpuDevice::default(),
+            &discrete,
+        )
+        .is_err());
+        assert_eq!(
+            validation_provider_allocations(),
+            discrete_hot_before,
+            "discrete hot validation reuses its scratch buffer"
+        );
+    }
+
+    #[test]
+    fn action_validation_cache_rejects_invalid_continuous_bounds_before_provider_work() {
+        let invalid = ActionValidationSpec::Continuous {
+            low: &[f32::NAN],
+            high: &[1.0],
+        };
+        let error = invalid
+            .validate(1)
+            .expect_err("non-finite cache bounds must fail before allocation");
+        assert!(error.to_string().contains("must be finite and ordered"));
+    }
 
     #[test]
     fn resident_host_action_validation_rejects_bad_shapes_domains_and_values() {

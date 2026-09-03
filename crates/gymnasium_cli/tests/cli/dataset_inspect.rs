@@ -1,8 +1,12 @@
 //! Dataset inspect command: Arrow IPC summaries, foreign-file rejection, and the arrow-feature gate.
 
 #[cfg(feature = "arrow")]
+use crate::gymnasium_command;
+#[cfg(feature = "arrow")]
 use crate::temp_path;
 use crate::{gymnasium, stderr, stdout};
+#[cfg(feature = "arrow")]
+use gymnasium::{DatasetMetadata, TrajectoryBatch};
 
 #[test]
 #[cfg(feature = "arrow")]
@@ -34,6 +38,81 @@ fn dataset_inspect_reports_arrow_ipc_summary() {
     assert!(stdout.contains("rows: 3"), "stdout: {stdout}");
     assert!(stdout.contains("reset_rows: 1"), "stdout: {stdout}");
     assert!(stdout.contains("transition_rows: 2"), "stdout: {stdout}");
+
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
+#[cfg(feature = "arrow")]
+fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original() {
+    let path = temp_path("gymnasium-inspect-controls", "arrow");
+    let metadata =
+        DatasetMetadata::new("dataset\nname", "rs/test\u{85}").with_tag("info\u{7f}", "value\r\t");
+    let batch = TrajectoryBatch::<f32, usize, f32>::new(metadata.clone(), Vec::new());
+    batch.write_arrow_ipc(&path).unwrap();
+
+    let encoded = serde_json::to_string(&metadata).unwrap();
+    let decoded: DatasetMetadata = serde_json::from_str(&encoded).unwrap();
+    assert_eq!(
+        decoded, metadata,
+        "structured metadata must retain controls"
+    );
+
+    let inspect = gymnasium(&["dataset", "inspect", path.to_str().unwrap()]);
+
+    assert!(inspect.status.success(), "stderr: {}", stderr(&inspect));
+    let inspect_stdout = stdout(&inspect);
+    assert!(
+        inspect_stdout.contains(r"dataset_name: dataset\nname"),
+        "metadata newline must be visible: {inspect_stdout}"
+    );
+    assert!(
+        inspect_stdout.contains(r"env_id: rs/test\u{85}"),
+        "metadata C1 must be visible: {inspect_stdout}"
+    );
+    assert!(
+        inspect_stdout
+            .lines()
+            .flat_map(str::chars)
+            .all(|character| !character.is_control()),
+        "human metadata output must contain no terminal controls: {inspect_stdout:?}"
+    );
+
+    let traced = gymnasium_command()
+        .args(["dataset", "inspect", path.to_str().unwrap()])
+        .env("RUST_LOG", "gymnasium=debug")
+        .output()
+        .expect("failed to inspect hostile metadata with tracing enabled");
+    assert!(traced.status.success(), "stderr: {}", stderr(&traced));
+    assert_eq!(traced.stdout, inspect.stdout);
+    let telemetry = stderr(&traced);
+    assert!(
+        telemetry.contains(r#"env_id="rs/test\u{85}""#),
+        "typed telemetry must visibly escape the C1 control: {telemetry:?}"
+    );
+    assert!(
+        telemetry
+            .lines()
+            .flat_map(str::chars)
+            .all(|character| !character.is_control()),
+        "human telemetry must contain no terminal controls: {telemetry:?}"
+    );
+
+    let hostile_path = temp_path("gymnasium-inspect-\u{1b}", "arrow");
+    let missing = gymnasium(&["dataset", "inspect", hostile_path.to_str().unwrap()]);
+    assert!(!missing.status.success(), "stdout: {}", stdout(&missing));
+    let stderr = stderr(&missing);
+    assert!(
+        stderr.contains(r"\u{1b}"),
+        "path ESC must be visible: {stderr}"
+    );
+    assert!(
+        stderr
+            .lines()
+            .flat_map(str::chars)
+            .all(|character| !character.is_control()),
+        "human path error must contain no terminal controls: {stderr:?}"
+    );
 
     std::fs::remove_file(path).unwrap();
 }

@@ -1,7 +1,8 @@
 //! The `WgpuResidentCartPole` multi-step wedge API end-to-end: `reset` + `step_k` run a
 //! GPU-resident rollout (state never leaves the device between steps; physics, termination,
 //! reward and NextStep autoreset all on-device via an in-kernel PRNG) and return the whole
-//! K-step sequence with a single host sync. Only under `--features cubecl-wgpu`.
+//! K-step sequence with separate reads for retained summary buffers. Only under
+//! `--features cubecl-wgpu`.
 #![cfg(feature = "cubecl-wgpu")]
 
 use cubecl::server::Handle;
@@ -141,7 +142,7 @@ fn wgpu_resident_step_k_collects_and_autoresets() {
         "should have verified at least one reset observation"
     );
     println!(
-        "WgpuResidentCartPole step_k: {k} steps x {n} lanes, {checked} on-device autoresets observed (one host sync)"
+        "WgpuResidentCartPole step_k: {k} steps x {n} lanes, {checked} on-device autoresets observed (separate summary-buffer reads)"
     );
 }
 

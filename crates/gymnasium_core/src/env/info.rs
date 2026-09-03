@@ -259,77 +259,114 @@ impl IntoInfo for HashMap<String, InfoValue> {
 #[cfg(feature = "python")]
 mod python {
     use super::{Info, InfoValue, IntoInfo};
+    use crate::backend::python::limits::PythonConversionBudget;
     use crate::{GymnasiumError, Result};
 
     use pyo3::{
         types::{
             PyAny, PyAnyMethods, PyBool, PyBoolMethods, PyDict, PyDictMethods, PyFloat, PyInt,
-            PyList, PyListMethods, PyString, PyTuple, PyTupleMethods, PyTypeMethods,
+            PyList, PyListMethods, PyString, PyStringMethods, PyTuple, PyTupleMethods,
+            PyTypeMethods,
         },
         Bound,
     };
 
     impl IntoInfo for pyo3::Py<PyDict> {
         fn into_info(self) -> Result<Info> {
-            pyo3::Python::attach(|py| py_dict_to_info(self.bind(py)))
+            pyo3::Python::attach(|py| {
+                let mut budget = PythonConversionBudget::default();
+                py_dict_to_info(self.bind(py), &mut budget)
+            })
         }
     }
 
-    fn py_dict_to_info(dict: &Bound<'_, PyDict>) -> Result<Info> {
-        let mut info = Info::new();
-        for (key, value) in dict.iter() {
-            let key = key.extract::<String>().map_err(|err| {
-                GymnasiumError::TypeError(format!("Python info key is not a string: {err}"))
-            })?;
-            info.insert(key, py_any_to_info_value(&value)?);
-        }
-        Ok(info)
+    fn py_dict_to_info(
+        dict: &Bound<'_, PyDict>,
+        budget: &mut PythonConversionBudget,
+    ) -> Result<Info> {
+        budget.with_object(dict.as_any(), "info", |budget| {
+            budget.charge_elements(dict.len(), "info")?;
+            let mut info = Info::new();
+            for (key, value) in dict.iter() {
+                let key = key.cast::<PyString>().map_err(|err| {
+                    GymnasiumError::TypeError(format!("Python info key is not a string: {err}"))
+                })?;
+                let key = key.to_str().map_err(|err| {
+                    GymnasiumError::TypeError(format!("Python info key is not valid UTF-8: {err}"))
+                })?;
+                budget.charge_string_bytes(key.len(), "info")?;
+                let key = key.to_owned();
+                info.insert(key, py_any_to_info_value(&value, budget)?);
+            }
+            Ok(info)
+        })
     }
 
-    fn py_any_to_info_value(value: &Bound<'_, PyAny>) -> Result<InfoValue> {
+    fn py_any_to_info_value(
+        value: &Bound<'_, PyAny>,
+        budget: &mut PythonConversionBudget,
+    ) -> Result<InfoValue> {
         if value.is_none() {
+            budget.charge_elements(1, "info")?;
             return Ok(InfoValue::Null);
         }
 
         if let Ok(value) = value.cast::<PyBool>() {
+            budget.charge_elements(1, "info")?;
             return Ok(InfoValue::Bool(value.is_true()));
         }
 
         if value.is_instance_of::<PyInt>() {
             if let Ok(value) = value.extract::<i64>() {
+                budget.charge_elements(1, "info")?;
                 return Ok(InfoValue::I64(value));
             }
             if let Ok(value) = value.extract::<u64>() {
+                budget.charge_elements(1, "info")?;
                 return Ok(InfoValue::U64(value));
             }
         }
 
         if value.is_instance_of::<PyFloat>() {
+            budget.charge_elements(1, "info")?;
             return Ok(InfoValue::F64(value.extract::<f64>()?));
         }
 
         if value.is_instance_of::<PyString>() {
-            return Ok(InfoValue::String(value.extract::<String>()?));
+            let value = value.cast::<PyString>().map_err(|err| {
+                GymnasiumError::TypeError(format!("Python info string is invalid: {err}"))
+            })?;
+            let value = value.to_str().map_err(|err| {
+                GymnasiumError::TypeError(format!("Python info string is not valid UTF-8: {err}"))
+            })?;
+            budget.charge_elements(1, "info")?;
+            budget.charge_string_bytes(value.len(), "info")?;
+            return Ok(InfoValue::String(value.to_owned()));
         }
 
         if let Ok(dict) = value.cast::<PyDict>() {
-            return Ok(InfoValue::Map(py_dict_to_info(dict)?.into_inner()));
+            return Ok(InfoValue::Map(py_dict_to_info(dict, budget)?.into_inner()));
         }
 
         if let Ok(list) = value.cast::<PyList>() {
-            return list
-                .iter()
-                .map(|item| py_any_to_info_value(&item))
-                .collect::<Result<Vec<_>>>()
-                .map(InfoValue::List);
+            return budget.with_object(value, "info", |budget| {
+                budget.charge_elements(list.len(), "info")?;
+                list.iter()
+                    .map(|item| py_any_to_info_value(&item, budget))
+                    .collect::<Result<Vec<_>>>()
+                    .map(InfoValue::List)
+            });
         }
 
         if let Ok(tuple) = value.cast::<PyTuple>() {
-            return tuple
-                .iter()
-                .map(|item| py_any_to_info_value(&item))
-                .collect::<Result<Vec<_>>>()
-                .map(InfoValue::List);
+            return budget.with_object(value, "info", |budget| {
+                budget.charge_elements(tuple.len(), "info")?;
+                tuple
+                    .iter()
+                    .map(|item| py_any_to_info_value(&item, budget))
+                    .collect::<Result<Vec<_>>>()
+                    .map(InfoValue::List)
+            });
         }
 
         Err(GymnasiumError::TypeError(format!(

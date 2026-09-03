@@ -1,4 +1,4 @@
-use gymnasium_core::{Env, GymnasiumResult, Registry, SyncVectorEnv, WrappedEnv};
+use gymnasium_core::{Env, GymnasiumResult, Registry, RenderMode, SyncVectorEnv, WrappedEnv};
 
 use crate::classic_control::{
     register_acrobot, register_cart_pole, register_mountain_car, register_mountain_car_continuous,
@@ -7,7 +7,10 @@ use crate::classic_control::{
     MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
 };
 
-use super::{NativeActionKind, NativeEnvConfig, NativeVectorEnvConfig};
+use super::{
+    NativeActionKind, NativeCapability, NativeEnvCapabilities, NativeEnvConfig, NativeSpaceSchema,
+    NativeVectorEnvConfig,
+};
 
 /// Closed set retained for the legacy discrete-action catalog surface.
 ///
@@ -122,6 +125,25 @@ pub(super) struct NativeEnvRegistration {
     id: &'static str,
     register: fn(&mut Registry) -> GymnasiumResult<()>,
     adapter: NativeFamilyAdapter,
+    action_schema: NativeSpaceSchema,
+    observation_schema: NativeSpaceSchema,
+    capabilities: NativeEnvCapabilities,
+}
+
+impl NativeEnvRegistration {
+    pub(super) const fn descriptor_metadata(
+        &self,
+    ) -> (NativeSpaceSchema, NativeSpaceSchema, NativeEnvCapabilities) {
+        (
+            self.action_schema,
+            self.observation_schema,
+            self.capabilities,
+        )
+    }
+
+    pub(super) const fn action_kind(&self) -> NativeActionKind {
+        self.adapter.action_kind()
+    }
 }
 
 impl NativeContinuousEnvAdapter {
@@ -179,7 +201,7 @@ pub(super) fn registration_ids() -> impl Iterator<Item = &'static str> {
     REGISTRATIONS.iter().map(|registration| registration.id)
 }
 
-fn registration_for_id(id: &str) -> Option<&'static NativeEnvRegistration> {
+pub(super) fn registration_for_id(id: &str) -> Option<&'static NativeEnvRegistration> {
     REGISTRATIONS
         .iter()
         .find(|registration| registration.id == id)
@@ -197,8 +219,197 @@ pub(super) fn continuous_adapter_for_id(id: &str) -> Option<&'static NativeConti
     registration_for_id(id).and_then(|registration| registration.adapter.continuous())
 }
 
-/// The one registration table: spec registration, action family, and
-/// scalar/vector construction for every native environment.
+const SHAPE_1: &[usize] = &[1];
+const SHAPE_2: &[usize] = &[2];
+const SHAPE_3: &[usize] = &[3];
+const SHAPE_4: &[usize] = &[4];
+const SHAPE_6: &[usize] = &[6];
+
+/// Keep this list in lockstep with `classic_control::finish_spec`: these are
+/// the modes every host classic-control implementation actually dispatches.
+const CLASSIC_CONTROL_RENDER_MODES: &[RenderMode] = &[
+    RenderMode::None,
+    RenderMode::Text,
+    RenderMode::Human,
+    RenderMode::Scene,
+];
+
+const CART_POLE_THETA_BOUND: f32 = (12.0_f64 * 2.0 * std::f64::consts::PI / 360.0 * 2.0) as f32;
+const ACROBOT_MAX_VEL_1: f32 = (4.0_f64 * std::f64::consts::PI) as f32;
+const ACROBOT_MAX_VEL_2: f32 = (9.0_f64 * std::f64::consts::PI) as f32;
+
+const CART_POLE_OBSERVATION_BOUNDS: &[(f32, f32)] = &[
+    (-4.8, 4.8),
+    (f32::NEG_INFINITY, f32::INFINITY),
+    (-CART_POLE_THETA_BOUND, CART_POLE_THETA_BOUND),
+    (f32::NEG_INFINITY, f32::INFINITY),
+];
+const MOUNTAIN_CAR_OBSERVATION_BOUNDS: &[(f32, f32)] = &[(-1.2, 0.6), (-0.07, 0.07)];
+const ACROBOT_OBSERVATION_BOUNDS: &[(f32, f32)] = &[
+    (-1.0, 1.0),
+    (-1.0, 1.0),
+    (-1.0, 1.0),
+    (-1.0, 1.0),
+    (-ACROBOT_MAX_VEL_1, ACROBOT_MAX_VEL_1),
+    (-ACROBOT_MAX_VEL_2, ACROBOT_MAX_VEL_2),
+];
+const PENDULUM_OBSERVATION_BOUNDS: &[(f32, f32)] = &[(-1.0, 1.0), (-1.0, 1.0), (-8.0, 8.0)];
+const MOUNTAIN_CAR_CONTINUOUS_OBSERVATION_BOUNDS: &[(f32, f32)] = &[(-1.2, 0.6), (-0.07, 0.07)];
+const POINT_MASS_ACTION_BOUNDS: &[(f32, f32)] = &[(-1.0, 1.0), (-2.0, 2.0)];
+const POINT_MASS_OBSERVATION_BOUNDS: &[(f32, f32)] =
+    &[(-3.0, 3.0), (-3.0, 3.0), (-5.0, 5.0), (-5.0, 5.0)];
+
+const CART_POLE_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Discrete {
+    shape: SHAPE_1,
+    start: 0,
+    n: 2,
+};
+const MOUNTAIN_CAR_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Discrete {
+    shape: SHAPE_1,
+    start: 0,
+    n: 3,
+};
+const ACROBOT_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Discrete {
+    shape: SHAPE_1,
+    start: 0,
+    n: 3,
+};
+const PENDULUM_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
+    shape: SHAPE_1,
+    bounds: super::NativeBoxBounds::Identical {
+        low: -2.0,
+        high: 2.0,
+    },
+};
+const MOUNTAIN_CAR_CONTINUOUS_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
+    shape: SHAPE_1,
+    bounds: super::NativeBoxBounds::Identical {
+        low: -1.0,
+        high: 1.0,
+    },
+};
+const POINT_MASS_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
+    shape: SHAPE_2,
+    bounds: super::NativeBoxBounds::Independent {
+        bounds: POINT_MASS_ACTION_BOUNDS,
+    },
+};
+
+const CART_POLE_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
+    shape: SHAPE_4,
+    bounds: super::NativeBoxBounds::Independent {
+        bounds: CART_POLE_OBSERVATION_BOUNDS,
+    },
+};
+const MOUNTAIN_CAR_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
+    shape: SHAPE_2,
+    bounds: super::NativeBoxBounds::Independent {
+        bounds: MOUNTAIN_CAR_OBSERVATION_BOUNDS,
+    },
+};
+const ACROBOT_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
+    shape: SHAPE_6,
+    bounds: super::NativeBoxBounds::Independent {
+        bounds: ACROBOT_OBSERVATION_BOUNDS,
+    },
+};
+const PENDULUM_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
+    shape: SHAPE_3,
+    bounds: super::NativeBoxBounds::Independent {
+        bounds: PENDULUM_OBSERVATION_BOUNDS,
+    },
+};
+const MOUNTAIN_CAR_CONTINUOUS_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
+    shape: SHAPE_2,
+    bounds: super::NativeBoxBounds::Independent {
+        bounds: MOUNTAIN_CAR_CONTINUOUS_OBSERVATION_BOUNDS,
+    },
+};
+const POINT_MASS_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
+    shape: SHAPE_4,
+    bounds: super::NativeBoxBounds::Independent {
+        bounds: POINT_MASS_OBSERVATION_BOUNDS,
+    },
+};
+
+const fn dataset_capability() -> NativeCapability {
+    if cfg!(feature = "dataset") {
+        NativeCapability::Supported
+    } else {
+        NativeCapability::RequiresFeature { feature: "dataset" }
+    }
+}
+
+const VECTOR_PREVIEW_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
+    reason: "vector text preview is not provided by the native catalog",
+};
+const CONTINUOUS_PREVIEW_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
+    reason: "continuous-action text preview is unsupported by the native catalog",
+};
+const CONTINUOUS_VECTOR_PREVIEW_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
+    reason: "continuous-action vector text preview is unsupported by the native catalog",
+};
+const CONTINUOUS_RECORDING_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
+    reason: "continuous-action trajectory recording is unsupported by the native catalog",
+};
+const CONTINUOUS_VECTOR_RECORDING_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
+    reason: "continuous-action vector trajectory recording is unsupported by the native catalog",
+};
+const CONTINUOUS_STREAMING_RECORDING_UNSUPPORTED: NativeCapability =
+    NativeCapability::Unsupported {
+        reason:
+            "continuous-action streamed trajectory recording is unsupported by the native catalog",
+    };
+const CONTINUOUS_STREAMING_VECTOR_RECORDING_UNSUPPORTED: NativeCapability =
+    NativeCapability::Unsupported {
+        reason: "continuous-action streamed vector trajectory recording is unsupported by the native catalog",
+    };
+const RESIDENT_EXECUTION_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
+    reason: "resident execution stays on concrete device-aware environment types",
+};
+
+const fn discrete_capabilities(fps: u32) -> NativeEnvCapabilities {
+    NativeEnvCapabilities::new(
+        CLASSIC_CONTROL_RENDER_MODES,
+        Some(fps),
+        NativeCapability::Supported,
+        VECTOR_PREVIEW_UNSUPPORTED,
+        dataset_capability(),
+        dataset_capability(),
+        dataset_capability(),
+        dataset_capability(),
+        NativeCapability::Supported,
+        NativeCapability::Supported,
+        RESIDENT_EXECUTION_UNSUPPORTED,
+    )
+}
+
+const fn continuous_capabilities(fps: u32) -> NativeEnvCapabilities {
+    NativeEnvCapabilities::new(
+        CLASSIC_CONTROL_RENDER_MODES,
+        Some(fps),
+        CONTINUOUS_PREVIEW_UNSUPPORTED,
+        CONTINUOUS_VECTOR_PREVIEW_UNSUPPORTED,
+        CONTINUOUS_RECORDING_UNSUPPORTED,
+        CONTINUOUS_VECTOR_RECORDING_UNSUPPORTED,
+        CONTINUOUS_STREAMING_RECORDING_UNSUPPORTED,
+        CONTINUOUS_STREAMING_VECTOR_RECORDING_UNSUPPORTED,
+        NativeCapability::Supported,
+        NativeCapability::Supported,
+        RESIDENT_EXECUTION_UNSUPPORTED,
+    )
+}
+
+const CART_POLE_CAPABILITIES: NativeEnvCapabilities = discrete_capabilities(50);
+const MOUNTAIN_CAR_CAPABILITIES: NativeEnvCapabilities = discrete_capabilities(30);
+const ACROBOT_CAPABILITIES: NativeEnvCapabilities = discrete_capabilities(5);
+const PENDULUM_CAPABILITIES: NativeEnvCapabilities = continuous_capabilities(20);
+const MOUNTAIN_CAR_CONTINUOUS_CAPABILITIES: NativeEnvCapabilities = continuous_capabilities(30);
+const POINT_MASS_CAPABILITIES: NativeEnvCapabilities = continuous_capabilities(20);
+
+/// The one registration table: spec registration, static action/observation
+/// schemas, capability dispositions, and scalar/vector construction for every
+/// native environment.
 const REGISTRATIONS: [NativeEnvRegistration; 6] = [
     NativeEnvRegistration {
         id: CART_POLE_ID,
@@ -208,6 +419,9 @@ const REGISTRATIONS: [NativeEnvRegistration; 6] = [
             make: make_cart_pole,
             make_vector: make_cart_pole_vector,
         }),
+        action_schema: CART_POLE_ACTION_SCHEMA,
+        observation_schema: CART_POLE_OBSERVATION_SCHEMA,
+        capabilities: CART_POLE_CAPABILITIES,
     },
     NativeEnvRegistration {
         id: MOUNTAIN_CAR_ID,
@@ -217,6 +431,9 @@ const REGISTRATIONS: [NativeEnvRegistration; 6] = [
             make: make_mountain_car,
             make_vector: make_mountain_car_vector,
         }),
+        action_schema: MOUNTAIN_CAR_ACTION_SCHEMA,
+        observation_schema: MOUNTAIN_CAR_OBSERVATION_SCHEMA,
+        capabilities: MOUNTAIN_CAR_CAPABILITIES,
     },
     NativeEnvRegistration {
         id: ACROBOT_ID,
@@ -226,6 +443,9 @@ const REGISTRATIONS: [NativeEnvRegistration; 6] = [
             make: make_acrobot,
             make_vector: make_acrobot_vector,
         }),
+        action_schema: ACROBOT_ACTION_SCHEMA,
+        observation_schema: ACROBOT_OBSERVATION_SCHEMA,
+        capabilities: ACROBOT_CAPABILITIES,
     },
     NativeEnvRegistration {
         id: PENDULUM_ID,
@@ -234,6 +454,9 @@ const REGISTRATIONS: [NativeEnvRegistration; 6] = [
             make: make_pendulum,
             make_vector: make_pendulum_vector,
         }),
+        action_schema: PENDULUM_ACTION_SCHEMA,
+        observation_schema: PENDULUM_OBSERVATION_SCHEMA,
+        capabilities: PENDULUM_CAPABILITIES,
     },
     NativeEnvRegistration {
         id: MOUNTAIN_CAR_CONTINUOUS_ID,
@@ -242,6 +465,9 @@ const REGISTRATIONS: [NativeEnvRegistration; 6] = [
             make: make_mountain_car_continuous,
             make_vector: make_mountain_car_continuous_vector,
         }),
+        action_schema: MOUNTAIN_CAR_CONTINUOUS_ACTION_SCHEMA,
+        observation_schema: MOUNTAIN_CAR_CONTINUOUS_OBSERVATION_SCHEMA,
+        capabilities: MOUNTAIN_CAR_CONTINUOUS_CAPABILITIES,
     },
     NativeEnvRegistration {
         id: POINT_MASS_ID,
@@ -250,6 +476,9 @@ const REGISTRATIONS: [NativeEnvRegistration; 6] = [
             make: make_point_mass,
             make_vector: make_point_mass_vector,
         }),
+        action_schema: POINT_MASS_ACTION_SCHEMA,
+        observation_schema: POINT_MASS_OBSERVATION_SCHEMA,
+        capabilities: POINT_MASS_CAPABILITIES,
     },
 ];
 
@@ -283,16 +512,18 @@ where
     E::ActionSpace: Clone,
     E::ObservationSpace: Clone,
 {
-    let envs = seeds
-        .into_iter()
-        .map(|seed| {
+    let env_id = cfg.env_id();
+    let render_mode = cfg.render_mode().clone();
+    let env_fns = seeds.into_iter().map(move |seed| {
+        let render_mode = render_mode.clone();
+        move || {
             registry.make::<E>(
-                cfg.env_id(),
-                E::Config::from_seed_render(seed, cfg.render_mode().clone()),
+                env_id,
+                E::Config::from_seed_render(seed, render_mode.clone()),
             )
-        })
-        .collect::<GymnasiumResult<Vec<_>>>()?;
-    SyncVectorEnv::from_envs(envs, cfg.auto_reset_mode()).map(wrap)
+        }
+    });
+    SyncVectorEnv::from_env_fns(env_fns, cfg.auto_reset_mode()).map(wrap)
 }
 
 fn make_cart_pole(
@@ -362,16 +593,18 @@ where
     E::ActionSpace: Clone,
     E::ObservationSpace: Clone,
 {
-    let envs = seeds
-        .into_iter()
-        .map(|seed| {
+    let env_id = cfg.env_id();
+    let render_mode = cfg.render_mode().clone();
+    let env_fns = seeds.into_iter().map(move |seed| {
+        let render_mode = render_mode.clone();
+        move || {
             registry.make::<E>(
-                cfg.env_id(),
-                E::Config::from_seed_render(seed, cfg.render_mode().clone()),
+                env_id,
+                E::Config::from_seed_render(seed, render_mode.clone()),
             )
-        })
-        .collect::<GymnasiumResult<Vec<_>>>()?;
-    SyncVectorEnv::from_envs(envs, cfg.auto_reset_mode()).map(wrap)
+        }
+    });
+    SyncVectorEnv::from_env_fns(env_fns, cfg.auto_reset_mode()).map(wrap)
 }
 
 fn make_pendulum(

@@ -1,33 +1,32 @@
 //! Offline TUI playback of recorded trajectory/metrics JSONL and Arrow summaries.
 //!
-//! `watch` is deliberately **eager and offline**: it consumes a completed file (lazily indexed,
-//! decoding at most one episode on demand) and has **no follow/live-file mode** — it never tails
+//! `watch` is deliberately **completed-file and offline**: it lazily indexes a completed file,
+//! decodes at most one episode on demand, and has **no follow/live-file mode** — it never tails
 //! a file that a trainer is still appending to. A streaming follow mode is deliberately out of
 //! scope until a real consumer needs it. Unsupported inputs fail with explicit errors (format
 //! guidance, bounded-row/series rejections below), never by silently degrading.
 //!
-//! Ingress bounds are deliberately not uniform, so it is worth being precise about which path
-//! protects what. Automatic format detection and the metrics parser read rows through the
-//! `WATCH_JSONL_ROW_BYTE_LIMIT` byte bound, and metrics additionally enforce the
-//! `METRIC_SERIES_LIMIT` cardinality cap at both parse and insert time, because metric labels
-//! are arbitrary strings and cardinality alone cannot bound memory. Trajectory playback streams
-//! through `JsonlTrajectoryReader`, whose documented contract is files written by this
-//! workspace's own writer, and it applies no per-row byte bound — a legitimate episode record
-//! carries tensor payloads with no useful fixed ceiling. Detection reads only the first nonblank
-//! row, and an explicit `--format trajectory` skips detection altogether, so an oversized row in
-//! a malformed or hostile trajectory file is read into memory in full. Point `watch` at
-//! trajectory files you produced.
+//! Every watch path has a finite admission budget. Trajectory playback forwards the configured
+//! structural limits to `JsonlTrajectoryReader`; a physical preflight narrows row admission when
+//! the cache budget is smaller than the row budget, and each decoded episode is checked against a
+//! deterministic serialized-byte accounting. That accounting is a logical payload bound, not a
+//! claim about total process memory; temporary deserialization staging remains bounded by the
+//! physical row limit. Arrow summaries forward the same budget to the bounded core Arrow reader.
+//! Metrics and automatic format detection use the same physical row and total-byte limits plus
+//! bounded JSON structure, strings, series, and points. The explicit `--format` override changes
+//! schema selection only; it does not disable limits.
 
 use std::{
     collections::BTreeMap,
     fs::File,
-    io::{BufRead, BufReader, Read, Seek, SeekFrom},
+    io::{BufRead, BufReader, Read, Seek, SeekFrom, Write},
     path::Path,
     time::Duration,
 };
 
 use gymnasium::{
-    Episode, JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord, Scene, TensorRecord,
+    DatasetLimits, Episode, JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord,
+    Scene, TensorRecord,
 };
 use gymnasium_tui::{
     rendering::{Buffer, Rect, Widget},
@@ -39,18 +38,133 @@ use gymnasium_tui::{
 };
 use serde_json::Value;
 
-use crate::{CliError, CliResult, WatchFormat, WatchRequest};
+use crate::{formatting::escape_terminal_text, CliError, CliResult, WatchFormat, WatchRequest};
 
 const FORMAT_GUIDANCE: &str = "use --format trajectory|metrics|arrow to select it explicitly";
 const REPLAY_INTERVAL: Duration = Duration::from_millis(250);
 const METRIC_REDRAW_INTERVAL: Duration = Duration::from_secs(1);
-/// Upper bound on distinct metric series (phase/name/value-key triples) the
-/// metrics watch will materialize before rejecting the input.
-const METRIC_SERIES_LIMIT: usize = 256;
-/// Upper bound on one physical JSONL row read by automatic detection or the
-/// metrics parser. Cardinality alone cannot bound memory when labels are
-/// attacker-controlled strings.
-const WATCH_JSONL_ROW_BYTE_LIMIT: usize = 1024 * 1024;
+/// Default upper bound on distinct metric series (phase/name/value-key triples).
+#[cfg(test)]
+const METRIC_SERIES_LIMIT: usize = crate::DEFAULT_WATCH_METRIC_SERIES;
+/// Default upper bound on one physical JSONL row read by automatic detection or the metrics
+/// parser. Cardinality alone cannot bound memory when labels are attacker-controlled strings.
+#[cfg(test)]
+const WATCH_JSONL_ROW_BYTE_LIMIT: usize = crate::DEFAULT_WATCH_RECORD_BYTES;
+
+#[derive(Clone, Copy, Debug)]
+#[allow(clippy::struct_field_names)]
+struct MetricsLimits {
+    max_record_bytes: usize,
+    max_total_bytes: u64,
+    max_records: usize,
+    max_series: usize,
+    max_values_per_row: usize,
+    max_points_per_series: usize,
+    max_total_points: usize,
+    max_json_depth: usize,
+    max_json_elements: usize,
+    max_string_bytes: usize,
+}
+
+#[derive(Clone, Copy, Debug)]
+struct WatchLimits {
+    trajectory: DatasetLimits,
+    metrics: MetricsLimits,
+    max_cache_bytes: usize,
+    max_indexed_frames: usize,
+    max_total_bytes: u64,
+}
+
+impl WatchLimits {
+    fn from_args(args: &crate::WatchLimitArgs) -> Self {
+        let trajectory = DatasetLimits::default()
+            .with_max_record_bytes(args.max_record_bytes)
+            .with_max_total_bytes(args.max_total_bytes)
+            .with_max_records(args.max_records)
+            .with_max_batches(args.max_batches)
+            .with_max_rows(args.max_rows)
+            .with_max_episodes(args.max_episodes)
+            .with_max_transitions_per_episode(args.max_transitions_per_episode)
+            .with_max_json_depth(args.max_json_depth)
+            .with_max_json_elements(args.max_json_elements)
+            .with_max_tensor_elements(args.max_tensor_elements)
+            .with_max_string_bytes(args.max_string_bytes);
+        Self {
+            trajectory,
+            metrics: MetricsLimits {
+                max_record_bytes: args.max_record_bytes,
+                max_total_bytes: args.max_total_bytes,
+                max_records: args.max_records,
+                max_series: args.max_series,
+                max_values_per_row: args.max_values_per_row,
+                max_points_per_series: args.max_points_per_series,
+                max_total_points: args.max_total_points,
+                max_json_depth: args.max_json_depth,
+                max_json_elements: args.max_json_elements,
+                max_string_bytes: args.max_string_bytes,
+            },
+            max_cache_bytes: args.max_cache_bytes,
+            max_indexed_frames: args.max_indexed_frames,
+            max_total_bytes: args.max_total_bytes,
+        }
+    }
+}
+
+impl Default for WatchLimits {
+    fn default() -> Self {
+        Self::from_args(&crate::WatchLimitArgs::default())
+    }
+}
+
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+enum WatchLimit {
+    CacheBytes,
+    IndexedEpisodes,
+    IndexedFrames,
+    MetricRecords,
+    MetricPointsPerSeries,
+    MetricTotalPoints,
+    MetricJsonDepth,
+    MetricJsonElements,
+    MetricStringBytes,
+    TotalBytes,
+}
+
+impl std::fmt::Display for WatchLimit {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        formatter.write_str(match self {
+            Self::CacheBytes => "cache bytes",
+            Self::IndexedEpisodes => "indexed episode count",
+            Self::IndexedFrames => "indexed frame count",
+            Self::MetricRecords => "metrics record count",
+            Self::MetricPointsPerSeries => "metrics points per series",
+            Self::MetricTotalPoints => "metrics total point count",
+            Self::MetricJsonDepth => "metrics JSON depth",
+            Self::MetricJsonElements => "metrics JSON element count",
+            Self::MetricStringBytes => "metrics JSON string bytes",
+            Self::TotalBytes => "total bytes",
+        })
+    }
+}
+
+fn watch_limit_error(
+    resource: WatchLimit,
+    limit: usize,
+    observed: usize,
+    line_number: Option<usize>,
+) -> CliError {
+    let location = line_number.map_or_else(String::new, |line| format!(" at line {line}"));
+    CliError::unsupported(format!(
+        "watch {resource} limit exceeded: observed {observed}, limit {limit}{location}"
+    ))
+}
+
+fn total_bytes_error(limit: u64, observed: u64) -> CliError {
+    CliError::unsupported(format!(
+        "watch {} limit exceeded: observed {observed}, limit {limit}",
+        WatchLimit::TotalBytes
+    ))
+}
 
 #[derive(Debug, serde::Deserialize)]
 struct OniroMetricRow {
@@ -60,43 +174,9 @@ struct OniroMetricRow {
     values: BoundedMetricValues,
 }
 
-#[derive(Debug)]
+#[derive(Debug, serde::Deserialize)]
+#[serde(transparent)]
 struct BoundedMetricValues(BTreeMap<String, f64>);
-
-impl<'de> serde::Deserialize<'de> for BoundedMetricValues {
-    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
-    where
-        D: serde::Deserializer<'de>,
-    {
-        struct MetricValuesVisitor;
-
-        impl<'de> serde::de::Visitor<'de> for MetricValuesVisitor {
-            type Value = BoundedMetricValues;
-
-            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-                formatter.write_str("a bounded map of scalar metric values")
-            }
-
-            fn visit_map<A>(self, mut map: A) -> Result<Self::Value, A::Error>
-            where
-                A: serde::de::MapAccess<'de>,
-            {
-                let mut values = BTreeMap::new();
-                while let Some((key, value)) = map.next_entry::<String, f64>()? {
-                    if !values.contains_key(&key) && values.len() >= METRIC_SERIES_LIMIT {
-                        return Err(serde::de::Error::custom(format!(
-                            "metrics values map exceeds the {METRIC_SERIES_LIMIT}-entry allocation limit"
-                        )));
-                    }
-                    values.insert(key, value);
-                }
-                Ok(BoundedMetricValues(values))
-            }
-        }
-
-        deserializer.deserialize_map(MetricValuesVisitor)
-    }
-}
 
 /// Index entry for one episode record: physical location plus the summary
 /// scalars needed for cursor math and charts. No tensor payloads are retained.
@@ -107,6 +187,107 @@ struct EpisodeIndexEntry {
     location: JsonlRecordLocation,
     transition_count: usize,
     frame_start: usize,
+}
+
+/// Returns the physical row budget after admitting the remaining input budget.
+///
+/// The boolean identifies a total-byte admission, so callers can preserve the
+/// stable resource name when a row exceeds both budgets. The reader receives
+/// the smaller bound and therefore never copies the byte that proves the
+/// total-byte rejection into its staging buffer.
+fn line_limit_with_total(row_limit: usize, total_remaining: u64) -> (usize, bool) {
+    let row_limit_u64 = u64::try_from(row_limit).unwrap_or(u64::MAX);
+    let total_limited = total_remaining < row_limit_u64;
+    let total_limit = usize::try_from(total_remaining).unwrap_or(usize::MAX);
+    (row_limit.min(total_limit), total_limited)
+}
+
+/// Preflights physical trajectory rows when the cache budget is narrower than
+/// the JSONL reader's row budget. This keeps an oversized episode from reaching
+/// typed deserialization. The conservative all-record admission also covers
+/// metadata rows, whose bytes are part of the same trajectory input.
+fn preflight_trajectory_physical_lines<S>(source: &mut S, limits: WatchLimits) -> CliResult<()>
+where
+    S: BufRead + Seek,
+{
+    if limits.max_cache_bytes >= limits.trajectory.max_record_bytes() {
+        return Ok(());
+    }
+
+    let start = source.stream_position().map_err(|error| {
+        CliError::unsupported(format!(
+            "failed to position trajectory JSONL for physical preflight: {error}"
+        ))
+    })?;
+    let mut line = Vec::new();
+    let mut line_number = 0_usize;
+    let mut total_bytes = 0_u64;
+    loop {
+        let total_remaining = limits.max_total_bytes.saturating_sub(total_bytes);
+        let (line_limit, total_limited) =
+            line_limit_with_total(limits.max_cache_bytes, total_remaining);
+        match read_bounded_line(source, &mut line, line_limit)? {
+            BoundedLineRead::Eof => break,
+            BoundedLineRead::Complete { byte_len } => {
+                line_number = line_number.saturating_add(1);
+                total_bytes = total_bytes
+                    .checked_add(u64::try_from(byte_len).unwrap_or(u64::MAX))
+                    .ok_or_else(|| total_bytes_error(limits.max_total_bytes, u64::MAX))?;
+                if total_bytes > limits.max_total_bytes {
+                    return Err(total_bytes_error(limits.max_total_bytes, total_bytes));
+                }
+            }
+            BoundedLineRead::TooLong { observed } => {
+                line_number = line_number.saturating_add(1);
+                if total_limited {
+                    let observed_total =
+                        total_bytes.saturating_add(u64::try_from(observed).unwrap_or(u64::MAX));
+                    return Err(total_bytes_error(limits.max_total_bytes, observed_total));
+                }
+                return Err(watch_limit_error(
+                    WatchLimit::CacheBytes,
+                    limits.max_cache_bytes,
+                    observed,
+                    Some(line_number),
+                ));
+            }
+        }
+    }
+
+    source.seek(SeekFrom::Start(start)).map_err(|error| {
+        CliError::unsupported(format!(
+            "failed to rewind trajectory JSONL after physical preflight: {error}"
+        ))
+    })?;
+    Ok(())
+}
+
+/// Counts the deterministic JSON representation without allocating a second
+/// serialized episode-sized buffer. This is a logical retained-payload metric,
+/// not an estimate of allocator or process memory.
+struct LogicalByteCounter {
+    bytes: usize,
+}
+
+impl Write for LogicalByteCounter {
+    fn write(&mut self, bytes: &[u8]) -> std::io::Result<usize> {
+        self.bytes = self.bytes.saturating_add(bytes.len());
+        Ok(bytes.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+fn decoded_episode_logical_bytes(episode: &Episode<Value, Value, f64>) -> CliResult<usize> {
+    let mut counter = LogicalByteCounter { bytes: 0 };
+    serde_json::to_writer(&mut counter, episode).map_err(|error| {
+        CliError::unsupported(format!(
+            "failed to measure decoded trajectory episode logical bytes: {error}"
+        ))
+    })?;
+    Ok(counter.bytes)
 }
 
 /// The one currently prepared frame (scene plus header facts).
@@ -129,6 +310,7 @@ struct CurrentFrame {
 /// from the recorded byte locations, holding at most one decoded episode.
 struct TrajectoryWatch<S> {
     source: S,
+    limits: WatchLimits,
     env_ids: Vec<String>,
     episodes: Vec<EpisodeIndexEntry>,
     total_frames: usize,
@@ -146,8 +328,14 @@ impl<S> TrajectoryWatch<S>
 where
     S: BufRead + Seek,
 {
+    #[cfg(test)]
     fn from_reader(source: S) -> CliResult<Self> {
-        let mut reader = JsonlTrajectoryReader::new(source);
+        Self::from_reader_with_limits(source, WatchLimits::default())
+    }
+
+    fn from_reader_with_limits(mut source: S, limits: WatchLimits) -> CliResult<Self> {
+        preflight_trajectory_physical_lines(&mut source, limits)?;
+        let mut reader = JsonlTrajectoryReader::new_with_limits(source, limits.trajectory);
         let mut env_ids: Vec<String> = Vec::new();
         let mut episodes: Vec<EpisodeIndexEntry> = Vec::new();
         let mut episode_returns = ScalarSeries::new(
@@ -168,6 +356,15 @@ where
                     env_ids.push(metadata.env_id().to_string());
                 }
                 JsonlTrajectoryRecord::Episode(episode) => {
+                    let logical_bytes = decoded_episode_logical_bytes(&episode)?;
+                    if logical_bytes > limits.max_cache_bytes {
+                        return Err(watch_limit_error(
+                            WatchLimit::CacheBytes,
+                            limits.max_cache_bytes,
+                            logical_bytes,
+                            Some(location.line_number()),
+                        ));
+                    }
                     let env_id_index = env_ids.len().checked_sub(1).ok_or_else(|| {
                         CliError::unsupported(
                             "trajectory episode appeared before metadata".to_string(),
@@ -176,6 +373,40 @@ where
                     let batch_index = env_id_index;
                     let env_id = &env_ids[env_id_index];
                     let episode_index = episodes.len();
+                    if episode_index >= limits.trajectory.max_episodes() {
+                        return Err(watch_limit_error(
+                            WatchLimit::IndexedEpisodes,
+                            limits.trajectory.max_episodes(),
+                            episode_index.saturating_add(1),
+                            Some(location.line_number()),
+                        ));
+                    }
+                    let transition_count = episode.transitions().len();
+                    let frame_count = transition_count.checked_add(1).ok_or_else(|| {
+                        watch_limit_error(
+                            WatchLimit::IndexedFrames,
+                            limits.max_indexed_frames,
+                            usize::MAX,
+                            Some(location.line_number()),
+                        )
+                    })?;
+                    let next_total_frames =
+                        total_frames.checked_add(frame_count).ok_or_else(|| {
+                            watch_limit_error(
+                                WatchLimit::IndexedFrames,
+                                limits.max_indexed_frames,
+                                usize::MAX,
+                                Some(location.line_number()),
+                            )
+                        })?;
+                    if next_total_frames > limits.max_indexed_frames {
+                        return Err(watch_limit_error(
+                            WatchLimit::IndexedFrames,
+                            limits.max_indexed_frames,
+                            next_total_frames,
+                            Some(location.line_number()),
+                        ));
+                    }
 
                     scene_from_record(
                         env_id,
@@ -215,7 +446,6 @@ where
                         )));
                     }
 
-                    let transition_count = episode.transitions().len();
                     episodes.push(EpisodeIndexEntry {
                         batch_index,
                         env_id_index,
@@ -223,7 +453,7 @@ where
                         transition_count,
                         frame_start: total_frames,
                     });
-                    total_frames += 1 + transition_count;
+                    total_frames = next_total_frames;
                 }
             }
         }
@@ -237,6 +467,7 @@ where
         let episode_count = episodes.len();
         let mut watch = Self {
             source: reader.into_inner(),
+            limits,
             env_ids,
             episodes,
             total_frames,
@@ -276,6 +507,17 @@ where
         }
 
         let location = self.episodes[slot].location;
+        if location.byte_len() > self.limits.max_cache_bytes {
+            return Err(watch_limit_error(
+                WatchLimit::CacheBytes,
+                self.limits.max_cache_bytes,
+                location.byte_len(),
+                Some(location.line_number()),
+            ));
+        }
+        // Drop the prior episode before reading the next one. This keeps the active cache at one
+        // decoded episode even during a cross-episode seek; a failed re-read leaves no stale cache.
+        self.decoded = None;
         self.source
             .seek(SeekFrom::Start(location.byte_offset()))
             .map_err(|error| {
@@ -292,17 +534,31 @@ where
                     "failed to re-read trajectory episode {slot}: {error}"
                 ))
             })?;
-        let record =
-            JsonlTrajectoryRecord::<Value, Value, f64>::parse_line(&line).map_err(|error| {
-                CliError::unsupported(format!(
-                    "failed to re-read trajectory episode {slot}: {error}"
-                ))
-            })?;
+        let record = JsonlTrajectoryRecord::<Value, Value, f64>::parse_line_with_limits(
+            &line,
+            self.limits.trajectory,
+        )
+        .map_err(|error| {
+            CliError::unsupported(format!(
+                "failed to re-read trajectory episode {slot}: {error}"
+            ))
+        })?;
         let JsonlTrajectoryRecord::Episode(episode) = record else {
             return Err(CliError::unsupported(format!(
                 "trajectory record for episode {slot} changed type on re-read"
             )));
         };
+        let logical_bytes = decoded_episode_logical_bytes(&episode)?;
+        if logical_bytes > self.limits.max_cache_bytes {
+            return Err(watch_limit_error(
+                WatchLimit::CacheBytes,
+                self.limits.max_cache_bytes,
+                logical_bytes,
+                Some(location.line_number()),
+            ));
+        }
+        // Do not retain the physical staging copy alongside the decoded cache.
+        drop(line);
         self.episode_loads = self.episode_loads.saturating_add(1);
         self.decoded = Some((slot, episode));
         Ok(())
@@ -322,7 +578,12 @@ where
         let mut episode_return = 0.0_f64;
         let mut scene_source = episode.reset().observation();
         if let Some(target) = transition_index {
-            for (index, transition) in episode.transitions().iter().take(target + 1).enumerate() {
+            for (index, transition) in episode
+                .transitions()
+                .iter()
+                .take(target.saturating_add(1))
+                .enumerate()
+            {
                 episode_return += *transition.reward();
                 if index == target {
                     scene_source = transition
@@ -352,7 +613,7 @@ where
     }
 
     fn advance(&mut self) -> CliResult<()> {
-        self.cursor = (self.cursor + 1) % self.total_frames;
+        self.cursor = self.cursor.saturating_add(1) % self.total_frames;
         self.prepare_current()
     }
 
@@ -393,7 +654,13 @@ where
 
         let position = frame.transition_index.map_or_else(
             || "reset".to_string(),
-            |index| format!("transition {}/{}", index + 1, frame.transition_count),
+            |index| {
+                format!(
+                    "transition {}/{}",
+                    index.saturating_add(1),
+                    frame.transition_count
+                )
+            },
         );
         write_line(
             buffer,
@@ -402,10 +669,10 @@ where
             &format!(
                 "trajectory {} frame {}/{} batch={} episode={}/{} {position}",
                 if state.is_paused() { "scrub" } else { "replay" },
-                self.cursor + 1,
+                self.cursor.saturating_add(1),
                 self.total_frames,
                 frame.batch_index,
-                frame.episode_slot + 1,
+                frame.episode_slot.saturating_add(1),
                 self.episode_count,
             ),
         );
@@ -453,8 +720,8 @@ struct MetricsWatch {
 
 enum BoundedLineRead {
     Eof,
-    Complete,
-    TooLong,
+    Complete { byte_len: usize },
+    TooLong { observed: usize },
 }
 
 fn read_bounded_line<B: BufRead>(
@@ -469,50 +736,98 @@ fn read_bounded_line<B: BufRead>(
             return Ok(if line.is_empty() {
                 BoundedLineRead::Eof
             } else {
-                BoundedLineRead::Complete
+                BoundedLineRead::Complete {
+                    byte_len: line.len(),
+                }
             });
         }
 
         let newline = available.iter().position(|byte| *byte == b'\n');
         let content_len = newline.unwrap_or(available.len());
-        if content_len > limit.saturating_sub(line.len()) {
-            return Ok(BoundedLineRead::TooLong);
+        let physical_len = content_len
+            .checked_add(usize::from(newline.is_some()))
+            .ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "JSONL row length overflow")
+            })?;
+        if physical_len > limit.saturating_sub(line.len()) {
+            return Ok(BoundedLineRead::TooLong {
+                observed: line.len().saturating_add(physical_len),
+            });
         }
         line.extend_from_slice(&available[..content_len]);
-        reader.consume(content_len + usize::from(newline.is_some()));
+        reader.consume(physical_len);
         if newline.is_some() {
-            return Ok(BoundedLineRead::Complete);
+            let byte_len = line.len().checked_add(1).ok_or_else(|| {
+                std::io::Error::new(std::io::ErrorKind::InvalidData, "JSONL row length overflow")
+            })?;
+            return Ok(BoundedLineRead::Complete { byte_len });
         }
     }
 }
 
 impl MetricsWatch {
-    fn from_reader<B>(mut reader: B) -> CliResult<Self>
+    #[cfg(test)]
+    fn from_reader<B>(reader: B) -> CliResult<Self>
+    where
+        B: BufRead,
+    {
+        Self::from_reader_with_limits(reader, WatchLimits::default().metrics)
+    }
+
+    fn from_reader_with_limits<B>(mut reader: B, limits: MetricsLimits) -> CliResult<Self>
     where
         B: BufRead,
     {
         let mut series = BTreeMap::<SeriesKey, ScalarSeries>::new();
+        let mut series_points = BTreeMap::<SeriesKey, usize>::new();
         let mut line = Vec::new();
         let mut line_number = 0_usize;
         let mut rows = 0_usize;
+        let mut total_bytes = 0_u64;
+        let mut total_points = 0_usize;
 
         loop {
-            match read_bounded_line(&mut reader, &mut line, WATCH_JSONL_ROW_BYTE_LIMIT)? {
+            let total_remaining = limits.max_total_bytes.saturating_sub(total_bytes);
+            let (line_limit, total_limited) =
+                line_limit_with_total(limits.max_record_bytes, total_remaining);
+            let byte_len = match read_bounded_line(&mut reader, &mut line, line_limit)? {
                 BoundedLineRead::Eof => break,
-                BoundedLineRead::Complete => {
+                BoundedLineRead::Complete { byte_len } => {
                     line_number = line_number.saturating_add(1);
+                    byte_len
                 }
-                BoundedLineRead::TooLong => {
+                BoundedLineRead::TooLong { observed } => {
                     line_number = line_number.saturating_add(1);
+                    if total_limited {
+                        let observed_total =
+                            total_bytes.saturating_add(u64::try_from(observed).unwrap_or(u64::MAX));
+                        return Err(total_bytes_error(limits.max_total_bytes, observed_total));
+                    }
                     return Err(CliError::unsupported(format!(
                         "metrics JSONL row at line {line_number} exceeds the \
-                         {WATCH_JSONL_ROW_BYTE_LIMIT}-byte ingress limit; nothing was plotted"
+                         {}-byte ingress limit (observed {observed}); nothing was plotted",
+                        limits.max_record_bytes
                     )));
                 }
+            };
+            total_bytes = total_bytes
+                .checked_add(u64::try_from(byte_len).unwrap_or(u64::MAX))
+                .ok_or_else(|| total_bytes_error(limits.max_total_bytes, u64::MAX))?;
+            if total_bytes > limits.max_total_bytes {
+                return Err(total_bytes_error(limits.max_total_bytes, total_bytes));
             }
             if line.iter().all(u8::is_ascii_whitespace) {
                 continue;
             }
+            if rows >= limits.max_records {
+                return Err(watch_limit_error(
+                    WatchLimit::MetricRecords,
+                    limits.max_records,
+                    rows.saturating_add(1),
+                    Some(line_number),
+                ));
+            }
+            scan_metrics_json(&line, &limits, line_number)?;
             let row: OniroMetricRow = serde_json::from_slice(&line).map_err(|error| {
                 CliError::unsupported(format!(
                     "failed to deserialize metrics record at line {line_number}: {error}"
@@ -521,25 +836,62 @@ impl MetricsWatch {
             rows = rows.saturating_add(1);
 
             for (value_key, value) in row.values.0 {
+                for (field, field_value) in [
+                    ("phase", row.phase.as_str()),
+                    ("name", row.name.as_str()),
+                    ("value key", value_key.as_str()),
+                ] {
+                    if field_value.len() > limits.max_string_bytes {
+                        return Err(CliError::unsupported(format!(
+                            "metrics {field} at line {line_number} exceeds the {}-byte string limit (observed {}); nothing was plotted",
+                            limits.max_string_bytes,
+                            field_value.len(),
+                        )));
+                    }
+                }
                 let key =
                     SeriesKey::from_parts([row.phase.clone(), row.name.clone(), value_key.clone()]);
-                if !series.contains_key(&key) && series.len() >= METRIC_SERIES_LIMIT {
-                    return Err(CliError::unsupported(format!(
-                        "metrics JSONL exceeds the {METRIC_SERIES_LIMIT}-series cardinality limit at line {line_number} (new series {}/{}/{}); nothing was plotted",
-                        row.phase, row.name, value_key
-                    )));
+                if !series.contains_key(&key) && series.len() >= limits.max_series {
+                    return Err(CliError::unsupported(escape_terminal_text(&format!(
+                        "metrics JSONL exceeds the {}-series cardinality limit at line {line_number} (new series {}/{}/{}); nothing was plotted",
+                        limits.max_series, row.phase, row.name, value_key
+                    ))));
                 }
-                let label = format!("{}/{}/{}", row.phase, row.name, value_key);
-                let scalar = series
-                    .entry(key.clone())
-                    .or_insert_with(|| ScalarSeries::new(key, label));
+                let points = series_points.get(&key).copied().unwrap_or(0);
+                if points >= limits.max_points_per_series {
+                    return Err(watch_limit_error(
+                        WatchLimit::MetricPointsPerSeries,
+                        limits.max_points_per_series,
+                        points.saturating_add(1),
+                        Some(line_number),
+                    ));
+                }
+                if total_points >= limits.max_total_points {
+                    return Err(watch_limit_error(
+                        WatchLimit::MetricTotalPoints,
+                        limits.max_total_points,
+                        total_points.saturating_add(1),
+                        Some(line_number),
+                    ));
+                }
+                // Chart legends render labels directly, so sanitize before
+                // retaining this untrusted metadata in the series. The label is
+                // built inside the closure because only a newly inserted series
+                // consumes it.
+                let scalar = series.entry(key.clone()).or_insert_with(|| {
+                    let label =
+                        escape_terminal_text(&format!("{}/{}/{}", row.phase, row.name, value_key));
+                    ScalarSeries::new(key.clone(), label)
+                });
                 let outcome = scalar.push(row.step, value);
                 if outcome != PushOutcome::Accepted {
-                    return Err(CliError::unsupported(format!(
+                    return Err(CliError::unsupported(escape_terminal_text(&format!(
                         "invalid metrics sample at line {line_number} for {}/{}/{}: {outcome:?}",
                         row.phase, row.name, value_key
-                    )));
+                    ))));
                 }
+                series_points.insert(key, points.saturating_add(1));
+                total_points = total_points.saturating_add(1);
             }
         }
 
@@ -581,6 +933,265 @@ impl MetricsWatch {
         if !chart_area.is_empty() {
             TrendChart::new(self.series.iter()).render(chart_area, buffer);
         }
+    }
+}
+
+/// Performs a non-materializing structural pass over one metrics record. The final typed
+/// deserializer still owns schema validation; this pass exists to keep unknown fields and deeply
+/// nested malformed values from reaching an unbounded recursive parser.
+fn scan_metrics_json(line: &[u8], limits: &MetricsLimits, line_number: usize) -> CliResult<()> {
+    let mut scanner = MetricsJsonScanner {
+        bytes: line,
+        position: 0,
+        elements: 0,
+        limits,
+        line_number,
+    };
+    scanner.skip_whitespace();
+    scanner.value(0, false)?;
+    scanner.skip_whitespace();
+    if scanner.position != scanner.bytes.len() {
+        return Err(CliError::unsupported(format!(
+            "failed to scan metrics record at line {line_number}: trailing JSON data"
+        )));
+    }
+    Ok(())
+}
+
+struct MetricsJsonScanner<'a> {
+    bytes: &'a [u8],
+    position: usize,
+    elements: usize,
+    limits: &'a MetricsLimits,
+    line_number: usize,
+}
+
+impl MetricsJsonScanner<'_> {
+    fn value(&mut self, parent_depth: usize, values_map: bool) -> CliResult<()> {
+        self.skip_whitespace();
+        let Some(byte) = self.bytes.get(self.position).copied() else {
+            return self.invalid("unexpected end of input");
+        };
+        match byte {
+            b'{' => {
+                let depth = parent_depth.checked_add(1).ok_or_else(|| {
+                    watch_limit_error(
+                        WatchLimit::MetricJsonDepth,
+                        self.limits.max_json_depth,
+                        usize::MAX,
+                        Some(self.line_number),
+                    )
+                })?;
+                self.object(depth, values_map)
+            }
+            b'[' => {
+                let depth = parent_depth.checked_add(1).ok_or_else(|| {
+                    watch_limit_error(
+                        WatchLimit::MetricJsonDepth,
+                        self.limits.max_json_depth,
+                        usize::MAX,
+                        Some(self.line_number),
+                    )
+                })?;
+                self.array(depth)
+            }
+            b'"' => self.string().map(|_| ()),
+            b't' => self.literal(b"true"),
+            b'f' => self.literal(b"false"),
+            b'n' => self.literal(b"null"),
+            b'-' | b'0'..=b'9' => self.number(),
+            _ => self.invalid("unexpected JSON value"),
+        }
+    }
+
+    fn object(&mut self, depth: usize, values_map: bool) -> CliResult<()> {
+        self.check_depth(depth)?;
+        self.position = self.position.saturating_add(1);
+        self.skip_whitespace();
+        if self.consume_if(b'}') {
+            return Ok(());
+        }
+
+        let mut values = 0_usize;
+        loop {
+            self.skip_whitespace();
+            if self.bytes.get(self.position) != Some(&b'"') {
+                return self.invalid("object member key must be a string");
+            }
+            let key = self.string()?;
+            self.bump_elements()?;
+            if values_map {
+                values = values.saturating_add(1);
+                if values > self.limits.max_values_per_row {
+                    return Err(CliError::unsupported(format!(
+                        "metrics values map exceeds the {}-entry allocation limit at line {}; nothing was plotted",
+                        self.limits.max_values_per_row, self.line_number
+                    )));
+                }
+            }
+            self.skip_whitespace();
+            if !self.consume_if(b':') {
+                return self.invalid("object member is missing a colon");
+            }
+            self.value(depth, depth == 1 && key == "values")?;
+            self.skip_whitespace();
+            if self.consume_if(b'}') {
+                return Ok(());
+            }
+            if !self.consume_if(b',') {
+                return self.invalid("object member is missing a comma");
+            }
+        }
+    }
+
+    fn array(&mut self, depth: usize) -> CliResult<()> {
+        self.check_depth(depth)?;
+        self.position = self.position.saturating_add(1);
+        self.skip_whitespace();
+        if self.consume_if(b']') {
+            return Ok(());
+        }
+        loop {
+            self.bump_elements()?;
+            self.value(depth, false)?;
+            self.skip_whitespace();
+            if self.consume_if(b']') {
+                return Ok(());
+            }
+            if !self.consume_if(b',') {
+                return self.invalid("array value is missing a comma");
+            }
+        }
+    }
+
+    fn string(&mut self) -> CliResult<String> {
+        let start = self.position;
+        self.position = self.position.saturating_add(1);
+        while let Some(byte) = self.bytes.get(self.position).copied() {
+            match byte {
+                b'"' => {
+                    self.position = self.position.saturating_add(1);
+                    let value = serde_json::from_slice::<String>(&self.bytes[start..self.position])
+                        .map_err(|error| {
+                            CliError::unsupported(format!(
+                                "failed to scan metrics string at line {}: {error}",
+                                self.line_number
+                            ))
+                        })?;
+                    if value.len() > self.limits.max_string_bytes {
+                        return Err(watch_limit_error(
+                            WatchLimit::MetricStringBytes,
+                            self.limits.max_string_bytes,
+                            value.len(),
+                            Some(self.line_number),
+                        ));
+                    }
+                    return Ok(value);
+                }
+                b'\\' => {
+                    self.position = self.position.saturating_add(1);
+                    match self.bytes.get(self.position).copied() {
+                        Some(b'u') => {
+                            let end = self.position.saturating_add(5);
+                            if end > self.bytes.len() {
+                                return self.invalid("incomplete unicode string escape");
+                            }
+                            self.position = end;
+                        }
+                        Some(_) => {
+                            self.position = self.position.saturating_add(1);
+                        }
+                        None => return self.invalid("unterminated string escape"),
+                    }
+                }
+                0..=0x1f => return self.invalid("unescaped control in string"),
+                _ => self.position = self.position.saturating_add(1),
+            }
+        }
+        self.invalid("unterminated string")
+    }
+
+    fn literal(&mut self, literal: &[u8]) -> CliResult<()> {
+        let end = self.position.saturating_add(literal.len());
+        if self.bytes.get(self.position..end) == Some(literal) {
+            self.position = end;
+            Ok(())
+        } else {
+            self.invalid("invalid JSON literal")
+        }
+    }
+
+    fn number(&mut self) -> CliResult<()> {
+        let start = self.position;
+        while let Some(byte) = self.bytes.get(self.position).copied() {
+            if matches!(byte, b' ' | b'\t' | b'\r' | b'\n' | b',' | b']' | b'}') {
+                break;
+            }
+            self.position = self.position.saturating_add(1);
+        }
+        if self.position == start {
+            self.invalid("empty JSON number")
+        } else {
+            Ok(())
+        }
+    }
+
+    fn check_depth(&self, depth: usize) -> CliResult<()> {
+        if depth > self.limits.max_json_depth {
+            return Err(watch_limit_error(
+                WatchLimit::MetricJsonDepth,
+                self.limits.max_json_depth,
+                depth,
+                Some(self.line_number),
+            ));
+        }
+        Ok(())
+    }
+
+    fn bump_elements(&mut self) -> CliResult<()> {
+        self.elements = self.elements.checked_add(1).ok_or_else(|| {
+            watch_limit_error(
+                WatchLimit::MetricJsonElements,
+                self.limits.max_json_elements,
+                usize::MAX,
+                Some(self.line_number),
+            )
+        })?;
+        if self.elements > self.limits.max_json_elements {
+            return Err(watch_limit_error(
+                WatchLimit::MetricJsonElements,
+                self.limits.max_json_elements,
+                self.elements,
+                Some(self.line_number),
+            ));
+        }
+        Ok(())
+    }
+
+    fn skip_whitespace(&mut self) {
+        while self
+            .bytes
+            .get(self.position)
+            .is_some_and(|byte| byte.is_ascii_whitespace())
+        {
+            self.position = self.position.saturating_add(1);
+        }
+    }
+
+    fn consume_if(&mut self, expected: u8) -> bool {
+        if self.bytes.get(self.position) == Some(&expected) {
+            self.position = self.position.saturating_add(1);
+            true
+        } else {
+            false
+        }
+    }
+
+    fn invalid<T>(&self, reason: &str) -> CliResult<T> {
+        Err(CliError::unsupported(format!(
+            "failed to scan metrics record at line {}: {reason}",
+            self.line_number
+        )))
     }
 }
 
@@ -652,18 +1263,22 @@ where
 }
 
 pub(super) fn watch(request: WatchRequest<'_>) -> CliResult<()> {
-    let format = resolve_format(request.path, request.format)?;
+    let limits = WatchLimits::from_args(&request.limits);
+    let format = resolve_format_with_limits(request.path, request.format, limits)?;
     if format == WatchFormat::Arrow {
-        return watch_arrow_summary(request.path);
+        return watch_arrow_summary(request.path, limits);
     }
 
     let file = File::open(request.path)?;
     let reader = BufReader::new(file);
     let mut app = match format {
-        WatchFormat::Trajectory => {
-            WatchApp::Trajectory(Box::new(TrajectoryWatch::from_reader(reader)?))
-        }
-        WatchFormat::Metrics => WatchApp::Metrics(MetricsWatch::from_reader(reader)?),
+        WatchFormat::Trajectory => WatchApp::Trajectory(Box::new(
+            TrajectoryWatch::from_reader_with_limits(reader, limits)?,
+        )),
+        WatchFormat::Metrics => WatchApp::Metrics(MetricsWatch::from_reader_with_limits(
+            reader,
+            limits.metrics,
+        )?),
         WatchFormat::Arrow => unreachable!("Arrow returns before constructing a replay app"),
     };
 
@@ -673,21 +1288,84 @@ pub(super) fn watch(request: WatchRequest<'_>) -> CliResult<()> {
 }
 
 #[cfg(feature = "arrow")]
-fn watch_arrow_summary(path: &Path) -> CliResult<()> {
+fn watch_arrow_summary(path: &Path, limits: WatchLimits) -> CliResult<()> {
+    let summary = gymnasium::summarize_arrow_ipc_with_limits(path, limits.trajectory).map_err(
+        |error| {
+            CliError::unsupported(escape_terminal_text(&format!(
+                "failed to inspect Arrow IPC dataset '{}': {error}; expected gymnasium_rs.arrow_schema=experimental",
+                path.display()
+            )))
+        },
+    )?;
     println!("watch mode: Arrow summary-only");
-    crate::dataset::inspect_dataset(path)
+    print_arrow_summary(path, &summary);
+    Ok(())
 }
 
 #[cfg(not(feature = "arrow"))]
-fn watch_arrow_summary(path: &Path) -> CliResult<()> {
+fn watch_arrow_summary(path: &Path, _limits: WatchLimits) -> CliResult<()> {
     crate::dataset::inspect_dataset(path)
 }
 
-fn resolve_format(path: &Path, explicit: Option<WatchFormat>) -> CliResult<WatchFormat> {
-    explicit.map_or_else(|| detect_format(path), Ok)
+#[cfg(feature = "arrow")]
+fn print_arrow_summary(path: &Path, summary: &gymnasium::ArrowIpcSummary) {
+    let metadata = summary.metadata();
+    let schema = metadata
+        .get("gymnasium_rs.arrow_schema")
+        .map_or("<missing>", String::as_str);
+    let env_id = metadata
+        .get("gymnasium_rs.env_id")
+        .map_or("<missing>", String::as_str);
+    let dataset_name = metadata
+        .get("gymnasium_rs.dataset_name")
+        .map_or("<missing>", String::as_str);
+
+    println!(
+        "dataset: {}",
+        escape_terminal_text(&path.display().to_string())
+    );
+    println!("format: arrow_ipc");
+    println!("schema: {}", escape_terminal_text(schema));
+    println!("env_id: {}", escape_terminal_text(env_id));
+    println!("dataset_name: {}", escape_terminal_text(dataset_name));
+    println!("batches: {}", summary.num_batches());
+    println!("rows: {}", summary.num_rows());
+    println!("reset_rows: {}", summary.num_reset_rows());
+    println!("transition_rows: {}", summary.num_transition_rows());
+    println!("columns: {}", summary.columns().len());
+    for column in summary.columns() {
+        println!(
+            "{}",
+            escape_terminal_text(&format!(
+                "column: {} type={:?} nullable={}",
+                column.name(),
+                column.data_type(),
+                column.nullable()
+            ))
+        );
+    }
 }
 
+#[cfg(test)]
+fn resolve_format(path: &Path, explicit: Option<WatchFormat>) -> CliResult<WatchFormat> {
+    resolve_format_with_limits(path, explicit, WatchLimits::default())
+}
+
+fn resolve_format_with_limits(
+    path: &Path,
+    explicit: Option<WatchFormat>,
+    limits: WatchLimits,
+) -> CliResult<WatchFormat> {
+    explicit.map_or_else(|| detect_format_with_limits(path, limits), Ok)
+}
+
+#[cfg(test)]
 fn detect_format(path: &Path) -> CliResult<WatchFormat> {
+    detect_format_with_limits(path, WatchLimits::default())
+}
+
+fn detect_format_with_limits(path: &Path, limits: WatchLimits) -> CliResult<WatchFormat> {
+    check_file_total_bytes(path, limits.max_total_bytes)?;
     let mut prefix = Vec::with_capacity(6);
     File::open(path)?.take(6).read_to_end(&mut prefix)?;
     if prefix == b"ARROW1" {
@@ -699,20 +1377,21 @@ fn detect_format(path: &Path) -> CliResult<WatchFormat> {
     let mut line = Vec::new();
     let mut line_number = 0_usize;
     loop {
-        match read_bounded_line(&mut reader, &mut line, WATCH_JSONL_ROW_BYTE_LIMIT)? {
+        match read_bounded_line(&mut reader, &mut line, limits.metrics.max_record_bytes)? {
             BoundedLineRead::Eof => {
                 return Err(CliError::unsupported(format!(
                     "cannot detect watch format at line 1 (EOF): input contains no nonblank record; {FORMAT_GUIDANCE}"
                 )));
             }
-            BoundedLineRead::Complete => {
+            BoundedLineRead::Complete { .. } => {
                 line_number = line_number.saturating_add(1);
             }
-            BoundedLineRead::TooLong => {
+            BoundedLineRead::TooLong { .. } => {
                 line_number = line_number.saturating_add(1);
                 return Err(CliError::unsupported(format!(
                     "cannot detect watch format at line {line_number}: record exceeds the \
-                     {WATCH_JSONL_ROW_BYTE_LIMIT}-byte automatic-detection limit; {FORMAT_GUIDANCE}"
+                     {}-byte automatic-detection limit; {FORMAT_GUIDANCE}",
+                    limits.metrics.max_record_bytes
                 )));
             }
         }
@@ -723,9 +1402,18 @@ fn detect_format(path: &Path) -> CliResult<WatchFormat> {
             ))
         })?;
         if !line.trim().is_empty() {
+            scan_metrics_json(line.as_bytes(), &limits.metrics, line_number)?;
             return classify_json_record(line, line_number);
         }
     }
+}
+
+fn check_file_total_bytes(path: &Path, limit: u64) -> CliResult<()> {
+    let observed = File::open(path)?.metadata()?.len();
+    if observed > limit {
+        return Err(total_bytes_error(limit, observed));
+    }
+    Ok(())
 }
 
 fn classify_json_record(line: &str, line_number: usize) -> CliResult<WatchFormat> {
@@ -810,10 +1498,10 @@ fn scene_from_record(
         .collect::<CliResult<Vec<_>>>()?;
 
     gymnasium::envs::scene_from_obs(env_id, &values).ok_or_else(|| {
-        CliError::unsupported(format!(
+        CliError::unsupported(escape_terminal_text(&format!(
             "trajectory {context} cannot reconstruct a supported scene for env ID '{env_id}' from observation shape {:?}",
             observation.shape()
-        ))
+        )))
     })
 }
 
@@ -842,6 +1530,7 @@ fn write_line(buffer: &mut Buffer, area: Rect, row: u16, text: &str) {
         return;
     }
     let y = area.y.saturating_add(row);
+    let text = escape_terminal_text(text);
     for (offset, character) in text.chars().take(usize::from(area.width)).enumerate() {
         let Ok(offset) = u16::try_from(offset) else {
             break;
@@ -1154,6 +1843,57 @@ mod tests {
     }
 
     #[test]
+    fn watch_trajectory_render_escapes_metadata_environment_ids() {
+        let mut trajectory = TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE)).unwrap();
+        trajectory.env_ids[0].push('\u{1b}');
+        let app = WatchApp::Trajectory(Box::new(trajectory));
+        let state = RunnerState::new(app.tile_count(), 0);
+        let area = Rect::new(0, 0, 120, 20);
+        let mut buffer = Buffer::empty(area);
+
+        app.render(&state, area, &mut buffer);
+
+        let rendered = buffer_to_string(&buffer);
+        assert!(
+            rendered.contains(r"\u{1b}"),
+            "ESC must be visible: {rendered}"
+        );
+        assert_buffer_symbols_are_control_free(&buffer);
+    }
+
+    #[test]
+    fn watch_metrics_render_escapes_untrusted_series_labels() {
+        let phase = "train\u{1b}[31m";
+        let name = "loss\nInjected";
+        let value_key = "actor\u{85}";
+        let input = format!(
+            "{{\"step\":1,\"phase\":{},\"name\":{},\"values\":{{{}:1.0}}}}\n",
+            serde_json::to_string(phase).unwrap(),
+            serde_json::to_string(name).unwrap(),
+            serde_json::to_string(value_key).unwrap(),
+        );
+        let metrics = MetricsWatch::from_reader(Cursor::new(input)).unwrap();
+        let expected_label = r"train\u{1b}[31m/loss\nInjected/actor\u{85}";
+        assert_eq!(metrics.series[0].label(), expected_label);
+
+        let state = RunnerState::new(metrics.series.len(), 0);
+        let area = Rect::new(0, 0, 160, 20);
+        let mut buffer = Buffer::empty(area);
+        metrics.render(&state, area, &mut buffer);
+
+        let rendered = buffer_to_string(&buffer);
+        assert!(
+            rendered.contains(r"\u{1b}"),
+            "ESC must be visible: {rendered}"
+        );
+        assert!(
+            rendered.contains(r"\u{85}"),
+            "C1 must be visible: {rendered}"
+        );
+        assert_buffer_symbols_are_control_free(&buffer);
+    }
+
+    #[test]
     fn watch_metrics_rejects_series_cardinality_above_the_limit_before_allocation() {
         let mut at_limit = String::new();
         for index in 0..METRIC_SERIES_LIMIT {
@@ -1223,6 +1963,334 @@ mod tests {
         let error = MetricsWatch::from_reader(Cursor::new(input)).unwrap_err();
         assert!(error.to_string().contains("line 2"), "{error}");
         assert!(error.to_string().contains("train/loss/actor"), "{error}");
+    }
+
+    #[test]
+    fn watch_metrics_limits_total_bytes_and_record_count_before_growth() {
+        let input = concat!(
+            "{\"step\":1,\"phase\":\"train\",\"name\":\"loss\",\"values\":{\"actor\":1.0}}\n",
+            "{\"step\":2,\"phase\":\"train\",\"name\":\"loss\",\"values\":{\"actor\":2.0}}\n",
+        );
+        let first_line_bytes = input.lines().next().unwrap().len() + 1;
+        let args = crate::WatchLimitArgs {
+            max_total_bytes: first_line_bytes as u64,
+            ..Default::default()
+        };
+        let error = MetricsWatch::from_reader_with_limits(
+            Cursor::new(input),
+            WatchLimits::from_args(&args).metrics,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("total bytes limit exceeded"),
+            "{error}"
+        );
+
+        let args = crate::WatchLimitArgs {
+            max_records: 1,
+            ..Default::default()
+        };
+        let error = MetricsWatch::from_reader_with_limits(
+            Cursor::new(input),
+            WatchLimits::from_args(&args).metrics,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("metrics record count limit exceeded"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("line 2"), "{error}");
+    }
+
+    #[test]
+    fn watch_metrics_total_budget_narrows_the_next_physical_read() {
+        let (line_limit, total_limited) = line_limit_with_total(1024 * 1024, 7);
+        assert_eq!(line_limit, 7);
+        assert!(total_limited);
+
+        let mut reader = Cursor::new("xxxxxxxxxxxxxxxxxxxxxxxx\n");
+        let mut line = Vec::new();
+        let result = read_bounded_line(&mut reader, &mut line, line_limit).unwrap();
+        assert!(matches!(result, BoundedLineRead::TooLong { observed } if observed > 7));
+        assert!(line.len() <= 7, "staging exceeded remaining total budget");
+    }
+
+    #[test]
+    fn watch_metrics_uses_configured_physical_row_limit() {
+        let input = "{\"step\":1,\"phase\":\"train\",\"name\":\"loss\",\"values\":{\"v\":1.0}}\n";
+        let args = crate::WatchLimitArgs {
+            max_record_bytes: input.len() - 1,
+            ..Default::default()
+        };
+        let error = MetricsWatch::from_reader_with_limits(
+            Cursor::new(input),
+            WatchLimits::from_args(&args).metrics,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("metrics JSONL row at line 1 exceeds the"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("-byte ingress limit"), "{error}");
+    }
+
+    #[test]
+    fn watch_metrics_limits_points_series_and_strings() {
+        let args = crate::WatchLimitArgs {
+            max_points_per_series: 1,
+            ..Default::default()
+        };
+        let error = MetricsWatch::from_reader_with_limits(
+            Cursor::new(METRICS_FIXTURE),
+            WatchLimits::from_args(&args).metrics,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("metrics points per series limit exceeded"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("line 2"), "{error}");
+
+        let args = crate::WatchLimitArgs {
+            max_total_points: 3,
+            ..Default::default()
+        };
+        let error = MetricsWatch::from_reader_with_limits(
+            Cursor::new(METRICS_FIXTURE),
+            WatchLimits::from_args(&args).metrics,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("metrics total point count limit exceeded"),
+            "{error}"
+        );
+
+        let args = crate::WatchLimitArgs {
+            max_string_bytes: 4,
+            ..Default::default()
+        };
+        let error = MetricsWatch::from_reader_with_limits(
+            Cursor::new(METRICS_FIXTURE),
+            WatchLimits::from_args(&args).metrics,
+        )
+        .unwrap_err();
+        assert!(
+            error.to_string().contains("metrics JSON string bytes"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("line 1"), "{error}");
+    }
+
+    #[test]
+    fn watch_metrics_limits_json_depth_elements_and_values_map() {
+        let nested = concat!(
+            "{\"step\":1,\"phase\":\"train\",\"name\":\"loss\",\"values\":{\"v\":1.0},",
+            "\"extra\":{\"nested\":{}}}\n",
+        );
+        let args = crate::WatchLimitArgs {
+            max_json_depth: 2,
+            ..Default::default()
+        };
+        let error = MetricsWatch::from_reader_with_limits(
+            Cursor::new(nested),
+            WatchLimits::from_args(&args).metrics,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("metrics JSON depth limit exceeded"),
+            "{error}"
+        );
+
+        let args = crate::WatchLimitArgs {
+            max_json_elements: 3,
+            ..Default::default()
+        };
+        let error = MetricsWatch::from_reader_with_limits(
+            Cursor::new(METRICS_FIXTURE),
+            WatchLimits::from_args(&args).metrics,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("metrics JSON element count limit exceeded"),
+            "{error}"
+        );
+
+        let values = concat!(
+            "{\"step\":1,\"phase\":\"train\",\"name\":\"loss\",\"values\":{",
+            "\"a\":1.0,\"b\":2.0}}\n",
+        );
+        let args = crate::WatchLimitArgs {
+            max_values_per_row: 1,
+            ..Default::default()
+        };
+        let error = MetricsWatch::from_reader_with_limits(
+            Cursor::new(values),
+            WatchLimits::from_args(&args).metrics,
+        )
+        .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("values map exceeds the 1-entry allocation limit"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn watch_trajectory_limits_total_bytes_cache_and_indexed_frames() {
+        let first_line_bytes = TRAJECTORY_FIXTURE.lines().next().unwrap().len() + 1;
+        let args = crate::WatchLimitArgs {
+            max_total_bytes: first_line_bytes as u64,
+            ..Default::default()
+        };
+        let error = match TrajectoryWatch::from_reader_with_limits(
+            Cursor::new(TRAJECTORY_FIXTURE),
+            WatchLimits::from_args(&args),
+        ) {
+            Ok(_) => panic!("total-byte limit must reject the fixture"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("total bytes"), "{error}");
+
+        let episode_line_bytes = TRAJECTORY_FIXTURE.lines().nth(1).unwrap().len() + 1;
+        let args = crate::WatchLimitArgs {
+            max_cache_bytes: episode_line_bytes.saturating_sub(1),
+            ..Default::default()
+        };
+        let error = match TrajectoryWatch::from_reader_with_limits(
+            Cursor::new(TRAJECTORY_FIXTURE),
+            WatchLimits::from_args(&args),
+        ) {
+            Ok(_) => panic!("cache-byte limit must reject the fixture"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("cache bytes limit exceeded"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("line 2"), "{error}");
+
+        let args = crate::WatchLimitArgs {
+            max_indexed_frames: 3,
+            ..Default::default()
+        };
+        let error = match TrajectoryWatch::from_reader_with_limits(
+            Cursor::new(TRAJECTORY_FIXTURE),
+            WatchLimits::from_args(&args),
+        ) {
+            Ok(_) => panic!("frame-count limit must reject the fixture"),
+            Err(error) => error,
+        };
+        assert!(
+            error
+                .to_string()
+                .contains("indexed frame count limit exceeded"),
+            "{error}"
+        );
+    }
+
+    #[test]
+    fn watch_trajectory_cache_preflight_rejects_an_oversized_row_before_decode() {
+        let metadata = TRAJECTORY_FIXTURE.lines().next().unwrap();
+        let malformed_episode = format!(
+            "{{\"type\":\"episode\",\"payload\":{{\"malformed\":\"{}\"",
+            "x".repeat(1024)
+        );
+        let input = format!("{metadata}\n{malformed_episode}\n");
+        let args = crate::WatchLimitArgs {
+            max_record_bytes: input.len(),
+            max_cache_bytes: metadata.len() + 1,
+            ..Default::default()
+        };
+
+        let error = match TrajectoryWatch::from_reader_with_limits(
+            Cursor::new(input),
+            WatchLimits::from_args(&args),
+        ) {
+            Ok(_) => panic!("physical cache admission must reject the oversized row"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("cache bytes limit exceeded"),
+            "{error}"
+        );
+        assert!(error.to_string().contains("line 2"), "{error}");
+        assert!(
+            !error
+                .to_string()
+                .contains("failed to read trajectory JSONL"),
+            "physical admission must precede typed JSON decoding: {error}"
+        );
+    }
+
+    #[test]
+    fn watch_trajectory_forwards_record_episode_transition_limits() {
+        let args = crate::WatchLimitArgs {
+            max_records: 1,
+            ..Default::default()
+        };
+        let error = match TrajectoryWatch::from_reader_with_limits(
+            Cursor::new(TRAJECTORY_FIXTURE),
+            WatchLimits::from_args(&args),
+        ) {
+            Ok(_) => panic!("record-count limit must reject the fixture"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("record count"), "{error}");
+
+        let args = crate::WatchLimitArgs {
+            max_episodes: 1,
+            ..Default::default()
+        };
+        let error = match TrajectoryWatch::from_reader_with_limits(
+            Cursor::new(TRAJECTORY_FIXTURE),
+            WatchLimits::from_args(&args),
+        ) {
+            Ok(_) => panic!("episode-count limit must reject the fixture"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("episode count"), "{error}");
+
+        let args = crate::WatchLimitArgs {
+            max_transitions_per_episode: 0,
+            ..Default::default()
+        };
+        let error = match TrajectoryWatch::from_reader_with_limits(
+            Cursor::new(TRAJECTORY_FIXTURE),
+            WatchLimits::from_args(&args),
+        ) {
+            Ok(_) => panic!("transition-count limit must reject the fixture"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("transitions per episode"),
+            "{error}"
+        );
+    }
+
+    fn assert_buffer_symbols_are_control_free(buffer: &Buffer) {
+        let area = *buffer.area();
+        for y in area.top()..area.bottom() {
+            for x in area.left()..area.right() {
+                let symbol = buffer.cell((x, y)).map_or("", |cell| cell.symbol());
+                assert!(
+                    !symbol.chars().any(char::is_control),
+                    "buffer cell at ({x}, {y}) contains a terminal control: {symbol:?}"
+                );
+            }
+        }
     }
 
     fn temp_path(prefix: &str, extension: &str) -> std::path::PathBuf {

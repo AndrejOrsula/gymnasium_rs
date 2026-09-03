@@ -2,8 +2,11 @@ use std::str::FromStr;
 
 use gymnasium::{RenderMode, VectorAutoResetMode};
 
+use crate::formatting::escape_terminal_text;
+
 pub(crate) fn parse_render_mode(value: &str) -> Result<RenderMode, String> {
-    RenderMode::from_str(value).map_err(|()| format!("invalid render mode '{value}'"))
+    RenderMode::from_str(value)
+        .map_err(|()| escape_terminal_text(&format!("invalid render mode '{value}'")))
 }
 
 pub(crate) fn parse_vector_auto_reset_mode(value: &str) -> Result<VectorAutoResetMode, String> {
@@ -11,9 +14,9 @@ pub(crate) fn parse_vector_auto_reset_mode(value: &str) -> Result<VectorAutoRese
         "next_step" => Ok(VectorAutoResetMode::NextStep),
         "same_step" => Ok(VectorAutoResetMode::SameStep),
         "disabled" => Ok(VectorAutoResetMode::Disabled),
-        _ => Err(format!(
+        _ => Err(escape_terminal_text(&format!(
             "invalid vector autoreset mode '{value}'; expected next_step, same_step, or disabled"
-        )),
+        ))),
     }
 }
 

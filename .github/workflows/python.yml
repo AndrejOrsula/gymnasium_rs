@@ -17,8 +17,38 @@ concurrency:
 env:
   CARGO_TERM_COLOR: always
   PYTHON_VERSION: "3.10"
+  PACKAGE_NAME: gymnasium_rs
+  PACKAGE_VERSION: "0.1.0"
 
 jobs:
+  # Release publication is fail-closed.  This job has no checkout/build work,
+  # so a published-release event with no PyPI credential stops before artifact
+  # jobs start.  The two accepted tag spellings keep the package version check
+  # deterministic while allowing a v-prefixed tag.
+  # On workflow_dispatch this job deliberately succeeds without reading a
+  # credential, so manual runs can build and test wheels without publishing.
+  release_credentials:
+    runs-on: ubuntu-latest
+    env:
+      PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Require PyPI credential and matching release version
+        if: ${{ github.event_name == 'release' }}
+        shell: bash
+        run: |
+          if [[ -z "${PYPI_TOKEN}" ]]; then
+            echo "::error::PYPI_TOKEN is required for a published release"
+            exit 1
+          fi
+          case "${RELEASE_TAG}" in
+            "${PACKAGE_VERSION}"|"v${PACKAGE_VERSION}") ;;
+            *)
+              echo "::error::release tag ${RELEASE_TAG} does not identify gymnasium_rs ${PACKAGE_VERSION}"
+              exit 1
+              ;;
+          esac
+
   pytest:
     runs-on: ubuntu-latest
     steps:
@@ -31,58 +61,84 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       - name: pip install
-        run: pip install .[test]
+        run: pip install '.[test]'
       - name: pytest
         run: pytest
 
   wheels_sdist:
-    if: ${{ github.event_name == 'release' }}
-    needs: pytest
+    if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
+    needs:
+      - pytest
+      - release_credentials
     runs-on: ubuntu-latest
     steps:
       - uses: actions/checkout@v7
+      - name: Check release version against workspace manifests
+        run: python3 .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
+      - name: Test release checkers
+        run: python .github/scripts/test_release_scripts.py
 
       - name: Build sdist
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           command: sdist
+          maturin-version: v1.13.1
           args: --out dist
+      - name: Check sdist manifest
+        run: python .github/scripts/check_release_artifacts.py --dist dist --version "${{ env.PACKAGE_VERSION }}" --mode sdist
       - name: Upload sdist
         uses: actions/upload-artifact@v7
         with:
-          name: wheels
+          name: release-artifacts-sdist
           path: dist
+          if-no-files-found: error
 
   wheels_linux:
-    if: ${{ github.event_name == 'release' }}
-    needs: pytest
+    if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
+    needs:
+      - pytest
+      - release_credentials
     runs-on: ubuntu-latest
     strategy:
       fail-fast: false
       matrix:
-        target: [x86_64, aarch64]
+        # Linux aarch64 is a cross-build on hosted x86_64 runners.  It is not
+        # in the release manifest until a native or emulated smoke runner is
+        # provisioned; a built-but-unexecuted wheel cannot count as support.
+        target: [x86_64]
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Check release version against workspace manifests
+        run: python .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
 
+      - name: Assert native Linux x86_64 runner
+        run: |
+          python -c "import platform, sys; actual = platform.machine().lower(); assert actual == 'x86_64', actual; assert sys.version_info[:2] == (3, 10), sys.version"
       - name: Build wheels
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
+          maturin-version: v1.13.1
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          args: --release --locked --compatibility pypi -i python3.10 --out dist
           sccache: "true"
-          manylinux: auto
+          manylinux: "2_28"
+      - name: Install and smoke wheel (native Linux x86_64)
+        run: python .github/scripts/wheel_smoke.py --dist dist --version "${{ env.PACKAGE_VERSION }}" --target linux-x86_64
       - name: Upload wheels
         uses: actions/upload-artifact@v7
         with:
-          name: wheels
-          path: dist
+          name: release-artifacts-linux-x86_64
+          path: dist/*.whl
+          if-no-files-found: error
 
   wheels_windows:
-    if: ${{ github.event_name == 'release' }}
-    needs: pytest
+    if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
+    needs:
+      - pytest
+      - release_credentials
     runs-on: windows-latest
     strategy:
       fail-fast: false
@@ -94,44 +150,76 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
           architecture: ${{ matrix.target }}
+      - name: Check release version against workspace manifests
+        run: python .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
 
+      - name: Assert native Windows x86_64 runner
+        run: python -c "import platform, sys; actual = platform.machine().lower(); assert actual in {'amd64', 'x86_64'}, actual; assert sys.version_info[:2] == (3, 10), sys.version"
       - name: Build wheels
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
+          maturin-version: v1.13.1
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          args: --release --locked --compatibility pypi -i python --out dist
           sccache: "true"
+      - name: Install and smoke wheel (native Windows x86_64)
+        run: python .github/scripts/wheel_smoke.py --dist dist --version "${{ env.PACKAGE_VERSION }}" --target windows-x86_64
       - name: Upload wheels
         uses: actions/upload-artifact@v7
         with:
-          name: wheels
-          path: dist
+          name: release-artifacts-windows-x86_64
+          path: dist/*.whl
+          if-no-files-found: error
 
   wheels_macos:
-    if: ${{ github.event_name == 'release' }}
-    needs: pytest
-    runs-on: macos-latest
+    if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}
+    needs:
+      - pytest
+      - release_credentials
     strategy:
       fail-fast: false
       matrix:
-        target: [x86_64, aarch64]
+        include:
+          - target: x86_64
+            # GitHub's macos-15-intel hosted label is the native macOS Intel image.
+            runner: macos-15-intel
+            runner_arch: x86_64
+            smoke_target: macos-x86_64
+            artifact: macos-x86_64
+          - target: aarch64
+            # GitHub's macos-15 hosted label is a current native arm64 image.
+            runner: macos-15
+            runner_arch: arm64
+            smoke_target: macos-aarch64
+            artifact: macos-aarch64
+    runs-on: ${{ matrix.runner }}
     steps:
       - uses: actions/checkout@v7
       - uses: actions/setup-python@v7
         with:
           python-version: ${{ env.PYTHON_VERSION }}
+      - name: Check release version against workspace manifests
+        run: python .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
 
+      - name: Assert native macOS ${{ matrix.runner_arch }} runner
+        run: |
+          test "$(uname -m)" = "${{ matrix.runner_arch }}"
+          python -c "import platform, sys; actual = platform.machine().lower(); expected = '${{ matrix.runner_arch }}'; assert actual == expected, (actual, expected); assert sys.version_info[:2] == (3, 10), sys.version"
       - name: Build wheels
-        uses: PyO3/maturin-action@v1
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
+          maturin-version: v1.13.1
           target: ${{ matrix.target }}
-          args: --release --out dist --find-interpreter
+          args: --release --locked --compatibility pypi -i python --out dist
           sccache: "true"
+      - name: Install and smoke wheel (native macOS ${{ matrix.smoke_target }})
+        run: python .github/scripts/wheel_smoke.py --dist dist --version "${{ env.PACKAGE_VERSION }}" --target "${{ matrix.smoke_target }}"
       - name: Upload wheels
         uses: actions/upload-artifact@v7
         with:
-          name: wheels
-          path: dist
+          name: release-artifacts-${{ matrix.artifact }}
+          path: dist/*.whl
+          if-no-files-found: error
 
   pypi_release:
     permissions:
@@ -142,18 +230,27 @@ jobs:
       - wheels_linux
       - wheels_windows
       - wheels_macos
+      - release_credentials
     runs-on: ubuntu-latest
     env:
       MATURIN_PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}
     steps:
+      - uses: actions/checkout@v7
+      - name: Check release version against workspace manifests
+        run: python .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
       - name: Download wheels
-        if: ${{ env.MATURIN_PYPI_TOKEN != '' }}
         uses: actions/download-artifact@v8
         with:
-          name: wheels
-      - name: Publish to PyPI
-        if: ${{ env.MATURIN_PYPI_TOKEN != '' }}
-        uses: PyO3/maturin-action@v1
+          pattern: release-artifacts-*
+          merge-multiple: true
+          path: dist
+      - name: Check complete release artifact manifest
+        run: python .github/scripts/check_release_artifacts.py --dist dist --version "${{ env.PACKAGE_VERSION }}"
+      - name: Publish exact release artifacts to PyPI
+        uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           command: upload
-          args: --skip-existing *
+          maturin-version: v1.13.1
+          args: dist/*
+      - name: Verify exact PyPI files and version
+        run: python .github/scripts/verify_pypi_release.py --dist dist --version "${{ env.PACKAGE_VERSION }}"

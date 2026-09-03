@@ -2,14 +2,91 @@ use std::borrow::Cow;
 
 use crate::{
     env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn},
+    utils::error::catch_provider_call,
     EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
 };
 
 fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {
+    environment_operation_error(operation, MutationDisposition::ProviderUnknown, source)
+}
+
+fn environment_operation_error(
+    operation: EnvironmentOperation,
+    disposition: MutationDisposition,
+    source: GymnasiumError,
+) -> GymnasiumError {
     GymnasiumError::EnvironmentOperationError {
         operation,
-        disposition: MutationDisposition::ProviderUnknown,
+        disposition,
         source: Box::new(source),
+    }
+}
+
+/// Tracks the independent stages of a wrapper close operation.
+///
+/// The stage flags are set before provider or wrapper code runs. This makes a close operation
+/// terminal even when a stage reports an error (or unwinds before later stages can run).
+pub(super) struct CloseState {
+    started: bool,
+    pre_attempted: Vec<bool>,
+    inner_attempted: bool,
+    post_attempted: Vec<bool>,
+    failed: bool,
+}
+
+impl CloseState {
+    pub(super) fn new(wrapper_count: usize) -> Self {
+        Self {
+            started: false,
+            pre_attempted: vec![false; wrapper_count],
+            inner_attempted: false,
+            post_attempted: vec![false; wrapper_count],
+            failed: false,
+        }
+    }
+
+    pub(super) fn add_wrapper(&mut self) {
+        self.pre_attempted.push(false);
+        self.post_attempted.push(false);
+    }
+}
+
+/// Return close failures in deterministic stage order, preserving the existing provider-unknown
+/// close error for one failure and pairing the first failure with a labelled aggregate for later
+/// failures.
+pub(super) fn finish_close(failures: Vec<(String, GymnasiumError)>) -> Result<()> {
+    let mut failures = failures.into_iter();
+    let Some((first_stage, first_source)) = failures.next() else {
+        return Ok(());
+    };
+    let primary = provider_unknown(
+        EnvironmentOperation::Close,
+        GymnasiumError::DependencyError(format!("{first_stage}: {first_source}")),
+    );
+    let additional = failures
+        .map(|(stage, source)| format!("{stage}: {source}"))
+        .collect::<Vec<_>>();
+    if additional.is_empty() {
+        Err(primary)
+    } else {
+        let cleanup = provider_unknown(
+            EnvironmentOperation::Close,
+            GymnasiumError::DependencyError(additional.join("; ")),
+        );
+        Err(GymnasiumError::PrimaryAndCleanupError {
+            primary: Box::new(primary),
+            cleanup: Box::new(cleanup),
+        })
+    }
+}
+
+pub(super) fn close_already_attempted() -> GymnasiumError {
+    GymnasiumError::EnvironmentOperationError {
+        operation: EnvironmentOperation::Close,
+        disposition: MutationDisposition::Closed,
+        source: Box::new(GymnasiumError::EnvLifecycleError(
+            "close was already attempted and is terminal".to_string(),
+        )),
     }
 }
 
@@ -161,6 +238,8 @@ pub struct WrappedEnv<E: Env> {
     wrappers: Vec<Box<dyn Wrapper<E>>>,
     action_space: E::ActionSpace,
     observation_space: E::ObservationSpace,
+    close_state: CloseState,
+    disposition: MutationDisposition,
 }
 
 impl<E: Env> WrappedEnv<E> {
@@ -182,6 +261,8 @@ impl<E: Env> WrappedEnv<E> {
             wrappers: Vec::new(),
             action_space,
             observation_space,
+            close_state: CloseState::new(0),
+            disposition: MutationDisposition::Unchanged,
         }
     }
 
@@ -197,19 +278,87 @@ impl<E: Env> WrappedEnv<E> {
         self.env
     }
 
-    /// Add a single [`Wrapper`] instance to the end of the sequence of wrappers.
+    /// Returns the last known provider mutation disposition.
     ///
-    /// Space overrides are evaluated once when the wrapper is added. Implementations
-    /// must therefore derive them from immutable wrapper configuration, not runtime
-    /// state changed by lifecycle hooks.
-    pub fn add_wrapper(&mut self, wrapper: impl Wrapper<E> + 'static) {
+    /// A failed step/reset/render hook or inner call makes the provider state unknown until a
+    /// reset succeeds. A close attempt is terminal and reports [`MutationDisposition::Closed`].
+    #[must_use]
+    pub const fn disposition(&self) -> MutationDisposition {
+        self.disposition
+    }
+
+    fn ensure_operation_allowed(&self, operation: EnvironmentOperation) -> Result<()> {
+        if self.close_state.started {
+            return Err(environment_operation_error(
+                operation,
+                MutationDisposition::Closed,
+                GymnasiumError::EnvLifecycleError(format!("{operation} called after close")),
+            ));
+        }
+        if !matches!(self.disposition, MutationDisposition::Unchanged)
+            && !matches!(operation, EnvironmentOperation::Reset)
+        {
+            return Err(environment_operation_error(
+                operation,
+                self.disposition,
+                GymnasiumError::EnvLifecycleError(format!(
+                    "{operation} called while wrapped provider state is unknown; call reset first"
+                )),
+            ));
+        }
+        Ok(())
+    }
+
+    fn fail_operation<T>(
+        &mut self,
+        operation: EnvironmentOperation,
+        source: GymnasiumError,
+    ) -> Result<T> {
+        self.disposition = MutationDisposition::ProviderUnknown;
+        Err(provider_unknown(operation, source))
+    }
+
+    fn try_add_wrapper_inner(&mut self, wrapper: impl Wrapper<E> + 'static) -> Result<()> {
+        if self.close_state.started {
+            return Err(GymnasiumError::EnvLifecycleError(
+                "add_wrapper called after close".to_string(),
+            ));
+        }
+        if !matches!(self.disposition, MutationDisposition::Unchanged) {
+            return Err(GymnasiumError::EnvLifecycleError(
+                "add_wrapper called while wrapped provider state is unknown; call reset first"
+                    .to_string(),
+            ));
+        }
         self.action_space = wrapper
             .action_space(&self.env, Cow::Borrowed(&self.action_space))
             .into_owned();
         self.observation_space = wrapper
             .observation_space(&self.env, Cow::Borrowed(&self.observation_space))
             .into_owned();
+        self.close_state.add_wrapper();
         self.wrappers.push(Box::new(wrapper));
+        Ok(())
+    }
+
+    /// Fallibly add one wrapper, refusing mutation after close or an unknown provider failure.
+    pub fn try_add_wrapper(&mut self, wrapper: impl Wrapper<E> + 'static) -> Result<()> {
+        self.try_add_wrapper_inner(wrapper)
+    }
+
+    /// Add a single [`Wrapper`] instance to the end of the sequence of wrappers.
+    ///
+    /// Space overrides are evaluated once when the wrapper is added. Implementations
+    /// must therefore derive them from immutable wrapper configuration, not runtime
+    /// state changed by lifecycle hooks.
+    ///
+    /// # Panics
+    ///
+    /// Panics if close has started or a prior lifecycle operation left the provider state
+    /// unknown. Use [`Self::try_add_wrapper`] when the failure must be handled as a result.
+    pub fn add_wrapper(&mut self, wrapper: impl Wrapper<E> + 'static) {
+        self.try_add_wrapper(wrapper)
+            .expect("WrappedEnv::add_wrapper called on a closed or unknown provider");
     }
 
     /// Add multiple [`Wrapper`] instances to the end of the sequence of wrappers.
@@ -242,37 +391,28 @@ impl<E: Env> WrappedEnv<E> {
     }
 
     /// Wrapper for [`Env::step()`] that applies all [`Wrapper`] instances in sequence.
-    pub fn step(&mut self, mut action: E::ActionTensorLike) -> Result<StepReturn<E>> {
+    pub fn step(&mut self, action: E::ActionTensorLike) -> Result<StepReturn<E>> {
+        self.ensure_operation_allowed(EnvironmentOperation::Step)?;
+        match catch_provider_call(EnvironmentOperation::Step, || self.step_inner(action)) {
+            Ok(step_return) => Ok(step_return),
+            Err(source) => self.fail_operation(EnvironmentOperation::Step, source),
+        }
+    }
+
+    fn step_inner(&mut self, mut action: E::ActionTensorLike) -> Result<StepReturn<E>> {
         for wrapper in &mut self.wrappers {
-            wrapper
-                .wrap_action(&self.env, &mut action)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
-            wrapper
-                .pre_step(&self.env)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+            wrapper.wrap_action(&self.env, &mut action)?;
+            wrapper.pre_step(&self.env)?;
         }
 
-        let mut step_return = self
-            .env
-            .step(action)
-            .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+        let mut step_return = self.env.step(action)?;
 
         for wrapper in &mut self.wrappers {
-            wrapper
-                .post_step(&self.env)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
-            wrapper
-                .wrap_step_return(&self.env, &mut step_return)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
-            wrapper
-                .wrap_observation(&self.env, &mut step_return.observation)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
-            wrapper
-                .wrap_reward(&self.env, &mut step_return.reward)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
-            wrapper
-                .wrap_info(&self.env, &mut step_return.info)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
+            wrapper.post_step(&self.env)?;
+            wrapper.wrap_step_return(&self.env, &mut step_return)?;
+            wrapper.wrap_observation(&self.env, &mut step_return.observation)?;
+            wrapper.wrap_reward(&self.env, &mut step_return.reward)?;
+            wrapper.wrap_info(&self.env, &mut step_return.info)?;
         }
 
         Ok(step_return)
@@ -280,87 +420,77 @@ impl<E: Env> WrappedEnv<E> {
 
     /// Wrapper for [`Env::reset()`] that applies all [`Wrapper`] instances in sequence.
     pub fn reset(&mut self) -> Result<ResetReturn<E>> {
+        self.ensure_operation_allowed(EnvironmentOperation::Reset)?;
+        match catch_provider_call(EnvironmentOperation::Reset, || self.reset_inner(None)) {
+            Ok(reset_return) => {
+                self.disposition = MutationDisposition::Unchanged;
+                Ok(reset_return)
+            }
+            Err(source) => self.fail_reset(source),
+        }
+    }
+
+    fn reset_inner(&mut self, options: Option<ResetOptions>) -> Result<ResetReturn<E>> {
         for wrapper in &mut self.wrappers {
-            wrapper
-                .pre_reset(&self.env)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+            wrapper.pre_reset(&self.env)?;
         }
 
-        let mut reset_return = self
-            .env
-            .reset()
-            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+        let mut reset_return = match options {
+            Some(options) => self.env.reset_with(options)?,
+            None => self.env.reset()?,
+        };
 
         for wrapper in &mut self.wrappers {
-            wrapper
-                .post_reset(&self.env)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
-            wrapper
-                .wrap_reset_return(&self.env, &mut reset_return)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
-            wrapper
-                .wrap_observation(&self.env, &mut reset_return.observation)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
-            wrapper
-                .wrap_info(&self.env, &mut reset_return.info)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+            wrapper.post_reset(&self.env)?;
+            wrapper.wrap_reset_return(&self.env, &mut reset_return)?;
+            wrapper.wrap_observation(&self.env, &mut reset_return.observation)?;
+            wrapper.wrap_info(&self.env, &mut reset_return.info)?;
         }
 
         Ok(reset_return)
+    }
+
+    fn fail_reset<T>(&mut self, source: GymnasiumError) -> Result<T> {
+        if matches!(source, GymnasiumError::UnsupportedResetOptions { .. }) {
+            return Err(source);
+        }
+        self.fail_operation(EnvironmentOperation::Reset, source)
     }
 
     /// Wrapper for [`Env::reset_with()`] that applies all [`Wrapper`] instances in sequence,
     /// forwarding `options` to the inner [`Env`] instead of dropping them.
     pub fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<E>> {
-        for wrapper in &mut self.wrappers {
-            wrapper
-                .pre_reset(&self.env)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
+        self.ensure_operation_allowed(EnvironmentOperation::Reset)?;
+        match catch_provider_call(EnvironmentOperation::Reset, || {
+            self.reset_inner(Some(options))
+        }) {
+            Ok(reset_return) => {
+                self.disposition = MutationDisposition::Unchanged;
+                Ok(reset_return)
+            }
+            Err(source) => self.fail_reset(source),
         }
-
-        let mut reset_return = self
-            .env
-            .reset_with(options)
-            .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
-
-        for wrapper in &mut self.wrappers {
-            wrapper
-                .post_reset(&self.env)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
-            wrapper
-                .wrap_reset_return(&self.env, &mut reset_return)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
-            wrapper
-                .wrap_observation(&self.env, &mut reset_return.observation)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
-            wrapper
-                .wrap_info(&self.env, &mut reset_return.info)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Reset, err))?;
-        }
-
-        Ok(reset_return)
     }
 
     /// Wrapper for [`Env::render()`] that applies all [`Wrapper`] instances in sequence.
     pub fn render(&mut self) -> Result<RenderOutput> {
+        self.ensure_operation_allowed(EnvironmentOperation::Render)?;
+        match catch_provider_call(EnvironmentOperation::Render, || self.render_inner()) {
+            Ok(render_output) => Ok(render_output),
+            Err(source) => self.fail_operation(EnvironmentOperation::Render, source),
+        }
+    }
+
+    fn render_inner(&mut self) -> Result<RenderOutput> {
         for wrapper in &mut self.wrappers {
-            wrapper
-                .pre_render(&self.env)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Render, err))?;
+            wrapper.pre_render(&self.env)?;
         }
 
-        let mut render_output = self
-            .env
-            .render()
-            .map_err(|err| provider_unknown(EnvironmentOperation::Render, err))?;
+        let mut render_output = self.env.render()?;
 
         for wrapper in &mut self.wrappers {
-            wrapper
-                .post_render(&self.env)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Render, err))?;
-            wrapper
-                .wrap_render_output(&self.env, &mut render_output)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Render, err))?;
+            wrapper.post_render(&self.env)?;
+            wrapper.wrap_render_output(&self.env, &mut render_output)?;
         }
 
         Ok(render_output)
@@ -368,23 +498,49 @@ impl<E: Env> WrappedEnv<E> {
 
     /// Wrapper for [`Env::close()`] that applies all [`Wrapper`] instances in sequence.
     pub fn close(&mut self) -> Result<()> {
-        for wrapper in &mut self.wrappers {
-            wrapper
-                .pre_close(&self.env)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Close, err))?;
+        if self.close_state.started {
+            return if self.close_state.failed {
+                Err(close_already_attempted())
+            } else {
+                Ok(())
+            };
+        }
+        self.close_state.started = true;
+        // A panic in any stage leaves close terminal and unsuccessful. A normal completion below
+        // clears this pessimistic value after every stage has been attempted.
+        self.close_state.failed = true;
+        self.disposition = MutationDisposition::Closed;
+
+        let mut failures = Vec::new();
+        for (wrapper_index, wrapper) in self.wrappers.iter_mut().enumerate() {
+            self.close_state.pre_attempted[wrapper_index] = true;
+            if let Err(source) =
+                catch_provider_call(EnvironmentOperation::Close, || wrapper.pre_close(&self.env))
+            {
+                failures.push((format!("pre_close[{wrapper_index}]"), source));
+            }
         }
 
-        self.env
-            .close()
-            .map_err(|err| provider_unknown(EnvironmentOperation::Close, err))?;
-
-        for wrapper in &mut self.wrappers {
-            wrapper
-                .post_close(&self.env)
-                .map_err(|err| provider_unknown(EnvironmentOperation::Close, err))?;
+        self.close_state.inner_attempted = true;
+        if let Err(source) = catch_provider_call(EnvironmentOperation::Close, || self.env.close()) {
+            failures.push(("inner_close".to_string(), source));
         }
 
-        Ok(())
+        for (wrapper_index, wrapper) in self.wrappers.iter_mut().enumerate() {
+            self.close_state.post_attempted[wrapper_index] = true;
+            if let Err(source) = catch_provider_call(EnvironmentOperation::Close, || {
+                wrapper.post_close(&self.env)
+            }) {
+                failures.push((format!("post_close[{wrapper_index}]"), source));
+            }
+        }
+
+        if failures.is_empty() {
+            self.close_state.failed = false;
+            Ok(())
+        } else {
+            finish_close(failures)
+        }
     }
 }
 

@@ -78,15 +78,16 @@ pub(super) fn observation_to_py(
 ) -> PyResult<Py<PyAny>> {
     use gymnasium::TensorLike;
 
-    let shape = observation.shape().to_vec();
+    // The shape is already a borrowed slice, so the previous `to_vec()` copied
+    // a value that is only read here.
     let data = observation.to_vec().map_err(gymnasium_error_to_py)?;
-    numpy_array_f32(py, &shape, data)
+    numpy_array_f32(py, observation.shape(), data)
 }
 
 pub(super) fn split_batched_observations(
     observations: &gymnasium::envs::classic_control::Observation,
 ) -> PyResult<Vec<gymnasium::envs::classic_control::Observation>> {
-    let shape = observations.shape().to_vec();
+    let shape = observations.shape();
     let Some((&num_envs, single_shape)) = shape.split_first() else {
         return Err(PyValueError::new_err(
             "Batched observations must have a leading num_envs dimension",

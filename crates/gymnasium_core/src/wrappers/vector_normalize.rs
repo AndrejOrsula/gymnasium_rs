@@ -56,11 +56,12 @@ enum Pass<'a> {
 ///   length disagrees is rejected with [`GymnasiumError::ValueError`] rather than silently
 ///   discarding the accumulated statistics.
 ///
-/// Values move through [`TensorLike::to_vec`] and [`TensorLike::replace_from_vec`], so backends
-/// retain responsibility for safe synchronization, copying, repacking and device-preserving
-/// replacement. The statistics update is staged on a copy and only committed once the backend
-/// replacement succeeds, so an export/import error cannot advance wrapper state without changing
-/// the observations. Non-finite values in primary or final observation batches are rejected before
+/// A backend that exposes [`TensorLike::with_host_write`] is normalized in place without an owned
+/// export/replacement round-trip. Backends without a sound borrowed path fall back to
+/// [`TensorLike::to_vec`] plus [`TensorLike::replace_from_vec`]; a detected borrow conflict is
+/// propagated instead of silently copied. Any statistics update is staged and every conversion is
+/// validated before borrowed storage is touched; statistics are committed only after the tensor
+/// write succeeds. Non-finite values in primary or final observation batches are rejected before
 /// either the batch or running statistics are changed (updating mode; the frozen mode of
 /// [`VectorNormalizeObservation::set_update_running_mean`] instead passes NaN through untouched).
 pub struct VectorNormalizeObservation<V: VectorEnv> {
@@ -134,7 +135,7 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
     /// deliberate differences from the updating path beyond skipping the update itself:
     ///
     /// - `count == 0` is the identity (nothing established yet, nothing transformed), exactly as
-    ///   [`RunningMeanStd::normalize_in_place`] treats it.
+    ///   `RunningMeanStd::normalize_in_place` treats it.
     /// - NaN values pass through untouched instead of being rejected: a frozen transform declines
     ///   to "fix" (or fail on) upstream NaN it cannot fold into statistics anyway. Non-NaN
     ///   non-finite values flow through the arithmetic unvalidated (`±inf` stays `±inf`), whereas
@@ -230,24 +231,8 @@ impl<V: VectorEnv> VectorNormalizeObservation<V>
 where
     V::DType: Float,
 {
-    /// Shared body of both observation hooks, so the primary and final-observation paths cannot
-    /// drift apart in anything but the row selection and the stat-update policy encoded in
-    /// `pass`.
-    fn normalize_batch(
-        &mut self,
-        env: &V,
-        observations: &mut V::BatchedTensorLike,
-        pass: Pass<'_>,
-    ) -> Result<()> {
-        self.validate_configuration()?;
-        if !self.update_running_mean {
-            // Frozen: transform-only for BOTH passes, statistics untouched
-            // (see `set_update_running_mean`).
-            return self.frozen_normalize_batch(env, observations, &pass);
-        }
-        let num_envs = env.num_envs();
-        let values = observations.to_vec()?;
-        if let Pass::FinalOnly(mask) = &pass {
+    fn validate_pass(num_envs: usize, pass: &Pass<'_>) -> Result<()> {
+        if let Pass::FinalOnly(mask) = pass {
             if mask.len() != num_envs {
                 return Err(GymnasiumError::ValueError(format!(
                     "VectorNormalizeObservation final-observation mask has {} element(s), expected {}",
@@ -256,8 +241,28 @@ where
                 )));
             }
         }
+        Ok(())
+    }
 
-        let mut sample_values = Vec::with_capacity(values.len());
+    fn pass_selects(pass: &Pass<'_>, worker_index: usize) -> bool {
+        match pass {
+            Pass::Primary => true,
+            Pass::FinalOnly(mask) => mask.get(worker_index).copied().unwrap_or(false),
+        }
+    }
+
+    /// Normalize one logical host slice after its provider guard has been acquired.
+    ///
+    /// The boolean reports whether values changed. The optional statistics value is committed by
+    /// the caller only after an owned fallback has been replaced successfully (or immediately
+    /// after this helper returns through the borrowed-write path).
+    fn normalize_updating_values(
+        &self,
+        num_envs: usize,
+        values: &mut [V::DType],
+        pass: &Pass<'_>,
+    ) -> Result<(bool, Option<RunningMeanStd>)> {
+        let mut staged_values = Vec::with_capacity(values.len());
         for (index, value) in values.iter().enumerate() {
             if !value.is_finite() {
                 return Err(GymnasiumError::ValueError(format!(
@@ -274,11 +279,11 @@ where
                     "VectorNormalizeObservation sample value at index {index} must be finite"
                 )));
             }
-            sample_values.push(converted);
+            staged_values.push(converted);
         }
 
         if num_envs == 0 || values.is_empty() {
-            return Ok(());
+            return Ok((false, None));
         }
         if values.len() % num_envs != 0 {
             return Err(GymnasiumError::ValueError(format!(
@@ -289,7 +294,7 @@ where
         }
         let row_len = values.len() / num_envs;
         if row_len == 0 {
-            return Ok(());
+            return Ok((false, None));
         }
 
         let established = self.stats.mean().len();
@@ -300,26 +305,14 @@ where
             )));
         }
 
-        let selected = |worker_index: usize| match pass {
-            Pass::Primary => true,
-            Pass::FinalOnly(mask) => mask.get(worker_index).copied().unwrap_or(false),
-        };
-
-        let mut rows: Vec<Vec<f64>> = sample_values
-            .chunks(row_len)
-            .map(ToOwned::to_owned)
-            .collect();
-
-        // The primary pass stages the update on a copy of the running statistics until the
-        // backend replacement succeeds, so an export/import error cannot advance wrapper state
-        // without changing the observations. The final-observation pass is transform-only: it
-        // normalizes with the current statistics directly and pays no statistics clone.
-        let staged = match &pass {
+        // The primary pass stages the update on a copy of the running statistics. The
+        // final-observation pass is transform-only and pays no statistics clone.
+        let staged = match pass {
             Pass::Primary => {
                 let mut staged = self.stats.clone();
                 // Every worker row updates the shared estimator before any row is normalized, so
                 // all lanes of one batch are normalized with the same statistics.
-                for row in &rows {
+                for row in staged_values.chunks(row_len) {
                     staged.update(row)?;
                 }
                 Some(staged)
@@ -327,17 +320,22 @@ where
             Pass::FinalOnly(_) => None,
         };
         let stats = staged.as_ref().unwrap_or(&self.stats);
-        for (worker_index, row) in rows.iter_mut().enumerate() {
-            if selected(worker_index) {
+        for (worker_index, row) in staged_values.chunks_mut(row_len).enumerate() {
+            if Self::pass_selects(pass, worker_index) {
                 stats.normalize_in_place(row, self.epsilon)?;
             }
         }
 
-        let mut converted_values = Vec::with_capacity(values.len());
-        for (worker_index, (chunk, row)) in values.chunks(row_len).zip(rows.iter()).enumerate() {
-            if !selected(worker_index) {
-                // Not normalized: preserve the original dtype values exactly.
-                converted_values.extend(chunk.iter().cloned());
+        let changed = (0..num_envs).any(|worker_index| Self::pass_selects(pass, worker_index));
+        if !changed {
+            return Ok((false, staged));
+        }
+
+        // Validate every deterministic cast before touching borrowed provider storage. Repeating
+        // the cast in the write pass avoids another full-size converted-values allocation while
+        // retaining all-or-nothing mutation.
+        for (worker_index, row) in staged_values.chunks(row_len).enumerate() {
+            if !Self::pass_selects(pass, worker_index) {
                 continue;
             }
             for (index, normalized) in row.iter().enumerate() {
@@ -351,42 +349,71 @@ where
                         "VectorNormalizeObservation normalized value at row {worker_index}, index {index} became non-finite"
                     )));
                 }
-                converted_values.push(converted);
+            }
+        }
+        for (worker_index, (chunk, row)) in values
+            .chunks_mut(row_len)
+            .zip(staged_values.chunks(row_len))
+            .enumerate()
+        {
+            if !Self::pass_selects(pass, worker_index) {
+                continue;
+            }
+            for (value, normalized) in chunk.iter_mut().zip(row.iter()) {
+                *value = num_traits::cast::<f64, V::DType>(*normalized)
+                    .expect("normalized value cast was validated in the preceding pass");
             }
         }
 
-        observations.replace_from_vec(converted_values)?;
+        Ok((true, staged))
+    }
+
+    /// Shared body of both observation hooks, so the primary and final-observation paths cannot
+    /// drift apart in anything but the row selection and the stat-update policy encoded in
+    /// `pass`.
+    fn normalize_batch(
+        &mut self,
+        env: &V,
+        observations: &mut V::BatchedTensorLike,
+        pass: Pass<'_>,
+    ) -> Result<()> {
+        self.validate_configuration()?;
+        let num_envs = env.num_envs();
+        Self::validate_pass(num_envs, &pass)?;
+        if !self.update_running_mean {
+            // Frozen: transform-only for BOTH passes, statistics untouched
+            // (see `set_update_running_mean`).
+            return self.frozen_normalize_batch(env, observations, &pass);
+        }
+        if let Some(outcome) = observations
+            .with_host_write(|values| self.normalize_updating_values(num_envs, values, &pass))?
+        {
+            let (_, staged) = outcome?;
+            if let Some(staged) = staged {
+                self.stats = staged;
+            }
+            return Ok(());
+        }
+
+        let mut values = observations.to_vec()?;
+        let (changed, staged) = self.normalize_updating_values(num_envs, &mut values, &pass)?;
+        if changed {
+            observations.replace_from_vec(values)?;
+        }
         if let Some(staged) = staged {
             self.stats = staged;
         }
         Ok(())
     }
 
-    /// The frozen counterpart of [`VectorNormalizeObservation::normalize_batch`] (see
-    /// [`VectorNormalizeObservation::set_update_running_mean`]): the f64 transform with the
-    /// CURRENT statistics over the rows `pass` selects, touching neither the statistics nor NaN
-    /// values. The batch is rewritten only after every selected element converted, so an error
-    /// leaves the observations unchanged.
-    fn frozen_normalize_batch(
+    fn frozen_normalize_values(
         &self,
-        env: &V,
-        observations: &mut V::BatchedTensorLike,
+        num_envs: usize,
+        values: &mut [V::DType],
         pass: &Pass<'_>,
-    ) -> Result<()> {
-        let num_envs = env.num_envs();
-        let mut values = observations.to_vec()?;
-        if let Pass::FinalOnly(mask) = pass {
-            if mask.len() != num_envs {
-                return Err(GymnasiumError::ValueError(format!(
-                    "VectorNormalizeObservation final-observation mask has {} element(s), expected {}",
-                    mask.len(),
-                    num_envs
-                )));
-            }
-        }
-
+    ) -> Result<bool> {
         if num_envs == 0 || values.is_empty() {
-            return Ok(());
+            return Ok(false);
         }
         if values.len() % num_envs != 0 {
             return Err(GymnasiumError::ValueError(format!(
@@ -396,12 +423,8 @@ where
             )));
         }
         let row_len = values.len() / num_envs;
-        if row_len == 0 {
-            return Ok(());
-        }
-        if self.stats.count() == 0 {
-            // Nothing established yet: identity, matching `RunningMeanStd::normalize_in_place`.
-            return Ok(());
+        if row_len == 0 || self.stats.count() == 0 {
+            return Ok(false);
         }
         let established = self.stats.mean().len();
         if established != row_len {
@@ -413,8 +436,6 @@ where
 
         let count = self.stats.count() as f64;
         let mean = self.stats.mean();
-        // Precomputed f64 denominators, one per dimension: `sqrt(m2/count + epsilon)`, the same
-        // standard deviation the updating path divides by.
         let denominators = self
             .stats
             .m2()
@@ -432,20 +453,18 @@ where
             ));
         }
 
-        let selected = |worker_index: usize| match pass {
-            Pass::Primary => true,
-            Pass::FinalOnly(mask) => mask.get(worker_index).copied().unwrap_or(false),
-        };
+        let changed = (0..num_envs).any(|worker_index| Self::pass_selects(pass, worker_index));
+        if !changed {
+            return Ok(false);
+        }
 
-        for (worker_index, row) in values.chunks_mut(row_len).enumerate() {
-            if !selected(worker_index) {
-                // Not selected: preserve the original dtype values exactly.
+        // Validate all conversions before the second, mutation-only pass.
+        for (worker_index, row) in values.chunks(row_len).enumerate() {
+            if !Self::pass_selects(pass, worker_index) {
                 continue;
             }
-            for (index, value) in row.iter_mut().enumerate() {
+            for (index, value) in row.iter().enumerate() {
                 if value.is_nan() {
-                    // NaN passes through untouched (bit-preserved: the original dtype value is
-                    // kept rather than round-tripped through f64).
                     continue;
                 }
                 let widened = value.to_f64().ok_or_else(|| {
@@ -454,15 +473,56 @@ where
                     ))
                 })?;
                 let normalized = (widened - mean[index]) / denominators[index];
-                *value = num_traits::cast::<f64, V::DType>(normalized).ok_or_else(|| {
+                num_traits::cast::<f64, V::DType>(normalized).ok_or_else(|| {
                     GymnasiumError::TypeError(format!(
                         "VectorNormalizeObservation normalized value at row {worker_index}, index {index} cannot be represented by the observation dtype"
                     ))
                 })?;
             }
         }
+        for (worker_index, row) in values.chunks_mut(row_len).enumerate() {
+            if !Self::pass_selects(pass, worker_index) {
+                continue;
+            }
+            for (index, value) in row.iter_mut().enumerate() {
+                if value.is_nan() {
+                    continue;
+                }
+                let widened = value
+                    .to_f64()
+                    .expect("sample conversion was validated in the preceding pass");
+                let normalized = (widened - mean[index]) / denominators[index];
+                *value = num_traits::cast::<f64, V::DType>(normalized)
+                    .expect("normalized value cast was validated in the preceding pass");
+            }
+        }
+        Ok(true)
+    }
 
-        observations.replace_from_vec(values)?;
+    /// The frozen counterpart of [`VectorNormalizeObservation::normalize_batch`] (see
+    /// [`VectorNormalizeObservation::set_update_running_mean`]): the f64 transform with the
+    /// CURRENT statistics over the rows `pass` selects, touching neither the statistics nor NaN
+    /// values. The batch is rewritten only after every selected element converted, so an error
+    /// leaves the observations unchanged.
+    fn frozen_normalize_batch(
+        &self,
+        env: &V,
+        observations: &mut V::BatchedTensorLike,
+        pass: &Pass<'_>,
+    ) -> Result<()> {
+        let num_envs = env.num_envs();
+        Self::validate_pass(num_envs, pass)?;
+        if let Some(applied) = observations
+            .with_host_write(|values| self.frozen_normalize_values(num_envs, values, pass))?
+        {
+            applied?;
+            return Ok(());
+        }
+
+        let mut values = observations.to_vec()?;
+        if self.frozen_normalize_values(num_envs, &mut values, pass)? {
+            observations.replace_from_vec(values)?;
+        }
         Ok(())
     }
 }
@@ -736,6 +796,62 @@ mod tests {
         assert_eq!(flat(&observations)[0], 1.0);
         assert!(flat(&observations)[1].is_nan());
         assert_eq!(wrapper.count(), 0);
+    }
+
+    #[test]
+    fn stats_failure_after_one_row_leaves_tensor_and_state_unchanged() {
+        let env = probe_env(2);
+        let mut wrapper = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+        wrapper
+            .set_state(NormalizeObservationState {
+                mean: vec![0.0],
+                m2: vec![0.0],
+                count: u64::MAX - 1,
+            })
+            .expect("a max-minus-one count is a valid restored state");
+        let state_before = wrapper.state();
+        let mut observations = batch(2, vec![0.0, 0.0]);
+        let values_before = flat(&observations);
+
+        let error = wrapper
+            .wrap_batched_observation(&env, &mut observations)
+            .expect_err("the second row must report count overflow");
+
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert_eq!(flat(&observations), values_before);
+        assert_eq!(wrapper.state(), state_before);
+    }
+
+    #[test]
+    fn cast_failure_leaves_tensor_and_state_unchanged() {
+        let env = probe_env(1);
+        let max = f64::from(f32::MAX);
+        let mut wrapper = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+        wrapper
+            .set_state(NormalizeObservationState {
+                mean: vec![-max],
+                m2: vec![1.0 - 1e-8],
+                count: 1,
+            })
+            .expect("finite restored statistics must be accepted");
+        let state_before = wrapper.state();
+        let mut observations = batch(1, vec![f32::MAX]);
+        let values_before = flat(&observations);
+
+        let error = wrapper
+            .wrap_final_observations(&env, &mut observations, &[true])
+            .expect_err("a normalized value outside f32 must be rejected");
+
+        assert!(matches!(
+            error,
+            GymnasiumError::TypeError(_) | GymnasiumError::ValueError(_)
+        ));
+        assert!(
+            error.to_string().contains("normalized value"),
+            "unexpected cast error: {error}"
+        );
+        assert_eq!(flat(&observations), values_before);
+        assert_eq!(wrapper.state(), state_before);
     }
 
     #[test]

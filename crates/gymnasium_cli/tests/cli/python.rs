@@ -11,7 +11,9 @@ use crate::{
 #[cfg(feature = "python")]
 fn check_runs_against_python_continuous_env_when_python_feature_is_enabled() {
     if !python_gymnasium_available() {
-        eprintln!("Skipping Python CLI check smoke because Python Gymnasium is not installed");
+        eprintln!(
+            "Skipping Python CLI check smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+        );
         return;
     }
 
@@ -28,7 +30,9 @@ fn check_runs_against_python_continuous_env_when_python_feature_is_enabled() {
 #[cfg(feature = "python")]
 fn check_runs_against_python_discrete_env_when_python_feature_is_enabled() {
     if !python_gymnasium_available() {
-        eprintln!("Skipping Python CLI check smoke because Python Gymnasium is not installed");
+        eprintln!(
+            "Skipping Python CLI check smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+        );
         return;
     }
 
@@ -45,7 +49,9 @@ fn check_runs_against_python_discrete_env_when_python_feature_is_enabled() {
 #[cfg(feature = "python")]
 fn check_closes_the_constructed_python_environment_once() {
     if !python_gymnasium_available() {
-        eprintln!("Skipping Python CLI cleanup smoke because Python Gymnasium is not installed");
+        eprintln!(
+            "Skipping Python CLI cleanup smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+        );
         return;
     }
 
@@ -111,7 +117,9 @@ gym.register(
 #[cfg(feature = "python")]
 fn check_reports_python_observation_space_errors_without_action_fallback() {
     if !python_gymnasium_available() {
-        eprintln!("Skipping Python CLI diagnostic smoke because Python Gymnasium is not installed");
+        eprintln!(
+            "Skipping Python CLI diagnostic smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+        );
         return;
     }
 
@@ -170,7 +178,9 @@ gym.register(
 #[cfg(feature = "python")]
 fn rollout_runs_against_python_continuous_env_when_python_feature_is_enabled() {
     if !python_gymnasium_available() {
-        eprintln!("Skipping Python CLI rollout smoke because Python Gymnasium is not installed");
+        eprintln!(
+            "Skipping Python CLI rollout smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+        );
         return;
     }
 
@@ -194,7 +204,9 @@ fn rollout_runs_against_python_continuous_env_when_python_feature_is_enabled() {
 #[cfg(feature = "python")]
 fn rollout_runs_against_python_discrete_env_when_python_feature_is_enabled() {
     if !python_gymnasium_available() {
-        eprintln!("Skipping Python CLI rollout smoke because Python Gymnasium is not installed");
+        eprintln!(
+            "Skipping Python CLI rollout smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+        );
         return;
     }
 
@@ -205,6 +217,88 @@ fn rollout_runs_against_python_discrete_env_when_python_feature_is_enabled() {
     assert!(stdout.contains("env_id: CartPole-v1"));
     assert!(stdout.contains("reset: shape=[4]"));
     assert!(stdout.contains("step=1"));
+}
+
+#[test]
+#[cfg(feature = "python")]
+fn rollout_escapes_python_render_controls_and_preserves_lf() {
+    if !python_gymnasium_available() {
+        eprintln!(
+            "Skipping Python CLI hostile-render smoke: python3 absent and GYMNASIUM_RS_SKIP_PYTHON_PARITY is set"
+        );
+        return;
+    }
+
+    let module_name = unique_python_module_name("gymnasium_cli_hostile_render");
+    let module_dir = write_python_module(
+        &module_name,
+        r#"
+import gymnasium as gym
+import numpy as np
+from gymnasium import spaces
+
+class HostileRenderEnv(gym.Env):
+    metadata = {"render_modes": ["text"]}
+
+    def __init__(self, render_mode=None):
+        self.render_mode = render_mode
+        self.action_space = spaces.Box(
+            low=np.array([-1.0], dtype=np.float32),
+            high=np.array([1.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+        self.observation_space = spaces.Box(
+            low=np.array([-1.0], dtype=np.float32),
+            high=np.array([1.0], dtype=np.float32),
+            dtype=np.float32,
+        )
+
+    def reset(self, *, seed=None, options=None):
+        super().reset(seed=seed)
+        return np.array([0.0], dtype=np.float32), {}
+
+    def step(self, action):
+        return np.array([0.0], dtype=np.float32), 0.0, False, False, {}
+
+    def render(self):
+        return "frame\nnext\r\u001b[31mred\u0085"
+
+gym.register(
+    id="HostileRender-v0",
+    entry_point=HostileRenderEnv,
+    disable_env_checker=True,
+)
+"#,
+    );
+    let env_id = format!("{module_name}:HostileRender-v0");
+
+    let output = gymnasium_with_pythonpath(
+        &[
+            "rollout",
+            &env_id,
+            "--render-mode",
+            "text",
+            "--steps",
+            "1",
+            "--seed",
+            "3",
+        ],
+        &module_dir,
+    );
+    std::fs::remove_dir_all(module_dir).unwrap();
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let stdout = stdout(&output);
+    assert!(
+        stdout.contains("frame\nnext\\r\\u{1b}[31mred\\u{85}"),
+        "render text must preserve LF and escape unsafe controls: {stdout:?}"
+    );
+    assert!(
+        stdout
+            .chars()
+            .all(|character| character == '\n' || !character.is_control()),
+        "render output contains a terminal control: {stdout:?}"
+    );
 }
 
 #[test]

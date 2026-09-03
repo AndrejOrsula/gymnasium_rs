@@ -1,6 +1,6 @@
 //! Per-env dynamics contracts: golden traces minted from Gymnasium's reference
-//! equations plus live Python Gymnasium parity smokes (skipped when Python
-//! Gymnasium is unavailable).
+//! equations plus live Python Gymnasium parity smokes (skipped only when the
+//! interpreter is absent and the explicit opt-out is set).
 
 use gymnasium_core::Env;
 use gymnasium_envs::{

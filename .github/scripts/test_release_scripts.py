@@ -1,0 +1,377 @@
+#!/usr/bin/env python3
+"""Semantic tests for release metadata and archive validation helpers."""
+
+from __future__ import annotations
+
+import io
+import shutil
+import tarfile
+import tempfile
+import unittest
+from pathlib import Path
+
+from check_release_artifacts import _target_for_platform, validate_sdist
+from check_release_version import WORKSPACE_CRATES, validate_release_version
+
+VERSION = "0.1.0"
+ROOT_NAME = f"gymnasium_rs-{VERSION}"
+REQUIRED_SDIST_MEMBERS = (
+    f"{ROOT_NAME}/Cargo.toml",
+    f"{ROOT_NAME}/Cargo.lock",
+    f"{ROOT_NAME}/pyproject.toml",
+    f"{ROOT_NAME}/crates/gymnasium_py/python/gymnasium_rs/__init__.py",
+)
+
+
+def _regular(name: str, data: bytes = b"payload") -> tuple[tarfile.TarInfo, bytes]:
+    info = tarfile.TarInfo(name)
+    info.size = len(data)
+    return info, data
+
+
+def _directory(name: str) -> tuple[tarfile.TarInfo, bytes]:
+    info = tarfile.TarInfo(name)
+    info.type = tarfile.DIRTYPE
+    return info, b""
+
+
+def _write_sdist(path: Path, *extra: tuple[tarfile.TarInfo, bytes]) -> None:
+    path.parent.mkdir(parents=True, exist_ok=True)
+    entries = [_directory(ROOT_NAME)]
+    entries.extend(_regular(name) for name in REQUIRED_SDIST_MEMBERS)
+    entries.extend(extra)
+    with tarfile.open(path, mode="w:gz") as archive:
+        for info, data in entries:
+            archive.addfile(info, io.BytesIO(data) if info.isreg() else None)
+
+
+def _copy_workspace_metadata(source_root: Path, destination: Path) -> Path:
+    root = destination / "repo"
+    (root / "crates").mkdir(parents=True)
+    shutil.copy2(source_root / "Cargo.toml", root / "Cargo.toml")
+    shutil.copy2(source_root / "pyproject.toml", root / "pyproject.toml")
+    for crate_name in WORKSPACE_CRATES:
+        crate = root / "crates" / crate_name
+        crate.mkdir()
+        shutil.copy2(
+            source_root / "crates" / crate_name / "Cargo.toml",
+            crate / "Cargo.toml",
+        )
+        source = crate / "src"
+        source.mkdir()
+        (
+            source / ("main.rs" if crate_name == "gymnasium_cli" else "lib.rs")
+        ).write_text(
+            "",
+            encoding="utf-8",
+        )
+    return root
+
+
+class ReleaseScriptTests(unittest.TestCase):
+    def test_linux_wheel_platform_is_exactly_manylinux_2_28_x86_64(self) -> None:
+        self.assertEqual(
+            _target_for_platform("manylinux_2_28_x86_64"),
+            "linux-x86_64",
+        )
+        for platform_tag in (
+            "manylinux_2_17_x86_64",
+            "manylinux_2_35_x86_64",
+            "manylinux2014_x86_64",
+            "musllinux_1_2_x86_64",
+        ):
+            with self.subTest(platform_tag=platform_tag):
+                with self.assertRaises(ValueError):
+                    _target_for_platform(platform_tag)
+
+    def test_valid_sdist_passes_without_extraction(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+            _write_sdist(path)
+            validate_sdist(path, VERSION)
+
+    def test_sdist_rejects_absolute_and_traversal_paths(self) -> None:
+        malicious = (
+            _regular("/absolute"),
+            _regular(f"{ROOT_NAME}/../escape"),
+            _regular(f"{ROOT_NAME}/nested/../../escape"),
+        )
+        for entry in malicious:
+            with self.subTest(name=entry[0].name):
+                with tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_release_test_"
+                ) as temp:
+                    path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+                    _write_sdist(path, entry)
+                    with self.assertRaises(ValueError):
+                        validate_sdist(path, VERSION)
+
+    def test_sdist_rejects_duplicate_and_special_members(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            duplicate = Path(temp) / f"{ROOT_NAME}.tar.gz"
+            duplicate_entry = _regular(f"{ROOT_NAME}/duplicate")
+            _write_sdist(duplicate, duplicate_entry, _regular(duplicate_entry[0].name))
+            with self.assertRaises(ValueError):
+                validate_sdist(duplicate, VERSION)
+
+        for member_type in (
+            tarfile.SYMTYPE,
+            tarfile.LNKTYPE,
+            tarfile.FIFOTYPE,
+            tarfile.CHRTYPE,
+            tarfile.BLKTYPE,
+            tarfile.GNUTYPE_SPARSE,
+        ):
+            with self.subTest(member_type=member_type):
+                with tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_release_test_"
+                ) as temp:
+                    path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+                    info = tarfile.TarInfo(f"{ROOT_NAME}/special")
+                    info.type = member_type
+                    info.linkname = f"{ROOT_NAME}/Cargo.toml"
+                    _write_sdist(path, (info, b""))
+                    with self.assertRaises(ValueError):
+                        validate_sdist(path, VERSION)
+
+    def test_sdist_rejects_pax_sparse_regular_member(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+            sparse, _ = _regular(f"{ROOT_NAME}/sparse", b"x")
+            sparse.pax_headers = {
+                "GNU.sparse.map": "0,1",
+                "GNU.sparse.size": "1",
+            }
+            _write_sdist(path, (sparse, b"x"))
+            with self.assertRaises(ValueError):
+                validate_sdist(path, VERSION)
+
+    def test_release_version_matches_current_workspace(self) -> None:
+        root = Path(__file__).resolve().parents[2]
+        validate_release_version(root, VERSION)
+        with self.assertRaises(ValueError):
+            validate_release_version(root, "9.9.9")
+
+    def test_release_version_rejects_independent_crate_version(self) -> None:
+        source_root = Path(__file__).resolve().parents[2]
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_version_test_") as temp:
+            root = _copy_workspace_metadata(source_root, Path(temp))
+            manifest = root / "crates" / "gymnasium_py" / "Cargo.toml"
+            manifest.write_text(
+                manifest.read_text(encoding="utf-8").replace(
+                    "\nversion.workspace = true", '\nversion = "9.9.9"', 1
+                ),
+                encoding="utf-8",
+            )
+            with self.assertRaises(ValueError):
+                validate_release_version(root, VERSION)
+
+    def test_release_version_rejects_internal_dependency_drift_in_all_tables(
+        self,
+    ) -> None:
+        source_root = Path(__file__).resolve().parents[2]
+
+        def normal(root: Path) -> tuple[Path, str]:
+            manifest = root / "crates" / "gymnasium" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8").replace(
+                "gymnasium_core = { workspace = true, default-features = false }",
+                'gymnasium_core = { path = "../gymnasium_core", version = "9.9.9" }',
+                1,
+            )
+
+        def build(root: Path) -> tuple[Path, str]:
+            manifest = root / "crates" / "gymnasium_core" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8") + (
+                '\n[build-dependencies]\ngymnasium_sys = { path = "../gymnasium_sys", version = "9.9.9" }\n'
+            )
+
+        def dev(root: Path) -> tuple[Path, str]:
+            manifest = root / "crates" / "gymnasium_core" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8") + (
+                '\n[dev-dependencies.gymnasium_envs]\npath = "../gymnasium_envs"\nversion = "9.9.9"\n'
+            )
+
+        def target(root: Path) -> tuple[Path, str]:
+            manifest = root / "crates" / "gymnasium_core" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8") + (
+                "\n[ target . 'cfg(unix)' . dependencies . 'gymnasium' ] # spaced target table\npath = \"../gymnasium\"\nversion = \"9.9.9\"\n"
+            )
+
+        def quoted_spaced_dotted(root: Path) -> tuple[Path, str]:
+            manifest = root / "crates" / "gymnasium" / "Cargo.toml"
+            return (
+                manifest,
+                manifest.read_text(encoding="utf-8").replace(
+                    "gymnasium_core = { workspace = true, default-features = false }",
+                    "",
+                    1,
+                )
+                + "\n[ dependencies . 'gymnasium_core' ]\npath = '../gymnasium_core'\nversion = '9.9.9'\n",
+            )
+
+        def alias_package_and_dotted_workspace(root: Path) -> tuple[Path, str]:
+            root_manifest = root / "Cargo.toml"
+            root_manifest.write_text(
+                root_manifest.read_text(encoding="utf-8")
+                + '\n[workspace.dependencies.core_alias]\npackage = "gymnasium_core"\npath = "crates/gymnasium_core"\nversion = "9.9.9"\n',
+                encoding="utf-8",
+            )
+            manifest = root / "crates" / "gymnasium" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8").replace(
+                "gymnasium_core = { workspace = true, default-features = false }",
+                "core_alias.workspace = true",
+                1,
+            ).replace("gymnasium_core/", "core_alias/")
+
+        def path_removed_registry(root: Path) -> tuple[Path, str]:
+            manifest = root / "crates" / "gymnasium" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8").replace(
+                "gymnasium_core = { workspace = true, default-features = false }",
+                'gymnasium_core = { version = "0.1.0", default-features = false }',
+                1,
+            )
+
+        fixtures = (
+            ("normal", normal),
+            ("build", build),
+            ("dev", dev),
+            ("target", target),
+            ("quoted-spaced-dotted", quoted_spaced_dotted),
+            ("alias-package-and-dotted-workspace", alias_package_and_dotted_workspace),
+            ("path-removed-registry", path_removed_registry),
+        )
+        for table, fixture in fixtures:
+            with self.subTest(table=table):
+                with tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_dependency_version_test_"
+                ) as temp:
+                    root = _copy_workspace_metadata(source_root, Path(temp))
+                    manifest, contents = fixture(root)
+                    manifest.write_text(contents, encoding="utf-8")
+                    with self.assertRaises(ValueError):
+                        validate_release_version(root, VERSION)
+
+    def test_release_version_rejects_internal_dependency_aliases(self) -> None:
+        source_root = Path(__file__).resolve().parents[2]
+
+        def add_external_package(root: Path) -> None:
+            package = root.parent / "evil_core"
+            (package / "src").mkdir(parents=True)
+            (package / "Cargo.toml").write_text(
+                '[package]\nname = "evil_core"\nversion = "0.1.0"\nedition = "2021"\n',
+                encoding="utf-8",
+            )
+            (package / "src" / "lib.rs").write_text("", encoding="utf-8")
+
+        def direct_internal_key_external_package(root: Path) -> tuple[Path, str]:
+            add_external_package(root)
+            manifest = root / "crates" / "gymnasium" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8").replace(
+                "gymnasium_core = { workspace = true, default-features = false }",
+                'gymnasium_core = { package = "evil_core", path = "../../../evil_core", version = "0.1.0", default-features = false }',
+                1,
+            )
+
+        def direct_external_key_internal_package(root: Path) -> tuple[Path, str]:
+            manifest = root / "crates" / "gymnasium" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8").replace(
+                "gymnasium_core = { workspace = true, default-features = false }",
+                'evil_core = { package = "gymnasium_core", path = "../gymnasium_core", version = "0.1.0", default-features = false }',
+                1,
+            ).replace("gymnasium_core/", "evil_core/")
+
+        def target_external_key_internal_package(root: Path) -> tuple[Path, str]:
+            manifest = root / "crates" / "gymnasium_core" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8") + (
+                "\n[target.'cfg(unix)'.dependencies.evil_gymnasium]\n"
+                'package = "gymnasium"\npath = "../gymnasium"\nversion = "0.1.0"\n'
+            )
+
+        def build_external_key_internal_package(root: Path) -> tuple[Path, str]:
+            manifest = root / "crates" / "gymnasium_core" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8") + (
+                "\n[build-dependencies.evil_sys]\n"
+                'package = "gymnasium_sys"\npath = "../gymnasium_sys"\nversion = "0.1.0"\n'
+            )
+
+        def dev_external_key_internal_package(root: Path) -> tuple[Path, str]:
+            manifest = root / "crates" / "gymnasium_core" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8") + (
+                "\n[dev-dependencies.evil_envs]\n"
+                'package = "gymnasium_envs"\npath = "../gymnasium_envs"\nversion = "0.1.0"\n'
+            )
+
+        def workspace_internal_key_external_package(root: Path) -> tuple[Path, str]:
+            add_external_package(root)
+            root_manifest = root / "Cargo.toml"
+            root_manifest.write_text(
+                root_manifest.read_text(encoding="utf-8").replace(
+                    'gymnasium_core = { path = "crates/gymnasium_core", version = "0.1.0", default-features = false }',
+                    'gymnasium_core = { package = "evil_core", path = "../evil_core", version = "0.1.0", default-features = false }',
+                    1,
+                ),
+                encoding="utf-8",
+            )
+            manifest = root / "crates" / "gymnasium" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8").replace(
+                "gymnasium_core = { workspace = true, default-features = false }",
+                "gymnasium_core.workspace = true",
+                1,
+            )
+
+        def workspace_external_key_internal_package(root: Path) -> tuple[Path, str]:
+            root_manifest = root / "Cargo.toml"
+            root_manifest.write_text(
+                root_manifest.read_text(encoding="utf-8")
+                + "\n[workspace.dependencies.evil_core]\n"
+                'package = "gymnasium_core"\npath = "crates/gymnasium_core"\nversion = "0.1.0"\n',
+                encoding="utf-8",
+            )
+            manifest = root / "crates" / "gymnasium" / "Cargo.toml"
+            return manifest, manifest.read_text(encoding="utf-8").replace(
+                "gymnasium_core = { workspace = true, default-features = false }",
+                "evil_core.workspace = true",
+                1,
+            ).replace("gymnasium_core/", "evil_core/")
+
+        fixtures = (
+            (
+                "direct-internal-key-external-package",
+                direct_internal_key_external_package,
+            ),
+            (
+                "direct-external-key-internal-package",
+                direct_external_key_internal_package,
+            ),
+            (
+                "target-external-key-internal-package",
+                target_external_key_internal_package,
+            ),
+            (
+                "build-external-key-internal-package",
+                build_external_key_internal_package,
+            ),
+            ("dev-external-key-internal-package", dev_external_key_internal_package),
+            (
+                "workspace-internal-key-external-package",
+                workspace_internal_key_external_package,
+            ),
+            (
+                "workspace-external-key-internal-package",
+                workspace_external_key_internal_package,
+            ),
+        )
+        for alias, fixture in fixtures:
+            with self.subTest(alias=alias):
+                with tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_dependency_alias_test_"
+                ) as temp:
+                    root = _copy_workspace_metadata(source_root, Path(temp))
+                    manifest, contents = fixture(root)
+                    manifest.write_text(contents, encoding="utf-8")
+                    with self.assertRaisesRegex(ValueError, "dependency key"):
+                        validate_release_version(root, VERSION)
+
+
+if __name__ == "__main__":
+    unittest.main()

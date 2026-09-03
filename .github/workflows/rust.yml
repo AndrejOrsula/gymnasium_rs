@@ -23,6 +23,7 @@ env:
   # with SIGBUS); debuginfo adds nothing to CI test outcomes.
   CARGO_PROFILE_DEV_DEBUG: "0"
   CARGO_PROFILE_TEST_DEBUG: "0"
+  PACKAGE_VERSION: "0.1.0"
   LIB_PACKAGE_NAME: gymnasium
   SYS_LIB_PACKAGE_NAME: gymnasium_sys
   CORE_LIB_PACKAGE_NAME: gymnasium_core
@@ -111,13 +112,33 @@ jobs:
       - name: cargo test gymnasium_core (JSONL reader)
         run: cargo test -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features dataset --lib jsonl_reader --verbose
       - name: cargo test gymnasium_cli (watch without Arrow)
+        env:
+          # Cargo exposes CARGO_BIN_EXE_gymnasium inside the target tree. Keep
+          # each feature lane's executable in its own target tree so concurrent
+          # Cargo processes cannot replace a binary while another lane runs it.
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-without-arrow-${{ matrix.toolchain }}
         run: cargo test -p gymnasium_cli --no-default-features --features ratatui,dataset watch --verbose
       - name: cargo test gymnasium_cli (watch with Arrow)
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-with-arrow-${{ matrix.toolchain }}
         run: cargo test -p gymnasium_cli --no-default-features --features ratatui,dataset,arrow watch --verbose
       - name: cargo test gymnasium_cli (watch missing ratatui)
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-missing-ratatui-${{ matrix.toolchain }}
         run: cargo test -p gymnasium_cli --no-default-features --features dataset watch_requires_precise --verbose
       - name: cargo test gymnasium_cli (watch missing dataset)
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-missing-dataset-${{ matrix.toolchain }}
         run: cargo test -p gymnasium_cli --no-default-features --features ratatui watch_requires_precise --verbose
+
+      # Platform support policy: Rust, dataset, and PTY evidence is claimed on
+      # Linux/Ubuntu only.  Windows/macOS release claims are limited to their
+      # native Python wheels, which have an install/import smoke in python.yml.
+      - name: stable | Linux-only dataset and PTY release evidence
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: |
+          cargo test -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features dataset,ndarray --test dataset --verbose
+          cargo test -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features envs,runner --test dashboard_pty -- --nocapture
 
       ## isolated core feature profiles
       # Hosted runners have no GPU; Mesa's lavapipe provides a software Vulkan
@@ -249,11 +270,11 @@ jobs:
       - name: gymnasium_sys generated bindings are current
         env:
           PYO3_BINDGEN_MANIFEST_DIR: ${{ github.workspace }}/pyo3_bindgen_pinned/Cargo.toml
-        run: GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test -p ${{ env.SYS_LIB_PACKAGE_NAME }} --features python --verbose
+        run: GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test -p ${{ env.SYS_LIB_PACKAGE_NAME }} --features python --locked --verbose
       - name: gymnasium_sys provenance command
         env:
           PYO3_BINDGEN_MANIFEST_DIR: ${{ github.workspace }}/pyo3_bindgen_pinned/Cargo.toml
-        run: cargo run -p ${{ env.SYS_LIB_PACKAGE_NAME }} --example generate_registration --features python -- --check
+        run: cargo run -p ${{ env.SYS_LIB_PACKAGE_NAME }} --example generate_registration --features python --locked -- --check
 
   gymnasium_py:
     runs-on: ubuntu-latest
@@ -270,15 +291,21 @@ jobs:
           python-version: ${{ env.PYTHON_VERSION }}
 
       ## Install dependencies (builds the maturin extension + pulls in gymnasium/numpy/pytest)
-      - run: pip install .[test]
+      - run: pip install '.[test]'
 
       ## cargo clippy
-      - name: cargo clippy
-        run: cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --features python --all-targets --no-deps --verbose -- --deny warnings
-      # The workspace Clippy job excludes this crate, so `python` alone would leave the
-      # `envs`/`numpy`/`ndarray` code linted by nothing. A lint that fires only when every
-      # feature is on reached `dev` unnoticed once (2026-08-18); this step is that gap closed.
-      - name: cargo clippy --all-features
+      # The workspace Clippy job excludes this crate. Keep every named feature profile
+      # explicit here so code gated by `numpy`, `ndarray`, or standalone `envs` cannot
+      # remain linted by nothing; all profiles deny warnings.
+      - name: cargo clippy (python)
+        run: cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features python --all-targets --no-deps --verbose -- --deny warnings
+      - name: cargo clippy (numpy)
+        run: cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features numpy --all-targets --no-deps --verbose -- --deny warnings
+      - name: cargo clippy (ndarray)
+        run: cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features ndarray --all-targets --no-deps --verbose -- --deny warnings
+      - name: cargo clippy (envs)
+        run: cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features envs --all-targets --no-deps --verbose -- --deny warnings
+      - name: cargo clippy (all-features)
         run: cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --all-features --all-targets --no-deps --verbose -- --deny warnings
 
       ## cargo test
@@ -289,6 +316,10 @@ jobs:
       ## imply `python` and compile/exercise real extension code.
       - name: cargo test (standalone envs feature)
         run: cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features envs --all-targets --verbose
+      - name: cargo test (standalone numpy feature)
+        run: cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features numpy --all-targets --verbose
+      - name: cargo test (standalone ndarray feature)
+        run: cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features ndarray --all-targets --verbose
 
   deny:
     runs-on: ubuntu-latest
@@ -297,16 +328,51 @@ jobs:
       ## Pinned so the bundled cargo-deny stays >= 0.20.2: older advisory
       ## parsers cannot read CVSS 4.0 records (e.g. RUSTSEC-2025-0138) and
       ## fail as a tool error instead of producing a real advisory outcome.
-      - uses: EmbarkStudios/cargo-deny-action@v2.1.1
+      # Keep the baseline and optional dependency graphs as separate locked
+      # checks. The graph target list in deny.toml covers every release wheel
+      # platform plus the explicitly retained Linux Rust targets.
+      - name: cargo-deny (default feature graph)
+        uses: EmbarkStudios/cargo-deny-action@v2.1.1
         with:
           command: check advisories bans licenses sources
-          arguments: --all-features
+          arguments: --locked
+      - name: cargo-deny (all-feature graph)
+        uses: EmbarkStudios/cargo-deny-action@v2.1.1
+        with:
+          command: check advisories bans licenses sources
+          arguments: --all-features --locked
+
+  # The release event must fail explicitly when crates.io credentials are not
+  # configured.  This preflight has no checkout/build work and is a required
+  # dependency of publication; it is not a token-conditioned success skip.
+  release_credentials:
+    if: ${{ github.event_name == 'release' }}
+    runs-on: ubuntu-latest
+    env:
+      CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
+      RELEASE_TAG: ${{ github.event.release.tag_name }}
+    steps:
+      - name: Require crates.io credential and matching release version
+        shell: bash
+        run: |
+          if [[ -z "${CARGO_REGISTRY_TOKEN}" ]]; then
+            echo "::error::CARGO_REGISTRY_TOKEN is required for a published release"
+            exit 1
+          fi
+          case "${RELEASE_TAG}" in
+            "${PACKAGE_VERSION}"|"v${PACKAGE_VERSION}") ;;
+            *)
+              echo "::error::release tag ${RELEASE_TAG} does not identify the ${PACKAGE_VERSION} Cargo release"
+              exit 1
+              ;;
+          esac
 
   publish:
     if: ${{ github.event_name == 'release' }}
     needs:
       - cargo
       - deny
+      - release_credentials
       # Provenance moved out of the `cargo` matrix; keep it blocking a release, or
       # publishing would no longer require the generated bindings to be current.
       - provenance
@@ -315,34 +381,34 @@ jobs:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
       - uses: actions/checkout@v7
+      - name: Check release version against workspace manifests
+        run: python3 .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
       - uses: dtolnay/rust-toolchain@stable
 
       ## Publish to crates.io
       - name: Publish crate (sys library)
-        if: ${{ env.CARGO_REGISTRY_TOKEN != '' }}
         run: |
-          cargo publish --package ${{ env.SYS_LIB_PACKAGE_NAME }} --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          cargo publish --package ${{ env.SYS_LIB_PACKAGE_NAME }} --token "${CARGO_REGISTRY_TOKEN}"
           bash .github/scripts/wait-for-crate.sh "${{ env.SYS_LIB_PACKAGE_NAME }}"
       - name: Publish crate (core library)
-        if: ${{ env.CARGO_REGISTRY_TOKEN != '' }}
         run: |
-          cargo publish --package ${{ env.CORE_LIB_PACKAGE_NAME }} --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          cargo publish --package ${{ env.CORE_LIB_PACKAGE_NAME }} --token "${CARGO_REGISTRY_TOKEN}"
           bash .github/scripts/wait-for-crate.sh "${{ env.CORE_LIB_PACKAGE_NAME }}"
       - name: Publish crate (envs library)
-        if: ${{ env.CARGO_REGISTRY_TOKEN != '' }}
         run: |
-          cargo publish --package ${{ env.ENVS_LIB_PACKAGE_NAME }} --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          cargo publish --package ${{ env.ENVS_LIB_PACKAGE_NAME }} --token "${CARGO_REGISTRY_TOKEN}"
           bash .github/scripts/wait-for-crate.sh "${{ env.ENVS_LIB_PACKAGE_NAME }}"
       - name: Publish crate (Public API library)
-        if: ${{ env.CARGO_REGISTRY_TOKEN != '' }}
         run: |
-          cargo publish --package ${{ env.LIB_PACKAGE_NAME }} --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          cargo publish --package ${{ env.LIB_PACKAGE_NAME }} --token "${CARGO_REGISTRY_TOKEN}"
           bash .github/scripts/wait-for-crate.sh "${{ env.LIB_PACKAGE_NAME }}"
       - name: Publish crate (TUI library)
-        if: ${{ env.CARGO_REGISTRY_TOKEN != '' }}
         run: |
-          cargo publish --package ${{ env.TUI_LIB_PACKAGE_NAME }} --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
+          cargo publish --package ${{ env.TUI_LIB_PACKAGE_NAME }} --token "${CARGO_REGISTRY_TOKEN}"
           bash .github/scripts/wait-for-crate.sh "${{ env.TUI_LIB_PACKAGE_NAME }}"
       - name: Publish crate (CLI tool)
-        if: ${{ env.CARGO_REGISTRY_TOKEN != '' }}
-        run: cargo publish --package ${{ env.CLI_PACKAGE_NAME }} --token ${{ secrets.CARGO_REGISTRY_TOKEN }}
+        run: |
+          cargo publish --package ${{ env.CLI_PACKAGE_NAME }} --token "${CARGO_REGISTRY_TOKEN}"
+          bash .github/scripts/wait-for-crate.sh "${{ env.CLI_PACKAGE_NAME }}"
+      - name: Verify all six Cargo crates in crates.io
+        run: bash .github/scripts/verify_cargo_release.sh "${{ env.PACKAGE_VERSION }}"

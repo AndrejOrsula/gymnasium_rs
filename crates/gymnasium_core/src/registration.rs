@@ -645,7 +645,7 @@ where
                 Ok((spec, env))
             }
             Err(error) => {
-                tracing::warn!(error = %error, "environment factory returned an error");
+                tracing::warn!(error = ?error, "environment factory returned an error");
                 Err(error)
             }
         },

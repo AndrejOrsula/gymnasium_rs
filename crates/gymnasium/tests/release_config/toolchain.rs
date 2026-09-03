@@ -13,17 +13,22 @@ fn docker_defaults_follow_workspace_release_policy() {
 
     let rust_version = quoted_value(&cargo_toml, "rust-version");
     let ci_msrv = quoted_value(&workflow, "MSRV");
+    let ci_python = quoted_value(&workflow, "PYTHON_VERSION");
     let ci_gymnasium = quoted_value(&workflow, "GYMNASIUM_VERSION");
+    let rust_image = docker_arg(&dockerfile, "RUST_IMAGE");
+    let python_image = docker_arg(&dockerfile, "PYTHON_IMAGE");
 
     assert_eq!(
-        docker_arg(&dockerfile, "RUST_VERSION"),
-        rust_version,
-        "Docker MSRV should match the workspace rust-version"
+        rust_version, ci_msrv,
+        "workspace and GitHub Actions Rust floors should agree"
     );
-    assert_eq!(
-        docker_arg(&dockerfile, "RUST_VERSION"),
-        ci_msrv,
-        "Docker MSRV should match the GitHub Actions release gate"
+    assert!(
+        rust_image.starts_with(&format!("rust:{rust_version}.0-bookworm@sha256:")),
+        "pinned Docker Rust image should match the workspace/CI Rust floor: {rust_image}"
+    );
+    assert!(
+        python_image.starts_with(&format!("python:{ci_python}.")),
+        "pinned Docker Python image should match the GitHub Actions Python line: {python_image}"
     );
     assert_eq!(
         docker_arg(&dockerfile, "GYMNASIUM_VERSION"),
@@ -66,7 +71,7 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
         "cargo-deny CI should audit advisories and all optional backend dependency licenses"
     );
     assert!(
-        dockerfile.contains("ARG RUST_VERSION=\"1.92\""),
+        dockerfile.contains("ARG RUST_IMAGE=\"rust:1.92.0-bookworm@sha256:"),
         "Docker release build should satisfy Burn/CubeCL's Rust floor"
     );
     assert!(
@@ -120,6 +125,57 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
         deny_toml.contains("[graph]") && deny_toml.contains("[licenses.private]"),
         "cargo-deny config should use 0.18 graph and private-license sections"
     );
+}
+
+#[test]
+fn deny_graph_targets_cover_documented_release_wheels() {
+    let root = workspace_root();
+    let deny_toml =
+        std::fs::read_to_string(root.join("deny.toml")).expect("deny.toml should exist");
+    let python_workflow =
+        std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let graph = deny_toml
+        .split_once("[graph]\n")
+        .expect("deny.toml should define graph targets")
+        .1
+        .split_once("\n\n# Considered")
+        .expect("deny.toml graph section should end before policy sections")
+        .0;
+    let configured: Vec<&str> = graph
+        .lines()
+        .filter_map(|line| {
+            let (_, value) = line.split_once("triple = \"")?;
+            Some(value.split_once('\"')?.0)
+        })
+        .collect();
+    let expected = [
+        "aarch64-apple-darwin",
+        "aarch64-unknown-linux-gnu",
+        "x86_64-apple-darwin",
+        "x86_64-pc-windows-msvc",
+        "x86_64-unknown-linux-gnu",
+        "x86_64-unknown-linux-musl",
+    ];
+    assert_eq!(
+        configured, expected,
+        "deny graph targets must stay explicit and ordered with the supported target set"
+    );
+
+    for (workflow_marker, target) in [
+        ("--target linux-x86_64", "x86_64-unknown-linux-gnu"),
+        ("--target windows-x86_64", "x86_64-pc-windows-msvc"),
+        ("smoke_target: macos-x86_64", "x86_64-apple-darwin"),
+        ("smoke_target: macos-aarch64", "aarch64-apple-darwin"),
+    ] {
+        assert!(
+            python_workflow.contains(workflow_marker),
+            "Python release workflow should retain the documented wheel target: {workflow_marker}"
+        );
+        assert!(
+            configured.contains(&target),
+            "deny graph should include the wheel target {target}"
+        );
+    }
 }
 
 #[test]

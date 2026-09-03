@@ -25,7 +25,7 @@ fn check_runs_against_native_cart_pole() {
 
 #[test]
 #[cfg(feature = "envs")]
-fn native_discovery_check_and_rollout_include_continuous_action_envs() {
+fn native_discovery_check_and_rollout_cover_catalog_continuous_action_envs() {
     let listed = gymnasium(&["list"]);
     assert!(listed.status.success(), "stderr: {}", stderr(&listed));
     let listed = stdout(&listed);
@@ -37,23 +37,44 @@ fn native_discovery_check_and_rollout_include_continuous_action_envs() {
         listed.contains("rs/classic_control/mountain_car_continuous"),
         "stdout: {listed}"
     );
+    assert!(
+        listed.contains("rs/classic_control/point_mass"),
+        "stdout: {listed}"
+    );
 
-    let checked = gymnasium(&["check", "rs/classic_control/pendulum", "--seed", "1"]);
-    assert!(checked.status.success(), "stderr: {}", stderr(&checked));
-    assert!(stdout(&checked).contains("check: ok"));
+    let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+    for env_id in catalog.continuous_ids() {
+        let checked = gymnasium(&["check", env_id, "--seed", "1"]);
+        assert!(
+            checked.status.success(),
+            "{env_id} stderr: {}",
+            stderr(&checked)
+        );
+        assert!(
+            stdout(&checked).contains("check: ok"),
+            "{env_id}: {}",
+            stdout(&checked)
+        );
 
-    let rollout = gymnasium(&[
-        "rollout",
-        "rs/classic_control/mountain_car_continuous",
-        "--steps",
-        "2",
-        "--seed",
-        "2",
-    ]);
-    assert!(rollout.status.success(), "stderr: {}", stderr(&rollout));
-    let rollout = stdout(&rollout);
-    assert!(rollout.contains("reset: shape=[2]"), "stdout: {rollout}");
-    assert!(rollout.contains("step=1"), "stdout: {rollout}");
+        let rollout = gymnasium(&["rollout", env_id, "--steps", "2", "--seed", "2"]);
+        assert!(
+            rollout.status.success(),
+            "{env_id} stderr: {}",
+            stderr(&rollout)
+        );
+        let rollout = stdout(&rollout);
+        let expected_shape = match env_id {
+            "rs/classic_control/pendulum" => "[3]",
+            "rs/classic_control/mountain_car_continuous" => "[2]",
+            "rs/classic_control/point_mass" => "[4]",
+            other => panic!("unhandled catalog continuous env {other}"),
+        };
+        assert!(
+            rollout.contains(&format!("reset: shape={expected_shape}")),
+            "{env_id} stdout: {rollout}"
+        );
+        assert!(rollout.contains("step=1"), "{env_id} stdout: {rollout}");
+    }
 }
 
 #[test]

@@ -15,7 +15,10 @@
 
 mod copy_spy {
     use gymnasium_core::{
-        env::{Env, EnvConfig, ResetReturn, StepReturn},
+        env::{
+            Env, EnvConfig, ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv,
+            VectorResetOptions, VectorResetReturn, VectorStepReturn,
+        },
         space::BoxSpace,
         GymnasiumError, GymnasiumResult, TensorLike,
     };
@@ -177,6 +180,169 @@ mod copy_spy {
             unimplemented!("not exercised by the copy-spy tests")
         }
     }
+
+    /// Minimal [`VectorEnv`] carrier for driving vector-wrapper hooks directly.
+    pub struct SpyVectorEnv<T> {
+        num_envs: usize,
+        action_space: BoxSpace<f32>,
+        observation_space: BoxSpace<f32>,
+        batched_action_space: BoxSpace<f32>,
+        batched_observation_space: BoxSpace<f32>,
+        marker: PhantomData<fn() -> T>,
+    }
+
+    impl<T> SpyVectorEnv<T>
+    where
+        T: TensorLike<f32>,
+    {
+        pub fn new(num_envs: usize) -> Self {
+            Self {
+                num_envs,
+                action_space: BoxSpace::new_identical_bounds(vec![2], -1.0, 1.0)
+                    .expect("valid action space"),
+                observation_space: BoxSpace::new_identical_bounds(vec![2], -10.0, 10.0)
+                    .expect("valid observation space"),
+                batched_action_space: BoxSpace::new_identical_bounds(vec![num_envs, 2], -1.0, 1.0)
+                    .expect("valid batched action space"),
+                batched_observation_space: BoxSpace::new_identical_bounds(
+                    vec![num_envs, 2],
+                    -10.0,
+                    10.0,
+                )
+                .expect("valid batched observation space"),
+                marker: PhantomData,
+            }
+        }
+    }
+
+    impl<T> VectorEnv for SpyVectorEnv<T>
+    where
+        T: TensorLike<f32>,
+    {
+        type DType = f32;
+        type TensorLike = T;
+        type BatchedTensorLike = T;
+        type ActionDType = f32;
+        type ActionTensorLike = T;
+        type BatchedActionTensorLike = T;
+        type ActionSpace = BoxSpace<f32>;
+        type ObservationSpace = BoxSpace<f32>;
+        type BatchedActionSpace = BoxSpace<f32>;
+        type BatchedObservationSpace = BoxSpace<f32>;
+        type RewardType = f32;
+
+        fn num_envs(&self) -> usize {
+            self.num_envs
+        }
+
+        fn auto_reset_mode(&self) -> VectorAutoResetMode {
+            VectorAutoResetMode::Disabled
+        }
+
+        fn action_space(&self) -> &Self::ActionSpace {
+            &self.action_space
+        }
+
+        fn observation_space(&self) -> &Self::ObservationSpace {
+            &self.observation_space
+        }
+
+        fn batched_action_space(&self) -> &Self::BatchedActionSpace {
+            &self.batched_action_space
+        }
+
+        fn batched_observation_space(&self) -> &Self::BatchedObservationSpace {
+            &self.batched_observation_space
+        }
+
+        fn reset(
+            &mut self,
+            _options: VectorResetOptions,
+        ) -> GymnasiumResult<VectorResetReturn<Self>> {
+            unimplemented!("not exercised by the copy-spy tests")
+        }
+
+        fn step(
+            &mut self,
+            _actions: Self::BatchedActionTensorLike,
+        ) -> GymnasiumResult<VectorStepReturn<Self>> {
+            unimplemented!("not exercised by the copy-spy tests")
+        }
+    }
+}
+
+/// Vector normalization must adopt the same borrowed-write contract as its scalar counterpart.
+#[test]
+fn vector_normalization_adopts_borrowed_writes_and_preserves_the_fallback_contract() {
+    use copy_spy::{
+        copies, reset_counters, CopySpyTensor, SpyVectorEnv, ABSENT, BORROWED, CONFLICT, ERRORING,
+    };
+    use gymnasium_core::{GymnasiumError, VectorNormalizeObservation, VectorWrapper};
+
+    type BorrowedSpy = CopySpyTensor<BORROWED>;
+    let borrowed_env = SpyVectorEnv::<BorrowedSpy>::new(2);
+    let mut borrowed_wrapper = VectorNormalizeObservation::new();
+    let mut borrowed = BorrowedSpy::new(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0]);
+    reset_counters();
+    borrowed_wrapper
+        .wrap_batched_observation(&borrowed_env, &mut borrowed)
+        .expect("borrowed vector normalization");
+    assert_eq!(borrowed_wrapper.count(), 2);
+    assert_eq!(
+        copies(),
+        0,
+        "borrowed vector normalization must not export or replace storage"
+    );
+
+    reset_counters();
+    let mut finals = BorrowedSpy::new(vec![2, 2], vec![5.0, 6.0, 7.0, 8.0]);
+    borrowed_wrapper
+        .wrap_final_observations(&borrowed_env, &mut finals, &[true, false])
+        .expect("borrowed final-observation normalization");
+    assert_eq!(
+        copies(),
+        0,
+        "the final-observation pass must use the borrowed path"
+    );
+
+    borrowed_wrapper.set_update_running_mean(false);
+    reset_counters();
+    let mut frozen = BorrowedSpy::new(vec![2, 2], vec![9.0, 10.0, 11.0, 12.0]);
+    borrowed_wrapper
+        .wrap_batched_observation(&borrowed_env, &mut frozen)
+        .expect("borrowed frozen vector normalization");
+    assert_eq!(copies(), 0, "the frozen pass must use the borrowed path");
+
+    type AbsentSpy = CopySpyTensor<ABSENT>;
+    let absent_env = SpyVectorEnv::<AbsentSpy>::new(2);
+    let mut absent_wrapper = VectorNormalizeObservation::new();
+    let mut absent = AbsentSpy::new(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0]);
+    reset_counters();
+    absent_wrapper
+        .wrap_batched_observation(&absent_env, &mut absent)
+        .expect("owned fallback vector normalization");
+    assert!(
+        copies() > 0,
+        "an absent borrowed path must use the owned fallback"
+    );
+
+    type ErroringSpy = CopySpyTensor<ERRORING>;
+    let erroring_env = SpyVectorEnv::<ErroringSpy>::new(2);
+    let mut erroring_wrapper = VectorNormalizeObservation::new();
+    let mut erroring = ErroringSpy::new(vec![2, 2], vec![1.0, 2.0, 3.0, 4.0]);
+    reset_counters();
+    let error = erroring_wrapper
+        .wrap_batched_observation(&erroring_env, &mut erroring)
+        .expect_err("a detected conflict must propagate");
+    assert!(matches!(error, GymnasiumError::ValueError(_)));
+    assert!(error.to_string().contains(CONFLICT));
+    assert_eq!(erroring_wrapper.count(), 0);
+    assert_eq!(erroring.values(), [1.0, 2.0, 3.0, 4.0]);
+    assert_eq!(
+        copies(),
+        0,
+        "a detected conflict must not fall back to owned copies"
+    );
 }
 
 /// The three headline hot paths must complete with ZERO owned round-trips when

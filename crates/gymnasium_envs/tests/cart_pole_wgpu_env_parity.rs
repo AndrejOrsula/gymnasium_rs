@@ -1,4 +1,4 @@
-//! Env-level parity for the wgpu (f32) on-device CartPole: `WgpuCartPoleVectorEnv` must
+//! Env-level parity for the wgpu (f32) host-state CartPole: `WgpuHostCartPoleVectorEnv` must
 //! track the scalar f64 oracle within f32 tolerance (WGSL has no f64). This validates the
 //! full generic env — the `WgpuPhysics` step plus the shared host-side orchestration
 //! (termination / reward / spaces) reused from the cubecl-cpu path. Only under
@@ -9,7 +9,8 @@ use gymnasium_core::{
     batch_tensors, split_batched_tensor, Env, VectorAutoResetMode, VectorEnv, VectorResetOptions,
 };
 use gymnasium_envs::{
-    CartPoleConfig, CartPoleEnv, CartPoleState, DiscreteAction, Observation, WgpuCartPoleVectorEnv,
+    CartPoleConfig, CartPoleEnv, CartPoleState, DiscreteAction, Observation,
+    WgpuHostCartPoleVectorEnv,
 };
 
 const INIT: CartPoleState = CartPoleState::new(0.0, 0.0, 0.05, 0.0);
@@ -34,7 +35,7 @@ fn lane_obs(batched: &Observation, num_envs: usize) -> Vec<Vec<f32>> {
 fn wgpu_cart_pole_matches_scalar_within_f32_tol() {
     let cfg = CartPoleConfig::default().with_initial_state(INIT);
     let mut env =
-        WgpuCartPoleVectorEnv::new(cfg.clone(), 1, VectorAutoResetMode::Disabled).unwrap();
+        WgpuHostCartPoleVectorEnv::new(cfg.clone(), 1, VectorAutoResetMode::Disabled).unwrap();
     let mut scalar = <CartPoleEnv as Env>::new(cfg).unwrap();
     env.reset(VectorResetOptions::new()).unwrap();
     scalar.reset().unwrap();
@@ -60,7 +61,7 @@ fn wgpu_cart_pole_matches_scalar_within_f32_tol() {
             break;
         }
     }
-    println!("WgpuCartPoleVectorEnv vs scalar f64: max obs err = {max_err:.3e} (f32)");
+    println!("WgpuHostCartPoleVectorEnv vs scalar f64: max obs err = {max_err:.3e} (f32)");
     assert!(
         max_err < 1e-2,
         "wgpu env diverges from the scalar oracle beyond f32 tol: {max_err}"

@@ -27,10 +27,12 @@ use gymnasium_core::{CubeClWgpuBuffer, GymnasiumResult};
 
 #[cfg(test)]
 use super::resident::validate_host_discrete_action_row;
+#[cfg(test)]
+use super::resident::ResidentFailureStage;
 use super::resident::{
     catch_provider_panic, fresh_u32_flag_buffer, hash_draw, launch_dims, resident_lease,
     validate_buffer_bytes, validate_device_discrete_action_buffer, validate_launch_elements,
-    DeviceStep, ResidentCore, ResidentPixelEnv,
+    ActionValidationSpec, DeviceStep, ResidentCore, ResidentPixelEnv,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count and stays
@@ -204,7 +206,9 @@ fn render_flappy(in_state: &Array<f32>, out: &mut Array<f32>) {
 /// [`Self::step_device`] runs one on-device step (physics + termination + dense reward + on-device
 /// NextStep autoreset via an in-kernel murmur3 PRNG) and [`ResidentPixelEnv::render_packed_buffer`]
 /// renders a
-/// single honest frame — both without a host round-trip. Implements [`ResidentPixelEnv`], so
+/// single honest frame without an observation host round-trip. Its checked action door
+/// synchronously reads reusable validity flags; [`WgpuResidentFlappy::step_device_unchecked`]
+/// omits that readback when the caller proves the action contract. Implements [`ResidentPixelEnv`], so
 /// oniro's generic conv-DQN collector drives it exactly like the resident CartPole.
 ///
 /// f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Flappy constants and
@@ -260,7 +264,15 @@ impl WgpuResidentFlappy {
         )?;
         // Packed `[N, OBS_DIM]` lane-major state buffer (4·N f32), plus the shared
         // done/episode/seed.
-        let core = ResidentCore::try_new_on(num_envs, Self::OBS_DIM, seed, device)?;
+        let core = ResidentCore::try_new_on(
+            num_envs,
+            Self::OBS_DIM,
+            seed,
+            device,
+            ActionValidationSpec::Discrete {
+                n_actions: <Self as ResidentPixelEnv>::N_ACTIONS,
+            },
+        )?;
         // Per-lane within-episode respawn serial, all-0s (every lane starts before its first
         // respawn; the kernel's reset branch re-zeroes it on each episode start).
         let pipe_serial = catch_provider_panic("Flappy auxiliary allocation", || {
@@ -275,10 +287,21 @@ impl WgpuResidentFlappy {
         self.core.device()
     }
 
+    /// Last known resident mutation disposition. Provider failures are terminally gated as
+    /// `ProviderUnknown` or `Poisoned`; checked action-validation errors leave this unchanged.
+    pub const fn disposition(&self) -> gymnasium_core::MutationDisposition {
+        self.core.disposition()
+    }
+
+    #[cfg(test)]
+    pub(crate) fn inject_failure(&mut self, stage: ResidentFailureStage) {
+        self.core.inject_failure(stage);
+    }
+
     /// Launch one on-device autoreset step driven by an already-on-device action handle (`[N]` u32
     /// bytes; the caller guarantees length N), advance the resident state + `done` in place, and
     /// return this transition's reward/terminated/truncated/first device signals.
-    fn launch_step_handle(&mut self, action_h: Handle) -> DeviceStep {
+    fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep> {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
         // Flappy-specific `pipe_serial` extra (10th storage buffer) — stays here. The ONE packed
@@ -286,7 +309,8 @@ impl WgpuResidentFlappy {
         // limit).
         let n = self.core.num_envs;
         let pipe_serial = self.pipe_serial.clone();
-        self.core
+        let step = self
+            .core
             .step(FLAPPY_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
                 flappy_autoreset_step::launch::<WgpuRuntime>(
                     client,
@@ -303,7 +327,12 @@ impl WgpuResidentFlappy {
                     ArrayArg::from_raw_parts(b.out_reward.clone(), n),
                     ArrayArg::from_raw_parts(b.out_first.clone(), n),
                 );
-            })
+            })?;
+        #[cfg(test)]
+        let step = self
+            .core
+            .finish_family_step(step, "Flappy post-commit output boundary")?;
+        Ok(step)
     }
 
     /// [`Self::launch_step_handle`] with a host-provided action slice (uploads it first).
@@ -318,7 +347,7 @@ impl WgpuResidentFlappy {
         catch_provider_panic("Flappy host action upload and step launch", || {
             let client = self.core.client();
             let action_h = client.create_from_slice(u32::as_bytes(actions));
-            Ok(self.launch_step_handle(action_h))
+            self.launch_step_handle(action_h)
         })
     }
 
@@ -327,25 +356,49 @@ impl WgpuResidentFlappy {
     ///
     /// Private producer detail: consumers take the typed [`ResidentPixelEnv::render_packed_buffer`]
     /// lease, which attaches the shape/dtype/device this bare handle cannot carry.
-    fn render_packed_handle(&self) -> Handle {
-        let client = self.core.client();
-        let n = self.core.num_envs;
-        let elems = n
-            * <Self as ResidentPixelEnv>::RENDER_C
-            * <Self as ResidentPixelEnv>::RENDER_H
-            * <Self as ResidentPixelEnv>::RENDER_W;
-        let out = client.empty(elems * core::mem::size_of::<f32>());
-        let (cubes, dim) = launch_dims(elems as u32, FLAPPY_CUBE_BLOCK);
-        unsafe {
-            render_flappy::launch::<WgpuRuntime>(
-                &client,
-                cubes,
-                dim,
-                ArrayArg::from_raw_parts(self.core.state.clone(), n * Self::OBS_DIM),
-                ArrayArg::from_raw_parts(out.clone(), elems),
-            );
+    fn render_packed_handle(&self) -> GymnasiumResult<Handle> {
+        catch_provider_panic("Flappy render allocation and launch", || {
+            let client = self.core.client();
+            let n = self.core.num_envs;
+            let elems = n
+                * <Self as ResidentPixelEnv>::RENDER_C
+                * <Self as ResidentPixelEnv>::RENDER_H
+                * <Self as ResidentPixelEnv>::RENDER_W;
+            let out = client.empty(elems * core::mem::size_of::<f32>());
+            let (cubes, dim) = launch_dims(elems as u32, FLAPPY_CUBE_BLOCK);
+            unsafe {
+                render_flappy::launch::<WgpuRuntime>(
+                    &client,
+                    cubes,
+                    dim,
+                    ArrayArg::from_raw_parts(self.core.state.clone(), n * Self::OBS_DIM),
+                    ArrayArg::from_raw_parts(out.clone(), elems),
+                );
+            }
+            Ok(out)
+        })
+    }
+
+    /// Reset every lane on-device. A failed provider boundary records the shared resident health
+    /// disposition; unknown provider state is terminal because CubeCL cannot prove reset safety.
+    pub fn try_reset_device(&mut self) -> GymnasiumResult<()> {
+        self.core.reset_flags()?;
+        let result = catch_provider_panic("Flappy reset allocation and launch", || {
+            let client = self.core.client();
+            self.pipe_serial = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
+            let reset_actions = vec![0u32; self.core.num_envs];
+            self.launch_step_handle(client.create_from_slice(u32::as_bytes(&reset_actions)))
+        });
+        match result {
+            Ok(_) => Ok(()),
+            Err(source) => Err(self.core.reset_failure(source)),
         }
-        out
+    }
+
+    /// Compatibility reset convenience. Use [`Self::try_reset_device`] for a typed provider
+    /// error; this method records a failure in the resident health owner and returns nothing.
+    pub fn reset_device(&mut self) {
+        let _ = self.try_reset_device();
     }
 }
 
@@ -370,23 +423,20 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
     }
 
     fn reset_env(&mut self) {
-        self.core.reset_flags();
-        // Fresh all-0 respawn serials, mirroring the continuous envs' `step_count` reset (the
-        // kernel's reset branch re-zeroes them anyway; this keeps the flag lifecycle explicit).
-        let client = self.core.client();
-        self.pipe_serial = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
-        // One all-lanes-done autoreset draws every lane's fresh init state on-device; discard the
-        // output handles (no host read — the next render/step sees the fresh states).
-        let reset_actions = vec![0u32; self.core.num_envs];
-        let _ = self.launch_step_handle(client.create_from_slice(u32::as_bytes(&reset_actions)));
+        let _ = self.try_reset_device();
     }
 
     fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::Render)?;
+        let handle = self.render_packed_handle().map_err(|source| {
+            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Render, source)
+        })?;
         // SAFETY (`resident_lease`): `render_packed_handle` allocates its output from THIS env's
         // own `self.core.client()`, whose selector is `self.device()` — the device passed here.
         unsafe {
             resident_lease(
-                self.render_packed_handle(),
+                handle,
                 vec![
                     self.core.num_envs,
                     Self::RENDER_C,
@@ -400,16 +450,53 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
     }
 
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
         validate_device_discrete_action_buffer(
             &action,
             &[self.core.num_envs],
-            <Self as ResidentPixelEnv>::N_ACTIONS,
             self.core.device(),
-        )?;
-        catch_provider_panic("Flappy resident step launch", || {
-            let step = self.launch_step_handle(action.into_handle());
+            self.core.action_validation(),
+        )
+        .map_err(|source| {
+            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
+        })?;
+        // SAFETY: the checked validator above established all action metadata and values.
+        unsafe { self.step_device_unchecked(action) }
+    }
+}
+
+#[cfg(feature = "cubecl-wgpu")]
+impl WgpuResidentFlappy {
+    /// Run one resident step without validation or flag readback.
+    ///
+    /// This is the genuinely resident/deferred-validation door. The action payload, physics,
+    /// termination, reward, and pixel observation remain on the selected WGPU device; this method
+    /// performs no host validation or device-to-host readback. Transition outputs remain fresh so
+    /// outstanding [`DeviceStep`] leases survive later steps.
+    ///
+    /// # Safety
+    ///
+    /// The caller must prove that `action`'s raw handle came from the same
+    /// `WgpuRuntime::client(self.device())` (CubeCL exposes no raw-handle origin/device identity),
+    /// has the actual contiguous `[self.num_envs()]` `u32` extent and dtype described by its typed
+    /// lease, contains only values in `[0, <Self as ResidentPixelEnv>::N_ACTIONS)`, does not alias
+    /// any environment-owned state or scratch allocation, and remains alive and unmodified for
+    /// the launch. The typed lease metadata can itself be forged through its unsafe constructor,
+    /// so the caller owns these raw-handle, shape, and dtype proofs. Violating them can bind
+    /// foreign memory or make the kernel read out of bounds.
+    pub unsafe fn step_device_unchecked(
+        &mut self,
+        action: CubeClWgpuBuffer,
+    ) -> GymnasiumResult<DeviceStep> {
+        let result = catch_provider_panic("Flappy unchecked resident step launch", || {
+            let step = self.launch_step_handle(action.into_handle())?;
+            let observation = self.render_packed_handle().map_err(|source| {
+                self.core
+                    .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)
+            })?;
             Ok(step.with_observation(
-                self.render_packed_handle(),
+                observation,
                 vec![
                     self.core.num_envs,
                     Self::RENDER_C,
@@ -418,7 +505,13 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
                 ],
                 gymnasium_core::DeviceDType::F32,
             ))
-        })
+        });
+        match result {
+            Ok(step) => Ok(step),
+            Err(source) => Err(self
+                .core
+                .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)),
+        }
     }
 }
 

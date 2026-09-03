@@ -54,23 +54,44 @@ fn mountain_car_render_fps_matches_gymnasium_metadata() {
 }
 
 #[test]
-fn native_catalog_render_fps_dispatches_through_the_wrapped_env() {
+fn native_catalog_render_fps_dispatch_covers_both_action_families() {
     let catalog = NativeEnvCatalog::new().unwrap();
 
-    for (env_id, expected) in [
-        (CART_POLE_ID, Some(50)),
-        (MOUNTAIN_CAR_ID, Some(30)),
-        (ACROBOT_ID, Some(5)),
-    ] {
-        let mut scalar = catalog.make(NativeEnvConfig::new(env_id)).unwrap();
-        assert_eq!(scalar.render_fps(), expected, "scalar {env_id}");
-        scalar.close().unwrap();
+    for descriptor in catalog.descriptors().unwrap() {
+        let env_id = descriptor.id();
+        // The descriptor is the catalog's single FPS owner. Per-env tests
+        // above pin the physics metadata; this matrix catches wrapper/factory
+        // forwarding drift without another ID roster in the test.
+        let expected = descriptor.capabilities().render_fps();
+        assert!(expected.is_some(), "{env_id} must advertise render FPS");
 
-        let mut vector = catalog
-            .make_vector(NativeVectorEnvConfig::new(env_id, 2))
-            .unwrap();
-        assert_eq!(vector.render_fps(), expected, "vector {env_id}");
-        vector.close().unwrap();
+        match descriptor.action_kind() {
+            NativeActionKind::Discrete => {
+                let mut scalar = catalog.make(NativeEnvConfig::new(env_id)).unwrap();
+                assert_eq!(scalar.render_fps(), expected, "scalar {env_id}");
+                scalar.close().unwrap();
+
+                let mut vector = catalog
+                    .make_vector(NativeVectorEnvConfig::new(env_id, 2))
+                    .unwrap();
+                assert_eq!(vector.render_fps(), expected, "vector {env_id}");
+                vector.close().unwrap();
+            }
+            NativeActionKind::Continuous => {
+                let mut scalar = catalog
+                    .make_continuous(NativeEnvConfig::new(env_id))
+                    .unwrap();
+                assert_eq!(scalar.render_fps(), expected, "scalar {env_id}");
+                scalar.close().unwrap();
+
+                let mut vector = catalog
+                    .make_continuous_vector(NativeVectorEnvConfig::new(env_id, 2))
+                    .unwrap();
+                assert_eq!(vector.render_fps(), expected, "vector {env_id}");
+                vector.close().unwrap();
+            }
+            other => panic!("unexpected action family {other:?} for {env_id}"),
+        }
     }
 }
 
@@ -327,11 +348,12 @@ fn undeclared_render_modes_are_rejected_before_construction_with_exact_diagnosti
 
 #[test]
 fn every_classic_control_env_renders_its_own_labelled_text() {
-    // Only CartPole's text render was ever asserted, and it is pinned indirectly
-    // through the CLI's rendered-output digest rather than here. Mutation testing
-    // (2026-08-19) replaced `MountainCarContinuousEnv::render_text` with an empty
-    // string and the whole workspace suite stayed green, so four of the five
-    // envs could have rendered nothing at all without a failure.
+    // Only CartPole's text render was previously asserted, and it was pinned
+    // indirectly through the CLI's rendered-output digest rather than here.
+    // Mutation testing (2026-08-19) replaced
+    // `MountainCarContinuousEnv::render_text` with an empty string and the
+    // whole workspace suite stayed green, so five of the six catalog envs could
+    // have rendered nothing at all without a failure.
     //
     // Each env is checked for its own label and for a numeric field, so an empty
     // string, a constant, or another env's output all fail.

@@ -1,5 +1,8 @@
 use super::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn};
-use crate::{GymnasiumError, Result};
+use crate::{
+    utils::error::catch_provider_call, EnvironmentOperation, GymnasiumError, MutationDisposition,
+    Result,
+};
 
 /// Public lifecycle state tracked by [`CheckedEnv`].
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -31,6 +34,13 @@ impl EnvLifecycleState {
 pub struct CheckedEnv<E: Env> {
     env: E,
     state: EnvLifecycleState,
+    /// Last known mutation health. A non-unchanged value blocks ordinary use until a successful
+    /// reset completes. `Closed` is the owner's terminal disposition after close is attempted,
+    /// including a failed attempt; that first failed call reports `ProviderUnknown` once for the
+    /// underlying provider outcome, while later calls report `Closed`.
+    disposition: MutationDisposition,
+    close_attempted: bool,
+    close_failed: bool,
 }
 
 impl<E: Env> CheckedEnv<E> {
@@ -40,6 +50,9 @@ impl<E: Env> CheckedEnv<E> {
         Self {
             env,
             state: EnvLifecycleState::NeedsReset,
+            disposition: MutationDisposition::Unchanged,
+            close_attempted: false,
+            close_failed: false,
         }
     }
 
@@ -48,23 +61,68 @@ impl<E: Env> CheckedEnv<E> {
         self.state
     }
 
+    /// Returns the last known mutation disposition of this checked environment.
+    ///
+    /// After close, ordinary `step`, `reset`, and `render` calls retain their raw lifecycle
+    /// preflight errors; this value reports the terminal `Closed` disposition. The fallible
+    /// [`Self::try_inner_mut`] accessor reports a typed `Closed` operation error instead.
+    #[must_use]
+    pub const fn disposition(&self) -> MutationDisposition {
+        self.disposition
+    }
+
     #[must_use]
     pub const fn inner(&self) -> &E {
         &self.env
     }
 
+    /// Borrows the inner environment mutably and invalidates this owner's lifecycle knowledge.
+    /// Call [`Env::reset`] through this wrapper before normal use after the borrow.
+    ///
+    /// # Panics
+    ///
+    /// Panics with `CheckedEnv::inner_mut called after close; use try_inner_mut` after this
+    /// wrapper has attempted close. Use [`Self::try_inner_mut`] when the terminal case must be
+    /// handled without a panic.
     #[must_use]
     pub fn inner_mut(&mut self) -> &mut E {
+        if self.close_attempted {
+            panic!("CheckedEnv::inner_mut called after close; use try_inner_mut");
+        }
+        self.invalidate_inner_mut();
         &mut self.env
     }
 
+    /// Fallibly borrows the inner environment mutably.
+    ///
+    /// Before close, the escape invalidates this owner's lifecycle knowledge and requires a
+    /// successful reset before normal use. After close has been attempted, it returns an
+    /// [`EnvironmentOperationError`](GymnasiumError::EnvironmentOperationError) with
+    /// [`MutationDisposition::Closed`] without touching the provider.
+    pub fn try_inner_mut(&mut self) -> Result<&mut E> {
+        if self.close_attempted {
+            return Err(environment_operation_error(
+                EnvironmentOperation::InnerMut,
+                MutationDisposition::Closed,
+                GymnasiumError::EnvLifecycleError(
+                    "inner_mut called after close; use the closed owner".to_string(),
+                ),
+            ));
+        }
+
+        self.invalidate_inner_mut();
+        Ok(&mut self.env)
+    }
+
+    /// Consumes this checked owner and returns the inner provider, ending lifecycle enforcement.
+    /// The returned provider is no longer guarded by this wrapper's state or disposition.
     #[must_use]
     pub fn into_inner(self) -> E {
         self.env
     }
 
     fn ensure_not_closed(&self, operation: &str) -> Result<()> {
-        if self.state.is_closed() {
+        if self.close_attempted {
             Err(GymnasiumError::EnvLifecycleError(format!(
                 "{operation} called after close"
             )))
@@ -74,6 +132,21 @@ impl<E: Env> CheckedEnv<E> {
     }
 
     fn ensure_can_step(&self) -> Result<()> {
+        if self.close_attempted {
+            return Err(GymnasiumError::EnvLifecycleError(
+                "step called after close".to_string(),
+            ));
+        }
+        if !matches!(self.disposition, MutationDisposition::Unchanged) {
+            return Err(environment_operation_error(
+                EnvironmentOperation::Step,
+                self.disposition,
+                GymnasiumError::EnvLifecycleError(
+                    "step called while environment provider state is unknown; call reset first"
+                        .to_string(),
+                ),
+            ));
+        }
         match self.state {
             EnvLifecycleState::Ready => Ok(()),
             EnvLifecycleState::NeedsReset => Err(GymnasiumError::EnvLifecycleError(
@@ -90,6 +163,35 @@ impl<E: Env> CheckedEnv<E> {
                 "step called after close".to_string(),
             )),
         }
+    }
+
+    fn poison(&mut self) {
+        self.disposition = MutationDisposition::ProviderUnknown;
+        self.state = EnvLifecycleState::NeedsReset;
+    }
+
+    fn reset_succeeded(&mut self) {
+        self.disposition = MutationDisposition::Unchanged;
+        self.state = EnvLifecycleState::Ready;
+    }
+
+    fn invalidate_inner_mut(&mut self) {
+        // A mutable escape can change provider state without giving this owner a chance to
+        // refresh its lifecycle knowledge. Force recovery through a completed reset.
+        self.disposition = MutationDisposition::ProviderUnknown;
+        self.state = EnvLifecycleState::NeedsReset;
+    }
+}
+
+fn environment_operation_error(
+    operation: EnvironmentOperation,
+    disposition: MutationDisposition,
+    source: GymnasiumError,
+) -> GymnasiumError {
+    GymnasiumError::EnvironmentOperationError {
+        operation,
+        disposition,
+        source: Box::new(source),
     }
 }
 
@@ -125,7 +227,17 @@ impl<E: Env> Env for CheckedEnv<E> {
     {
         self.ensure_can_step()?;
 
-        let step = self.env.step(action)?;
+        let step = match catch_provider_call(EnvironmentOperation::Step, || self.env.step(action)) {
+            Ok(step) => step,
+            Err(source) => {
+                self.poison();
+                return Err(environment_operation_error(
+                    EnvironmentOperation::Step,
+                    MutationDisposition::ProviderUnknown,
+                    source,
+                ));
+            }
+        };
         self.state = if step.terminated || step.truncated {
             EnvLifecycleState::EpisodeDone {
                 terminated: step.terminated,
@@ -150,8 +262,18 @@ impl<E: Env> Env for CheckedEnv<E> {
     {
         self.ensure_not_closed("reset")?;
 
-        let reset = self.env.reset()?;
-        self.state = EnvLifecycleState::Ready;
+        let reset = match catch_provider_call(EnvironmentOperation::Reset, || self.env.reset()) {
+            Ok(reset) => reset,
+            Err(source) => {
+                self.poison();
+                return Err(environment_operation_error(
+                    EnvironmentOperation::Reset,
+                    MutationDisposition::ProviderUnknown,
+                    source,
+                ));
+            }
+        };
+        self.reset_succeeded();
 
         Ok(ResetReturn {
             observation: reset.observation,
@@ -165,8 +287,21 @@ impl<E: Env> Env for CheckedEnv<E> {
     {
         self.ensure_not_closed("reset")?;
 
-        let reset = self.env.reset_with(options)?;
-        self.state = EnvLifecycleState::Ready;
+        let reset =
+            match catch_provider_call(EnvironmentOperation::Reset, || self.env.reset_with(options))
+            {
+                Ok(reset) => reset,
+                Err(source @ GymnasiumError::UnsupportedResetOptions { .. }) => return Err(source),
+                Err(source) => {
+                    self.poison();
+                    return Err(environment_operation_error(
+                        EnvironmentOperation::Reset,
+                        MutationDisposition::ProviderUnknown,
+                        source,
+                    ));
+                }
+            };
+        self.reset_succeeded();
 
         Ok(ResetReturn {
             observation: reset.observation,
@@ -176,7 +311,27 @@ impl<E: Env> Env for CheckedEnv<E> {
 
     fn render(&mut self) -> Result<RenderOutput> {
         self.ensure_not_closed("render")?;
-        self.env.render()
+        if !matches!(self.disposition, MutationDisposition::Unchanged) {
+            return Err(environment_operation_error(
+                EnvironmentOperation::Render,
+                self.disposition,
+                GymnasiumError::EnvLifecycleError(
+                    "render called while environment provider state is unknown; call reset first"
+                        .to_string(),
+                ),
+            ));
+        }
+        match catch_provider_call(EnvironmentOperation::Render, || self.env.render()) {
+            Ok(render) => Ok(render),
+            Err(source) => {
+                self.poison();
+                Err(environment_operation_error(
+                    EnvironmentOperation::Render,
+                    MutationDisposition::ProviderUnknown,
+                    source,
+                ))
+            }
+        }
     }
 
     fn render_fps(&self) -> Option<u32> {
@@ -184,13 +339,37 @@ impl<E: Env> Env for CheckedEnv<E> {
     }
 
     fn close(&mut self) -> Result<()> {
-        if self.state.is_closed() {
+        if self.close_attempted {
+            if self.close_failed {
+                return Err(environment_operation_error(
+                    EnvironmentOperation::Close,
+                    MutationDisposition::Closed,
+                    GymnasiumError::EnvLifecycleError(
+                        "close called after a failed close attempt".to_string(),
+                    ),
+                ));
+            }
             return Ok(());
         }
 
-        self.env.close()?;
+        // Publish the owner-terminal state before calling the provider. A failed first call
+        // reports ProviderUnknown for that provider outcome, but the owner remains Closed and
+        // never retries the provider.
+        self.close_attempted = true;
         self.state = EnvLifecycleState::Closed;
-        Ok(())
+        self.disposition = MutationDisposition::Closed;
+
+        match catch_provider_call(EnvironmentOperation::Close, || self.env.close()) {
+            Ok(()) => Ok(()),
+            Err(source) => {
+                self.close_failed = true;
+                Err(environment_operation_error(
+                    EnvironmentOperation::Close,
+                    MutationDisposition::ProviderUnknown,
+                    source,
+                ))
+            }
+        }
     }
 }
 

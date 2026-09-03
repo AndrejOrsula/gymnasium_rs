@@ -1,12 +1,14 @@
 //! Observation-normalization [`Wrapper`].
 
 use core::marker::PhantomData;
+use std::borrow::Cow;
 
 use num_traits::{Float, ToPrimitive};
 
 use crate::{
     backend::TensorLike,
     env::Env,
+    space::Space,
     wrappers::stats::{validate_epsilon, RunningMeanStd},
     wrappers::Wrapper,
     GymnasiumError, Result,
@@ -16,9 +18,11 @@ use crate::{
 /// with a per-dimension running mean/variance maintained by Welford's online algorithm:
 /// `(x - μ) / sqrt(σ² + ε)`. The analogue of Gymnasium's `NormalizeObservation`.
 ///
-/// The transform only rescales values, so it is shape-preserving and fits the standard
-/// [`Wrapper`] contract without changing the observation space. It applies to float observations
-/// (`E::DType: Float`) and updates on every observation returned by both
+/// The transform is shape-preserving but can produce values outside the inner bounded space. When
+/// the inner space provides [`Space::unbounded_like`], this wrapper therefore publishes that
+/// unbounded counterpart as its observation space; spaces without such a counterpart remain
+/// unchanged. It applies to float observations (`E::DType: Float`) and updates on every
+/// observation returned by both
 /// [`Env::reset`] and [`Env::step`], unless updates are frozen via
 /// [`NormalizeObservation::set_update_running_mean`] (transform-only, statistics untouched).
 ///
@@ -114,7 +118,7 @@ impl<E: Env> NormalizeObservation<E> {
     /// with two deliberate differences from the updating path beyond skipping the update itself:
     ///
     /// - `count == 0` is the identity (nothing established yet, nothing transformed), exactly as
-    ///   [`RunningMeanStd::normalize_in_place`] treats it.
+    ///   `RunningMeanStd::normalize_in_place` treats it.
     /// - NaN values pass through untouched instead of being rejected: a frozen transform declines
     ///   to "fix" (or fail on) upstream NaN it cannot fold into statistics anyway. Non-NaN
     ///   non-finite values flow through the arithmetic unvalidated (`±inf` stays `±inf`), whereas
@@ -159,9 +163,12 @@ impl<E: Env> NormalizeObservation<E> {
                 staged.mean().len()
             )));
         }
-        self.mean = staged.mean().to_vec();
-        self.m2 = staged.m2().to_vec();
-        self.count = staged.count();
+        // The validated estimator owns its buffers, so adopt them by move rather
+        // than copying both vectors out of it.
+        let (mean, m2, count) = staged.into_parts();
+        self.mean = mean;
+        self.m2 = m2;
+        self.count = count;
         Ok(())
     }
 
@@ -234,12 +241,13 @@ where
             sample.push(converted);
         }
 
+        // These parts are only ever written from an already validated estimator
+        // (`set_state` and `commit`), so the staging copy does not re-prove them.
         let mut staged =
-            RunningMeanStd::from_parts(self.mean.clone(), self.m2.clone(), self.count)?;
+            RunningMeanStd::from_validated_parts(self.mean.clone(), self.m2.clone(), self.count);
         staged.update(&sample)?;
         staged.normalize_in_place(&mut sample, self.epsilon)?;
 
-        let mut converted_values = Vec::with_capacity(sample.len());
         for (index, normalized) in sample.iter().enumerate() {
             let converted = num_traits::cast::<f64, E::DType>(*normalized).ok_or_else(|| {
                 GymnasiumError::TypeError(format!(
@@ -251,18 +259,25 @@ where
                     "NormalizeObservation normalized value at index {index} became non-finite"
                 )));
             }
-            converted_values.push(converted);
         }
-        values.clone_from_slice(&converted_values);
+
+        // The validation pass above proves every pure f64-to-dtype cast before any borrowed
+        // backend storage is touched. Repeating the same deterministic cast now avoids a full
+        // converted-values staging allocation while preserving all-or-nothing mutation.
+        for (index, normalized) in sample.into_iter().enumerate() {
+            values[index] = num_traits::cast::<f64, E::DType>(normalized)
+                .expect("normalized value cast was validated in the preceding pass");
+        }
 
         Ok(staged)
     }
 
-    /// Installs previously staged statistics.
-    fn commit(&mut self, staged: &RunningMeanStd) {
-        self.mean = staged.mean().to_vec();
-        self.m2 = staged.m2().to_vec();
-        self.count = staged.count();
+    /// Installs previously staged statistics by consuming their owned buffers.
+    fn commit(&mut self, staged: RunningMeanStd) {
+        let (mean, m2, count) = staged.into_parts();
+        self.mean = mean;
+        self.m2 = m2;
+        self.count = count;
     }
 
     /// The frozen transform (see [`NormalizeObservation::set_update_running_mean`]): the f64
@@ -324,6 +339,22 @@ impl<E: Env> Wrapper<E> for NormalizeObservation<E>
 where
     E::DType: Float,
 {
+    /// Normalized observations need not remain inside the inner space's bounds. Publish its
+    /// unbounded counterpart when available, while preserving spaces that cannot provide one.
+    fn observation_space<'a>(
+        &self,
+        _env: &'a E,
+        space: Cow<'a, E::ObservationSpace>,
+    ) -> Cow<'a, E::ObservationSpace>
+    where
+        E::ObservationSpace: Clone,
+    {
+        match space.unbounded_like() {
+            Some(unbounded) => Cow::Owned(unbounded),
+            None => space,
+        }
+    }
+
     fn pre_step(&mut self, _env: &E) -> Result<()> {
         self.validate_configuration()
     }
@@ -362,7 +393,7 @@ where
             self.stage_and_normalize(values).map(Some)
         })? {
             if let Some(staged) = staged? {
-                self.commit(&staged);
+                self.commit(staged);
             }
             return Ok(());
         }
@@ -379,7 +410,7 @@ where
         let staged = self.stage_and_normalize(&mut values)?;
 
         observation.replace_from_vec(values)?;
-        self.commit(&staged);
+        self.commit(staged);
         Ok(())
     }
 

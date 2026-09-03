@@ -149,13 +149,9 @@ pub(crate) use impl_classic_config;
 pub fn register_all(
     registry: &mut gymnasium_core::Registry,
 ) -> gymnasium_core::GymnasiumResult<()> {
-    register_acrobot(registry)?;
-    register_cart_pole(registry)?;
-    register_mountain_car(registry)?;
-    register_mountain_car_continuous(registry)?;
-    register_pendulum(registry)?;
-    register_point_mass(registry)?;
-    Ok(())
+    // Keep the historical public door, but let the catalog table own the
+    // complete six-entry registration set and its closure validation.
+    crate::catalog::register_all(registry)
 }
 
 /// Validate one finite configuration scalar at the env's owning interface

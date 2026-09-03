@@ -2,8 +2,8 @@
 
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace, Space, SpaceSampleUniform, TextSpace},
-    split_batched_tensor, BatchSpace, GymnasiumError, Info, InfoValue, SyncVectorEnv,
-    VectorAutoResetMode, VectorInfo, ELAPSED_STEPS_KEY,
+    split_batched_tensor, BatchSpace, GymnasiumError, Info, InfoValue, SpaceCheckIssue,
+    SyncVectorEnv, VectorAutoResetMode, VectorInfo, ELAPSED_STEPS_KEY,
 };
 use ndarray::{Array, IxDyn};
 
@@ -69,6 +69,16 @@ fn batched_space_samples_and_rejects_wrong_worker_values() {
 }
 
 #[test]
+fn batch_space_sample_reserves_worker_collection_before_sampling() {
+    let single = BoxSpace::<f32>::new_identical_bounds(vec![0], 0.0, 0.0).unwrap();
+    let batched = BatchSpace::new::<f32, Obs>(single, usize::MAX).unwrap();
+
+    let result: gymnasium_core::GymnasiumResult<Obs> = batched.sample_seeded(0);
+    let error = result.expect_err("an impossible worker collection must return a typed error");
+    assert!(matches!(error, GymnasiumError::ValueError(message) if message.contains("reserve")));
+}
+
+#[test]
 fn zero_element_tensors_split_and_validate_in_batch_space() {
     let batched: Obs = Array::from_shape_vec(IxDyn(&[3, 0, 2]), Vec::new()).unwrap();
     let workers = split_batched_tensor::<f32, Obs>(&batched, 3, &[0, 2]).unwrap();
@@ -128,6 +138,63 @@ fn sync_vector_rejects_equal_shaped_incompatible_box_and_discrete_spaces() {
             if message.contains("Worker 1 observation space")
                 && message.contains("semantically incompatible")
     ));
+}
+
+#[test]
+fn batch_space_reports_the_offending_worker_index_for_every_worker_position() {
+    // Batched validation checks each worker over a borrowed run of the batch
+    // rather than splitting it into owned per-worker tensors. Every worker
+    // position must still be reported by its own index, and a fully valid batch
+    // must still pass.
+    let single = BoxSpace::new_identical_bounds(vec![2], -1.0_f32, 1.0).unwrap();
+    let batched_space = BatchSpace::new::<f32, Obs>(single, 3).unwrap();
+
+    let valid = Obs::from_shape_vec(IxDyn(&[3, 2]), vec![0.0_f32; 6]).unwrap();
+    assert!(batched_space.check(&valid).is_valid());
+
+    for worker_index in 0..3 {
+        let mut values = vec![0.0_f32; 6];
+        values[worker_index * 2 + 1] = 5.0;
+        let batch = Obs::from_shape_vec(IxDyn(&[3, 2]), values).unwrap();
+        let issue = batched_space
+            .check(&batch)
+            .issue()
+            .cloned()
+            .expect("an out-of-bounds worker must be rejected");
+        assert!(
+            matches!(issue, SpaceCheckIssue::InvalidValue { index } if index == worker_index),
+            "worker {worker_index} must be named by the reported issue, got {issue:?}"
+        );
+    }
+}
+
+#[test]
+fn batch_space_rejects_a_non_contiguous_batch_instead_of_reading_memory_order() {
+    // Batched validation may only take its borrowed route for a contiguous
+    // batch. A transposed view has the right shape but the wrong element order,
+    // and must still be rejected outright rather than validated in memory order.
+    let single = BoxSpace::new_identical_bounds(vec![2], 0.0_f32, 1.0).unwrap();
+    let batched_space = BatchSpace::new::<f32, Obs>(single, 2).unwrap();
+
+    // Logical rows after transposing are [0.0, 9.0] and [0.0, 0.0]: the 9.0 is
+    // out of bounds, so a memory-order read must not be able to call this valid.
+    let source = Array::from_shape_vec(IxDyn(&[2, 2]), vec![0.0_f32, 0.0, 9.0, 0.0]).unwrap();
+    let transposed: Obs = source.reversed_axes();
+    assert_eq!(transposed.shape(), &[2, 2]);
+    assert!(
+        !transposed.is_standard_layout(),
+        "the fixture must be non-contiguous for this test to mean anything"
+    );
+
+    let issue = batched_space
+        .check(&transposed)
+        .issue()
+        .cloned()
+        .expect("a non-contiguous batch must not be accepted");
+    assert!(
+        matches!(issue, SpaceCheckIssue::Rejected),
+        "a non-contiguous batch must be rejected as a whole, got {issue:?}"
+    );
 }
 
 #[test]

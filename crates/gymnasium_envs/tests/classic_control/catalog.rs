@@ -2,11 +2,13 @@
 //! registered action family, truthful typed factories (discrete vs continuous),
 //! type-erased scalar/vector construction, text frames, and text previews.
 
-use gymnasium_core::{Env, GymnasiumError, RenderMode, TensorLike, VectorEnv, VectorResetOptions};
+use gymnasium_core::{
+    Env, GymnasiumError, Registry, RenderMode, TensorLike, VectorEnv, VectorResetOptions,
+};
 use gymnasium_envs::{
-    NativeActionKind, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind, NativeTextPreview,
-    NativeTextPreviewConfig, NativeVectorEnvConfig, CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID,
-    MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
+    classic_control::register_all, NativeActionKind, NativeEnvCatalog, NativeEnvConfig,
+    NativeEnvKind, NativeTextPreview, NativeTextPreviewConfig, NativeVectorEnvConfig, CART_POLE_ID,
+    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
 };
 
 #[test]
@@ -172,6 +174,22 @@ fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
 }
 
 #[test]
+fn classic_control_register_all_uses_the_catalog_registration_owner() {
+    let mut registry = Registry::new();
+    register_all(&mut registry).unwrap();
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    // The compatibility registration door must be exactly the catalog table,
+    // including aliases and every spec field. This catches a future parallel
+    // hand-maintained registration list before it can drift from discovery.
+    assert_eq!(registry.ids(), catalog.ids());
+    assert_eq!(registry.aliases(), catalog.aliases());
+    for id in registry.ids() {
+        assert_eq!(registry.spec(id).unwrap(), catalog.spec(id).unwrap());
+    }
+}
+
+#[test]
 fn catalog_owns_native_namespace_ids_and_every_resolved_alias() {
     let catalog = NativeEnvCatalog::new().unwrap();
 
@@ -197,24 +215,23 @@ fn catalog_owns_native_namespace_ids_and_every_resolved_alias() {
 fn native_catalog_descriptors_cover_every_registered_action_family() {
     let catalog = NativeEnvCatalog::new().unwrap();
     let descriptors = catalog.descriptors().unwrap();
-    assert_eq!(descriptors.len(), 6);
     assert_eq!(catalog.ids().len(), descriptors.len());
-    assert_eq!(catalog.discrete_ids().len(), 3);
-    assert_eq!(catalog.continuous_ids().len(), 3);
+    let discrete_ids = descriptors
+        .iter()
+        .filter(|descriptor| descriptor.action_kind() == NativeActionKind::Discrete)
+        .map(|descriptor| descriptor.id())
+        .collect::<Vec<_>>();
+    let continuous_ids = descriptors
+        .iter()
+        .filter(|descriptor| descriptor.action_kind() == NativeActionKind::Continuous)
+        .map(|descriptor| descriptor.id())
+        .collect::<Vec<_>>();
     assert_eq!(
-        descriptors
-            .iter()
-            .filter(|descriptor| descriptor.action_kind() == NativeActionKind::Discrete)
-            .count(),
-        3
+        catalog.ids().len(),
+        discrete_ids.len() + continuous_ids.len()
     );
-    assert_eq!(
-        descriptors
-            .iter()
-            .filter(|descriptor| descriptor.action_kind() == NativeActionKind::Continuous)
-            .count(),
-        3
-    );
+    assert_eq!(catalog.discrete_ids(), discrete_ids);
+    assert_eq!(catalog.continuous_ids(), continuous_ids);
     for descriptor in descriptors {
         assert_eq!(
             catalog.spec(descriptor.id()).unwrap().id(),

@@ -15,7 +15,13 @@ docker-compose.yml
 .gitignore
 
 ## GitHub
-.github/
+# Keep the runtime-smoke scripts and their validator in the image; exclude every other CI file.
+.github/*
+!.github/scripts/
+.github/scripts/*
+!.github/scripts/check_release_artifacts.py
+!.github/scripts/container_smoke.py
+!.github/scripts/wheel_smoke.py
 
 ## Pre-commit
 .pre-commit-config.yaml

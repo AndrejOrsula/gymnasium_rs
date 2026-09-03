@@ -1,20 +1,17 @@
 //! Tracing/stdout-protocol policy: telemetry is opt-in on stderr and never alters the stdout command protocol or fatal-error visibility.
 
 #[cfg(feature = "envs")]
-use std::process::Command;
-
-#[cfg(feature = "envs")]
-use crate::{stderr, stdout};
+use crate::{gymnasium_command, stderr, stdout};
 
 #[test]
 #[cfg(feature = "envs")]
 fn tracing_is_opt_in_and_never_changes_stdout_protocol() {
-    let plain = Command::new(env!("CARGO_BIN_EXE_gymnasium"))
+    let plain = gymnasium_command()
         .arg("list")
         .env_remove("RUST_LOG")
         .output()
         .expect("failed to run gymnasium CLI without tracing");
-    let traced = Command::new(env!("CARGO_BIN_EXE_gymnasium"))
+    let traced = gymnasium_command()
         .arg("list")
         .env("RUST_LOG", "gymnasium=debug")
         .output()
@@ -87,7 +84,7 @@ fn cli_run_ids(telemetry: &str) -> Vec<&str> {
 #[test]
 #[cfg(feature = "envs")]
 fn fatal_error_remains_visible_when_tracing_is_disabled() {
-    let output = Command::new(env!("CARGO_BIN_EXE_gymnasium"))
+    let output = gymnasium_command()
         .args(["check", "rs/does-not-exist"])
         .env("RUST_LOG", "off")
         .output()

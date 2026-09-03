@@ -1,11 +1,11 @@
 //! cubecl-wgpu probe — verify the f32 CartPole physics kernel RUNS on the GPU
 //! (`WgpuRuntime`) and matches an f64 scalar Euler reference within f32 tolerance.
 //!
-//! This is the on-device (GPU-resident) env FOUNDATION. The cubecl-cpu (CPU-MLIR) path
-//! segfaults on tested hosts (upstream alpha, cubecl #1019), and wgpu/WGSL has no f64,
-//! so a mature GPU env must be f32 with tolerance-based parity (per the tiered-per-
-//! backend determinism contract: GPU is seed-stable + within-tolerance, not bit-exact).
-//! Gated behind the `cubecl-wgpu` feature.
+//! This probes the low-level on-device (GPU-resident) kernel path, not the host-state
+//! `WgpuHostCartPoleVectorEnv`. The cubecl-cpu (CPU-MLIR) path segfaults on tested hosts
+//! (upstream alpha, cubecl #1019), and wgpu/WGSL has no f64, so a mature GPU env must be
+//! f32 with tolerance-based parity (per the tiered-per- backend determinism contract:
+//! GPU is seed-stable + within-tolerance, not bit-exact). Gated behind the `cubecl-wgpu` feature.
 
 use cubecl::prelude::*;
 use cubecl::wgpu::WgpuRuntime;
@@ -147,9 +147,10 @@ fn cube_wgpu_cartpole_physics_matches_scalar_within_f32_tol() {
 
 /// The KEY on-device property (the "wedge"): a multi-step rollout keeps the state
 /// GPU-RESIDENT — each step's output handles feed the next step's inputs with NO host
-/// read between steps, so the whole rollout costs ONE host transfer at the end instead
-/// of one per step. (The existing `CubeCartPoleVectorEnv` holds host `CartPoleState` and
-/// round-trips every step; this proves the resident pattern the mature GPU env needs.)
+/// read between steps. The final state is read through separate buffer reads after
+/// the rollout, not through one packed provider synchronization. (The existing
+/// `WgpuHostCartPoleVectorEnv` holds host `CartPoleState` and round-trips every step; this raw
+/// kernel probe proves the separate resident pattern the mature GPU env needs.)
 #[test]
 fn cube_wgpu_cartpole_rollout_stays_gpu_resident() {
     let client = WgpuRuntime::client(&Default::default());
@@ -196,7 +197,7 @@ fn cube_wgpu_cartpole_rollout_stays_gpu_resident() {
         hth = oth;
         hthd = othd;
     }
-    // A single host read for the whole `steps`-step rollout.
+    // Read the final state through separate buffer reads after the whole rollout.
     let gx = f32::from_bytes(&client.read_one_unchecked(hx)).to_vec();
     let gxd = f32::from_bytes(&client.read_one_unchecked(hxd)).to_vec();
     let gth = f32::from_bytes(&client.read_one_unchecked(hth)).to_vec();
@@ -231,7 +232,7 @@ fn cube_wgpu_cartpole_rollout_stays_gpu_resident() {
             .max((gthd[i] - rthd[i]).abs());
     }
     println!(
-        "cubecl-wgpu {steps}-step GPU-RESIDENT rollout (1 host read total): max |gpu - scalar| = {max_err:.3e}"
+        "cubecl-wgpu {steps}-step GPU-RESIDENT rollout (separate final buffer reads): max |gpu - scalar| = {max_err:.3e}"
     );
     assert!(
         max_err < 5e-2,
@@ -421,13 +422,13 @@ fn cube_wgpu_resident_step_computes_termination_and_reward_on_device() {
 
 /// The multi-step wedge (env side): run K resident steps back-to-back with
 /// `cartpole_resident_step`, capturing each step's obs / reward / terminated in device
-/// handles, and read the WHOLE sequence in ONE batch at the end — so a K-step rollout
-/// costs ZERO per-step host reads (vs K for the per-step `VectorEnv` API). Actions are
-/// pre-supplied (scripted); on-device autoreset + an agent-on-device loop are the
-/// follow-ups that make this a full on-policy GPU-resident collector. This is the shape
-/// oniro's driver will call for GPU-resident collection.
+/// handles, and read the WHOLE sequence after the launches through separate buffer reads — so a
+/// K-step rollout costs ZERO per-step host reads (vs K for the per-step `VectorEnv` API). Actions
+/// are pre-supplied (scripted); a full on-policy GPU-resident collector also needs on-device
+/// autoreset and an on-device agent loop. Oniro's driver uses this shape for GPU-resident
+/// collection.
 #[test]
-fn cube_wgpu_resident_multistep_collection_one_sync() {
+fn cube_wgpu_resident_multistep_collection_separate_reads() {
     let client = WgpuRuntime::client(&Default::default());
     let n = 4usize;
     let k_steps = 12usize;
@@ -491,7 +492,7 @@ fn cube_wgpu_resident_multistep_collection_one_sync() {
         seq_rew.push(orew);
     }
 
-    // ONE batch read at the end: the whole K-step sequence.
+    // Separate reads at the end: the whole K-step sequence remains device-resident until here.
     let (mut rx, mut rxd, mut rth, mut rthd) = (x0, xd0, th0, thd0);
     let mut max_obs_err = 0.0f32;
     for k in 0..k_steps {
@@ -520,7 +521,7 @@ fn cube_wgpu_resident_multistep_collection_one_sync() {
         }
     }
     println!(
-        "cubecl-wgpu {k_steps}-step RESIDENT collection (1 batch sync at end): max obs err = {max_obs_err:.3e}"
+        "cubecl-wgpu {k_steps}-step RESIDENT collection (separate final buffer reads): max obs err = {max_obs_err:.3e}"
     );
     assert!(
         max_obs_err < 1e-2,
@@ -775,7 +776,7 @@ fn cube_wgpu_on_device_autoreset_resets_terminated_lane() {
         seq_first.push(ofirst);
     }
 
-    // Batch read at the end.
+    // Read each retained signal handle at the end; the launches themselves had no host reads.
     let term: Vec<Vec<u32>> = seq_term
         .iter()
         .map(|h| u32::from_bytes(&client.read_one_unchecked(h.clone())).to_vec())
@@ -850,8 +851,8 @@ fn linear_policy(
 /// The full-wedge PATTERN: env AND policy both on-device. Each step, `linear_policy`
 /// reads the resident obs and writes an action; that action DEVICE handle feeds
 /// `cartpole_autoreset_step` directly — the action never touches the host — so a K-step
-/// rollout runs the whole agent+env loop with ZERO host sync per step (one batch read at
-/// the end). Proves the loop structure a real Burn-net policy will slot into.
+/// rollout runs the whole agent+env loop with ZERO host sync per step (separate final buffer reads
+/// after the rollout). Proves the loop structure a real Burn-net policy will slot into.
 #[test]
 fn cube_wgpu_fully_on_device_rollout_policy_and_env_resident() {
     let client = WgpuRuntime::client(&Default::default());
@@ -938,8 +939,9 @@ fn cube_wgpu_fully_on_device_rollout_policy_and_env_resident() {
         seq_action.push(oaction);
     }
 
-    // Batch read at the end and check the on-device policy is CORRECT: action[t] must equal
-    // the linear rule applied to the obs the policy read (initial for t=0, else obs[t-1]).
+    // Read each retained handle at the end and check the on-device policy is CORRECT: action[t]
+    // must equal the linear rule applied to the obs the policy read (initial for t=0, else
+    // obs[t-1]).
     let xs: Vec<Vec<f32>> = seq_x
         .iter()
         .map(|h| f32::from_bytes(&client.read_one_unchecked(h.clone())).to_vec())

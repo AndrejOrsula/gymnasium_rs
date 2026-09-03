@@ -1,6 +1,6 @@
 use crate::space::{
-    checked_tensor_values, Space, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue,
-    SpaceSampleUniform, SpaceSemantics, TextAlphabet,
+    checked_tensor_values, try_reserve_space, Space, SpaceBatchabilityIssue, SpaceCheck,
+    SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, TextAlphabet,
 };
 use crate::{
     backend::{DType, TensorLike},
@@ -124,10 +124,10 @@ where
 {
     fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
         let len = rand::distr::Distribution::sample(&self.dist_len, rng);
-        let data = rand::distr::Distribution::sample_iter(&self.dist_char, rng)
-            .take(len)
-            .map(std::convert::Into::into)
-            .collect::<Vec<V>>();
+        let mut data = try_reserve_space(len, "an alphanumeric space sample")?;
+        data.extend(
+            (0..len).map(|_| V::from(rand::distr::Distribution::sample(&self.dist_char, rng))),
+        );
         T::from_vec(data)
     }
 }

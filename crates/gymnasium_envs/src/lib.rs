@@ -12,14 +12,17 @@ pub mod rollout;
 #[cfg(feature = "ndarray")]
 pub use catalog::{
     AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
-    NativeActionKind, NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind,
-    NativeVectorEnvConfig,
+    NativeActionKind, NativeBoxBounds, NativeCapability, NativeDiscreteDomain,
+    NativeEnvCapabilities, NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind,
+    NativeSpaceSchema, NativeVectorEnvConfig,
 };
 #[cfg(feature = "cubecl-cpu")]
 pub use classic_control::cart_pole_cubecl::CubeCartPoleVectorEnv;
 #[cfg(feature = "cubecl-wgpu")]
+#[allow(deprecated)]
 pub use classic_control::cart_pole_cubecl::{
-    DeviceStep, ResidentRollout, WgpuCartPoleVectorEnv, WgpuResidentCartPole,
+    DeviceStep, ResidentRollout, WgpuCartPoleVectorEnv, WgpuHostCartPoleVectorEnv,
+    WgpuResidentCartPole,
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::{

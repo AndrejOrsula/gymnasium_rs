@@ -1,6 +1,6 @@
 use crate::space::{
-    with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform,
-    SpaceSemantics,
+    try_reserve_space, with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue,
+    SpaceSampleUniform, SpaceSemantics,
 };
 use crate::{
     backend::{DType, TensorLike},
@@ -15,8 +15,57 @@ where
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     shape: Vec<usize>,
+    /// Element count of `shape`, computed once at construction. `shape` is
+    /// immutable afterwards, so `check` reads this instead of refolding the
+    /// checked product on every membership test.
+    num_elements: usize,
     bounds: BoxBounds<V>,
     dist: BoxDistribution<V>,
+}
+
+impl<V> BoxSpace<V>
+where
+    V: DType + rand::distr::uniform::SampleUniform + std::cmp::PartialOrd,
+    <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
+{
+    /// Value-only membership test shared by [`Space::check`] and
+    /// [`Space::check_batched_values`]: the caller has already proven the shape and
+    /// contiguity, so only element count and bounds remain.
+    fn check_values(&self, values: &[V]) -> SpaceCheck {
+        match &self.bounds {
+            BoxBounds::Identical((low, high)) => {
+                if values.len() != self.num_elements {
+                    return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                        expected: self.num_elements,
+                        actual: values.len(),
+                    });
+                }
+
+                values
+                    .iter()
+                    .position(|v| !(v >= low && v <= high))
+                    .map_or(SpaceCheck::Valid, |index| {
+                        SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
+                    })
+            }
+            BoxBounds::Independent(bounds) => {
+                if values.len() != bounds.len() {
+                    return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                        expected: bounds.len(),
+                        actual: values.len(),
+                    });
+                }
+
+                values
+                    .iter()
+                    .zip(bounds.iter())
+                    .position(|(v, (low, high))| !(v >= low && v <= high))
+                    .map_or(SpaceCheck::Valid, |index| {
+                        SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
+                    })
+            }
+        }
+    }
 }
 
 impl<T, V> Space<V, T> for BoxSpace<V>
@@ -42,30 +91,13 @@ where
             });
         }
 
-        with_checked_tensor_values(value, |values| match &self.bounds {
-            BoxBounds::Identical((low, high)) => values
-                .iter()
-                .position(|v| !(v >= low && v <= high))
-                .map_or(SpaceCheck::Valid, |index| {
-                    SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
-                }),
-            BoxBounds::Independent(bounds) => {
-                if values.len() != bounds.len() {
-                    return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
-                        expected: bounds.len(),
-                        actual: values.len(),
-                    });
-                }
+        with_checked_tensor_values(value, |values| self.check_values(values))
+    }
 
-                values
-                    .iter()
-                    .zip(bounds.iter())
-                    .position(|(v, (low, high))| !(v >= low && v <= high))
-                    .map_or(SpaceCheck::Valid, |index| {
-                        SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
-                    })
-            }
-        })
+    /// Batched validation hands this space one contiguous worker run at a time, so the
+    /// shared value test runs directly on the borrowed slice with no tensor to rebuild.
+    fn check_batched_values(&self, values: &[V]) -> SpaceCheck {
+        self.check_values(values)
     }
 
     fn semantics(&self) -> SpaceSemantics<V> {
@@ -90,6 +122,7 @@ where
         let (low, high) = infinite_float_pair::<V>()?;
         Some(Self {
             shape: self.shape.clone(),
+            num_elements: self.num_elements,
             bounds: BoxBounds::Identical((low.clone(), high.clone())),
             // Matches what `make_bound_sampler` produces for any non-finite float pair.
             dist: BoxDistribution::Identical(BoundSampler::Unsampleable(format!(
@@ -130,16 +163,21 @@ where
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
+        let num_elements = num_elements(&self.shape)?;
         match &self.dist {
             BoxDistribution::Identical(sampler) => {
                 let data = match sampler {
                     BoundSampler::Singleton(value) => {
-                        vec![value.clone(); num_elements(&self.shape)?]
+                        let mut data = try_reserve_space(num_elements, "a Box space sample")?;
+                        data.resize(num_elements, value.clone());
+                        data
                     }
                     BoundSampler::Uniform(dist) => {
-                        rand::distr::Distribution::sample_iter(dist, rng)
-                            .take(num_elements(&self.shape)?)
-                            .collect::<Vec<V>>()
+                        let mut data = try_reserve_space(num_elements, "a Box space sample")?;
+                        data.extend(
+                            (0..num_elements).map(|_| rand::distr::Distribution::sample(dist, rng)),
+                        );
+                        data
                     }
                     BoundSampler::Unsampleable(err) => {
                         return Err(GymnasiumError::SpaceError(format!(
@@ -150,18 +188,19 @@ where
                 T::from_shape_vec(self.shape.as_slice(), data)
             }
             BoxDistribution::Independent(samplers) => {
-                let data = samplers
-                    .iter()
-                    .map(|sampler| match sampler {
-                        BoundSampler::Singleton(value) => Ok(value.clone()),
-                        BoundSampler::Uniform(dist) => {
-                            Ok(rand::distr::Distribution::sample(dist, rng))
+                let mut data = try_reserve_space(samplers.len(), "a Box space sample")?;
+                for sampler in samplers {
+                    let value = match sampler {
+                        BoundSampler::Singleton(value) => value.clone(),
+                        BoundSampler::Uniform(dist) => rand::distr::Distribution::sample(dist, rng),
+                        BoundSampler::Unsampleable(err) => {
+                            return Err(GymnasiumError::SpaceError(format!(
+                                "Box space cannot be sampled: {err}"
+                            )))
                         }
-                        BoundSampler::Unsampleable(err) => Err(GymnasiumError::SpaceError(
-                            format!("Box space cannot be sampled: {err}"),
-                        )),
-                    })
-                    .collect::<Result<Vec<V>>>()?;
+                    };
+                    data.push(value);
+                }
                 T::from_shape_vec(self.shape.as_slice(), data)
             }
         }
@@ -217,6 +256,7 @@ where
 
         Ok(Self {
             shape,
+            num_elements,
             bounds,
             dist,
         })

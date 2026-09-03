@@ -29,28 +29,62 @@ use crate::{
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
+    path::{Path, PathBuf},
     time::{SystemTime, UNIX_EPOCH},
 };
 
 #[cfg(feature = "arrow")]
 mod arrow;
 mod jsonl;
+mod limits;
 mod recorder;
 mod validation;
 mod writer;
 
+pub use crate::utils::error::{ActiveEpisodeLimit, DatasetLimit, DatasetLimitLocation};
 #[cfg(feature = "arrow")]
 pub use arrow::{
-    summarize_arrow_ipc, ArrowColumnSummary, ArrowIpcSummary, ArrowIpcTrajectoryWriter,
+    summarize_arrow_ipc, summarize_arrow_ipc_with_limits, ArrowColumnSummary, ArrowIpcSummary,
+    ArrowIpcTrajectoryWriter,
 };
 pub use jsonl::{
     JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord, JsonlTrajectoryWriter,
 };
+pub use limits::DatasetLimits;
 pub use recorder::{ScalarTrajectoryRecorder, VectorTrajectoryRecorder};
 pub(crate) use validation::validate_tensor_element_count;
 #[cfg(feature = "arrow")]
 pub(crate) use validation::{validate_final_observation_rule, EpisodeContinuity};
 pub use writer::TrajectoryWriter;
+
+/// Validates a set of dataset output paths before any writer opens them.
+///
+/// Every destination parent must already be a trusted, stable, real directory;
+/// missing parents, symlink/reparse ancestors, and ambiguous path aliases are
+/// rejected. Existing targets are compared by filesystem identity (including
+/// Windows short-name aliases), while
+/// missing targets are compared by physical parent identity and a
+/// platform-specific final-name policy. Unix accepts only ASCII missing names
+/// and compares them case-insensitively; Windows rejects unresolved non-ASCII
+/// names and known namespace/device/stream/short-name aliases. Windows
+/// conservatively rejects every literal `~` path component. Filesystems with aliases
+/// beyond these policies, such as some network mounts, are outside this
+/// contract. Relative paths are resolved together from one current-directory
+/// snapshot. Callers must keep validated parents stable until all outputs finish;
+/// concurrent hostile directory changes remain outside this contract.
+pub fn preflight_output_paths(paths: &[&Path]) -> GymnasiumResult<()> {
+    writer::preflight_output_paths(paths)
+}
+
+/// Pins output paths against one current-working-directory snapshot.
+///
+/// Relative paths are returned as absolute paths in the same order. This is
+/// useful for operations that validate or open multiple outputs across later
+/// stages: call [`preflight_output_paths`] with the returned paths before
+/// opening any writer. No filesystem identity checks are performed here.
+pub fn pin_output_paths(paths: &[&Path]) -> GymnasiumResult<Vec<PathBuf>> {
+    writer::pin_output_paths(paths)
+}
 
 pub const DATASET_SCHEMA_VERSION: u32 = 1;
 
@@ -157,10 +191,15 @@ pub enum AutoResetMode {
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
+#[serde(default)]
 pub struct RecorderOptions {
     info_filter: InfoFilter,
     auto_reset_mode: AutoResetMode,
     store_final_observation: bool,
+    /// Maximum number of transitions retained in one active episode.
+    max_active_episode_transitions: usize,
+    /// Maximum deterministic logical bytes retained by one active episode.
+    max_active_episode_bytes: usize,
 }
 
 impl Default for RecorderOptions {
@@ -169,11 +208,18 @@ impl Default for RecorderOptions {
             info_filter: InfoFilter::none(),
             auto_reset_mode: AutoResetMode::None,
             store_final_observation: true,
+            max_active_episode_transitions: Self::DEFAULT_MAX_ACTIVE_EPISODE_TRANSITIONS,
+            max_active_episode_bytes: Self::DEFAULT_MAX_ACTIVE_EPISODE_BYTES,
         }
     }
 }
 
 impl RecorderOptions {
+    /// Safe finite default for one active episode's transition count.
+    pub const DEFAULT_MAX_ACTIVE_EPISODE_TRANSITIONS: usize = 4_096;
+    /// Safe finite default for one active episode's logical retained bytes.
+    pub const DEFAULT_MAX_ACTIVE_EPISODE_BYTES: usize = 64 * 1024 * 1024;
+
     #[must_use]
     pub fn new() -> Self {
         Self::default()
@@ -197,6 +243,41 @@ impl RecorderOptions {
         self
     }
 
+    /// Bounds the number of transitions retained by an active episode.
+    ///
+    /// A zero value is accepted by this builder and rejects the first
+    /// transition when recording, allowing callers to construct policy values
+    /// without an infallible constructor. Use a positive value for recording.
+    #[must_use]
+    pub const fn with_max_active_episode_transitions(mut self, limit: usize) -> Self {
+        self.max_active_episode_transitions = limit;
+        self
+    }
+
+    /// Alias matching dataset reader terminology.
+    #[must_use]
+    pub const fn with_max_transitions_per_episode(self, limit: usize) -> Self {
+        self.with_max_active_episode_transitions(limit)
+    }
+
+    /// Bounds the deterministic logical bytes retained by an active episode.
+    ///
+    /// The accounting includes tensor shape/value elements, retained info
+    /// payloads, and transition/reset containers. It excludes allocator
+    /// capacity and temporary staging allocations; a zero value rejects a
+    /// reset before it can replace an existing active episode.
+    #[must_use]
+    pub const fn with_max_active_episode_bytes(mut self, limit: usize) -> Self {
+        self.max_active_episode_bytes = limit;
+        self
+    }
+
+    /// Alias using the shorter episode-byte terminology.
+    #[must_use]
+    pub const fn with_max_bytes_per_episode(self, limit: usize) -> Self {
+        self.with_max_active_episode_bytes(limit)
+    }
+
     #[must_use]
     pub const fn info_filter(&self) -> &InfoFilter {
         &self.info_filter
@@ -210,6 +291,26 @@ impl RecorderOptions {
     #[must_use]
     pub const fn store_final_observation(&self) -> bool {
         self.store_final_observation
+    }
+
+    #[must_use]
+    pub const fn max_active_episode_transitions(&self) -> usize {
+        self.max_active_episode_transitions
+    }
+
+    #[must_use]
+    pub const fn max_transitions_per_episode(&self) -> usize {
+        self.max_active_episode_transitions()
+    }
+
+    #[must_use]
+    pub const fn max_active_episode_bytes(&self) -> usize {
+        self.max_active_episode_bytes
+    }
+
+    #[must_use]
+    pub const fn max_bytes_per_episode(&self) -> usize {
+        self.max_active_episode_bytes()
     }
 }
 

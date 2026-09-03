@@ -27,3 +27,6 @@ required-features = ["python"]
 
 [package.metadata.docs.rs]
 features = ["python"]
+
+[lints]
+workspace = true

@@ -5,10 +5,297 @@
 //! one-to-one match. Construction-side policy lives in the sibling
 //! `construction` owner.
 
-use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, Registry};
+use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, Registry, RenderMode};
 
-use super::adapters::{action_kind_for_id, adapter_for_id, registration_ids};
+use super::adapters::{action_kind_for_id, adapter_for_id, registration_for_id, registration_ids};
 use super::{unsupported_capability, NativeEnvCatalog, NativeEnvKind};
+
+/// One discrete domain in a native catalog schema.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub struct NativeDiscreteDomain {
+    start: usize,
+    n: usize,
+}
+
+impl NativeDiscreteDomain {
+    /// First value in the half-open discrete domain.
+    #[must_use]
+    pub const fn start(self) -> usize {
+        self.start
+    }
+
+    /// Number of values in the discrete domain.
+    #[must_use]
+    pub const fn n(self) -> usize {
+        self.n
+    }
+}
+
+/// Static per-dimension bounds for a floating-point box schema.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum NativeBoxBounds {
+    /// One bound pair applies to every element in the shape.
+    Identical { low: f32, high: f32 },
+    /// One bound pair applies to each flattened element in the shape.
+    Independent { bounds: &'static [(f32, f32)] },
+}
+
+impl NativeBoxBounds {
+    /// Return the identical bound pair, when this schema uses one.
+    #[must_use]
+    pub const fn identical(self) -> Option<(f32, f32)> {
+        match self {
+            Self::Identical { low, high } => Some((low, high)),
+            Self::Independent { .. } => None,
+        }
+    }
+
+    /// Return the independent flattened bound pairs, when this schema uses them.
+    #[must_use]
+    pub const fn independent(self) -> Option<&'static [(f32, f32)]> {
+        match self {
+            Self::Identical { .. } => None,
+            Self::Independent { bounds } => Some(bounds),
+        }
+    }
+}
+
+/// Static action or observation space schema owned by a native registration.
+///
+/// Unlike a live [`gymnasium_core::Space`], this value is available during
+/// discovery, before construction. Shapes are exact fixed tensor shapes for
+/// all six catalog environments. Box bounds use inclusive membership, matching
+/// [`gymnasium_core::space::BoxSpace`].
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum NativeSpaceSchema {
+    /// A scalar discrete domain with a one-element tensor shape.
+    Discrete {
+        shape: &'static [usize],
+        start: usize,
+        n: usize,
+    },
+    /// A fixed-shape f32 box with either identical or per-element bounds.
+    Box {
+        shape: &'static [usize],
+        bounds: NativeBoxBounds,
+    },
+}
+
+impl NativeSpaceSchema {
+    /// Exact fixed tensor shape of this schema.
+    #[must_use]
+    pub const fn shape(self) -> &'static [usize] {
+        match self {
+            Self::Discrete { shape, .. } | Self::Box { shape, .. } => shape,
+        }
+    }
+
+    /// Whether this schema describes a discrete domain.
+    #[must_use]
+    pub const fn is_discrete(self) -> bool {
+        matches!(self, Self::Discrete { .. })
+    }
+
+    /// Whether this schema describes a floating-point box.
+    #[must_use]
+    pub const fn is_box(self) -> bool {
+        matches!(self, Self::Box { .. })
+    }
+
+    /// Discrete domain, when this schema is discrete.
+    #[must_use]
+    pub const fn discrete_domain(self) -> Option<NativeDiscreteDomain> {
+        match self {
+            Self::Discrete { start, n, .. } => Some(NativeDiscreteDomain { start, n }),
+            Self::Box { .. } => None,
+        }
+    }
+
+    /// Floating-point bounds, when this schema is a box.
+    #[must_use]
+    pub const fn bounds(self) -> Option<NativeBoxBounds> {
+        match self {
+            Self::Discrete { .. } => None,
+            Self::Box { bounds, .. } => Some(bounds),
+        }
+    }
+}
+
+/// Generic capability disposition for one host operation.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+#[non_exhaustive]
+pub enum NativeCapability {
+    /// The operation is available in the current feature profile.
+    Supported,
+    /// The operation is declared but needs the named Cargo feature.
+    RequiresFeature { feature: &'static str },
+    /// The operation is deliberately unsupported by this catalog family.
+    Unsupported { reason: &'static str },
+}
+
+impl NativeCapability {
+    /// Whether the operation is available now.
+    #[must_use]
+    pub const fn is_supported(self) -> bool {
+        matches!(self, Self::Supported)
+    }
+
+    /// Whether the operation is declared for this environment, possibly behind a feature.
+    #[must_use]
+    pub const fn is_declared(self) -> bool {
+        matches!(self, Self::Supported | Self::RequiresFeature { .. })
+    }
+
+    /// Cargo feature required before this operation is available.
+    #[must_use]
+    pub const fn required_feature(self) -> Option<&'static str> {
+        match self {
+            Self::RequiresFeature { feature } => Some(feature),
+            Self::Supported | Self::Unsupported { .. } => None,
+        }
+    }
+
+    /// Stable reason for an unavailable disposition, if one exists.
+    #[must_use]
+    pub const fn reason(self) -> Option<&'static str> {
+        match self {
+            Self::Unsupported { reason } => Some(reason),
+            Self::Supported | Self::RequiresFeature { .. } => None,
+        }
+    }
+}
+
+/// Generic host-operation capabilities advertised by one native registration.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct NativeEnvCapabilities {
+    render_modes: &'static [RenderMode],
+    render_fps: Option<u32>,
+    preview_scalar: NativeCapability,
+    preview_vector: NativeCapability,
+    recording_scalar: NativeCapability,
+    recording_vector: NativeCapability,
+    streaming_recording_scalar: NativeCapability,
+    streaming_recording_vector: NativeCapability,
+    execution_scalar: NativeCapability,
+    execution_vector: NativeCapability,
+    resident_execution: NativeCapability,
+}
+
+impl NativeEnvCapabilities {
+    #[allow(clippy::too_many_arguments)]
+    pub(super) const fn new(
+        render_modes: &'static [RenderMode],
+        render_fps: Option<u32>,
+        preview_scalar: NativeCapability,
+        preview_vector: NativeCapability,
+        recording_scalar: NativeCapability,
+        recording_vector: NativeCapability,
+        streaming_recording_scalar: NativeCapability,
+        streaming_recording_vector: NativeCapability,
+        execution_scalar: NativeCapability,
+        execution_vector: NativeCapability,
+        resident_execution: NativeCapability,
+    ) -> Self {
+        Self {
+            render_modes,
+            render_fps,
+            preview_scalar,
+            preview_vector,
+            recording_scalar,
+            recording_vector,
+            streaming_recording_scalar,
+            streaming_recording_vector,
+            execution_scalar,
+            execution_vector,
+            resident_execution,
+        }
+    }
+
+    /// Declared render modes in the same order as the registered [`EnvSpec`].
+    #[must_use]
+    pub const fn render_modes(self) -> &'static [RenderMode] {
+        self.render_modes
+    }
+
+    /// Natural playback rate, when the environment declares one.
+    #[must_use]
+    pub const fn render_fps(self) -> Option<u32> {
+        self.render_fps
+    }
+
+    /// Capability disposition for one requested render mode. `ansi` aliases
+    /// the declared text mode for Python parity.
+    #[must_use]
+    pub fn render_mode(self, mode: &RenderMode) -> NativeCapability {
+        let declared = self.render_modes.contains(mode)
+            || (matches!(mode, RenderMode::Other(value) if value == "ansi")
+                && self.render_modes.contains(&RenderMode::Text));
+        if declared {
+            NativeCapability::Supported
+        } else {
+            NativeCapability::Unsupported {
+                reason: "render mode is not declared by the native environment",
+            }
+        }
+    }
+
+    /// Scalar text-preview disposition.
+    #[must_use]
+    pub const fn preview_scalar(self) -> NativeCapability {
+        self.preview_scalar
+    }
+
+    /// Vector text-preview disposition.
+    #[must_use]
+    pub const fn preview_vector(self) -> NativeCapability {
+        self.preview_vector
+    }
+
+    /// Materialized scalar trajectory-recording disposition.
+    #[must_use]
+    pub const fn recording_scalar(self) -> NativeCapability {
+        self.recording_scalar
+    }
+
+    /// Materialized vector trajectory-recording disposition.
+    #[must_use]
+    pub const fn recording_vector(self) -> NativeCapability {
+        self.recording_vector
+    }
+
+    /// Streaming scalar trajectory-recording disposition.
+    #[must_use]
+    pub const fn streaming_recording_scalar(self) -> NativeCapability {
+        self.streaming_recording_scalar
+    }
+
+    /// Streaming vector trajectory-recording disposition.
+    #[must_use]
+    pub const fn streaming_recording_vector(self) -> NativeCapability {
+        self.streaming_recording_vector
+    }
+
+    /// Scalar host-execution disposition.
+    #[must_use]
+    pub const fn execution_scalar(self) -> NativeCapability {
+        self.execution_scalar
+    }
+
+    /// Sync-vector host-execution disposition.
+    #[must_use]
+    pub const fn execution_vector(self) -> NativeCapability {
+        self.execution_vector
+    }
+
+    /// Resident/device execution disposition. Resident families remain on
+    /// their concrete device-aware types, outside this catalog.
+    #[must_use]
+    pub const fn resident_execution(self) -> NativeCapability {
+        self.resident_execution
+    }
+}
 
 /// Action family required by a native environment.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -28,12 +315,21 @@ impl NativeActionKind {
     }
 }
 
+const fn action_kind_for_schema(schema: NativeSpaceSchema) -> NativeActionKind {
+    match schema {
+        NativeSpaceSchema::Discrete { .. } => NativeActionKind::Discrete,
+        NativeSpaceSchema::Box { .. } => NativeActionKind::Continuous,
+    }
+}
+
 /// Borrowed discovery record for one native environment.
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
 pub struct NativeEnvDescriptor<'catalog> {
     spec: &'catalog EnvSpec,
-    action_kind: NativeActionKind,
+    action_schema: NativeSpaceSchema,
+    observation_schema: NativeSpaceSchema,
+    capabilities: NativeEnvCapabilities,
 }
 
 impl<'catalog> NativeEnvDescriptor<'catalog> {
@@ -49,7 +345,25 @@ impl<'catalog> NativeEnvDescriptor<'catalog> {
 
     #[must_use]
     pub const fn action_kind(self) -> NativeActionKind {
-        self.action_kind
+        action_kind_for_schema(self.action_schema)
+    }
+
+    /// Static action-space schema owned by this registration.
+    #[must_use]
+    pub const fn action_schema(self) -> NativeSpaceSchema {
+        self.action_schema
+    }
+
+    /// Static observation-space schema owned by this registration.
+    #[must_use]
+    pub const fn observation_schema(self) -> NativeSpaceSchema {
+        self.observation_schema
+    }
+
+    /// Generic host-operation capabilities owned by this registration.
+    #[must_use]
+    pub const fn capabilities(self) -> NativeEnvCapabilities {
+        self.capabilities
     }
 }
 
@@ -101,13 +415,19 @@ impl NativeEnvCatalog {
 
     pub fn descriptor(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvDescriptor<'_>> {
         let spec = self.spec(id_or_alias)?;
-        let Some(action_kind) = action_kind_for_id(spec.id()) else {
+        let Some(registration) = registration_for_id(spec.id()) else {
             return Err(GymnasiumError::RegistrationError(format!(
                 "Native environment '{}' is registered but has no typed catalog adapter",
                 spec.id()
             )));
         };
-        Ok(NativeEnvDescriptor { spec, action_kind })
+        let (action_schema, observation_schema, capabilities) = registration.descriptor_metadata();
+        Ok(NativeEnvDescriptor {
+            spec,
+            action_schema,
+            observation_schema,
+            capabilities,
+        })
     }
 
     pub fn descriptors(&self) -> GymnasiumResult<Vec<NativeEnvDescriptor<'_>>> {
@@ -140,6 +460,11 @@ impl NativeEnvCatalog {
 /// "registered but unconstructible" environment.
 pub(super) fn validate_registration_closure(registry: &Registry) -> GymnasiumResult<()> {
     for id in registration_ids() {
+        let Some(registration) = registration_for_id(id) else {
+            return Err(GymnasiumError::RegistrationError(format!(
+                "Native catalog registration table lost its own '{id}' entry",
+            )));
+        };
         let spec = registry.spec(id).map_err(|error| {
             GymnasiumError::RegistrationError(format!(
                 "Native catalog registration '{id}' did not register its own canonical ID: {error}",
@@ -149,6 +474,22 @@ pub(super) fn validate_registration_closure(registry: &Registry) -> GymnasiumRes
             return Err(GymnasiumError::RegistrationError(format!(
                 "Native catalog registration '{id}' resolved to spec '{}' instead of itself",
                 spec.id(),
+            )));
+        }
+
+        let (action_schema, _, capabilities) = registration.descriptor_metadata();
+        if action_kind_for_schema(action_schema) != registration.action_kind() {
+            return Err(GymnasiumError::RegistrationError(format!(
+                "Native catalog registration '{id}' action schema ({:?}) disagrees with its \
+                 construction adapter ({:?})",
+                action_kind_for_schema(action_schema),
+                registration.action_kind(),
+            )));
+        }
+        if spec.render_modes() != capabilities.render_modes() {
+            return Err(GymnasiumError::RegistrationError(format!(
+                "Native catalog registration '{id}' render capability modes disagree with its \
+                 registered spec",
             )));
         }
     }

@@ -6,15 +6,15 @@
 
 use num_traits::Zero;
 
-use super::validation::{vector_operation_error, vector_worker_error};
+use super::validation::vector_operation_error;
 use super::{
     batch_tensors, split_batched_tensor, BatchSpace, VectorAutoResetMode, VectorEnv, VectorInfo,
     VectorResetOptions, VectorResetReturn, VectorStepReturn,
 };
 use crate::env::{Env, RenderOutput};
 use crate::{
-    space::SpaceCompatibility, GymnasiumError, Info, MutationDisposition, Result, Space,
-    VectorOperation,
+    space::SpaceCompatibility, utils::error::catch_provider_call, EnvironmentOperation,
+    GymnasiumError, Info, MutationDisposition, Result, Space, VectorOperation,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -23,6 +23,122 @@ enum WorkerState {
     Ready,
     Done,
     Closed,
+}
+
+/// Owns environments while [`SyncVectorEnv`] is being assembled.
+///
+/// Construction can fail after any number of environments have been acquired. The guard keeps
+/// those environments alive until either construction succeeds or every acquired environment has
+/// had `close` attempted. Its `Drop` implementation is deliberately best-effort for unwinding
+/// paths, where no primary error can be returned to the caller.
+struct ConstructionGuard<E: Env> {
+    envs: Vec<E>,
+    close_attempted: Vec<bool>,
+    active: bool,
+}
+
+impl<E: Env> ConstructionGuard<E> {
+    fn new(envs: Vec<E>) -> Self {
+        let close_attempted = vec![false; envs.len()];
+        Self {
+            envs,
+            close_attempted,
+            active: true,
+        }
+    }
+
+    fn push(&mut self, env: E) {
+        self.envs.push(env);
+        self.close_attempted.push(false);
+    }
+
+    fn fail(mut self, primary: GymnasiumError) -> GymnasiumError {
+        match self.close_all() {
+            Ok(()) => primary,
+            Err(cleanup) => GymnasiumError::PrimaryAndCleanupError {
+                primary: Box::new(primary),
+                cleanup: Box::new(cleanup),
+            },
+        }
+    }
+
+    fn complete(mut self) -> Vec<E> {
+        self.active = false;
+        std::mem::take(&mut self.envs)
+    }
+
+    fn close_all(&mut self) -> Result<()> {
+        let mut committed_workers = Vec::new();
+        let mut failures = Vec::new();
+        for worker_index in 0..self.envs.len() {
+            if self.close_attempted[worker_index] {
+                continue;
+            }
+            // Mark the stage before entering provider code. A panic or reentrant path must not
+            // make this guard attempt that provider a second time.
+            self.close_attempted[worker_index] = true;
+            match catch_provider_call(EnvironmentOperation::Close, || {
+                self.envs[worker_index].close()
+            }) {
+                Ok(()) => committed_workers.push(worker_index),
+                Err(source) => failures.push((worker_index, source)),
+            }
+        }
+
+        let mut failures = failures.into_iter();
+        let Some((first_worker, first_source)) = failures.next() else {
+            return Ok(());
+        };
+        let additional = failures
+            .map(|(worker, source)| format!("worker {worker}: {source}"))
+            .collect::<Vec<_>>();
+        let source = if additional.is_empty() {
+            first_source
+        } else {
+            GymnasiumError::DependencyError(format!(
+                "worker {first_worker}: {first_source}; additional close failures: {}",
+                additional.join("; ")
+            ))
+        };
+        Err(vector_operation_error(
+            VectorOperation::Close,
+            Some(first_worker),
+            committed_workers,
+            MutationDisposition::ProviderUnknown,
+            source,
+        ))
+    }
+}
+
+impl<E: Env> Drop for ConstructionGuard<E> {
+    fn drop(&mut self) {
+        if !self.active {
+            return;
+        }
+
+        for worker_index in 0..self.envs.len() {
+            if self.close_attempted[worker_index] {
+                continue;
+            }
+            // Mark before provider code, including during unwinding. This keeps cleanup
+            // at-most-once even if a provider itself panics.
+            self.close_attempted[worker_index] = true;
+            let close_result = catch_provider_call(EnvironmentOperation::Close, || {
+                self.envs[worker_index].close()
+            });
+            match close_result {
+                Ok(()) => tracing::debug!(
+                    worker_index,
+                    "closed vector worker while unwinding failed construction"
+                ),
+                Err(source) => tracing::warn!(
+                    worker_index,
+                    error = ?source,
+                    "failed to close vector worker while unwinding failed construction"
+                ),
+            }
+        }
+    }
 }
 
 /// Synchronous vectorization wrapper for ordinary scalar [`Env`] instances.
@@ -48,6 +164,10 @@ pub struct SyncVectorEnv<E: Env> {
     autoreset_last_step: Vec<bool>,
     poisoned: bool,
     close_attempted: Vec<bool>,
+    /// Whether any lane has had a close attempted. `close_attempted` entries are
+    /// only ever set, never cleared, so this monotone flag answers the
+    /// "any close attempted" lifecycle guards without scanning every lane.
+    close_started: bool,
     close_failed: bool,
 }
 
@@ -58,15 +178,206 @@ where
     E::ObservationSpace: Clone,
 {
     pub fn from_envs(envs: Vec<E>, auto_reset_mode: VectorAutoResetMode) -> Result<Self> {
-        let first = envs.first().ok_or_else(|| {
-            GymnasiumError::InvalidConfigError(
+        let guard = ConstructionGuard::new(envs);
+        Self::from_construction_guard(guard, auto_reset_mode)
+    }
+
+    fn from_construction_guard(
+        guard: ConstructionGuard<E>,
+        auto_reset_mode: VectorAutoResetMode,
+    ) -> Result<Self> {
+        let Some(first) = guard.envs.first() else {
+            return Err(guard.fail(GymnasiumError::InvalidConfigError(
                 "SyncVectorEnv requires at least one worker".to_string(),
-            )
-        })?;
+            )));
+        };
         let action_space = first.action_space().clone();
         let observation_space = first.observation_space().clone();
 
-        for (worker_index, env) in envs.iter().enumerate().skip(1) {
+        for (worker_index, env) in guard.envs.iter().enumerate().skip(1) {
+            if matches!(
+                action_space.compatibility(env.action_space()),
+                SpaceCompatibility::Incompatible { .. }
+            ) {
+                return Err(guard.fail(GymnasiumError::InvalidConfigError(format!(
+                    "Worker {worker_index} action space is semantically incompatible with worker 0"
+                ))));
+            }
+            if matches!(
+                observation_space.compatibility(env.observation_space()),
+                SpaceCompatibility::Incompatible { .. }
+            ) {
+                return Err(guard.fail(GymnasiumError::InvalidConfigError(format!(
+                    "Worker {worker_index} observation space is semantically incompatible with \
+                     worker 0"
+                ))));
+            }
+        }
+
+        let num_envs = guard.envs.len();
+        let batched_action_space = match BatchSpace::new::<E::ActionDType, E::ActionTensorLike>(
+            action_space.clone(),
+            num_envs,
+        ) {
+            Ok(space) => space,
+            Err(source) => return Err(guard.fail(source)),
+        };
+        let batched_observation_space =
+            match BatchSpace::new::<E::DType, E::TensorLike>(observation_space.clone(), num_envs) {
+                Ok(space) => space,
+                Err(source) => return Err(guard.fail(source)),
+            };
+        let envs = guard.complete();
+        Ok(Self {
+            envs,
+            batched_action_space,
+            batched_observation_space,
+            action_space,
+            observation_space,
+            auto_reset_mode,
+            states: vec![WorkerState::NeedsReset; num_envs],
+            last_observations: (0..num_envs).map(|_| None).collect(),
+            autoreset_last_step: vec![false; num_envs],
+            poisoned: false,
+            close_attempted: vec![false; num_envs],
+            close_started: false,
+            close_failed: false,
+        })
+    }
+
+    pub fn from_env_fns<I, F>(env_fns: I, auto_reset_mode: VectorAutoResetMode) -> Result<Self>
+    where
+        I: IntoIterator<Item = F>,
+        F: FnMut() -> Result<E>,
+    {
+        let mut guard = ConstructionGuard::new(Vec::new());
+        for mut env_fn in env_fns {
+            match env_fn() {
+                Ok(env) => guard.push(env),
+                Err(source) => return Err(guard.fail(source)),
+            }
+        }
+        Self::from_construction_guard(guard, auto_reset_mode)
+    }
+
+    #[must_use]
+    pub fn envs(&self) -> &[E] {
+        &self.envs
+    }
+
+    /// Returns the aggregate's last known mutation disposition.
+    ///
+    /// A mutable escape or a failed worker operation poisons the aggregate until a successful
+    /// full reset. Once close starts, the owner is terminal and reports [`MutationDisposition::Closed`].
+    #[must_use]
+    pub fn disposition(&self) -> MutationDisposition {
+        if self.close_started {
+            MutationDisposition::Closed
+        } else if self.poisoned {
+            MutationDisposition::Poisoned
+        } else {
+            MutationDisposition::Unchanged
+        }
+    }
+
+    fn ensure_mutable_access_allowed(&self) -> Result<()> {
+        if self.close_started {
+            Err(vector_operation_error(
+                VectorOperation::Reset,
+                None,
+                Vec::new(),
+                MutationDisposition::Closed,
+                GymnasiumError::EnvLifecycleError(
+                    "mutable worker access called after close began".to_string(),
+                ),
+            ))
+        } else {
+            Ok(())
+        }
+    }
+
+    /// Fallibly borrow all workers through the compatibility mutable-access door.
+    ///
+    /// Any mutable escape can change provider lifecycle or space state without this owner being
+    /// able to observe which fields changed. The owner is therefore pessimistically poisoned and
+    /// requires a successful full reset before stepping. Use [`Self::with_envs_mut`] when the
+    /// cached spaces also need to be refreshed automatically.
+    pub fn try_envs_mut(&mut self) -> Result<&mut [E]> {
+        self.ensure_mutable_access_allowed()?;
+        self.poisoned = true;
+        Ok(&mut self.envs)
+    }
+
+    /// Mutably borrow all workers through the legacy slice API.
+    ///
+    /// This compatibility door pessimistically poisons the aggregate. It panics after close;
+    /// callers that need a typed terminal error should use [`Self::try_envs_mut`]. Direct field
+    /// mutation can also invalidate cached spaces, so call [`Self::refresh_spaces`] before the
+    /// recovery reset when worker spaces may have changed.
+    #[must_use]
+    pub fn envs_mut(&mut self) -> &mut [E] {
+        self.try_envs_mut()
+            .expect("SyncVectorEnv::envs_mut called after close")
+    }
+
+    /// Mutate all workers and refresh the aggregate's cached spaces afterwards.
+    ///
+    /// The owner remains poisoned even when refresh succeeds because arbitrary worker mutation
+    /// may also have changed lifecycle state. A successful full reset is still required.
+    pub fn with_envs_mut<R>(&mut self, mutate: impl FnOnce(&mut [E]) -> R) -> Result<R>
+    where
+        E::ActionSpace: Clone,
+        E::ObservationSpace: Clone,
+    {
+        self.ensure_mutable_access_allowed()?;
+        self.poisoned = true;
+        let result = mutate(&mut self.envs);
+        self.refresh_spaces_inner().map_err(|source| {
+            vector_operation_error(
+                VectorOperation::Reset,
+                None,
+                Vec::new(),
+                MutationDisposition::Poisoned,
+                source,
+            )
+        })?;
+        Ok(result)
+    }
+
+    /// Refresh cached worker and batched spaces after a legacy [`Self::envs_mut`] mutation.
+    ///
+    /// This does not clear the pessimistic poison. Call a successful full reset afterwards.
+    pub fn refresh_spaces(&mut self) -> Result<()>
+    where
+        E::ActionSpace: Clone,
+        E::ObservationSpace: Clone,
+    {
+        self.ensure_mutable_access_allowed()?;
+        self.poisoned = true;
+        self.refresh_spaces_inner().map_err(|source| {
+            vector_operation_error(
+                VectorOperation::Reset,
+                None,
+                Vec::new(),
+                MutationDisposition::Poisoned,
+                source,
+            )
+        })
+    }
+
+    fn refresh_spaces_inner(&mut self) -> Result<()>
+    where
+        E::ActionSpace: Clone,
+        E::ObservationSpace: Clone,
+    {
+        let Some(first) = self.envs.first() else {
+            return Err(GymnasiumError::InvalidConfigError(
+                "SyncVectorEnv requires at least one worker".to_string(),
+            ));
+        };
+        let action_space = first.action_space().clone();
+        let observation_space = first.observation_space().clone();
+        for (worker_index, env) in self.envs.iter().enumerate().skip(1) {
             if matches!(
                 action_space.compatibility(env.action_space()),
                 SpaceCompatibility::Incompatible { .. }
@@ -80,55 +391,20 @@ where
                 SpaceCompatibility::Incompatible { .. }
             ) {
                 return Err(GymnasiumError::InvalidConfigError(format!(
-                    "Worker {worker_index} observation space is semantically incompatible with \
-                     worker 0"
+                    "Worker {worker_index} observation space is semantically incompatible with worker 0"
                 )));
             }
         }
-
-        let num_envs = envs.len();
-        Ok(Self {
-            envs,
-            batched_action_space: BatchSpace::new::<E::ActionDType, E::ActionTensorLike>(
-                action_space.clone(),
-                num_envs,
-            )?,
-            batched_observation_space: BatchSpace::new::<E::DType, E::TensorLike>(
-                observation_space.clone(),
-                num_envs,
-            )?,
-            action_space,
-            observation_space,
-            auto_reset_mode,
-            states: vec![WorkerState::NeedsReset; num_envs],
-            last_observations: (0..num_envs).map(|_| None).collect(),
-            autoreset_last_step: vec![false; num_envs],
-            poisoned: false,
-            close_attempted: vec![false; num_envs],
-            close_failed: false,
-        })
-    }
-
-    pub fn from_env_fns<I, F>(env_fns: I, auto_reset_mode: VectorAutoResetMode) -> Result<Self>
-    where
-        I: IntoIterator<Item = F>,
-        F: FnMut() -> Result<E>,
-    {
-        let mut envs = Vec::new();
-        for mut env_fn in env_fns {
-            envs.push(env_fn()?);
-        }
-        Self::from_envs(envs, auto_reset_mode)
-    }
-
-    #[must_use]
-    pub fn envs(&self) -> &[E] {
-        &self.envs
-    }
-
-    #[must_use]
-    pub fn envs_mut(&mut self) -> &mut [E] {
-        &mut self.envs
+        let num_envs = self.envs.len();
+        let batched_action_space =
+            BatchSpace::new::<E::ActionDType, E::ActionTensorLike>(action_space.clone(), num_envs)?;
+        let batched_observation_space =
+            BatchSpace::new::<E::DType, E::TensorLike>(observation_space.clone(), num_envs)?;
+        self.action_space = action_space;
+        self.observation_space = observation_space;
+        self.batched_action_space = batched_action_space;
+        self.batched_observation_space = batched_observation_space;
+        Ok(())
     }
 
     #[must_use]
@@ -186,22 +462,8 @@ where
         VectorEnv::reset(self, options)
     }
 
-    fn ensure_not_closed(&self, operation: &str) -> Result<()> {
-        if self.close_attempted.iter().any(|attempted| *attempted) {
-            Err(GymnasiumError::EnvLifecycleError(format!(
-                "{operation} called after close"
-            )))
-        } else if self.poisoned {
-            Err(GymnasiumError::EnvLifecycleError(format!(
-                "{operation} called while vector environment is poisoned; perform a full reset or close"
-            )))
-        } else {
-            Ok(())
-        }
-    }
-
     fn ensure_step_allowed(&self) -> Result<()> {
-        if self.close_attempted.iter().any(|attempted| *attempted) {
+        if self.close_started {
             return Err(vector_operation_error(
                 VectorOperation::Step,
                 None,
@@ -226,7 +488,7 @@ where
     }
 
     fn ensure_reset_allowed(&self, reset_mask: &[bool]) -> Result<()> {
-        if self.close_attempted.iter().any(|attempted| *attempted) {
+        if self.close_started {
             return Err(vector_operation_error(
                 VectorOperation::Reset,
                 None,
@@ -243,6 +505,31 @@ where
                 MutationDisposition::Poisoned,
                 GymnasiumError::EnvLifecycleError(
                     "poisoned vector environment requires a full-worker reset".to_string(),
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn ensure_render_allowed(&self) -> Result<()> {
+        if self.close_started {
+            return Err(vector_operation_error(
+                VectorOperation::Render,
+                None,
+                Vec::new(),
+                MutationDisposition::Closed,
+                GymnasiumError::EnvLifecycleError("render called after close began".to_string()),
+            ));
+        }
+        if self.poisoned {
+            return Err(vector_operation_error(
+                VectorOperation::Render,
+                None,
+                Vec::new(),
+                MutationDisposition::Poisoned,
+                GymnasiumError::EnvLifecycleError(
+                    "render called while vector environment is poisoned; perform a full reset or close"
+                        .to_string(),
                 ),
             ));
         }
@@ -325,13 +612,16 @@ where
 
         let mut reset_infos = (0..num_envs).map(|_| None).collect::<Vec<_>>();
         let mut reset_observations = (0..num_envs).map(|_| None).collect::<Vec<_>>();
-        let mut committed_workers = Vec::new();
+        // At most one entry per worker, matching the sizing already used by `step`.
+        let mut committed_workers = Vec::with_capacity(num_envs);
 
         for (worker_index, (should_reset, worker_options)) in
             reset_mask.iter().copied().zip(worker_options).enumerate()
         {
             if should_reset {
-                let reset = match self.envs[worker_index].reset_with(worker_options) {
+                let reset = match catch_provider_call(EnvironmentOperation::Reset, || {
+                    self.envs[worker_index].reset_with(worker_options)
+                }) {
                     Ok(reset) => reset,
                     Err(source) => {
                         self.poisoned = true;
@@ -350,25 +640,18 @@ where
             }
         }
 
-        let observations_result = {
-            let mut refs = Vec::with_capacity(num_envs);
-            for worker_index in 0..num_envs {
+        let observations_result =
+            batch_tensors::<E::DType, E::TensorLike>((0..num_envs).map(|worker_index| {
                 if reset_mask[worker_index] {
-                    refs.push(
-                        reset_observations[worker_index]
-                            .as_ref()
-                            .expect("successful reset always stores its observation"),
-                    );
+                    reset_observations[worker_index]
+                        .as_ref()
+                        .expect("successful reset always stores its observation")
                 } else {
-                    refs.push(
-                        self.last_observations[worker_index]
-                            .as_ref()
-                            .expect("unreset observations were preflighted"),
-                    );
+                    self.last_observations[worker_index]
+                        .as_ref()
+                        .expect("unreset observations were preflighted")
                 }
-            }
-            batch_tensors::<E::DType, E::TensorLike>(refs)
-        };
+            }));
         let observations = match observations_result {
             Ok(observations) => observations,
             Err(source) => {
@@ -518,7 +801,12 @@ where
         let mut truncations = Vec::with_capacity(num_envs);
         let mut auto_reset_mask = vec![false; num_envs];
         let mut final_observation_mask = vec![false; num_envs];
-        let mut final_observation_values = (0..num_envs).map(|_| None).collect::<Vec<_>>();
+        // Tracks the same fact as the mask so the batch below does not rescan it.
+        let mut any_final_observation = false;
+        // A final-observation staging row is needed only when SameStep replaces the primary
+        // observation with a reset row. NextStep and Disabled already publish the terminal row
+        // as `observations`, so their final batch can borrow that row directly.
+        let mut final_observation_values = None;
         let mut committed_workers = Vec::with_capacity(num_envs);
 
         for (worker_index, action) in actions.into_iter().enumerate() {
@@ -535,7 +823,9 @@ where
                 }
                 WorkerState::Done => match self.auto_reset_mode {
                     VectorAutoResetMode::NextStep => {
-                        let reset = match self.envs[worker_index].reset() {
+                        let reset = match catch_provider_call(EnvironmentOperation::Reset, || {
+                            self.envs[worker_index].reset()
+                        }) {
                             Ok(reset) => reset,
                             Err(source) => {
                                 self.poisoned = true;
@@ -570,7 +860,9 @@ where
                     }
                 },
                 WorkerState::Ready => {
-                    let step = match self.envs[worker_index].step(action) {
+                    let step = match catch_provider_call(EnvironmentOperation::Step, || {
+                        self.envs[worker_index].step(action)
+                    }) {
                         Ok(step) => step,
                         Err(source) => {
                             self.poisoned = true;
@@ -591,32 +883,45 @@ where
 
                     if done {
                         final_observation_mask[worker_index] = true;
-                        final_observation_values[worker_index] = Some(step.observation);
-                        final_infos[worker_index] = Some(step.info.clone());
+                        any_final_observation = true;
 
                         match self.auto_reset_mode {
                             VectorAutoResetMode::NextStep | VectorAutoResetMode::Disabled => {
+                                // Both the terminal and the primary row own this info here,
+                                // so one copy is unavoidable.
+                                final_infos[worker_index] = Some(step.info.clone());
                                 infos[worker_index] = Some(step.info);
-                                let final_observation = final_observation_values[worker_index]
-                                    .take()
-                                    .expect("final observation was just stored");
-                                observations.push(final_observation);
+                                // The terminal row is also the public primary row for these
+                                // modes. The final-observation batch below reuses it without a
+                                // second owner.
+                                observations.push(step.observation);
                                 self.states[worker_index] = WorkerState::Done;
                             }
                             VectorAutoResetMode::SameStep => {
-                                let reset = match self.envs[worker_index].reset() {
-                                    Ok(reset) => reset,
-                                    Err(source) => {
-                                        self.poisoned = true;
-                                        return Err(vector_operation_error(
-                                            VectorOperation::Step,
-                                            Some(worker_index),
-                                            committed_workers,
-                                            MutationDisposition::ProviderUnknown,
-                                            source,
-                                        ));
-                                    }
-                                };
+                                // The primary row is filled from the reset below, so the
+                                // terminal info is this value's only owner and can move.
+                                final_infos[worker_index] = Some(step.info);
+                                let final_observations = final_observation_values
+                                    .get_or_insert_with(|| {
+                                        (0..num_envs).map(|_| None).collect::<Vec<_>>()
+                                    });
+                                final_observations[worker_index] = Some(step.observation);
+                                let reset =
+                                    match catch_provider_call(EnvironmentOperation::Reset, || {
+                                        self.envs[worker_index].reset()
+                                    }) {
+                                        Ok(reset) => reset,
+                                        Err(source) => {
+                                            self.poisoned = true;
+                                            return Err(vector_operation_error(
+                                                VectorOperation::Step,
+                                                Some(worker_index),
+                                                committed_workers,
+                                                MutationDisposition::ProviderUnknown,
+                                                source,
+                                            ));
+                                        }
+                                    };
                                 observations.push(reset.observation);
                                 infos[worker_index] = Some(reset.info);
                                 auto_reset_mask[worker_index] = true;
@@ -646,15 +951,13 @@ where
                     ));
                 }
             };
-        let final_observations = if final_observation_mask.iter().any(|value| *value) {
-            let final_refs = (0..num_envs)
-                .map(|worker_index| {
-                    final_observation_values[worker_index]
-                        .as_ref()
-                        .unwrap_or(&observations[worker_index])
-                })
-                .collect::<Vec<_>>();
-            match batch_tensors::<E::DType, E::TensorLike>(final_refs) {
+        let final_observations = if any_final_observation {
+            let final_observation_values = final_observation_values.as_ref();
+            match batch_tensors::<E::DType, E::TensorLike>((0..num_envs).map(|worker_index| {
+                final_observation_values
+                    .and_then(|values| values[worker_index].as_ref())
+                    .unwrap_or(&observations[worker_index])
+            })) {
                 Ok(observations) => Some(observations),
                 Err(source) => {
                     self.poisoned = true;
@@ -698,10 +1001,6 @@ where
             }
         };
 
-        for (worker_index, observation) in observations.into_iter().enumerate() {
-            self.last_observations[worker_index] = Some(observation);
-        }
-
         let step_return = VectorStepReturn {
             observations: batched_observations,
             rewards,
@@ -723,21 +1022,44 @@ where
                 source,
             ));
         }
+        // Publish the cache only after the complete return has passed validation. A failed
+        // provider/batching/validation path poisons the aggregate and requires a full reset, so
+        // no partially staged observation becomes visible to a caller or partial reset.
+        for (worker_index, observation) in observations.into_iter().enumerate() {
+            self.last_observations[worker_index] = Some(observation);
+        }
         self.autoreset_last_step
             .copy_from_slice(&step_return.auto_reset_mask);
         Ok(step_return)
     }
 
     fn render(&mut self) -> Result<Vec<RenderOutput>> {
-        self.ensure_not_closed("render")?;
-        self.envs
-            .iter_mut()
-            .enumerate()
-            .map(|(worker_index, env)| {
-                env.render()
-                    .map_err(|source| vector_worker_error("render", worker_index, source))
-            })
-            .collect()
+        self.ensure_render_allowed()?;
+
+        let mut outputs = Vec::with_capacity(self.envs.len());
+        let mut committed_workers = Vec::with_capacity(self.envs.len());
+        for (worker_index, env) in self.envs.iter_mut().enumerate() {
+            match catch_provider_call(EnvironmentOperation::Render, || env.render()) {
+                Ok(output) => {
+                    outputs.push(output);
+                    committed_workers.push(worker_index);
+                }
+                Err(source) => {
+                    // A render provider may have changed external state before returning or
+                    // unwinding. The aggregate cannot observe that boundary, so recovery is a
+                    // full reset (or close), just like a failed step/reset provider call.
+                    self.poisoned = true;
+                    return Err(vector_operation_error(
+                        VectorOperation::Render,
+                        Some(worker_index),
+                        committed_workers,
+                        MutationDisposition::ProviderUnknown,
+                        source,
+                    ));
+                }
+            }
+        }
+        Ok(outputs)
     }
 
     fn close(&mut self) -> Result<()> {
@@ -764,7 +1086,8 @@ where
                 continue;
             }
             self.close_attempted[worker_index] = true;
-            match env.close() {
+            self.close_started = true;
+            match catch_provider_call(EnvironmentOperation::Close, || env.close()) {
                 Ok(()) => {
                     committed_workers.push(worker_index);
                     self.states[worker_index] = WorkerState::Closed;

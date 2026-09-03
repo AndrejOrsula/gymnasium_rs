@@ -2,6 +2,8 @@
 
 from __future__ import annotations
 
+from threading import RLock
+
 import gymnasium as gym
 
 from . import gymnasium_rs as _sys
@@ -9,6 +11,70 @@ from . import gymnasium_rs as _sys
 NativeEnv = _sys.NativeEnv
 NativeVectorEnv = _sys.NativeVectorEnv
 HAS_ENVS = _sys.HAS_ENVS
+PYTHON_CONVERSION_MAX_ELEMENTS = _sys.PYTHON_CONVERSION_MAX_ELEMENTS
+PYTHON_CONVERSION_MAX_STRING_BYTES = _sys.PYTHON_CONVERSION_MAX_STRING_BYTES
+
+
+def _validate_reset_options(options: dict, *, allow_reset_mask: bool) -> object | None:
+    """Validate reset-option keys without copies or dictionary/string hooks."""
+
+    if not isinstance(options, dict):
+        raise TypeError("reset options must be a dict")
+    option_count = dict.__len__(options)
+    if option_count > PYTHON_CONVERSION_MAX_ELEMENTS:
+        raise ValueError(
+            "Python reset options element budget exceeded: "
+            f"observed {option_count}, limit {PYTHON_CONVERSION_MAX_ELEMENTS}"
+        )
+
+    string_bytes = 0
+    unsupported = None
+    reset_mask = None
+    for key, value in dict.items(options):
+        if not isinstance(key, str):
+            raise TypeError("reset option keys must be strings")
+        # Use base-string descriptors so hostile ``str`` subclasses cannot run
+        # Python hooks before conversion budgets are enforced. Reject by
+        # character count before encoding, bounding UTF-8 accounting to four
+        # times the byte limit for one already-resident Python string.
+        key_length = str.__len__(key)
+        if key_length > PYTHON_CONVERSION_MAX_STRING_BYTES:
+            raise ValueError(
+                "Python reset options string byte budget exceeded: "
+                f"observed at least {key_length}, limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+            )
+        string_bytes += len(str.encode(key, "utf-8"))
+        if string_bytes > PYTHON_CONVERSION_MAX_STRING_BYTES:
+            raise ValueError(
+                "Python reset options string byte budget exceeded: "
+                f"observed {string_bytes}, limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+            )
+        is_reset_mask = str.__eq__(key, "reset_mask") is True
+        if is_reset_mask and allow_reset_mask:
+            reset_mask = value
+        elif unsupported is None:
+            unsupported = str.__str__(key)
+
+    if unsupported is not None:
+        raise NotImplementedError(
+            f"Rust{'Vector' if allow_reset_mask else ''}Env reset options are not supported yet: "
+            f"{unsupported}"
+        )
+    return reset_mask
+
+
+# Gymnasium's registry is process-global.  This lock serializes calls made by
+# this package; callers that mutate ``gym.envs.registry`` directly remain
+# outside the lock and can still race with registration.  Keep both objects
+# across ``importlib.reload`` so existing registrations remain owned by this
+# module instance.
+if "_REGISTRATION_LOCK" not in globals():
+    _REGISTRATION_LOCK = RLock()
+if "_REGISTRATION_LEDGER" not in globals():
+    # public ID -> (private token, exact EnvSpec, exact entry point,
+    #               native ID, public ID)
+    _REGISTRATION_LEDGER: dict[str, tuple[object, object, object, str, str]] = {}
+_REGISTRY_MISSING = object()
 
 
 class RustEnv(gym.Env):
@@ -33,10 +99,8 @@ class RustEnv(gym.Env):
         return self
 
     def reset(self, *, seed: int | None = None, options: dict | None = None):
-        if options:
-            raise NotImplementedError(
-                "RustEnv reset options are not supported by the scalar Python adapter yet"
-            )
+        if options is not None:
+            _validate_reset_options(options, allow_reset_mask=False)
         return self._inner.reset(seed=seed)
 
     def step(self, action):
@@ -66,6 +130,11 @@ class RustVectorEnv(gym.vector.VectorEnv):
             str | gym.vector.AutoresetMode
         ) = gym.vector.AutoresetMode.NEXT_STEP,
     ) -> None:
+        if not HAS_ENVS:
+            raise RuntimeError(
+                "Rust-native environments are unavailable because gymnasium_rs was built "
+                "without the 'envs' feature"
+            )
         super().__init__()
         self._inner = NativeVectorEnv(
             env_id,
@@ -98,13 +167,7 @@ class RustVectorEnv(gym.vector.VectorEnv):
     ):
         reset_mask = None
         if options is not None:
-            options = dict(options)
-            reset_mask = options.pop("reset_mask", None)
-            if options:
-                unsupported = ", ".join(sorted(options))
-                raise NotImplementedError(
-                    f"RustVectorEnv reset options are not supported yet: {unsupported}"
-                )
+            reset_mask = _validate_reset_options(options, allow_reset_mask=True)
         return self._inner.reset(seed=seed, reset_mask=reset_mask)
 
     def step(self, actions):
@@ -193,12 +256,134 @@ def _entry_point_for(native_id: str):
     return _entry_point
 
 
-def _register_public_env_ids() -> None:
-    for native_id in available_env_ids():
-        public_id = _native_id_to_public_id(native_id)
-        if public_id in gym.envs.registry:
+def _is_owned_spec(spec: object, native_id: str, public_id: str) -> bool:
+    with _REGISTRATION_LOCK:
+        record = _REGISTRATION_LEDGER.get(public_id)
+        if record is None:
+            return False
+
+        (
+            _,
+            recorded_spec,
+            recorded_entry_point,
+            recorded_native_id,
+            recorded_public_id,
+        ) = record
+        return (
+            recorded_spec is spec
+            and recorded_entry_point is getattr(spec, "entry_point", None)
+            and recorded_native_id == native_id
+            and recorded_public_id == public_id
+            and getattr(spec, "id", None) == public_id
+        )
+
+
+def _registration_collision(
+    native_id: str, public_id: str
+) -> gym.error.RegistrationError:
+    return gym.error.RegistrationError(
+        f"Gymnasium environment ID {public_id!r} is already registered, "
+        "but its entry is not owned by gymnasium_rs for native ID "
+        f"{native_id!r}"
+    )
+
+
+def _rollback_registrations(
+    inserted: list[tuple[str, object]],
+    ledger_updates: list[tuple[str, object, object]],
+) -> None:
+    for public_id, spec in reversed(inserted):
+        if gym.envs.registry.get(public_id, _REGISTRY_MISSING) is spec:
+            gym.envs.registry.pop(public_id, None)
+
+    for public_id, previous_record, record in reversed(ledger_updates):
+        if _REGISTRATION_LEDGER.get(public_id, _REGISTRY_MISSING) is not record:
             continue
-        gym.register(id=public_id, entry_point=_entry_point_for(native_id))
+        if previous_record is _REGISTRY_MISSING:
+            _REGISTRATION_LEDGER.pop(public_id, None)
+        else:
+            _REGISTRATION_LEDGER[public_id] = previous_record  # type: ignore[assignment]
+
+
+def _register_public_env_ids() -> None:
+    with _REGISTRATION_LOCK:
+        pairs: list[tuple[str, str]] = []
+        native_for_public: dict[str, str] = {}
+        for native_id in available_env_ids():
+            public_id = _native_id_to_public_id(native_id)
+            if public_id in native_for_public:
+                prior_native_id = native_for_public[public_id]
+                raise gym.error.RegistrationError(
+                    f"multiple native IDs ({prior_native_id!r} and {native_id!r}) "
+                    f"map to public Gymnasium ID {public_id!r}"
+                )
+            native_for_public[public_id] = native_id
+            pairs.append((native_id, public_id))
+
+        # Complete collision preflight before changing the process-global
+        # registry.  Owned entries are accepted only when the private ledger
+        # records these exact spec and entry-point objects for this mapping.
+        for native_id, public_id in pairs:
+            spec = gym.envs.registry.get(public_id, _REGISTRY_MISSING)
+            if spec is not _REGISTRY_MISSING and not _is_owned_spec(
+                spec, native_id, public_id
+            ):
+                raise _registration_collision(native_id, public_id)
+
+        inserted: list[tuple[str, object]] = []
+        ledger_updates: list[tuple[str, object, object]] = []
+        try:
+            for native_id, public_id in pairs:
+                current = gym.envs.registry.get(public_id, _REGISTRY_MISSING)
+                if current is not _REGISTRY_MISSING:
+                    if _is_owned_spec(current, native_id, public_id):
+                        continue
+                    raise _registration_collision(native_id, public_id)
+
+                entry_point = _entry_point_for(native_id)
+                try:
+                    gym.register(id=public_id, entry_point=entry_point)
+                except BaseException:
+                    # A custom/monkeypatched register may insert a spec and
+                    # then raise.  Capture it only when its entry point is the
+                    # exact callable created by this invocation.
+                    registered = gym.envs.registry.get(public_id, _REGISTRY_MISSING)
+                    if (
+                        registered is not _REGISTRY_MISSING
+                        and getattr(registered, "entry_point", None) is entry_point
+                    ):
+                        inserted.append((public_id, registered))
+                    raise
+
+                registered = gym.envs.registry.get(public_id, _REGISTRY_MISSING)
+                if (
+                    registered is not _REGISTRY_MISSING
+                    and getattr(registered, "entry_point", None) is entry_point
+                ):
+                    inserted.append((public_id, registered))
+                if (
+                    registered is _REGISTRY_MISSING
+                    or getattr(registered, "id", None) != public_id
+                    or getattr(registered, "entry_point", None) is not entry_point
+                ):
+                    raise gym.error.RegistrationError(
+                        f"Gymnasium failed to install its registration for "
+                        f"public ID {public_id!r}"
+                    )
+
+                previous_record = _REGISTRATION_LEDGER.get(public_id, _REGISTRY_MISSING)
+                record = (
+                    object(),
+                    registered,
+                    entry_point,
+                    native_id,
+                    public_id,
+                )
+                ledger_updates.append((public_id, previous_record, record))
+                _REGISTRATION_LEDGER[public_id] = record
+        except BaseException:
+            _rollback_registrations(inserted, ledger_updates)
+            raise
 
 
 _register_public_env_ids()

@@ -1,7 +1,7 @@
 //! `check_vector_env` acceptance plus the `VectorResetReturn`/`VectorStepReturn` validator: malformed lengths, payloads, shapes, and per-autoreset-mode mask rules.
 
 use gymnasium_core::{
-    check_vector_env, CheckOptions, EnvCheckMode, VectorAutoResetMode, VectorEnv,
+    check_vector_env, CheckOptions, EnvCheckMode, GymnasiumError, VectorAutoResetMode, VectorEnv,
     VectorResetOptions,
 };
 use ndarray::{Array, IxDyn};
@@ -65,6 +65,22 @@ fn vector_return_validator_enforces_each_autoreset_mode() {
     let mut same_terminal = same_step.step(actions(&[0, 1])).unwrap();
     same_terminal.auto_reset_mask[0] = false;
     assert!(same_terminal.validate_for(&same_step).is_err());
+}
+
+#[test]
+fn worker_steps_rejects_oversized_expected_width_before_reserving() {
+    let mut env = sync_env(10, VectorAutoResetMode::Disabled);
+    env.reset(VectorResetOptions::new()).unwrap();
+    let step = env.step(actions(&[0, 1])).unwrap();
+
+    let error = step
+        .worker_steps(usize::MAX)
+        .expect_err("a mismatched width must be rejected before allocation");
+    assert!(matches!(
+        error,
+        GymnasiumError::ValueError(message)
+            if message == format!("rewards must have {} worker entries, got 2", usize::MAX)
+    ));
 }
 
 #[test]

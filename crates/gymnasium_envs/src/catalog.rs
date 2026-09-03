@@ -50,7 +50,10 @@ mod erased;
 
 pub use adapters::NativeEnvKind;
 pub use construction::{NativeEnvConfig, NativeVectorEnvConfig};
-pub use descriptors::{NativeActionKind, NativeEnvDescriptor};
+pub use descriptors::{
+    NativeActionKind, NativeBoxBounds, NativeCapability, NativeDiscreteDomain,
+    NativeEnvCapabilities, NativeEnvDescriptor, NativeSpaceSchema,
+};
 pub use erased::{
     AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
 };
@@ -68,8 +71,7 @@ pub struct NativeEnvCatalog {
 impl NativeEnvCatalog {
     pub fn new() -> GymnasiumResult<Self> {
         let mut registry = Registry::new();
-        adapters::register_catalog_envs(&mut registry)?;
-        descriptors::validate_registration_closure(&registry)?;
+        register_all(&mut registry)?;
         tracing::debug!(
             environment_count = registry.ids().len(),
             alias_count = registry.aliases().len(),
@@ -140,6 +142,15 @@ impl NativeEnvCatalog {
         }
         NativeRolloutRecorder::new(self).record_vector_rollout(cfg)
     }
+}
+
+/// Populate a registry from the catalog's one registration table and verify
+/// that the table and resulting registry still form a closed set. The public
+/// `classic_control::register_all` compatibility door delegates here, so all
+/// callers share the same registration owner and closure check.
+pub(crate) fn register_all(registry: &mut Registry) -> GymnasiumResult<()> {
+    adapters::register_catalog_envs(registry)?;
+    descriptors::validate_registration_closure(registry)
 }
 
 fn unsupported_capability(environment_id: &str, capability: &'static str) -> GymnasiumError {

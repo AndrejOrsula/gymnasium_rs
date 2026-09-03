@@ -10,10 +10,15 @@ use gymnasium::VectorEnv as RustVectorEnv;
 use gymnasium::{EnvSpec, RenderMode, VectorAutoResetMode, VectorResetOptions};
 #[cfg(feature = "envs")]
 use pyo3::exceptions::PyNotImplementedError;
+#[cfg(feature = "envs")]
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyAnyMethods, PyBool, PyList, PyListMethods, PyTuple, PyTupleMethods};
+use pyo3::types::PyAny;
+#[cfg(feature = "envs")]
+use pyo3::types::{PyAnyMethods, PyBool, PyList, PyListMethods, PyTuple, PyTupleMethods};
 
+#[cfg(feature = "envs")]
+use crate::convert::limits::{optional_shape, PythonConversionBudget};
 #[cfg(feature = "envs")]
 use crate::convert::{
     batched_box_space_f32_to_py, batched_continuous_actions, batched_discrete_actions,
@@ -23,9 +28,11 @@ use crate::convert::{
 };
 #[cfg(not(feature = "envs"))]
 use crate::envs_unavailable_error;
-use crate::modes::{
-    metadata_to_py, parse_auto_reset_mode, parse_render_mode, render_mode_to_python,
-};
+#[cfg(feature = "envs")]
+use crate::modes::parse_auto_reset_mode;
+#[cfg(feature = "envs")]
+use crate::modes::parse_render_mode;
+use crate::modes::{metadata_to_py, render_mode_to_python};
 
 #[cfg_attr(not(feature = "envs"), allow(dead_code))]
 pub(crate) enum NativeVecEnv {
@@ -51,6 +58,7 @@ pub(crate) struct PyNativeVectorEnv {
 impl PyNativeVectorEnv {
     #[new]
     #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode="next_step"))]
+    #[cfg(feature = "envs")]
     fn new(
         env_id: &str,
         num_envs: usize,
@@ -76,6 +84,20 @@ impl PyNativeVectorEnv {
             spec,
             inner,
         })
+    }
+
+    #[new]
+    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode=None))]
+    #[cfg(not(feature = "envs"))]
+    fn new(
+        env_id: &Bound<'_, PyAny>,
+        num_envs: &Bound<'_, PyAny>,
+        seed: Option<&Bound<'_, PyAny>>,
+        render_mode: Option<&Bound<'_, PyAny>>,
+        auto_reset_mode: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
+        let _ = (env_id, num_envs, seed, render_mode, auto_reset_mode);
+        Err(envs_unavailable_error())
     }
 
     #[getter]
@@ -130,16 +152,25 @@ impl PyNativeVectorEnv {
         seed: Option<&Bound<'_, PyAny>>,
         reset_mask: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
-        let seeds = parse_vector_seed(seed, self.num_envs)?;
-        let reset_mask = parse_reset_mask(reset_mask, self.num_envs)?;
-        let mut options = VectorResetOptions::new();
-        if let Some(reset_mask) = reset_mask {
-            options = options.with_reset_mask(reset_mask);
+        #[cfg(not(feature = "envs"))]
+        {
+            let _ = (self, py, seed, reset_mask);
+            Err(envs_unavailable_error())
         }
-        if let Some(seeds) = seeds {
-            options = options.with_worker_seeds(seeds);
+
+        #[cfg(feature = "envs")]
+        {
+            let seeds = parse_vector_seed(seed, self.num_envs)?;
+            let reset_mask = parse_reset_mask(reset_mask, self.num_envs)?;
+            let mut options = VectorResetOptions::new();
+            if let Some(reset_mask) = reset_mask {
+                options = options.with_reset_mask(reset_mask);
+            }
+            if let Some(seeds) = seeds {
+                options = options.with_worker_seeds(seeds);
+            }
+            self.inner.reset_py(py, options)
         }
-        self.inner.reset_py(py, options)
     }
 
     fn step(&mut self, py: Python<'_>, actions: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
@@ -216,6 +247,7 @@ impl NativeVecEnv {
         }
     }
 
+    #[cfg_attr(not(feature = "envs"), allow(dead_code))]
     fn reset_py(&mut self, py: Python<'_>, options: VectorResetOptions) -> PyResult<Py<PyAny>> {
         #[cfg(not(feature = "envs"))]
         {
@@ -255,10 +287,14 @@ impl NativeVecEnv {
             }
             #[cfg(feature = "envs")]
             Self::Continuous(env) => {
-                let actions = continuous_actions_from_py(actions, env.num_envs())?;
-                let actions = batched_continuous_actions(actions, env.num_envs())?;
+                let num_envs = env.num_envs();
+                // Both conversions finish before `step` needs a mutable borrow,
+                // so the declared shape is read in place instead of copied.
+                let action_shape = env.action_space().shape();
+                let actions = continuous_actions_from_py(actions, num_envs, action_shape)?;
+                let actions = batched_continuous_actions(actions, num_envs, action_shape)?;
                 let step = env.step(actions).map_err(gymnasium_error_to_py)?;
-                vector_step_to_py(py, step, env.num_envs())
+                vector_step_to_py(py, step, num_envs)
             }
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
@@ -307,6 +343,7 @@ pub(crate) fn make_native_vector_env(
             "NativeVectorEnv requires num_envs to be greater than zero",
         ));
     }
+    PythonConversionBudget::default().charge_elements(num_envs, "vector environment")?;
 
     let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
     let spec = catalog.spec(env_id).map_err(gymnasium_error_to_py)?.clone();
@@ -349,6 +386,7 @@ pub(crate) fn make_native_vector_env(
 }
 
 #[cfg(not(feature = "envs"))]
+#[allow(dead_code)]
 pub(crate) fn make_native_vector_env(
     _env_id: &str,
     _num_envs: usize,
@@ -359,9 +397,20 @@ pub(crate) fn make_native_vector_env(
     Err(envs_unavailable_error())
 }
 
+#[cfg(feature = "envs")]
 fn parse_vector_seed(
     seed: Option<&Bound<'_, PyAny>>,
     num_envs: usize,
+) -> PyResult<Option<Vec<Option<u64>>>> {
+    let mut budget = PythonConversionBudget::default();
+    parse_vector_seed_bounded(seed, num_envs, &mut budget)
+}
+
+#[cfg(feature = "envs")]
+fn parse_vector_seed_bounded(
+    seed: Option<&Bound<'_, PyAny>>,
+    num_envs: usize,
+    budget: &mut PythonConversionBudget,
 ) -> PyResult<Option<Vec<Option<u64>>>> {
     let Some(seed) = seed else {
         return Ok(None);
@@ -377,6 +426,7 @@ fn parse_vector_seed(
     }
 
     if let Ok(base_seed) = seed.extract::<u64>() {
+        budget.charge_elements(num_envs, "vector seed")?;
         let seeds = (0..num_envs)
             .map(|worker_index| {
                 base_seed.checked_add(worker_index as u64).ok_or_else(|| {
@@ -391,11 +441,34 @@ fn parse_vector_seed(
     }
 
     if let Ok(list) = seed.cast::<PyList>() {
-        return parse_seed_sequence(list.len(), num_envs, |index| list.get_item(index)).map(Some);
+        return parse_seed_sequence_bounded(
+            list.len(),
+            num_envs,
+            |index| list.get_item(index),
+            budget,
+        )
+        .map(Some);
     }
 
     if let Ok(tuple) = seed.cast::<PyTuple>() {
-        return parse_seed_sequence(tuple.len(), num_envs, |index| tuple.get_item(index)).map(Some);
+        return parse_seed_sequence_bounded(
+            tuple.len(),
+            num_envs,
+            |index| tuple.get_item(index),
+            budget,
+        )
+        .map(Some);
+    }
+
+    if seed.hasattr("tolist")? {
+        let shape = optional_shape(seed, "vector seed", budget)?;
+        return budget.with_object(seed, "vector seed", |budget| {
+            let value = seed.call_method0("tolist")?;
+            if let Some(shape) = shape {
+                budget.validate_shape(&shape, "vector seed")?;
+            }
+            parse_vector_seed_bounded(Some(&value), num_envs, budget)
+        });
     }
 
     Err(PyValueError::new_err(format!(
@@ -404,17 +477,19 @@ fn parse_vector_seed(
     )))
 }
 
-fn parse_seed_sequence<'py>(
+#[cfg(feature = "envs")]
+fn parse_seed_sequence_bounded<'py>(
     len: usize,
     num_envs: usize,
     mut get_item: impl FnMut(usize) -> PyResult<Bound<'py, PyAny>>,
+    budget: &mut PythonConversionBudget,
 ) -> PyResult<Vec<Option<u64>>> {
     if len != num_envs {
         return Err(PyValueError::new_err(format!(
             "Vector seed list must contain exactly {num_envs} entries, got {len}",
         )));
     }
-
+    budget.charge_elements(len, "vector seed")?;
     (0..num_envs)
         .map(|index| {
             let item = get_item(index)?;
@@ -439,9 +514,20 @@ fn parse_seed_sequence<'py>(
         .collect()
 }
 
+#[cfg(feature = "envs")]
 fn parse_reset_mask(
     reset_mask: Option<&Bound<'_, PyAny>>,
     num_envs: usize,
+) -> PyResult<Option<Vec<bool>>> {
+    let mut budget = PythonConversionBudget::default();
+    parse_reset_mask_bounded(reset_mask, num_envs, &mut budget)
+}
+
+#[cfg(feature = "envs")]
+fn parse_reset_mask_bounded(
+    reset_mask: Option<&Bound<'_, PyAny>>,
+    num_envs: usize,
+    budget: &mut PythonConversionBudget,
 ) -> PyResult<Option<Vec<bool>>> {
     let Some(reset_mask) = reset_mask else {
         return Ok(None);
@@ -451,16 +537,34 @@ fn parse_reset_mask(
     }
 
     if let Ok(list) = reset_mask.cast::<PyList>() {
-        return parse_bool_sequence(list.len(), num_envs, |index| list.get_item(index)).map(Some);
+        return parse_bool_sequence_bounded(
+            list.len(),
+            num_envs,
+            |index| list.get_item(index),
+            budget,
+        )
+        .map(Some);
     }
 
     if let Ok(tuple) = reset_mask.cast::<PyTuple>() {
-        return parse_bool_sequence(tuple.len(), num_envs, |index| tuple.get_item(index)).map(Some);
+        return parse_bool_sequence_bounded(
+            tuple.len(),
+            num_envs,
+            |index| tuple.get_item(index),
+            budget,
+        )
+        .map(Some);
     }
 
     if reset_mask.hasattr("tolist")? {
-        let value = reset_mask.call_method0("tolist")?;
-        return parse_reset_mask(Some(&value), num_envs);
+        let shape = optional_shape(reset_mask, "reset mask", budget)?;
+        return budget.with_object(reset_mask, "reset mask", |budget| {
+            let value = reset_mask.call_method0("tolist")?;
+            if let Some(shape) = shape {
+                budget.validate_shape(&shape, "reset mask")?;
+            }
+            parse_reset_mask_bounded(Some(&value), num_envs, budget)
+        });
     }
 
     Err(PyValueError::new_err(format!(
@@ -469,17 +573,19 @@ fn parse_reset_mask(
     )))
 }
 
-fn parse_bool_sequence<'py>(
+#[cfg(feature = "envs")]
+fn parse_bool_sequence_bounded<'py>(
     len: usize,
     num_envs: usize,
     mut get_item: impl FnMut(usize) -> PyResult<Bound<'py, PyAny>>,
+    budget: &mut PythonConversionBudget,
 ) -> PyResult<Vec<bool>> {
     if len != num_envs {
         return Err(PyValueError::new_err(format!(
             "reset_mask must contain exactly {num_envs} entries, got {len}",
         )));
     }
-
+    budget.charge_elements(len, "reset mask")?;
     (0..num_envs)
         .map(|index| {
             let item = get_item(index)?;
@@ -494,4 +600,49 @@ fn parse_bool_sequence<'py>(
             })
         })
         .collect()
+}
+
+#[cfg(all(test, not(feature = "envs")))]
+mod tests {
+    use super::*;
+    use pyo3::exceptions::PyRuntimeError;
+    use pyo3::types::PyAnyMethods;
+
+    #[test]
+    fn unavailable_reset_does_not_inspect_recursive_python_values() {
+        let spec = EnvSpec::new_rs("rs/test_vector_env", "test::Env").unwrap();
+        let mut env = PyNativeVectorEnv {
+            env_id: spec.id().to_owned(),
+            num_envs: usize::MAX,
+            render_mode: RenderMode::None,
+            auto_reset_mode: VectorAutoResetMode::NextStep,
+            spec,
+            inner: NativeVecEnv::Unavailable,
+        };
+
+        Python::initialize();
+        Python::attach(|py| {
+            let object = py
+                .eval(
+                    pyo3::ffi::c_str!(
+                        "type('SelfToList', (), {\
+                            'calls': 0,\
+                            '__index__': lambda self: (_ for _ in ()).throw(AssertionError()),\
+                            'tolist': lambda self: (setattr(self, 'calls', self.calls + 1), self)[1]\
+                        })()"
+                    ),
+                    None,
+                    None,
+                )
+                .unwrap();
+            let error = env
+                .reset(py, Some(&object), Some(&object))
+                .expect_err("unavailable vector reset must fail before parsing inputs");
+            assert!(error.is_instance_of::<PyRuntimeError>(py));
+            assert_eq!(
+                object.getattr("calls").unwrap().extract::<usize>().unwrap(),
+                0
+            );
+        });
+    }
 }

@@ -2,14 +2,19 @@
 
 use std::{fmt::Display, io::Write, num::NonZeroU32, path::PathBuf, process::ExitCode};
 
-use clap::{Parser, Subcommand, ValueEnum};
+use clap::{error::ErrorKind, Args as ClapArgs, Parser, Subcommand, ValueEnum};
 mod availability;
+#[cfg(any(feature = "envs", feature = "python"))]
 mod cleanup;
 mod dataset;
 mod formatting;
 #[cfg(feature = "envs")]
 mod native_env;
 use gymnasium::{GymnasiumError, RenderMode, VectorAutoResetMode};
+
+const DEFAULT_RECORD_CHUNK_EPISODES: usize = 64;
+const DEFAULT_RECORD_MAX_ACTIVE_EPISODE_TRANSITIONS: usize = 4096;
+const DEFAULT_RECORD_MAX_ACTIVE_EPISODE_BYTES: usize = 64 * 1024 * 1024;
 
 #[cfg(any(feature = "envs", feature = "python"))]
 mod pacing;
@@ -29,7 +34,10 @@ fn main() -> ExitCode {
         return ExitCode::FAILURE;
     }
 
-    let args = Args::parse();
+    let args = match Args::try_parse() {
+        Ok(args) => args,
+        Err(error) => return report_parse_error(error),
+    };
     let command = args.command.name();
     // Lifecycle span per the `gymnasium_core::telemetry` contract: one fresh
     // run ID correlates every event of this CLI invocation; the schema version
@@ -56,6 +64,30 @@ fn main() -> ExitCode {
     }
 }
 
+fn report_parse_error(error: clap::Error) -> ExitCode {
+    let exit_code = u8::try_from(error.exit_code()).unwrap_or(1);
+    if matches!(
+        error.kind(),
+        ErrorKind::DisplayHelp | ErrorKind::DisplayVersion
+    ) {
+        // Help and version are Clap-owned, static output. Keep Clap's normal
+        // stream, styling, and exit behavior for these documented surfaces.
+        let _ = error.print();
+    } else {
+        let rendered = sanitized_parse_error(&error);
+        if error.use_stderr() {
+            let _ = std::io::stderr().lock().write_all(rendered.as_bytes());
+        } else {
+            let _ = std::io::stdout().lock().write_all(rendered.as_bytes());
+        }
+    }
+    ExitCode::from(exit_code)
+}
+
+fn sanitized_parse_error(error: &clap::Error) -> String {
+    formatting::escape_terminal_text(&error.render().to_string())
+}
+
 #[derive(Parser, Debug)]
 #[command(author, version, about)]
 struct Args {
@@ -65,7 +97,7 @@ struct Args {
 
 #[derive(Subcommand, Debug)]
 enum Command {
-    /// List registered native environments.
+    /// List registered native environments (discrete and continuous action families).
     List {
         /// Include aliases next to canonical environment IDs.
         #[arg(long)]
@@ -82,7 +114,7 @@ enum Command {
         #[arg(long)]
         strict: bool,
     },
-    /// Run a short random-action rollout for a native environment.
+    /// Run a short random-action rollout. Unrecorded rollouts support both action families; --record/--arrow are discrete-only.
     Rollout {
         /// Environment ID or alias.
         env_id: String,
@@ -101,8 +133,20 @@ enum Command {
         /// Write the rollout as an experimental Arrow IPC dataset when built with the arrow feature.
         #[arg(long, value_name = "PATH")]
         arrow: Option<PathBuf>,
+        /// Completed episodes per streamed writer chunk. [default: 64] when recording.
+        #[arg(long)]
+        chunk_episodes: Option<usize>,
+        /// Maximum transitions retained by one active episode while recording. [default: 4096] when recording.
+        #[arg(
+            long = "max-active-episode-transitions",
+            alias = "max-episode-transitions"
+        )]
+        max_active_episode_transitions: Option<usize>,
+        /// Maximum deterministic logical bytes retained by one active episode while recording. [default: 67108864] when recording.
+        #[arg(long = "max-active-episode-bytes", alias = "max-episode-bytes")]
+        max_active_episode_bytes: Option<usize>,
     },
-    /// Record a short random-action rollout for a native environment.
+    /// Record a short random-action rollout for a native environment (discrete-action catalog environments only).
     Record {
         /// Environment ID or alias.
         env_id: String,
@@ -126,21 +170,40 @@ enum Command {
         /// Also write an experimental Arrow IPC dataset when built with the arrow feature.
         #[arg(long, value_name = "PATH")]
         arrow: Option<PathBuf>,
+        /// Completed episodes per streamed writer chunk.
+        #[arg(long, default_value_t = 64)]
+        chunk_episodes: usize,
+        /// Maximum transitions retained by one active episode while recording.
+        #[arg(
+            long = "max-episode-transitions",
+            alias = "max-active-episode-transitions",
+            default_value_t = 4096
+        )]
+        max_active_episode_transitions: usize,
+        /// Maximum deterministic logical bytes retained by one active episode while recording.
+        #[arg(
+            long = "max-episode-bytes",
+            alias = "max-active-episode-bytes",
+            default_value_t = 64 * 1024 * 1024
+        )]
+        max_active_episode_bytes: usize,
     },
     /// Inspect recorded trajectory datasets.
     Dataset {
         #[command(subcommand)]
         command: DatasetCommand,
     },
-    /// Browse a persisted trajectory, metrics file, or Arrow summary.
+    /// Browse a completed persisted trajectory, metrics file, or Arrow summary offline.
     Watch {
         /// Persisted artifact path.
         path: PathBuf,
         /// Override deterministic file-format detection.
         #[arg(long, value_enum)]
         format: Option<WatchFormat>,
+        #[command(flatten)]
+        limits: WatchLimitArgs,
     },
-    /// Render a deterministic headless grid or run a live terminal viewer.
+    /// Render a deterministic headless grid or run a live terminal viewer (discrete-action catalog environments only).
     View {
         /// Environment ID or alias.
         env_id: String,
@@ -206,6 +269,7 @@ enum CliError {
     Gymnasium(GymnasiumError),
     Io(std::io::Error),
     Unsupported(String),
+    #[cfg(any(feature = "envs", feature = "python"))]
     PrimaryAndCleanup {
         primary: Box<CliError>,
         cleanup: Box<CliError>,
@@ -233,14 +297,18 @@ impl From<std::io::Error> for CliError {
 impl Display for CliError {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         match self {
-            Self::Gymnasium(err) => write!(f, "{err}"),
-            Self::Io(err) => write!(f, "{err}"),
-            Self::Unsupported(message) => write!(f, "{message}"),
+            Self::Gymnasium(err) => {
+                write!(f, "{}", formatting::escape_terminal_text(&err.to_string()))
+            }
+            Self::Io(err) => write!(f, "{}", formatting::escape_terminal_text(&err.to_string())),
+            Self::Unsupported(message) => {
+                write!(f, "{}", formatting::escape_terminal_text(message))
+            }
+            #[cfg(any(feature = "envs", feature = "python"))]
             Self::PrimaryAndCleanup { primary, cleanup } => {
-                write!(
-                    f,
-                    "operation failed: {primary}; cleanup also failed: {cleanup}"
-                )
+                let message =
+                    format!("operation failed: {primary}; cleanup also failed: {cleanup}");
+                write!(f, "{}", formatting::escape_terminal_text(&message))
             }
         }
     }
@@ -269,6 +337,138 @@ struct ViewRequest<'a> {
 struct WatchRequest<'a> {
     path: &'a std::path::Path,
     format: Option<WatchFormat>,
+    limits: WatchLimitArgs,
+}
+
+/// Resource budgets for the offline watch reader.
+///
+/// These are deliberately command-line values rather than environment
+/// variables, so a replay has an explicit, reproducible admission policy.
+#[derive(Clone, Copy, Debug, ClapArgs)]
+#[allow(clippy::struct_field_names)]
+struct WatchLimitArgs {
+    /// Maximum physical bytes in one JSONL row, including a trailing newline.
+    #[arg(
+        long = "max-record-bytes",
+        visible_alias = "max-row-bytes",
+        alias = "max-line-bytes",
+        default_value_t = DEFAULT_WATCH_RECORD_BYTES
+    )]
+    max_record_bytes: usize,
+    /// Maximum physical bytes consumed from a watch input.
+    #[arg(long, default_value_t = DEFAULT_WATCH_TOTAL_BYTES)]
+    max_total_bytes: u64,
+    /// Maximum number of nonblank JSONL records indexed or plotted.
+    #[arg(
+        long,
+        visible_alias = "max-indexed-records",
+        default_value_t = DEFAULT_WATCH_RECORDS
+    )]
+    max_records: usize,
+    /// Maximum number of trajectory episodes indexed.
+    #[arg(
+        long,
+        visible_alias = "max-indexed-episodes",
+        default_value_t = DEFAULT_WATCH_EPISODES
+    )]
+    max_episodes: usize,
+    /// Maximum number of Arrow record batches accepted by watch.
+    #[arg(long, default_value_t = DEFAULT_WATCH_BATCHES)]
+    max_batches: usize,
+    /// Maximum number of Arrow rows accepted by watch.
+    #[arg(
+        long,
+        visible_alias = "max-indexed-rows",
+        default_value_t = DEFAULT_WATCH_ROWS
+    )]
+    max_rows: usize,
+    /// Maximum transitions materialized in one trajectory episode.
+    #[arg(long, default_value_t = DEFAULT_WATCH_TRANSITIONS)]
+    max_transitions_per_episode: usize,
+    /// Maximum JSON nesting depth in one input record.
+    #[arg(long, default_value_t = DEFAULT_WATCH_JSON_DEPTH)]
+    max_json_depth: usize,
+    /// Maximum aggregate JSON array elements and object members per record.
+    #[arg(long, default_value_t = DEFAULT_WATCH_JSON_ELEMENTS)]
+    max_json_elements: usize,
+    /// Maximum tensor values in one trajectory tensor.
+    #[arg(long, default_value_t = DEFAULT_WATCH_TENSOR_ELEMENTS)]
+    max_tensor_elements: usize,
+    /// Maximum decoded UTF-8 bytes in one JSON string.
+    #[arg(long, default_value_t = DEFAULT_WATCH_STRING_BYTES)]
+    max_string_bytes: usize,
+    /// Maximum physical bytes admitted for one trajectory row and deterministic logical JSON bytes retained for one decoded episode. Temporary deserialization staging is bounded by the row limit; this is not a process-memory limit.
+    #[arg(
+        long,
+        visible_alias = "max-active-bytes",
+        default_value_t = DEFAULT_WATCH_CACHE_BYTES
+    )]
+    max_cache_bytes: usize,
+    /// Maximum indexed trajectory frames (reset plus transitions).
+    #[arg(
+        long,
+        visible_alias = "max-frames",
+        default_value_t = DEFAULT_WATCH_INDEXED_FRAMES
+    )]
+    max_indexed_frames: usize,
+    /// Maximum distinct metric series.
+    #[arg(long, default_value_t = DEFAULT_WATCH_METRIC_SERIES)]
+    max_series: usize,
+    /// Maximum metric values in one row's `values` object.
+    #[arg(long, default_value_t = DEFAULT_WATCH_METRIC_VALUES)]
+    max_values_per_row: usize,
+    /// Maximum accepted points in one metric series.
+    #[arg(
+        long,
+        visible_alias = "max-series-points",
+        default_value_t = DEFAULT_WATCH_METRIC_POINTS_PER_SERIES
+    )]
+    max_points_per_series: usize,
+    /// Maximum accepted metric points across all series.
+    #[arg(long, default_value_t = DEFAULT_WATCH_METRIC_TOTAL_POINTS)]
+    max_total_points: usize,
+}
+
+const DEFAULT_WATCH_RECORD_BYTES: usize = 1024 * 1024;
+const DEFAULT_WATCH_TOTAL_BYTES: u64 = 256 * 1024 * 1024;
+const DEFAULT_WATCH_RECORDS: usize = 1_000_000;
+const DEFAULT_WATCH_EPISODES: usize = 100_000;
+const DEFAULT_WATCH_BATCHES: usize = 100_000;
+const DEFAULT_WATCH_ROWS: usize = 10_000_000;
+const DEFAULT_WATCH_TRANSITIONS: usize = 4_096;
+const DEFAULT_WATCH_JSON_DEPTH: usize = 64;
+const DEFAULT_WATCH_JSON_ELEMENTS: usize = 1_000_000;
+const DEFAULT_WATCH_TENSOR_ELEMENTS: usize = 1_000_000;
+const DEFAULT_WATCH_STRING_BYTES: usize = 1024 * 1024;
+const DEFAULT_WATCH_CACHE_BYTES: usize = 8 * 1024 * 1024;
+const DEFAULT_WATCH_INDEXED_FRAMES: usize = 10_000_000;
+const DEFAULT_WATCH_METRIC_SERIES: usize = 256;
+const DEFAULT_WATCH_METRIC_VALUES: usize = 256;
+const DEFAULT_WATCH_METRIC_POINTS_PER_SERIES: usize = 100_000;
+const DEFAULT_WATCH_METRIC_TOTAL_POINTS: usize = 1_000_000;
+
+impl Default for WatchLimitArgs {
+    fn default() -> Self {
+        Self {
+            max_record_bytes: DEFAULT_WATCH_RECORD_BYTES,
+            max_total_bytes: DEFAULT_WATCH_TOTAL_BYTES,
+            max_records: DEFAULT_WATCH_RECORDS,
+            max_episodes: DEFAULT_WATCH_EPISODES,
+            max_batches: DEFAULT_WATCH_BATCHES,
+            max_rows: DEFAULT_WATCH_ROWS,
+            max_transitions_per_episode: DEFAULT_WATCH_TRANSITIONS,
+            max_json_depth: DEFAULT_WATCH_JSON_DEPTH,
+            max_json_elements: DEFAULT_WATCH_JSON_ELEMENTS,
+            max_tensor_elements: DEFAULT_WATCH_TENSOR_ELEMENTS,
+            max_string_bytes: DEFAULT_WATCH_STRING_BYTES,
+            max_cache_bytes: DEFAULT_WATCH_CACHE_BYTES,
+            max_indexed_frames: DEFAULT_WATCH_INDEXED_FRAMES,
+            max_series: DEFAULT_WATCH_METRIC_SERIES,
+            max_values_per_row: DEFAULT_WATCH_METRIC_VALUES,
+            max_points_per_series: DEFAULT_WATCH_METRIC_POINTS_PER_SERIES,
+            max_total_points: DEFAULT_WATCH_METRIC_TOTAL_POINTS,
+        }
+    }
 }
 
 fn run(args: Args) -> CliResult<()> {
@@ -286,20 +486,38 @@ fn run(args: Args) -> CliResult<()> {
             render_mode,
             record,
             arrow,
+            chunk_episodes,
+            max_active_episode_transitions,
+            max_active_episode_bytes,
         } => {
-            if record.is_some() || arrow.is_some() {
-                return recording::record_rollout(recording::RecordRolloutRequest {
-                    env_id: &env_id,
-                    steps,
-                    seed,
-                    render_mode,
-                    num_envs: 1,
-                    auto_reset_mode: VectorAutoResetMode::NextStep,
-                    record_path: record.as_ref(),
-                    arrow_path: arrow.as_ref(),
-                });
+            let recording_requested = record.is_some() || arrow.is_some();
+            let recording_option_given = chunk_episodes.is_some()
+                || max_active_episode_transitions.is_some()
+                || max_active_episode_bytes.is_some();
+            if !recording_requested {
+                if recording_option_given {
+                    return Err(CliError::unsupported(
+                        "rollout recording options require --record or --arrow",
+                    ));
+                }
+                return rollout(&env_id, steps, seed, render_mode);
             }
-            rollout(&env_id, steps, seed, render_mode)
+
+            recording::record_rollout(recording::RecordRolloutRequest {
+                env_id: &env_id,
+                steps,
+                seed,
+                render_mode,
+                num_envs: 1,
+                auto_reset_mode: VectorAutoResetMode::NextStep,
+                chunk_episodes: chunk_episodes.unwrap_or(DEFAULT_RECORD_CHUNK_EPISODES),
+                max_active_episode_transitions: max_active_episode_transitions
+                    .unwrap_or(DEFAULT_RECORD_MAX_ACTIVE_EPISODE_TRANSITIONS),
+                max_active_episode_bytes: max_active_episode_bytes
+                    .unwrap_or(DEFAULT_RECORD_MAX_ACTIVE_EPISODE_BYTES),
+                record_path: record.as_ref(),
+                arrow_path: arrow.as_ref(),
+            })
         }
         Command::Record {
             env_id,
@@ -310,6 +528,9 @@ fn run(args: Args) -> CliResult<()> {
             num_envs,
             auto_reset_mode,
             arrow,
+            chunk_episodes,
+            max_active_episode_transitions,
+            max_active_episode_bytes,
         } => recording::record_rollout(recording::RecordRolloutRequest {
             env_id: &env_id,
             steps,
@@ -317,15 +538,23 @@ fn run(args: Args) -> CliResult<()> {
             render_mode,
             num_envs,
             auto_reset_mode,
+            chunk_episodes,
+            max_active_episode_transitions,
+            max_active_episode_bytes,
             record_path: Some(&path),
             arrow_path: arrow.as_ref(),
         }),
         Command::Dataset { command } => match command {
             DatasetCommand::Inspect { path } => dataset::inspect_dataset(&path),
         },
-        Command::Watch { path, format } => watch(WatchRequest {
+        Command::Watch {
+            path,
+            format,
+            limits,
+        } => watch(WatchRequest {
             path: &path,
             format,
+            limits,
         }),
         Command::View {
             env_id,
@@ -488,6 +717,7 @@ fn routes_to_native(env_id: &str) -> CliResult<bool> {
 /// (reserved by `EnvSpec::new_rs`) report the missing feature instead of being
 /// routed to the Python provider.
 #[cfg(not(feature = "envs"))]
+#[allow(clippy::unnecessary_wraps)]
 fn routes_to_native(env_id: &str) -> CliResult<bool> {
     Ok(env_id.starts_with("rs/"))
 }
@@ -518,6 +748,37 @@ mod tests {
             } => {
                 assert_eq!(num_envs, 4);
                 assert_eq!(auto_reset_mode, VectorAutoResetMode::SameStep);
+            }
+            other => panic!("expected record command, got {other:?}"),
+        }
+    }
+
+    #[test]
+    fn parses_active_episode_recording_bounds() {
+        let args = Args::try_parse_from([
+            "gymnasium",
+            "record",
+            "rs/classic_control/cartpole",
+            "rollout.jsonl",
+            "--chunk-episodes",
+            "3",
+            "--max-active-episode-transitions",
+            "7",
+            "--max-active-episode-bytes",
+            "1024",
+        ])
+        .unwrap();
+
+        match args.command {
+            Command::Record {
+                chunk_episodes,
+                max_active_episode_transitions,
+                max_active_episode_bytes,
+                ..
+            } => {
+                assert_eq!(chunk_episodes, 3);
+                assert_eq!(max_active_episode_transitions, 7);
+                assert_eq!(max_active_episode_bytes, 1024);
             }
             other => panic!("expected record command, got {other:?}"),
         }
@@ -598,5 +859,31 @@ mod tests {
             "0",
         ])
         .is_err());
+    }
+
+    #[test]
+    fn clap_errors_escape_hostile_values() {
+        let hostile = "bad\u{1b}[31m\r\n\u{85}";
+        let error = Args::try_parse_from([
+            "gymnasium",
+            "record",
+            "rs/classic_control/cart_pole",
+            "out.jsonl",
+            "--auto-reset",
+            hostile,
+        ])
+        .expect_err("hostile autoreset mode must be rejected");
+        let rendered = sanitized_parse_error(&error);
+
+        assert!(
+            rendered.contains(
+                r"invalid vector autoreset mode 'bad\u{1b}[31m\r\n\u{85}'; expected next_step, same_step, or disabled"
+            ),
+            "rendered parser error lost the escaped value: {rendered:?}"
+        );
+        assert!(
+            rendered.chars().all(|character| !character.is_control()),
+            "parser error contains an unsafe terminal control: {rendered:?}"
+        );
     }
 }

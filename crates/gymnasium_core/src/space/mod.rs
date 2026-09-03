@@ -26,6 +26,18 @@ where
         .map_err(|err| err.to_string())
 }
 
+/// Reserve space for values produced by a public space operation without allowing an allocator
+/// failure or capacity overflow to unwind the caller.
+pub(crate) fn try_reserve_space<T>(capacity: usize, description: &str) -> Result<Vec<T>> {
+    let mut values = Vec::new();
+    values.try_reserve_exact(capacity).map_err(|error| {
+        GymnasiumError::ValueError(format!(
+            "Cannot reserve {capacity} values for {description}: {error}"
+        ))
+    })?;
+    Ok(values)
+}
+
 /// Shared `check()` preamble: reject non-contiguous tensors, then read the values.
 ///
 /// Callers run their (per-space) shape/rank check first, then call this to get the
@@ -234,6 +246,33 @@ pub trait Space<A: DType, T: TensorLike<A>> {
         }
     }
 
+    /// Check one worker-sized run of values taken from a batched tensor.
+    ///
+    /// [`BatchSpace`](crate::BatchSpace) validation calls this once per
+    /// worker over borrowed sub-slices of the batch, and only distinguishes valid from
+    /// invalid: it reports the worker index itself, so the returned issue is not
+    /// forwarded. `values` is always contiguous, and its length is the element count of
+    /// this space's own shape.
+    ///
+    /// The default materializes a tensor with this space's shape and defers to
+    /// [`Space::check`], which is exactly what batched validation did previously. Spaces
+    /// whose membership test reads only values override this to skip that copy. An
+    /// override must agree with [`Space::check`] on validity for such a run; it need not
+    /// reproduce the same issue.
+    ///
+    /// If a tensor implementation cannot represent a correctly sized run at all, the
+    /// default reports that run as invalid, so batched validation names the offending
+    /// worker rather than rejecting the whole batch. Every in-tree tensor builds such a
+    /// run successfully, so this distinction is not reachable through them.
+    fn check_batched_values(&self, values: &[A]) -> SpaceCheck {
+        match T::from_shape_vec(self.shape(), values.to_vec()) {
+            Ok(value) => self.check(&value),
+            Err(error) => SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
+                reason: error.to_string(),
+            }),
+        }
+    }
+
     /// Describe the membership-defining semantics of this space.
     ///
     /// Existing external implementations default to shape-only semantics. Built-in spaces
@@ -292,7 +331,7 @@ pub trait Space<A: DType, T: TensorLike<A>> {
     /// inner space but need not inhabit its bounds. The default is `None` — most spaces
     /// (discrete, text, integer-bounded boxes, external implementations) have no meaningful
     /// unbounded counterpart, and a wrapper receiving `None` must leave the space unchanged.
-    /// Built-in float [`BoxSpace`](crate::space::BoxSpace)s override this with an
+    /// Built-in float [`BoxSpace`]s override this with an
     /// `-inf..inf`-bounded box (valid for membership, unsampleable — mirroring Python Gymnasium's
     /// unbounded `Box`), and [`BatchSpace`](crate::BatchSpace) delegates to its single space.
     fn unbounded_like(&self) -> Option<Self>

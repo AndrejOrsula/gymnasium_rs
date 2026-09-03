@@ -29,7 +29,10 @@ portable-pty = { workspace = true }
 rand = { workspace = true }
 
 [features]
-default = ["envs"]
+# Widgets and headless rendering are backend-independent. Native environment
+# scene snapshots/adapters stay an explicit opt-in, and the dashboard below
+# names both `envs` and `runner` in its required-features gate.
+default = []
 envs = ["gymnasium/envs"]
 graphics = ["runner", "dep:ratatui-image"]
 runner = ["dep:ratatui"]
@@ -48,3 +51,6 @@ name = "dashboard_pty"
 path = "tests/dashboard_pty.rs"
 harness = false
 required-features = ["envs", "runner"]
+
+[lints]
+workspace = true

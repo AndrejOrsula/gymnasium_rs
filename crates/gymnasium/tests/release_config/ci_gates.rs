@@ -116,8 +116,8 @@ fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
         "repository: AndrejOrsula/pyo3_bindgen",
         "ref: ${{ steps.generator_pin.outputs.revision }}",
         "PYO3_BINDGEN_MANIFEST_DIR: ${{ github.workspace }}/pyo3_bindgen_pinned/Cargo.toml",
-        "GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test -p ${{ env.SYS_LIB_PACKAGE_NAME }} --features python",
-        "--example generate_registration --features python -- --check",
+        "GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test -p ${{ env.SYS_LIB_PACKAGE_NAME }} --features python --locked",
+        "--example generate_registration --features python --locked -- --check",
     ] {
         assert!(
             workflow.contains(required),
@@ -147,15 +147,69 @@ fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
 }
 
 #[test]
+fn deny_ci_checks_locked_default_and_all_feature_graphs() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let deny = workflow
+        .split_once("\n  deny:")
+        .expect("Rust workflow should define the cargo-deny job")
+        .1
+        .split_once("\n  release_credentials:")
+        .expect("cargo-deny job should end before release credentials")
+        .0;
+
+    assert_eq!(
+        deny.matches("EmbarkStudios/cargo-deny-action@v2.1.1")
+            .count(),
+        2,
+        "cargo-deny should run one pinned action for each feature graph"
+    );
+    for required in [
+        "- name: cargo-deny (default feature graph)",
+        "- name: cargo-deny (all-feature graph)",
+        "command: check advisories bans licenses sources",
+        "arguments: --locked",
+        "arguments: --all-features --locked",
+    ] {
+        assert!(
+            deny.contains(required),
+            "cargo-deny should keep both locked graph checks explicit: {required}"
+        );
+    }
+    assert!(
+        !deny.contains("arguments: --all-features\n"),
+        "cargo-deny must not regress to an unlocked all-feature-only check"
+    );
+}
+
+#[test]
 fn rust_ci_runs_the_declared_gymnasium_py_feature_profiles() {
     let root = workspace_root();
     let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let python_job = workflow
+        .split_once("\n  gymnasium_py:")
+        .expect("Rust workflow should define the gymnasium_py job")
+        .1
+        .split_once("\n  deny:")
+        .expect("gymnasium_py job should end before the deny job")
+        .0;
+    let run_commands: Vec<&str> = python_job
+        .lines()
+        .filter_map(|line| line.trim().strip_prefix("run: "))
+        .collect();
     for required in [
+        "cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features python --all-targets --no-deps --verbose -- --deny warnings",
+        "cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features numpy --all-targets --no-deps --verbose -- --deny warnings",
+        "cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features ndarray --all-targets --no-deps --verbose -- --deny warnings",
+        "cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features envs --all-targets --no-deps --verbose -- --deny warnings",
+        "cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --all-features --all-targets --no-deps --verbose -- --deny warnings",
         "cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --features python --all-targets",
         "cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features envs --all-targets",
+        "cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features numpy --all-targets",
+        "cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features ndarray --all-targets",
     ] {
         assert!(
-            workflow.contains(required),
+            run_commands.iter().any(|command| command.contains(required)),
             "rust CI must run the declared gymnasium_py feature profiles, including the \
              standalone `envs` implication proof: {required}"
         );
@@ -176,4 +230,496 @@ fn docker_ci_runs_the_image_resolution_truth_table() {
             && run_script.contains("resolve_image_name"),
         ".docker/run.bash must resolve images through the tested policy function"
     );
+}
+
+#[test]
+fn docker_inputs_are_immutable_and_the_built_image_is_smoked_before_publish() {
+    let root = workspace_root();
+    let dockerfile = std::fs::read_to_string(root.join("Dockerfile")).unwrap();
+    let dockerignore = std::fs::read_to_string(root.join(".dockerignore")).unwrap();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/docker.yml")).unwrap();
+    let container_smoke =
+        std::fs::read_to_string(root.join(".github/scripts/container_smoke.py")).unwrap();
+
+    for required in [
+        "python:3.10.21-bookworm@sha256:94c362db08c5b38857943d31b10558ff1856e918605c474d205d72a534929d4e",
+        "rust:1.92.0-bookworm@sha256:e90e846de4124376164ddfbaab4b0774c7bdeef5e738866295e5a90a34a307a2",
+        "gymnasium==${GYMNASIUM_VERSION}",
+        "numpy==${NUMPY_VERSION}",
+        "maturin==${MATURIN_VERSION}",
+        "cargo build --release --workspace --all-targets --all-features --locked",
+        "python3 -m maturin build --release --locked",
+        "python3 -m pip install --no-cache-dir --no-deps",
+    ] {
+        assert!(
+            dockerfile.contains(required),
+            "Dockerfile must retain its immutable build/runtime contract: {required}"
+        );
+    }
+    assert!(
+        !dockerfile.contains("apt-get") && !dockerfile.contains("FROM rust:${"),
+        "the image must not reintroduce mutable apt inputs or an unpinned Rust base"
+    );
+    for included in [
+        "!.github/scripts/check_release_artifacts.py",
+        "!.github/scripts/container_smoke.py",
+        "!.github/scripts/wheel_smoke.py",
+    ] {
+        assert!(
+            dockerignore.lines().any(|line| line.trim() == included),
+            "Docker context must retain the installed-package smoke input: {included}"
+        );
+    }
+
+    for required in [
+        "Build and load image",
+        "load: true",
+        "push: false",
+        "Smoke container startup, CLI, installed Python, and WGPU boundary",
+        "docker run --rm \"${image}\" true",
+        "gymnasium list | grep -Fx rs/classic_control/point_mass",
+        "python3 .github/scripts/container_smoke.py",
+        "container_wgpu_runtime_is_operational_or_fails_closed",
+        "Push exact smoked image to GHCR",
+        "docker push \"${image}\"",
+        "does not match smoked image",
+    ] {
+        assert!(
+            workflow.contains(required),
+            "Docker CI must smoke the exact image before publication: {required}"
+        );
+    }
+    let smoke_index = workflow
+        .find("Smoke container startup, CLI, installed Python, and WGPU boundary")
+        .unwrap();
+    let login_index = workflow.find("Login to GitHub container registry").unwrap();
+    let push_index = workflow.find("Push exact smoked image to GHCR").unwrap();
+    assert!(
+        smoke_index < login_index && login_index < push_index,
+        "container smoke must complete before registry login and mutation"
+    );
+    assert!(
+        container_smoke.contains("from wheel_smoke import SMOKE")
+            && container_smoke.contains("exec(compile(SMOKE"),
+        "container Python smoke must reuse the exact wheel PointMass contract"
+    );
+}
+
+#[test]
+fn hosted_wheel_smoke_can_run_manually_without_enabling_publication() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    const BUILD_CONDITION: &str =
+        "if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}";
+
+    assert_eq!(
+        workflow.matches(BUILD_CONDITION).count(),
+        4,
+        "sdist and all three native wheel jobs must support non-publishing manual evidence"
+    );
+    let credentials = workflow
+        .split_once("\n  release_credentials:")
+        .expect("Python workflow should define release_credentials")
+        .1
+        .split_once("\n  pytest:")
+        .expect("release_credentials should end before pytest")
+        .0;
+    assert!(
+        credentials.contains("if: ${{ github.event_name == 'release' }}"),
+        "credential validation must remain release-only"
+    );
+    let publication = workflow
+        .split_once("\n  pypi_release:")
+        .expect("Python workflow should define pypi_release")
+        .1;
+    assert!(
+        publication.contains("if: ${{ github.event_name == 'release' }}")
+            && !publication.contains(BUILD_CONDITION),
+        "manual wheel evidence must never enable PyPI publication"
+    );
+}
+
+#[test]
+fn release_publication_fails_closed_and_verifies_every_registry_result() {
+    let root = workspace_root();
+    let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let python_workflow =
+        std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let docker_workflow =
+        std::fs::read_to_string(root.join(".github/workflows/docker.yml")).unwrap();
+
+    for required in [
+        "release_credentials:",
+        "CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}",
+        "Require crates.io credential",
+        "Verify all six Cargo crates in crates.io",
+        "bash .github/scripts/verify_cargo_release.sh",
+        "check_release_version.py --version",
+        "bash .github/scripts/wait-for-crate.sh \"${{ env.CLI_PACKAGE_NAME }}\"",
+    ] {
+        assert!(
+            rust_workflow.contains(required),
+            "Rust release workflow must fail closed and verify Cargo results: {required}"
+        );
+    }
+
+    let publish = rust_workflow
+        .split_once("\n  publish:")
+        .expect("Rust workflow should define publish")
+        .1;
+    assert!(
+        !publish.contains("if: ${{ env.CARGO_REGISTRY_TOKEN != '' }}"),
+        "Cargo publish steps must not turn absent credentials into successful skips"
+    );
+    assert!(
+        publish
+            .find("check_release_version.py --version")
+            .expect("Cargo publish must run the version check")
+            < publish
+                .find("cargo publish")
+                .expect("Cargo publish should contain a cargo publish command"),
+        "Cargo release metadata must be checked before registry mutation"
+    );
+
+    for required in [
+        "release_credentials:",
+        "PYPI_TOKEN: ${{ secrets.PYPI_TOKEN }}",
+        "Require PyPI credential",
+        "check_release_artifacts.py --dist dist --version",
+        "pattern: release-artifacts-*",
+        "merge-multiple: true",
+        "args: dist/*",
+        "verify_pypi_release.py --dist dist --version",
+        "Install and smoke wheel (native Linux x86_64)",
+        "--target linux-x86_64",
+        "Install and smoke wheel (native Windows x86_64)",
+        "--target windows-x86_64",
+        "Install and smoke wheel (native macOS",
+        "--target \"${{ matrix.smoke_target }}\"",
+        "target: [x86_64]",
+        "runner: macos-15-intel",
+        "runner: macos-15",
+        "runner_arch: x86_64",
+        "runner_arch: arm64",
+        "smoke_target: macos-x86_64",
+        "smoke_target: macos-aarch64",
+        "Assert native macOS ${{ matrix.runner_arch }} runner",
+        "test \"$(uname -m)\" = \"${{ matrix.runner_arch }}\"",
+        "macos-15-intel hosted label is the native macOS Intel image",
+        "macos-15 hosted label is a current native arm64 image",
+        "maturin-version: v1.13.1",
+        "--release --locked --compatibility pypi -i python3.10 --out dist",
+        "--release --locked --compatibility pypi -i python --out dist",
+        "manylinux: \"2_28\"",
+        "Test release checkers",
+    ] {
+        assert!(
+            python_workflow.contains(required),
+            "Python release workflow must build, smoke, and verify exact artifacts: {required}"
+        );
+    }
+    assert!(
+        !python_workflow.contains("if: ${{ env.MATURIN_PYPI_TOKEN != '' }}")
+            && !python_workflow.contains("--skip-existing")
+            && !python_workflow.contains("--find-interpreter"),
+        "PyPI publication must not skip because a token is absent or an artifact already exists"
+    );
+    let maturin_action_shas: Vec<&str> = python_workflow
+        .lines()
+        .filter_map(|line| line.split_once("PyO3/maturin-action@"))
+        .map(|(_, revision)| revision.split_whitespace().next().unwrap())
+        .collect();
+    assert!(!maturin_action_shas.is_empty());
+    const MATURIN_ACTION_REVISION: &str = "e83996d129638aa358a18fbd1dfb82f0b0fb5d3b";
+    assert!(
+        python_workflow
+            .contains("PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0"),
+        "maturin action pin must retain its v1.51.0 tag association"
+    );
+    assert!(
+        maturin_action_shas
+            .iter()
+            .all(|revision| *revision == MATURIN_ACTION_REVISION),
+        "every maturin action use must use the audited immutable v1.51.0 commit"
+    );
+    assert!(
+        !python_workflow.contains("runner: macos-14"),
+        "retired macOS 14 arm64 label must not remain in the release matrix"
+    );
+    let pypi_release = python_workflow
+        .split_once("\n  pypi_release:")
+        .expect("Python workflow should define pypi_release")
+        .1;
+    assert!(
+        pypi_release
+            .find("check_release_version.py --version")
+            .expect("PyPI publication must run the version check")
+            < pypi_release
+                .find("command: upload")
+                .expect("PyPI publication should contain an upload command"),
+        "PyPI release metadata must be checked before registry mutation"
+    );
+
+    for required in [
+        "release_credentials:",
+        "GITHUB_TOKEN: ${{ secrets.GITHUB_TOKEN }}",
+        "GHCR is the required release container target",
+        "images: ghcr.io/${{ github.repository }}",
+        "type=raw,value=${{ env.PACKAGE_VERSION }}",
+        "id: build_image",
+        "id: publish_image",
+        "docker buildx imagetools inspect",
+        "EXPECTED_DIGEST: ${{ steps.publish_image.outputs.digest }}",
+        "--format '{{json .Manifest.Digest}}'",
+        "jq -er '.'",
+        "actual_digest",
+        "does not match published digest",
+        "Docker Hub is deliberately not a release target",
+    ] {
+        assert!(
+            docker_workflow.contains(required),
+            "Docker release workflow must make GHCR decisive: {required}"
+        );
+    }
+    assert!(
+        !docker_workflow.contains("DOCKERHUB_")
+            && !docker_workflow.contains("login-dockerhub")
+            && !docker_workflow.contains("steps.login-dockerhub.outcome"),
+        "Docker Hub must not be an implicit token-conditioned release target"
+    );
+    let docker_release = docker_workflow
+        .split_once("\n  docker:")
+        .expect("Docker workflow should define docker")
+        .1;
+    assert!(
+        docker_release
+            .find("check_release_version.py --version")
+            .expect("Docker release must run the version check")
+            < docker_release
+                .find("docker/login-action@")
+                .expect("Docker release should log in before pushing"),
+        "Docker release metadata must be checked before registry mutation"
+    );
+}
+
+#[test]
+fn release_artifact_and_wheel_smoke_helpers_are_checked_in() {
+    let root = workspace_root();
+    let artifact_checker = root.join(".github/scripts/check_release_artifacts.py");
+    let wheel_smoke = root.join(".github/scripts/wheel_smoke.py");
+    let pypi_checker = root.join(".github/scripts/verify_pypi_release.py");
+    let cargo_checker = root.join(".github/scripts/verify_cargo_release.sh");
+    let version_checker = root.join(".github/scripts/check_release_version.py");
+    let script_tests = root.join(".github/scripts/test_release_scripts.py");
+
+    for helper in [
+        &artifact_checker,
+        &wheel_smoke,
+        &pypi_checker,
+        &cargo_checker,
+        &version_checker,
+        &script_tests,
+    ] {
+        assert!(
+            helper.is_file(),
+            "release helper should be checked in: {}",
+            helper.display()
+        );
+    }
+
+    let artifact_source = std::fs::read_to_string(artifact_checker).unwrap();
+    for required in [
+        "EXPECTED_WHEEL_TARGETS",
+        "linux-x86_64",
+        "windows-x86_64",
+        "macos-x86_64",
+        "macos-aarch64",
+        "METADATA",
+        "WHEEL",
+        "RECORD",
+        "licenses/LICENSE-APACHE",
+        "licenses/LICENSE-MIT",
+        "sboms/gymnasium_py.cyclonedx.json",
+        "Root-Is-Purelib",
+        ">=1.3.0",
+        "<2.0",
+        "Cargo.lock",
+        "validate_manifest",
+        "validate_sdist",
+        "PurePosixPath",
+        "member.issparse()",
+        "member.isdev()",
+        "member.type",
+        "not in",
+        "duplicate member names",
+        "absolute or traversal path",
+        "non-regular member",
+    ] {
+        assert!(
+            artifact_source.contains(required),
+            "artifact checker must enforce deterministic manifest/content checks: {required}"
+        );
+    }
+    assert!(
+        !artifact_source.contains(".extract("),
+        "sdist validation must inspect untrusted archives without extracting them"
+    );
+
+    let smoke_source = std::fs::read_to_string(wheel_smoke).unwrap();
+    for required in [
+        "python",
+        "venv",
+        "pip",
+        "gymnasium_rs.HAS_ENVS",
+        "rs/classic_control/point_mass",
+        "available_env_ids",
+        "np.asarray([0.25, -0.5]",
+        "np.asarray([[0.25, -0.5]",
+        "malformed scalar action shape",
+        "malformed vector action shape",
+        ".close()",
+    ] {
+        assert!(
+            smoke_source.contains(required),
+            "wheel smoke must cover the PointMass release contract: {required}"
+        );
+    }
+
+    let cargo_source = std::fs::read_to_string(cargo_checker).unwrap();
+    for crate_name in [
+        "gymnasium_sys",
+        "gymnasium_core",
+        "gymnasium_envs",
+        "gymnasium",
+        "gymnasium_tui",
+        "gymnasium_cli",
+    ] {
+        assert!(
+            cargo_source.contains(crate_name),
+            "Cargo registry checker must verify {crate_name}"
+        );
+    }
+    let pypi_source = std::fs::read_to_string(pypi_checker).unwrap();
+    for required in [
+        "https://pypi.org/pypi/gymnasium_rs/{version}/json",
+        "hashlib.sha256",
+        "expected_files",
+        "expected_digests",
+        "actual_files",
+        "actual_digests",
+        "digests",
+        "SHA-256",
+        "info.get(\"version\")",
+    ] {
+        assert!(
+            pypi_source.contains(required),
+            "PyPI registry checker must compare exact release files/version: {required}"
+        );
+    }
+    let version_source = std::fs::read_to_string(version_checker).unwrap();
+    for required in [
+        "validate_release_version",
+        "workspace.package",
+        "_cargo_metadata",
+        "--no-deps",
+        "--offline",
+        "_workspace_packages",
+        "workspace_members",
+        "_validate_internal_dependencies",
+        "manifest_path",
+        "dependency_path",
+        "dependency_source",
+        "dependency_name",
+        "dependency_key",
+        "rename",
+        "dynamic",
+        "manifest-path",
+        "gymnasium_py",
+    ] {
+        assert!(
+            version_source.contains(required),
+            "release version checker must cross-check Cargo and pyproject metadata: {required}"
+        );
+    }
+    let script_test_source = std::fs::read_to_string(script_tests).unwrap();
+    for required in [
+        "test_sdist_rejects_absolute_and_traversal_paths",
+        "test_sdist_rejects_duplicate_and_special_members",
+        "test_sdist_rejects_pax_sparse_regular_member",
+        "test_release_version_rejects_independent_crate_version",
+        "test_release_version_rejects_internal_dependency_drift_in_all_tables",
+        "test_release_version_rejects_internal_dependency_aliases",
+        "build-dependencies",
+        "dev-dependencies",
+        "target . 'cfg(unix)' . dependencies",
+        "workspace.dependencies.core_alias",
+        "workspace.dependencies.evil_core",
+        "core_alias.workspace",
+        "evil_core.workspace",
+        "package = \"gymnasium_core\"",
+        "package = \"evil_core\"",
+        "path-removed-registry",
+        "validate_sdist",
+        "assertRaises(ValueError)",
+    ] {
+        assert!(
+            script_test_source.contains(required),
+            "release helper semantic tests must cover adversarial inputs: {required}"
+        );
+    }
+}
+
+#[test]
+fn claimed_non_wheel_platform_surfaces_are_explicitly_narrowed() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    for required in [
+        "Platform support policy: Rust, dataset, and PTY evidence is claimed on",
+        "Linux/Ubuntu only",
+        "Windows/macOS release claims are limited to their",
+        "Linux-only dataset and PTY release evidence",
+        "--features dataset,ndarray --test dataset",
+        "--features envs,runner --test dashboard_pty",
+    ] {
+        assert!(
+            workflow.contains(required),
+            "Rust workflow must make the narrowed platform claim explicit: {required}"
+        );
+    }
+}
+
+#[test]
+fn cli_feature_test_lanes_use_distinct_target_directories() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    for (name, target_dir) in [
+        (
+            "watch without Arrow",
+            "CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-without-arrow-${{ matrix.toolchain }}",
+        ),
+        (
+            "watch with Arrow",
+            "CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-with-arrow-${{ matrix.toolchain }}",
+        ),
+        (
+            "watch missing ratatui",
+            "CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-missing-ratatui-${{ matrix.toolchain }}",
+        ),
+        (
+            "watch missing dataset",
+            "CARGO_TARGET_DIR: ${{ runner.temp }}/gymnasium-cli-watch-missing-dataset-${{ matrix.toolchain }}",
+        ),
+    ] {
+        let marker = format!("      - name: cargo test gymnasium_cli ({name})");
+        let (_, after_step) = workflow
+            .split_once(&marker)
+            .unwrap_or_else(|| panic!("CLI feature lane is missing: {name}"));
+        let step = after_step
+            .split_once("\n      - name:")
+            .map_or(after_step, |(step, _)| step);
+        assert!(
+            step.contains(target_dir),
+            "CLI feature lane must use its isolated target directory: {name}"
+        );
+    }
 }

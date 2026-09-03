@@ -4,7 +4,7 @@ use gymnasium::{
 
 use crate::{
     cleanup::run_with_cleanup,
-    formatting::{render_text_if_available, summarize_tensor},
+    formatting::{escape_terminal_text, render_text_if_available, summarize_tensor},
     pacing::{frame_interval, Pacer},
     CliResult,
 };
@@ -69,14 +69,14 @@ where
     .with_seed(seed);
     let report = gymnasium::check_env(env, options)?;
 
-    println!("env_id: {env_id}");
+    println!("env_id: {}", escape_terminal_text(env_id));
     println!(
         "check: {}",
         if report.is_ok() { "ok" } else { "issues-found" }
     );
     println!("issues: {}", report.issues().len());
     for issue in report.issues() {
-        println!("issue: {issue}");
+        println!("issue: {}", escape_terminal_text(&issue.to_string()));
     }
     Ok(())
 }
@@ -198,7 +198,7 @@ where
     let mut pacer = Pacer::new(frame_interval);
 
     let reset = env.reset()?;
-    println!("env_id: {env_id}");
+    println!("env_id: {}", escape_terminal_text(env_id));
     println!(
         "reset: {}",
         summarize_tensor::<T, E::TensorLike>(&reset.observation,)

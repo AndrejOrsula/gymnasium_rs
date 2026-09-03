@@ -1,6 +1,6 @@
 //! Shared support for the classic-control suite: assertion helpers, reset-info
 //! fixtures, and the Python Gymnasium parity harness (trace runner + parsers +
-//! `PythonGymnasium*` types). No tests live here.
+//! `PythonGymnasium*` types), including parser regression checks.
 
 use gymnasium_core::{
     EnvironmentOperation, GymnasiumError, InfoValue, MutationDisposition, ResetOptions,
@@ -126,6 +126,13 @@ pub(crate) enum TraceActions<'a> {
 }
 
 impl TraceActions<'_> {
+    fn len(&self) -> usize {
+        match self {
+            Self::Discrete(actions) => actions.len(),
+            Self::Continuous(actions) => actions.len(),
+        }
+    }
+
     fn kind(&self) -> &'static str {
         match self {
             Self::Discrete(_) => "discrete",
@@ -195,10 +202,6 @@ pub(crate) fn python_gymnasium_trace(
 
     let stdout = String::from_utf8_lossy(&output.stdout);
     let stderr = String::from_utf8_lossy(&output.stderr);
-    if stdout.starts_with("SKIP ") {
-        eprintln!("{}", stdout.trim());
-        return Ok(None);
-    }
 
     if !output.status.success() {
         return Err(format!(
@@ -207,10 +210,13 @@ pub(crate) fn python_gymnasium_trace(
         ));
     }
 
-    parse_python_gymnasium_trace(&stdout)
+    parse_python_gymnasium_trace(&stdout, actions.len())
 }
 
-fn parse_python_gymnasium_trace(stdout: &str) -> Result<Option<PythonGymnasiumTrace>, String> {
+fn parse_python_gymnasium_trace(
+    stdout: &str,
+    expected_steps: usize,
+) -> Result<Option<PythonGymnasiumTrace>, String> {
     let mut reset_observation: Option<Vec<f64>> = None;
     let mut steps = Vec::new();
 
@@ -253,6 +259,13 @@ fn parse_python_gymnasium_trace(stdout: &str) -> Result<Option<PythonGymnasiumTr
         return Err("Python trace did not include a reset observation".to_string());
     };
 
+    if steps.len() != expected_steps {
+        return Err(format!(
+            "Python trace emitted {} steps, expected {expected_steps} from the requested actions",
+            steps.len(),
+        ));
+    }
+
     Ok(Some(PythonGymnasiumTrace {
         reset_observation,
         steps,
@@ -281,12 +294,8 @@ fn parse_python_bool_flag(field: &str) -> Result<bool, String> {
 const PYTHON_GYMNASIUM_TRACE_SCRIPT: &str = r#"
 import sys
 
-try:
-    import gymnasium as gym
-    import numpy as np
-except Exception as exc:
-    print(f"SKIP Python Gymnasium parity smoke unavailable: {exc}")
-    raise SystemExit(0)
+import gymnasium as gym
+import numpy as np
 
 env_id = sys.argv[1]
 initial_state = np.array([float(value) for value in sys.argv[2].split(",")], dtype=np.float64)
@@ -337,3 +346,16 @@ try:
 finally:
     env.close()
 "#;
+
+#[cfg(test)]
+mod tests {
+    use super::parse_python_gymnasium_trace;
+
+    #[test]
+    fn python_trace_parser_requires_exact_requested_step_count() {
+        let output = "reset 0\nstep 0 0 0 1\n";
+
+        assert!(parse_python_gymnasium_trace(output, 0).is_err());
+        assert!(parse_python_gymnasium_trace(output, 1).is_ok());
+    }
+}

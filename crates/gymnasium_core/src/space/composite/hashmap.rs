@@ -1,9 +1,9 @@
 use crate::{
     backend::{DType, TensorLike},
     space::{
-        composite::vec::{member_offsets, validate_ordered_members},
-        DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue,
-        SpaceSampleUniform, SpaceSemantics,
+        composite::vec::{member_offsets, snapshot_member_shapes, validate_ordered_members},
+        try_reserve_space, DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck,
+        SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics,
     },
     GymnasiumError, Result, Space,
 };
@@ -12,6 +12,7 @@ use std::collections::HashSet;
 /// Ordered dict-style composite space backed by flattened homogeneous tensors.
 pub struct DictSpace<A: DType, T: TensorLike<A>> {
     entries: Vec<(String, DynSpaceSampleUniform<A, T>)>,
+    member_shapes: Vec<Vec<usize>>,
     offsets: Vec<(usize, usize)>,
     shape: Vec<usize>,
 }
@@ -20,6 +21,7 @@ impl<A: DType, T: TensorLike<A>> Clone for DictSpace<A, T> {
     fn clone(&self) -> Self {
         Self {
             entries: self.entries.clone(),
+            member_shapes: self.member_shapes.clone(),
             offsets: self.offsets.clone(),
             shape: self.shape.clone(),
         }
@@ -46,10 +48,12 @@ impl<A: DType, T: TensorLike<A>> DictSpace<A, T> {
             }
         }
 
-        let (offsets, element_count) =
-            member_offsets(entries.iter().map(|(_, space)| space.shape()))?;
+        let member_shapes =
+            snapshot_member_shapes(entries.iter().map(|(_, member)| member), "DictSpace")?;
+        let (offsets, element_count) = member_offsets(member_shapes.iter().map(Vec::as_slice))?;
         Ok(Self {
             entries,
+            member_shapes,
             offsets,
             shape: vec![element_count],
         })
@@ -88,14 +92,52 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for DictSpace<A, T> {
         &self.shape
     }
 
+    fn unbounded_like(&self) -> Option<Self> {
+        let entries = self
+            .entries
+            .iter()
+            .map(|(key, member)| Some((key.clone(), member.unbounded_like()?)))
+            .collect::<Option<Vec<_>>>()?;
+        Some(Self {
+            entries,
+            member_shapes: self.member_shapes.clone(),
+            offsets: self.offsets.clone(),
+            shape: self.shape.clone(),
+        })
+    }
+
     fn contains(&self, value: &T) -> bool {
         self.check(value).is_valid()
     }
 
     fn check(&self, value: &T) -> SpaceCheck {
+        let actual_shape = value.shape();
+        if actual_shape.as_ref() != self.shape.as_slice() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongShape {
+                expected: self.shape.clone(),
+                actual: actual_shape.into_owned(),
+            });
+        }
+
+        let member_shapes = match snapshot_member_shapes(
+            self.entries.iter().map(|(_, member)| member),
+            "DictSpace",
+        ) {
+            Ok(shapes) => shapes,
+            Err(err) => {
+                return SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
+                    reason: err.to_string(),
+                })
+            }
+        };
+        if member_shapes != self.member_shapes {
+            return SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
+                reason: "DictSpace member shape changed after construction".to_string(),
+            });
+        }
         let values =
             match validate_ordered_members(value, &self.shape, self.offsets.iter(), |index| {
-                self.entries[index].1.shape()
+                member_shapes[index].as_slice()
             }) {
                 Ok(values) => values,
                 Err(check) => return check,
@@ -103,8 +145,10 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for DictSpace<A, T> {
 
         for (index, (key, member)) in self.entries.iter().enumerate() {
             let (start, end) = self.offsets[index];
-            let member_value = match T::from_shape_vec(member.shape(), values[start..end].to_vec())
-            {
+            let member_value = match T::from_shape_vec(
+                member_shapes[index].as_slice(),
+                values[start..end].to_vec(),
+            ) {
                 Ok(value) => value,
                 Err(err) => {
                     return SpaceCheck::Invalid(SpaceCheckIssue::Nested {
@@ -167,9 +211,41 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for DictSpace<A, T> {
 
 impl<A: DType, T: TensorLike<A>> SpaceSampleUniform<A, T> for DictSpace<A, T> {
     fn sample(&self, rng: &mut rand::rngs::StdRng) -> Result<T> {
-        let mut values = Vec::with_capacity(self.shape[0]);
-        for (_, member) in &self.entries {
-            values.extend(member.sample(rng)?.to_vec()?);
+        let member_shapes =
+            snapshot_member_shapes(self.entries.iter().map(|(_, member)| member), "DictSpace")?;
+        if member_shapes != self.member_shapes {
+            return Err(GymnasiumError::SpaceError(
+                "DictSpace member shape changed after construction".to_string(),
+            ));
+        }
+        let (offsets, element_count) = member_offsets(member_shapes.iter().map(Vec::as_slice))?;
+        if offsets != self.offsets || element_count != self.shape[0] {
+            return Err(GymnasiumError::SpaceError(
+                "DictSpace member shape changed after construction".to_string(),
+            ));
+        }
+
+        let mut values = try_reserve_space(element_count, "a DictSpace sample")?;
+        for (index, (key, member)) in self.entries.iter().enumerate() {
+            let sampled = member.sample(rng)?;
+            let sampled_shape = sampled.shape();
+            if sampled_shape.as_ref() != member_shapes[index].as_slice() {
+                return Err(GymnasiumError::SpaceError(format!(
+                    "DictSpace member {key:?} sample has wrong shape: expected {:?}, got {:?}",
+                    member_shapes[index],
+                    sampled_shape.as_ref(),
+                )));
+            }
+
+            let member_values = sampled.to_vec()?;
+            let expected_len = offsets[index].1 - offsets[index].0;
+            if member_values.len() != expected_len {
+                return Err(GymnasiumError::SpaceError(format!(
+                    "DictSpace member {key:?} sample has wrong element count: expected {expected_len}, got {}",
+                    member_values.len(),
+                )));
+            }
+            values.extend(member_values);
         }
         T::from_shape_vec(&self.shape, values)
     }

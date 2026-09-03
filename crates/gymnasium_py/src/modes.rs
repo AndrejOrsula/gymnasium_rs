@@ -6,18 +6,24 @@
 //! present modes and metadata in every build, with and without the `envs`
 //! feature that gates `convert`.
 
-use gymnasium::{EnvSpec, RenderMode, VectorAutoResetMode};
+#[cfg(feature = "envs")]
+use gymnasium::VectorAutoResetMode;
+use gymnasium::{EnvSpec, RenderMode};
+#[cfg(feature = "envs")]
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
 use pyo3::types::{PyAny, PyDict, PyDictMethods};
+#[cfg(feature = "envs")]
 use std::str::FromStr;
 
+#[cfg(feature = "envs")]
 pub(crate) fn parse_render_mode(render_mode: Option<&str>) -> PyResult<RenderMode> {
     render_mode
         .map_or(Ok(RenderMode::None), RenderMode::from_str)
         .map_err(|()| PyValueError::new_err("Invalid render mode"))
 }
 
+#[cfg(feature = "envs")]
 pub(crate) fn parse_auto_reset_mode(mode: &str) -> PyResult<VectorAutoResetMode> {
     match mode {
         "next_step" | "next-step" | "NextStep" | "NEXT_STEP" => Ok(VectorAutoResetMode::NextStep),

@@ -7,9 +7,14 @@ use gymnasium_core::{
         SpaceCompatibility, SpaceSampleUniform, SpaceSemantics, TextAlphabet, TextSpace,
         TupleSpace,
     },
-    DType, Space, TensorLike,
+    DType, GymnasiumError, GymnasiumResult, Space, TensorLike,
 };
 use rand::SeedableRng;
+use std::borrow::Cow;
+use std::sync::{
+    atomic::{AtomicBool, AtomicUsize, Ordering},
+    Arc,
+};
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
 type ArrayChar = ndarray::Array<char, ndarray::IxDyn>;
@@ -29,6 +34,40 @@ fn array_usize(shape: &[usize], data: Vec<usize>) -> ArrayUsize {
 }
 
 #[derive(Clone)]
+struct TrailingTensor {
+    shape: Vec<usize>,
+    values: Vec<f32>,
+}
+
+impl TrailingTensor {
+    fn new(shape: Vec<usize>, values: Vec<f32>) -> Self {
+        Self { shape, values }
+    }
+}
+
+impl TensorLike<f32> for TrailingTensor {
+    fn shape(&self) -> Cow<'_, [usize]> {
+        Cow::Borrowed(&self.shape)
+    }
+
+    fn from_shape_vec(shape: &[usize], data: Vec<f32>) -> GymnasiumResult<Self> {
+        Ok(Self::new(shape.to_vec(), data))
+    }
+
+    fn is_contiguous(&self) -> bool {
+        true
+    }
+
+    fn ensure_contiguous(&mut self) -> GymnasiumResult<()> {
+        Ok(())
+    }
+
+    fn to_vec(&self) -> GymnasiumResult<Vec<f32>> {
+        Ok(self.values.clone())
+    }
+}
+
+#[derive(Clone)]
 struct DefaultSpace {
     shape: Vec<usize>,
 }
@@ -40,6 +79,60 @@ impl Space<f32, ArrayF32> for DefaultSpace {
 
     fn contains(&self, value: &ArrayF32) -> bool {
         value.shape() == self.shape.as_slice()
+    }
+}
+
+#[derive(Clone)]
+struct TogglingShapeSpace {
+    overflow: Arc<AtomicBool>,
+    sample_calls: Arc<AtomicUsize>,
+}
+
+impl Space<f32, ArrayF32> for TogglingShapeSpace {
+    fn shape(&self) -> &[usize] {
+        if self.overflow.load(Ordering::SeqCst) {
+            &[usize::MAX, 2]
+        } else {
+            &[1]
+        }
+    }
+
+    fn contains(&self, value: &ArrayF32) -> bool {
+        value.shape() == self.shape()
+    }
+}
+
+impl SpaceSampleUniform<f32, ArrayF32> for TogglingShapeSpace {
+    fn sample(&self, _rng: &mut rand::rngs::StdRng) -> GymnasiumResult<ArrayF32> {
+        self.sample_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(array_f32(&[1], vec![0.0]))
+    }
+}
+
+#[derive(Clone)]
+struct RepackedShapeSpace {
+    repacked: Arc<AtomicBool>,
+    sample_calls: Arc<AtomicUsize>,
+}
+
+impl Space<f32, ArrayF32> for RepackedShapeSpace {
+    fn shape(&self) -> &[usize] {
+        if self.repacked.load(Ordering::SeqCst) {
+            &[1, 6]
+        } else {
+            &[2, 3]
+        }
+    }
+
+    fn contains(&self, value: &ArrayF32) -> bool {
+        value.shape() == self.shape()
+    }
+}
+
+impl SpaceSampleUniform<f32, ArrayF32> for RepackedShapeSpace {
+    fn sample(&self, _rng: &mut rand::rngs::StdRng) -> GymnasiumResult<ArrayF32> {
+        self.sample_calls.fetch_add(1, Ordering::SeqCst);
+        Ok(array_f32(&[2, 3], vec![0.0; 6]))
     }
 }
 
@@ -587,6 +680,158 @@ fn composite_spaces_sample_flattened_values() {
 
     assert_eq!(sample.shape(), &[2]);
     assert!(space.contains(&sample));
+}
+
+#[test]
+fn composite_spaces_reject_live_member_shape_change_before_read_or_sample() {
+    let overflow = Arc::new(AtomicBool::new(false));
+    let sample_calls = Arc::new(AtomicUsize::new(0));
+    let member = DynSpaceSampleUniform::new(TogglingShapeSpace {
+        overflow: Arc::clone(&overflow),
+        sample_calls: Arc::clone(&sample_calls),
+    });
+    let tuple = TupleSpace::<f32, ArrayF32>::new(vec![member.clone()]).unwrap();
+    let dict = DictSpace::<f32, ArrayF32>::new(vec![("member".to_string(), member)]).unwrap();
+    let value = array_f32(&[1], vec![0.0]);
+
+    overflow.store(true, Ordering::SeqCst);
+
+    let tuple_check = tuple.check(&value);
+    assert!(
+        tuple_check
+            .issue()
+            .is_some_and(|issue| issue.to_string().contains("shape changed")),
+        "unexpected tuple check result: {tuple_check:?}"
+    );
+    let tuple_error = tuple
+        .sample_seeded(0)
+        .expect_err("changed-shape tuple must not sample");
+    assert!(tuple_error.to_string().contains("shape changed"));
+
+    let dict_check = dict.check(&value);
+    assert!(
+        dict_check
+            .issue()
+            .is_some_and(|issue| issue.to_string().contains("shape changed")),
+        "unexpected dict check result: {dict_check:?}"
+    );
+    let dict_error = dict
+        .sample_seeded(0)
+        .expect_err("changed-shape dict must not sample");
+    assert!(dict_error.to_string().contains("shape changed"));
+    assert_eq!(
+        sample_calls.load(Ordering::SeqCst),
+        0,
+        "shape preflight must not invoke member sampling"
+    );
+}
+
+#[test]
+fn composite_spaces_reject_repacked_live_member_shape_before_read_or_sample() {
+    let repacked = Arc::new(AtomicBool::new(false));
+    let sample_calls = Arc::new(AtomicUsize::new(0));
+    let member = DynSpaceSampleUniform::new(RepackedShapeSpace {
+        repacked: Arc::clone(&repacked),
+        sample_calls: Arc::clone(&sample_calls),
+    });
+    let tuple = TupleSpace::<f32, ArrayF32>::new(vec![member.clone()]).unwrap();
+    let dict = DictSpace::<f32, ArrayF32>::new(vec![("member".to_string(), member)]).unwrap();
+    let value = array_f32(&[6], vec![0.0; 6]);
+
+    repacked.store(true, Ordering::SeqCst);
+
+    let tuple_check = tuple.check(&value);
+    assert!(
+        tuple_check
+            .issue()
+            .is_some_and(|issue| issue.to_string().contains("shape changed")),
+        "unexpected tuple check result: {tuple_check:?}"
+    );
+    let tuple_error = tuple
+        .sample_seeded(0)
+        .expect_err("repacked tuple must not sample");
+    assert!(tuple_error.to_string().contains("shape changed"));
+
+    let dict_check = dict.check(&value);
+    assert!(
+        dict_check
+            .issue()
+            .is_some_and(|issue| issue.to_string().contains("shape changed")),
+        "unexpected dict check result: {dict_check:?}"
+    );
+    let dict_error = dict
+        .sample_seeded(0)
+        .expect_err("repacked dict must not sample");
+    assert!(dict_error.to_string().contains("shape changed"));
+    assert_eq!(
+        sample_calls.load(Ordering::SeqCst),
+        0,
+        "shape preflight must not invoke member sampling"
+    );
+}
+
+#[test]
+fn composite_spaces_reject_trailing_values_including_empty_composites() {
+    let member: DynSpaceSampleUniform<f32, TrailingTensor> = DynSpaceSampleUniform::new(
+        BoxSpace::<f32>::new_identical_bounds(vec![1], 0.0, 1.0).unwrap(),
+    );
+    let tuple = TupleSpace::<f32, TrailingTensor>::new(vec![member.clone()]).unwrap();
+    let dict = DictSpace::<f32, TrailingTensor>::new(vec![("member".to_string(), member)]).unwrap();
+    let trailing = TrailingTensor::new(vec![1], vec![0.0, 0.0]);
+
+    for check in [tuple.check(&trailing), dict.check(&trailing)] {
+        assert_eq!(
+            check.issue(),
+            Some(&SpaceCheckIssue::WrongElementCount {
+                expected: 1,
+                actual: 2,
+            })
+        );
+    }
+
+    let empty_tuple = TupleSpace::<f32, TrailingTensor>::new(Vec::new()).unwrap();
+    let empty_dict = DictSpace::<f32, TrailingTensor>::new(Vec::new()).unwrap();
+    let empty_trailing = TrailingTensor::new(vec![0], vec![0.0]);
+
+    for check in [
+        empty_tuple.check(&empty_trailing),
+        empty_dict.check(&empty_trailing),
+    ] {
+        assert_eq!(
+            check.issue(),
+            Some(&SpaceCheckIssue::WrongElementCount {
+                expected: 0,
+                actual: 1,
+            })
+        );
+    }
+}
+
+#[test]
+fn space_sampling_reports_exact_max_capacity_without_panicking() {
+    let box_space = BoxSpace::<f32>::new_identical_bounds(vec![usize::MAX], 1.0, 1.0).unwrap();
+    let box_result: GymnasiumResult<ArrayF32> = box_space.sample_seeded(0);
+    assert!(matches!(&box_result, Err(GymnasiumError::ValueError(_))));
+    assert!(box_result
+        .expect_err("exact-max Box sample must fail before allocation")
+        .to_string()
+        .contains("Cannot reserve"));
+
+    let binary = MultiBinarySpace::new(vec![usize::MAX]).unwrap();
+    let binary_result: GymnasiumResult<ArrayU8> = binary.sample_seeded(0);
+    assert!(matches!(&binary_result, Err(GymnasiumError::ValueError(_))));
+    assert!(binary_result
+        .expect_err("exact-max MultiBinary sample must fail before allocation")
+        .to_string()
+        .contains("Cannot reserve"));
+
+    let text = TextSpace::<u8>::new_at(usize::MAX, 1).unwrap();
+    let text_result: GymnasiumResult<ArrayU8> = text.sample_seeded(0);
+    assert!(matches!(&text_result, Err(GymnasiumError::ValueError(_))));
+    assert!(text_result
+        .expect_err("exact-max text sample must fail before allocation")
+        .to_string()
+        .contains("Cannot reserve"));
 }
 
 #[test]

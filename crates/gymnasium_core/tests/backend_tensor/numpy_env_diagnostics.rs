@@ -588,6 +588,77 @@ multibinary_env = MultiBinaryEnv()
 
 #[cfg(feature = "numpy")]
 #[test]
+fn python_numpy_multibinary_array_dimensions_enforce_conversion_budget() {
+    use gymnasium_core::{PythonEnvConfig, PythonMultiBinaryActionEnv, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+MultiBinary = type("MultiBinary", (), {})
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self, n):
+        self.action_space = MultiBinary()
+        self.action_space.n = n
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = np.array([-1.0], dtype=np.float32)
+        self.observation_space.high = np.array([1.0], dtype=np.float32)
+
+usize_max = (1 << (8 * __import__("struct").calcsize("P"))) - 1
+million_env = Env(np.array([1_000_001], dtype=np.uint64))
+max_env = Env(np.array([usize_max], dtype=np.uint64))
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let assert_rejected = |env_name: &str, env: pyo3::Py<pyo3::types::PyAny>| {
+            let error = match PythonMultiBinaryActionEnv::<f32>::from_py_env(
+                PythonEnvConfig {
+                    env_id: format!("numpy-multibinary-{env_name}-dimension-budget"),
+                    seed: None,
+                    render_mode: RenderMode::None,
+                },
+                env,
+            ) {
+                Ok(_) => {
+                    panic!("oversized MultiBinary dimensions must be rejected before sampling")
+                }
+                Err(error) => error,
+            };
+            let message = error.to_string();
+            assert!(
+                message.contains("MultiBinary.n"),
+                "unexpected error: {message}"
+            );
+            assert!(message.contains("dimension"), "unexpected error: {message}");
+            assert!(message.contains("budget"), "unexpected error: {message}");
+        };
+
+        let million_env = locals.get_item("million_env").unwrap().unwrap().unbind();
+        assert_rejected("million", million_env);
+
+        let max_env = locals.get_item("max_env").unwrap().unwrap().unbind();
+        assert_rejected("max", max_env);
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
 fn python_numpy_integer_action_envs_report_tolist_failure_context() {
     use gymnasium_core::{
         PythonEnvConfig, PythonMultiBinaryActionEnv, PythonMultiDiscreteActionEnv, RenderMode,
