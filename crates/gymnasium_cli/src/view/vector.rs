@@ -8,8 +8,8 @@
 use std::{num::NonZeroU32, time::Duration};
 
 use gymnasium::{
-    batch_tensors, space::SpaceSampleUniform, split_batched_tensor, RenderMode, Scene,
-    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorWorkerStep, VectorWorkerStepKind,
+    split_batched_tensor, RenderMode, Scene, VectorAutoResetMode, VectorResetOptions,
+    VectorWorkerStep, VectorWorkerStepKind,
 };
 use gymnasium_tui::{
     rendering::{Buffer, Rect, Widget},
@@ -65,7 +65,7 @@ impl VectorWorker {
 }
 
 pub(super) struct VectorLiveApp {
-    env: gymnasium::envs::AnyNativeVectorEnv,
+    env: gymnasium::envs::AnyNativeFamilyVectorEnv,
     single_observation_shape: Vec<usize>,
     workers: Vec<VectorWorker>,
     step_interval: Duration,
@@ -89,28 +89,28 @@ impl VectorLiveApp {
         let seeds = (0..count)
             .map(|index| tile_seed(base_seed, index))
             .collect::<CliResult<Vec<_>>>()?;
-        let mut env = catalog.make_vector(
+        let mut env = catalog.make_family_vector(
             gymnasium::envs::NativeVectorEnvConfig::new(&env_id, count)
                 .with_seed(base_seed)
                 .with_render_mode(RenderMode::Scene)
                 .with_auto_reset_mode(VectorAutoResetMode::NextStep),
         )?;
-        let single_observation_shape = env.observation_space().shape().to_vec();
+        let single_observation_shape = env.observation_shape().to_vec();
         let reset = match env.reset(VectorResetOptions::default()) {
             Ok(reset) => reset,
             Err(error) => {
                 return Err(close_after_vector_initialization_error(env, error.into()));
             }
         };
-        if reset.reset_mask.len() != count || reset.reset_mask.iter().any(|reset| !reset) {
+        if reset.reset_mask().len() != count || reset.reset_mask().iter().any(|reset| !reset) {
             let error = CliError::unsupported(format!(
                 "initial vector reset mask must contain {count} true entries, got {:?}",
-                reset.reset_mask
+                reset.reset_mask()
             ));
             return Err(close_after_vector_initialization_error(env, error));
         }
         let observations = match split_batched_tensor::<f32, gymnasium::envs::Observation>(
-            &reset.observations,
+            reset.observations(),
             count,
             &single_observation_shape,
         ) {
@@ -159,19 +159,15 @@ impl VectorLiveApp {
     }
 
     fn tick(&mut self) -> CliResult<()> {
-        let actions = {
-            let action_space = self.env.action_space();
-            self.workers
-                .iter_mut()
-                .map(|worker| action_space.sample(&mut worker.rng))
-                .collect::<gymnasium::GymnasiumResult<Vec<_>>>()?
-        };
-        let actions = batch_tensors::<usize, gymnasium::envs::DiscreteAction>(actions.iter())?;
-        let step = self.env.step(actions)?;
+        // Each worker keeps its own RNG stream, so a replayed worker draws the
+        // same action sequence regardless of action family.
+        let step = self
+            .env
+            .step_sampled_per_worker(self.workers.iter_mut().map(|worker| &mut worker.rng))?;
         let count = self.workers.len();
         let semantics = step.worker_steps(count)?;
         let observations = split_batched_tensor::<f32, gymnasium::envs::Observation>(
-            &step.observations,
+            step.observations(),
             count,
             &self.single_observation_shape,
         )?;
@@ -183,9 +179,9 @@ impl VectorLiveApp {
             .zip(observations)
             .zip(visuals)
             .zip(semantics)
-            .zip(step.rewards)
+            .zip(step.rewards())
         {
-            apply_vector_worker_update(worker, observation, visual, semantic, f64::from(reward))?;
+            apply_vector_worker_update(worker, observation, visual, semantic, f64::from(*reward))?;
         }
         Ok(())
     }
@@ -301,7 +297,7 @@ fn apply_vector_worker_update(
 }
 
 fn vector_visuals(
-    env: &mut gymnasium::envs::AnyNativeVectorEnv,
+    env: &mut gymnasium::envs::AnyNativeFamilyVectorEnv,
     worker_count: usize,
 ) -> CliResult<Vec<(Option<Scene>, String)>> {
     let outputs = env.render()?;
@@ -319,16 +315,20 @@ fn vector_visuals(
 }
 
 fn close_after_vector_initialization_error(
-    env: gymnasium::envs::AnyNativeVectorEnv,
+    env: gymnasium::envs::AnyNativeFamilyVectorEnv,
     primary: CliError,
 ) -> CliError {
-    cleanup::run_with_cleanup(env, |_| Err::<(), _>(primary), VectorEnv::close)
-        .expect_err("injected vector initialization failure must remain an error")
+    cleanup::run_with_cleanup(
+        env,
+        |_| Err::<(), _>(primary),
+        gymnasium::envs::AnyNativeFamilyVectorEnv::close,
+    )
+    .expect_err("injected vector initialization failure must remain an error")
 }
 
 #[cfg(test)]
 mod tests {
-    use gymnasium::TensorLike;
+    use gymnasium::{batch_tensors, TensorLike};
 
     use super::*;
     use crate::view::support::DEFAULT_FALLBACK_FPS;
@@ -337,7 +337,7 @@ mod tests {
     fn vector_live_catalog_is_seeded_next_step_and_deterministic() {
         let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
         let env_ids = catalog
-            .discrete_ids()
+            .ids()
             .into_iter()
             .map(str::to_string)
             .collect::<Vec<_>>();

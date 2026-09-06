@@ -203,7 +203,7 @@ enum Command {
         #[command(flatten)]
         limits: WatchLimitArgs,
     },
-    /// Render a deterministic headless grid or run a live terminal viewer (discrete-action catalog environments only).
+    /// Render a deterministic headless grid or run a live terminal viewer (both native action families).
     View {
         /// Environment ID or alias.
         env_id: String,

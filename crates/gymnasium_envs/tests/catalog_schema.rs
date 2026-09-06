@@ -463,17 +463,10 @@ fn every_catalog_descriptor_advertises_generic_host_capabilities() {
         assert_eq!(capabilities.execution_vector(), NativeCapability::Supported);
         assert!(capabilities.resident_execution().reason().is_some());
 
-        match descriptor.action_kind() {
-            NativeActionKind::Discrete => {
-                assert_eq!(capabilities.preview_scalar(), NativeCapability::Supported);
-                assert!(capabilities.preview_vector().reason().is_some());
-            }
-            NativeActionKind::Continuous => {
-                assert!(capabilities.preview_scalar().reason().is_some());
-                assert!(capabilities.preview_vector().reason().is_some());
-            }
-            _ => panic!("{} uses an unknown action family", descriptor.id()),
-        }
+        // Text preview drives every family through the sampled-action
+        // catalog door; vector text preview stays unprovided for both.
+        assert_eq!(capabilities.preview_scalar(), NativeCapability::Supported);
+        assert!(capabilities.preview_vector().reason().is_some());
 
         match descriptor.action_kind() {
             NativeActionKind::Discrete => {

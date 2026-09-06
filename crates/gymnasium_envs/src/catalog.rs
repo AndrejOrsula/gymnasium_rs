@@ -4,7 +4,11 @@
 //! statically typed through [`NativeEnvCatalog::make_discrete`] and
 //! [`NativeEnvCatalog::make_continuous`] (plus their vector counterparts).
 //! The older [`NativeEnvCatalog::make`] and [`NativeEnvCatalog::make_vector`]
-//! names remain discrete compatibility shims.
+//! names remain discrete compatibility shims. Consumers that only drive an
+//! environment with sampled actions (text previews, live views) use
+//! [`NativeEnvCatalog::make_family`]/[`NativeEnvCatalog::make_family_vector`],
+//! which cover both families behind [`AnyNativeFamilyEnv`] and
+//! [`AnyNativeFamilyVectorEnv`].
 //!
 //! Resident CubeCL device families (the `CartPoleCubeVectorEnv` backends and
 //! the `WgpuResident*` environments in `classic_control`) are deliberately
@@ -33,6 +37,11 @@
 //!   return: their `Env`/`VectorEnv` dispatch impls, erased return-type
 //!   converters, and the text-frame conversion capability policy behind every
 //!   erased `render_text*` door.
+//! - `family` — the sampled-action family erasure
+//!   ([`AnyNativeFamilyEnv`]/[`AnyNativeFamilyVectorEnv`]) over the two typed
+//!   erased families plus the `make_family*` construction doors, so previews
+//!   and live views drive any catalog row without matching on its action
+//!   family.
 //!
 //! This module keeps the catalog handle itself and the capability-gated
 //! preview/rollout entry points.
@@ -47,6 +56,7 @@ mod adapters;
 mod construction;
 mod descriptors;
 mod erased;
+mod family;
 
 pub use adapters::NativeEnvKind;
 pub use construction::{NativeEnvConfig, NativeVectorEnvConfig};
@@ -56,6 +66,9 @@ pub use descriptors::{
 };
 pub use erased::{
     AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
+};
+pub use family::{
+    AnyNativeFamilyEnv, AnyNativeFamilyVectorEnv, NativeFamilyVectorReset, NativeFamilyVectorStep,
 };
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, Registry};
@@ -85,25 +98,12 @@ impl NativeEnvCatalog {
         &self.registry
     }
 
-    fn validate_discrete_preview(&self, id_or_alias: &str) -> GymnasiumResult<()> {
-        let descriptor = self.descriptor(id_or_alias)?;
-        if descriptor.action_kind() == NativeActionKind::Discrete {
-            Ok(())
-        } else {
-            Err(unsupported_capability(
-                descriptor.id(),
-                "discrete-action text preview",
-            ))
-        }
-    }
-
     pub fn text_frames(
         &self,
         id_or_alias: &str,
         count: usize,
         seed: u64,
     ) -> GymnasiumResult<Vec<String>> {
-        self.validate_discrete_preview(id_or_alias)?;
         NativeTextPreview::render(
             self,
             NativeTextPreviewConfig::new(id_or_alias)

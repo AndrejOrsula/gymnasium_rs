@@ -1,13 +1,10 @@
 use gymnasium_core::{
-    space::SpaceSampleUniform, Env, EnvSpec, EnvironmentOperation, GymnasiumError, GymnasiumResult,
-    MutationDisposition, RenderMode, VectorOperation,
+    EnvSpec, EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition,
+    RenderMode, VectorOperation,
 };
 use rand::SeedableRng;
 
-use crate::{
-    catalog::{NativeEnvCatalog, NativeEnvConfig},
-    classic_control::DiscreteAction,
-};
+use crate::catalog::{NativeEnvCatalog, NativeEnvConfig};
 
 /// Owns one constructed native environment until its primary operation and one close attempt
 /// finish. A failed close is still an attempt and is never retried. If unwinding or an early
@@ -253,7 +250,7 @@ impl NativeTextPreview {
                     "Native text preview seed overflows u64 at tile {index}",
                 ))
             })?;
-            let env = catalog.make(
+            let env = catalog.make_family(
                 NativeEnvConfig::new(cfg.env_id())
                     .with_seed(env_seed)
                     .with_render_mode(RenderMode::Text),
@@ -263,8 +260,7 @@ impl NativeTextPreview {
                 |env| {
                     let mut rng = rand::rngs::StdRng::seed_from_u64(env_seed);
                     env.reset()?;
-                    let action: DiscreteAction = env.action_space().sample(&mut rng)?;
-                    let step = env.step(action)?;
+                    let step = env.step_sampled(&mut rng)?;
                     let mut text = env.render_text()?;
                     if step.terminated || step.truncated {
                         text.push_str("\n(done)");

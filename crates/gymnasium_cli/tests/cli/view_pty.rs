@@ -783,20 +783,48 @@ fn interactive_view_failure_and_panic_stages_restore_terminal_under_pty() {
 
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui"))]
-fn unsupported_continuous_view_fails_before_terminal_setup_under_pty() {
-    let mut harness = PtyHarness::spawn(
-        &["view", "rs/classic_control/pendulum", "--interactive"],
-        None,
-    );
-    let capture = Arc::clone(&harness.capture);
-    let status = harness.finish();
-    let output = capture.snapshot();
+fn interactive_continuous_scalar_and_vector_views_run_under_pty() {
+    for (vector, footer) in [(false, "scalar"), (true, "vector")] {
+        let mut args = vec![
+            "view",
+            "rs/classic_control/pendulum",
+            "--interactive",
+            "--count",
+            "2",
+            "--seed",
+            "47",
+        ];
+        if vector {
+            args.push("--vec");
+        }
+        let mut harness = PtyHarness::spawn(&args, None);
+        let capture = Arc::clone(&harness.capture);
+        capture.wait_from(0, ALT_ENTER, WAIT_TIMEOUT);
+        let running = format!("running mode={footer} tiles=2 speed=1.00x");
+        capture.wait_from(0, running.as_bytes(), WAIT_TIMEOUT);
 
-    assert!(!status.success(), "unsupported PTY child status: {status}");
-    assert!(
-        contains_bytes(&output, b"rs/classic_control/pendulum"),
-        "unsupported ID missing from diagnostic: {}",
-        escape_bytes(&output)
-    );
-    assert_terminal_sequences(&output, false);
+        let pause_mark = capture.mark();
+        harness.send(b" ");
+        capture.wait_for_growth(pause_mark, WAIT_TIMEOUT);
+        capture.wait_quiet(QUIET_PERIOD, WAIT_TIMEOUT);
+        let paused = format!("paused mode={footer} tiles=2 speed=1.00x");
+        let frame = harness.resize_and_capture(paused.as_bytes());
+        // The focused first title is emitted contiguously; the second tile's
+        // index may be cursor-positioned, so count titles instead.
+        assert!(
+            contains_bytes(&frame, b"rs/classic_control/pendulum #0")
+                && count_bytes(&frame, b"rs/classic_control/pendulum") >= 2,
+            "{footer} pendulum tiles missing: {}",
+            escape_bytes(&frame)
+        );
+
+        harness.send(b"q");
+        let status = harness.finish();
+        let output = capture.snapshot();
+        assert!(
+            status.success(),
+            "{footer} pendulum PTY child status: {status}"
+        );
+        assert_terminal_sequences(&output, true);
+    }
 }

@@ -343,12 +343,6 @@ const fn dataset_capability() -> NativeCapability {
 const VECTOR_PREVIEW_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
     reason: "vector text preview is not provided by the native catalog",
 };
-const CONTINUOUS_PREVIEW_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
-    reason: "continuous-action text preview is unsupported by the native catalog",
-};
-const CONTINUOUS_VECTOR_PREVIEW_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
-    reason: "continuous-action vector text preview is unsupported by the native catalog",
-};
 const CONTINUOUS_RECORDING_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
     reason: "continuous-action trajectory recording is unsupported by the native catalog",
 };
@@ -388,8 +382,8 @@ const fn continuous_capabilities(fps: u32) -> NativeEnvCapabilities {
     NativeEnvCapabilities::new(
         CLASSIC_CONTROL_RENDER_MODES,
         Some(fps),
-        CONTINUOUS_PREVIEW_UNSUPPORTED,
-        CONTINUOUS_VECTOR_PREVIEW_UNSUPPORTED,
+        NativeCapability::Supported,
+        VECTOR_PREVIEW_UNSUPPORTED,
         CONTINUOUS_RECORDING_UNSUPPORTED,
         CONTINUOUS_VECTOR_RECORDING_UNSUPPORTED,
         CONTINUOUS_STREAMING_RECORDING_UNSUPPORTED,

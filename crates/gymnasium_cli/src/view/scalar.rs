@@ -6,7 +6,7 @@
 
 use std::{num::NonZeroU32, time::Duration};
 
-use gymnasium::{space::SpaceSampleUniform, Env, RenderMode, Scene};
+use gymnasium::{RenderMode, Scene};
 use gymnasium_tui::{
     rendering::{Buffer, Rect, Widget},
     runner::{RunnerMode, RunnerState, TerminalApp},
@@ -23,7 +23,7 @@ use crate::{cleanup, formatting::escape_terminal_text, CliError, CliResult};
 struct ScalarTile {
     index: usize,
     title: String,
-    env: gymnasium::envs::AnyNativeEnv,
+    env: gymnasium::envs::AnyNativeFamilyEnv,
     observation: gymnasium::envs::Observation,
     rng: StdRng,
     reward: f64,
@@ -45,7 +45,7 @@ impl ScalarTile {
         base_seed: u64,
     ) -> CliResult<Self> {
         let seed = tile_seed(base_seed, index)?;
-        let mut env = catalog.make(
+        let mut env = catalog.make_family(
             gymnasium::envs::NativeEnvConfig::new(env_id)
                 .with_seed(seed)
                 .with_render_mode(RenderMode::Scene),
@@ -94,8 +94,7 @@ impl ScalarTile {
             return Ok(());
         }
 
-        let action = self.env.action_space().sample(&mut self.rng)?;
-        let transition = self.env.step(action)?;
+        let transition = self.env.step_sampled(&mut self.rng)?;
         self.observation = transition.observation;
         self.reward = f64::from(transition.reward);
         self.step = self.step.saturating_add(1);
@@ -294,7 +293,7 @@ mod tests {
     fn scalar_live_catalog_tiles_start_from_deterministic_visible_resets() {
         let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
         let env_ids = catalog
-            .discrete_ids()
+            .ids()
             .into_iter()
             .map(str::to_string)
             .collect::<Vec<_>>();

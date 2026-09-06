@@ -3,13 +3,15 @@
 //! type-erased scalar/vector construction, text frames, and text previews.
 
 use gymnasium_core::{
-    Env, GymnasiumError, Registry, RenderMode, TensorLike, VectorEnv, VectorResetOptions,
+    Env, GymnasiumError, Registry, RenderMode, RenderOutput, TensorLike, VectorEnv,
+    VectorResetOptions,
 };
 use gymnasium_envs::{
     classic_control::register_all, NativeActionKind, NativeEnvCatalog, NativeEnvConfig,
     NativeEnvKind, NativeTextPreview, NativeTextPreviewConfig, NativeVectorEnvConfig, CART_POLE_ID,
     MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
 };
+use rand::SeedableRng;
 
 #[test]
 fn pendulum_catalog_descriptor_and_typed_factories_are_truthful() {
@@ -323,4 +325,148 @@ fn native_text_preview_rejects_focus_outside_grid() {
     let message = err.to_string();
     assert!(message.contains("focus 2"), "{message}");
     assert!(message.contains("2 tile"), "{message}");
+}
+
+#[test]
+fn native_text_preview_covers_every_catalog_family() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    for descriptor in catalog.descriptors().unwrap() {
+        let id = descriptor.id();
+        assert!(
+            descriptor.capabilities().preview_scalar().is_supported(),
+            "{id} preview disposition"
+        );
+        let frames = catalog
+            .text_frames(id, 2, 5)
+            .unwrap_or_else(|error| panic!("{id} text preview failed: {error}"));
+        assert_eq!(frames.len(), 2, "{id}");
+        assert!(
+            frames.iter().all(|frame| !frame.trim().is_empty()),
+            "{id} produced an empty frame: {frames:?}"
+        );
+    }
+}
+
+#[test]
+fn family_erased_scalar_and_vector_drivers_replay_the_typed_families() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    for descriptor in catalog.descriptors().unwrap() {
+        let id = descriptor.id();
+        let mut env = catalog
+            .make_family(
+                NativeEnvConfig::new(id)
+                    .with_seed(3)
+                    .with_render_mode(RenderMode::Scene),
+            )
+            .unwrap_or_else(|error| panic!("{id} family construction failed: {error}"));
+        assert_eq!(env.action_kind(), descriptor.action_kind());
+        assert_eq!(env.env_id(), id);
+        assert_eq!(
+            env.observation_shape(),
+            descriptor.observation_schema().shape()
+        );
+        assert_eq!(
+            env.as_discrete().is_some(),
+            descriptor.action_kind() == NativeActionKind::Discrete
+        );
+
+        let reset = env.reset().unwrap();
+        assert_eq!(
+            reset.observation.shape(),
+            descriptor.observation_schema().shape()
+        );
+        let mut rng = rand::rngs::StdRng::seed_from_u64(9);
+        let step = env.step_sampled(&mut rng).unwrap();
+        assert_eq!(
+            step.observation.shape(),
+            descriptor.observation_schema().shape()
+        );
+        assert!(step.reward.is_finite(), "{id}");
+        assert!(
+            matches!(env.render().unwrap(), RenderOutput::Scene(_)),
+            "{id}"
+        );
+        assert!(env.render_fps().is_some(), "{id}");
+        env.close().unwrap();
+
+        // The family driver draws from the same seeded stream as the typed
+        // family, so both observe the same transition.
+        let mut typed_rng = rand::rngs::StdRng::seed_from_u64(9);
+        let typed_observation = match descriptor.action_kind() {
+            NativeActionKind::Discrete => {
+                let mut typed = catalog
+                    .make_discrete(NativeEnvConfig::new(id).with_seed(3))
+                    .unwrap();
+                typed.reset().unwrap();
+                let action = gymnasium_core::space::SpaceSampleUniform::sample(
+                    typed.action_space(),
+                    &mut typed_rng,
+                )
+                .unwrap();
+                typed.step(action).unwrap().observation
+            }
+            NativeActionKind::Continuous => {
+                let mut typed = catalog
+                    .make_continuous(NativeEnvConfig::new(id).with_seed(3))
+                    .unwrap();
+                typed.reset().unwrap();
+                let action = gymnasium_core::space::SpaceSampleUniform::sample(
+                    typed.action_space(),
+                    &mut typed_rng,
+                )
+                .unwrap();
+                typed.step(action).unwrap().observation
+            }
+            _ => panic!("{id} uses an unknown action family"),
+        };
+        assert_eq!(
+            step.observation.to_vec().unwrap(),
+            typed_observation.to_vec().unwrap(),
+            "{id} family driver diverged from the typed family"
+        );
+
+        let mut vector = catalog
+            .make_family_vector(
+                NativeVectorEnvConfig::new(id, 2)
+                    .with_seed(3)
+                    .with_render_mode(RenderMode::Scene),
+            )
+            .unwrap_or_else(|error| panic!("{id} family vector construction failed: {error}"));
+        assert_eq!(vector.num_envs(), 2);
+        assert_eq!(vector.action_kind(), descriptor.action_kind());
+        assert_eq!(
+            vector.observation_shape(),
+            descriptor.observation_schema().shape()
+        );
+        let reset = vector.reset(VectorResetOptions::new()).unwrap();
+        assert_eq!(reset.reset_mask(), &[true, true]);
+        assert_eq!(reset.observations().shape()[0], 2);
+
+        let mut too_few = [rand::rngs::StdRng::seed_from_u64(1)];
+        let error = vector
+            .step_sampled_per_worker(too_few.iter_mut())
+            .err()
+            .expect("one RNG for two workers must be rejected");
+        assert!(error.to_string().contains("one RNG per worker"), "{error}");
+
+        let mut rngs = [
+            rand::rngs::StdRng::seed_from_u64(1),
+            rand::rngs::StdRng::seed_from_u64(2),
+        ];
+        let step = vector.step_sampled_per_worker(rngs.iter_mut()).unwrap();
+        assert_eq!(step.rewards().len(), 2);
+        assert_eq!(step.terminations().len(), 2);
+        assert_eq!(step.truncations().len(), 2);
+        assert_eq!(step.worker_steps(2).unwrap().len(), 2);
+        assert_eq!(step.observations().shape()[0], 2);
+        let scenes = vector.render().unwrap();
+        assert_eq!(scenes.len(), 2);
+        assert!(
+            scenes
+                .iter()
+                .all(|output| matches!(output, RenderOutput::Scene(_))),
+            "{id}"
+        );
+        vector.close().unwrap();
+    }
 }

@@ -113,6 +113,27 @@ fn view_renders_headless_ratatui_grid() {
 
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui"))]
+fn view_renders_headless_grid_for_every_catalog_family() {
+    let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+    for descriptor in catalog.descriptors().unwrap() {
+        let id = descriptor.id();
+        // Wide enough that the longest catalog title fits one of two tiles.
+        let output = gymnasium(&[
+            "view", id, "--count", "2", "--width", "140", "--height", "12", "--seed", "3",
+        ]);
+        assert!(
+            output.status.success(),
+            "{id} headless view failed: {}",
+            stderr(&output)
+        );
+        let text = stdout(&output);
+        assert!(text.contains(&format!("{id} #0")), "{id}: {text}");
+        assert!(text.contains(&format!("{id} #1")), "{id}: {text}");
+    }
+}
+
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui"))]
 fn vector_view_requires_interactive_mode_before_environment_construction() {
     let output = gymnasium(&[
         "view",

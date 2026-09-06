@@ -11,10 +11,11 @@ pub mod rollout;
 
 #[cfg(feature = "ndarray")]
 pub use catalog::{
-    AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
-    NativeActionKind, NativeBoxBounds, NativeCapability, NativeDiscreteDomain,
-    NativeEnvCapabilities, NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind,
-    NativeSpaceSchema, NativeVectorEnvConfig,
+    AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeFamilyEnv,
+    AnyNativeFamilyVectorEnv, AnyNativeVectorEnv, NativeActionKind, NativeBoxBounds,
+    NativeCapability, NativeDiscreteDomain, NativeEnvCapabilities, NativeEnvCatalog,
+    NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind, NativeFamilyVectorReset,
+    NativeFamilyVectorStep, NativeSpaceSchema, NativeVectorEnvConfig,
 };
 #[cfg(feature = "cubecl-cpu")]
 pub use classic_control::cart_pole_cubecl::CubeCartPoleVectorEnv;

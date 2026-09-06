@@ -229,8 +229,8 @@ text, packed RGB, and normalized vector scenes are ordinary variants;
 provider-specific values require the explicit opaque adapter. The native
 classic-control registrations—CartPole, MountainCar, Acrobot, Pendulum,
 MountainCarContinuous, and PointMass—support `RenderMode::Scene`, and
-supported scalar/vector live-view paths consume those scenes directly. Native
-CLI live view remains discrete-action-only as described below.
+the scalar/vector live-view paths consume those scenes directly for both
+action families.
 
 The portable scene renderer uses Braille as its conservative high-resolution
 default; Octant markers are opt-in. Truecolor is the default color mode, with
@@ -251,13 +251,14 @@ cargo run --locked -p gymnasium_tui --features envs,runner --example dashboard
 
 Build `gymnasium_cli` with `ratatui` for live scalar/vector `view`. Offline
 trajectory and metric `watch` additionally requires `dataset`; Arrow summary
-mode additionally requires `arrow`. Native live `view` and `record` currently
-support only discrete-action catalog environments (CartPole, MountainCar, and
-Acrobot). Native `check` and `rollout` also support the continuous-action
-catalog environments (Pendulum, MountainCarContinuous, and PointMass) when the
-rollout is unrecorded. Rollout recording and `record` remain discrete-action
-only. Live view uses the supported Scene/Text paths; continuous, RGB, and opaque
-vector rendering are rejected before terminal setup. `watch` consumes a
+mode additionally requires `arrow`. Native headless and live `view` cover every
+catalog environment of both action families, driving each with actions sampled
+from its own action space. Native `check` and `rollout` also support the
+continuous-action catalog environments (Pendulum, MountainCarContinuous, and
+PointMass) when the rollout is unrecorded. Rollout recording and `record`
+currently support only discrete-action catalog environments (CartPole,
+MountainCar, and Acrobot). Live view uses the supported Scene/Text paths; RGB
+and opaque vector rendering are rejected before terminal setup. `watch` consumes a
 completed file offline; it lazily indexes records, decodes at most one
 trajectory episode on demand, and never follows a growing file.
 

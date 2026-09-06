@@ -27,15 +27,21 @@ fn help_documents_native_action_family_boundaries() {
         "stdout: {rollout_help}"
     );
 
-    for command in ["record", "view"] {
-        let output = gymnasium(&[command, "--help"]);
-        assert!(output.status.success(), "stderr: {}", stderr(&output));
-        assert!(
-            stdout(&output).contains("discrete-action catalog environments only"),
-            "{command} help should state its native capability boundary: {}",
-            stdout(&output)
-        );
-    }
+    let record = gymnasium(&["record", "--help"]);
+    assert!(record.status.success(), "stderr: {}", stderr(&record));
+    assert!(
+        stdout(&record).contains("discrete-action catalog environments only"),
+        "record help should state its native capability boundary: {}",
+        stdout(&record)
+    );
+
+    let view = gymnasium(&["view", "--help"]);
+    assert!(view.status.success(), "stderr: {}", stderr(&view));
+    assert!(
+        stdout(&view).contains("both native action families"),
+        "view help should state that both action families are viewable: {}",
+        stdout(&view)
+    );
 }
 
 #[test]

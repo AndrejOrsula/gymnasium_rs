@@ -6,7 +6,7 @@
 
 use std::{fmt::Display, num::NonZeroU32, time::Duration};
 
-use gymnasium::{Env, RenderOutput, Scene};
+use gymnasium::{RenderOutput, Scene};
 
 use crate::{cleanup, formatting::escape_terminal_text_preserving_newlines, CliError, CliResult};
 
@@ -24,7 +24,7 @@ pub(super) fn tile_seed(base_seed: u64, index: usize) -> CliResult<u64> {
 }
 
 pub(super) fn visual_for(
-    env: &mut gymnasium::envs::AnyNativeEnv,
+    env: &mut gymnasium::envs::AnyNativeFamilyEnv,
 ) -> CliResult<(Option<Scene>, String)> {
     visual_from_output(env.render()?, "scalar environment")
 }
@@ -53,12 +53,16 @@ pub(super) fn visual_from_output(
 }
 
 pub(super) fn close_after_initialization_error(
-    env: gymnasium::envs::AnyNativeEnv,
+    env: gymnasium::envs::AnyNativeFamilyEnv,
     primary: CliError,
     _index: usize,
 ) -> CliError {
-    cleanup::run_with_cleanup(env, |_| Err::<(), _>(primary), Env::close)
-        .expect_err("injected initialization failure must remain an error")
+    cleanup::run_with_cleanup(
+        env,
+        |_| Err::<(), _>(primary),
+        gymnasium::envs::AnyNativeFamilyEnv::close,
+    )
+    .expect_err("injected initialization failure must remain an error")
 }
 
 pub(super) fn close_once<E>(
