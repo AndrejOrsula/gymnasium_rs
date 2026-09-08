@@ -189,11 +189,20 @@ pub(crate) struct PyNativeEnv {
 #[pymethods]
 impl PyNativeEnv {
     #[new]
-    #[pyo3(signature = (env_id, *, seed=None, render_mode=None))]
+    #[pyo3(signature = (env_id, *, seed=None, render_mode=None, params=None))]
     #[cfg(feature = "envs")]
-    fn new(env_id: &str, seed: Option<u64>, render_mode: Option<String>) -> PyResult<Self> {
+    fn new(
+        env_id: &str,
+        seed: Option<u64>,
+        render_mode: Option<String>,
+        params: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Self> {
         let render_mode = parse_render_mode(render_mode.as_deref())?;
-        let (inner, spec) = make_native_env(env_id, seed, render_mode.clone())?;
+        let overrides = match params {
+            Some(params) => crate::params::params_from_py(params)?,
+            None => std::collections::BTreeMap::new(),
+        };
+        let (inner, spec) = make_native_env(env_id, seed, render_mode.clone(), &overrides)?;
         Ok(Self {
             env_id: spec.id().to_string(),
             render_mode,
@@ -204,14 +213,15 @@ impl PyNativeEnv {
     }
 
     #[new]
-    #[pyo3(signature = (env_id, *, seed=None, render_mode=None))]
+    #[pyo3(signature = (env_id, *, seed=None, render_mode=None, params=None))]
     #[cfg(not(feature = "envs"))]
     fn new(
         env_id: &Bound<'_, PyAny>,
         seed: Option<&Bound<'_, PyAny>>,
         render_mode: Option<&Bound<'_, PyAny>>,
+        params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let _ = (env_id, seed, render_mode);
+        let _ = (env_id, seed, render_mode, params);
         Err(envs_unavailable_error())
     }
 
@@ -242,15 +252,65 @@ impl PyNativeEnv {
         self.inner.observation_space_py(py)
     }
 
-    #[pyo3(signature = (*, seed=None))]
-    fn reset(&mut self, py: Python<'_>, seed: Option<u64>) -> PyResult<Py<PyAny>> {
+    /// Current parameter values, keyed by canonical schema name.
+    #[getter]
+    fn params(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
         self.ensure_usable()?;
+        self.inner.params_py(py)
+    }
+
+    /// The environment's published parameter schema, in schema order.
+    fn params_schema(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.ensure_usable()?;
+        self.inner.params_schema_py(py)
+    }
+
+    /// Write parameters between steps.
+    ///
+    /// Only `Dynamic` fields are writable here; a `Static` field is refused,
+    /// because changing one would change a space, a tensor shape, or the spec
+    /// that Python already holds. Pass it to the constructor instead.
+    fn set_params(&mut self, params: &Bound<'_, PyAny>) -> PyResult<()> {
+        self.ensure_usable()?;
+        self.inner.set_params_py(params)
+    }
+
+    #[pyo3(signature = (*, seed=None, params=None))]
+    fn reset(
+        &mut self,
+        py: Python<'_>,
+        seed: Option<u64>,
+        params: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        self.ensure_usable()?;
+        #[cfg(feature = "envs")]
+        let reset_params = match params {
+            Some(params) => crate::params::params_from_py(params)?,
+            None => std::collections::BTreeMap::new(),
+        };
+        #[cfg(not(feature = "envs"))]
+        let reset_params = {
+            let _ = params;
+            std::collections::BTreeMap::new()
+        };
         if seed.is_some() {
+            // A seeded reset replaces the environment, so the replacement is constructed with the
+            // parameters the caller last wrote rather than with the schema defaults: reseeding is
+            // a reseed, not a reconfiguration. Reset-time writes are applied to the replacement
+            // through the same reset options the unseeded path uses, so both paths refuse a
+            // `Static` field alike. The read is inside this branch because the unseeded path
+            // keeps the same environment and needs no copy of its parameters.
+            let current_params = self.inner.params_map_raw();
             let transfer = match std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
                 transfer_replacement(
                     &mut self.inner,
-                    make_native_env(&self.env_id, seed, self.render_mode.clone()),
-                    |inner| inner.reset_py(py),
+                    make_native_env(
+                        &self.env_id,
+                        seed,
+                        self.render_mode.clone(),
+                        &current_params,
+                    ),
+                    |inner| inner.reset_py_with(py, &reset_params),
                     |inner| inner.close_py(),
                     |primary, cleanup| combine_python_errors(py, primary, cleanup),
                 )
@@ -278,7 +338,7 @@ impl PyNativeEnv {
             self.env_id = self.spec.id().to_string();
             return Ok(reset);
         }
-        self.inner.reset_py(py)
+        self.inner.reset_py_with(py, &reset_params)
     }
 
     fn step(&mut self, py: Python<'_>, action: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
@@ -331,6 +391,96 @@ impl NativeEnv {
             Self::Continuous(env) => box_space_f32_to_py(py, env.observation_space()),
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
+        }
+    }
+
+    /// Current parameters as the map codec's own representation.
+    fn params_map_raw(&self) -> std::collections::BTreeMap<String, gymnasium::InfoValue> {
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => env.params_map(),
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => env.params_map(),
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => std::collections::BTreeMap::new(),
+        }
+    }
+
+    fn params_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        #[cfg(not(feature = "envs"))]
+        {
+            let _ = py;
+            return Err(envs_unavailable_error());
+        }
+        #[cfg(feature = "envs")]
+        crate::params::params_to_py(py, &self.params_map_raw())
+    }
+
+    fn params_schema_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => crate::params::schema_to_py(py, &env.params_schema()),
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => crate::params::schema_to_py(py, &env.params_schema()),
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => {
+                let _ = py;
+                Err(envs_unavailable_error())
+            }
+        }
+    }
+
+    fn set_params_py(&mut self, params: &Bound<'_, PyAny>) -> PyResult<()> {
+        #[cfg(not(feature = "envs"))]
+        {
+            let _ = params;
+            return Err(envs_unavailable_error());
+        }
+        #[cfg(feature = "envs")]
+        {
+            let map = crate::params::params_from_py(params)?;
+            match self {
+                Self::Discrete(env) => env.set_params_map(&map).map_err(gymnasium_error_to_py),
+                Self::Continuous(env) => env.set_params_map(&map).map_err(gymnasium_error_to_py),
+            }
+        }
+    }
+
+    /// Reset, optionally writing `Dynamic` parameters for this reset onward.
+    ///
+    /// An empty map takes the plain reset path, so a caller that passes no
+    /// parameters exercises exactly the code it did before.
+    fn reset_py_with(
+        &mut self,
+        py: Python<'_>,
+        params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
+    ) -> PyResult<Py<PyAny>> {
+        if params.is_empty() {
+            return self.reset_py(py);
+        }
+        #[cfg(not(feature = "envs"))]
+        {
+            let _ = py;
+            Err(envs_unavailable_error())
+        }
+        #[cfg(feature = "envs")]
+        {
+            let mut info = std::collections::BTreeMap::new();
+            info.insert(
+                gymnasium::PARAMS_KEY.to_string(),
+                gymnasium::InfoValue::Map(params.clone()),
+            );
+            let options = gymnasium::ResetOptions::new().with_info(info);
+            match self {
+                Self::Discrete(env) => {
+                    let reset = env.reset_with(options).map_err(gymnasium_error_to_py)?;
+                    reset_to_py(py, reset.observation, reset.info)
+                }
+                Self::Continuous(env) => {
+                    let reset = env.reset_with(options).map_err(gymnasium_error_to_py)?;
+                    reset_to_py(py, reset.observation, reset.info)
+                }
+            }
         }
     }
 
@@ -425,6 +575,7 @@ pub(crate) fn make_native_env(
     env_id: &str,
     seed: Option<u64>,
     render_mode: RenderMode,
+    params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
 ) -> PyResult<(NativeEnv, EnvSpec)> {
     let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
     let spec = catalog.spec(env_id).map_err(gymnasium_error_to_py)?.clone();
@@ -435,7 +586,8 @@ pub(crate) fn make_native_env(
     let descriptor = catalog.descriptor(env_id).map_err(gymnasium_error_to_py)?;
     let cfg = gymnasium::envs::NativeEnvConfig::new(env_id)
         .with_optional_seed(seed)
-        .with_render_mode(render_mode);
+        .with_render_mode(render_mode)
+        .with_params_map(params.clone());
     let env = match descriptor.action_kind() {
         gymnasium::envs::NativeActionKind::Discrete => {
             NativeEnv::Discrete(catalog.make_discrete(cfg).map_err(gymnasium_error_to_py)?)
@@ -460,6 +612,7 @@ pub(crate) fn make_native_env(
     _env_id: &str,
     _seed: Option<u64>,
     _render_mode: RenderMode,
+    _params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
 ) -> PyResult<(NativeEnv, EnvSpec)> {
     Err(envs_unavailable_error())
 }

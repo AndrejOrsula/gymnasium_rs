@@ -92,12 +92,15 @@ pub(super) fn close_already_attempted() -> GymnasiumError {
 
 pub mod action_repeat;
 pub mod clipping;
+pub mod domain_randomization;
 pub mod normalize;
 pub mod normalize_reward;
+pub mod param_sampler;
 pub mod record_episode_statistics;
 mod stats;
 pub mod time_limit;
 pub mod vector;
+pub mod vector_domain_randomization;
 pub mod vector_normalize;
 pub mod vector_normalize_reward;
 pub mod vector_record_episode_statistics;
@@ -616,5 +619,23 @@ impl<E: Env> Env for WrappedEnv<E> {
 
     fn close(&mut self) -> Result<()> {
         WrappedEnv::close(self)
+    }
+}
+
+/// Parameters pass straight through a wrapper stack.
+///
+/// A wrapper changes what an environment's transitions look like, not which environment it is, so
+/// a randomizer or a level driver holding a wrapped environment reaches the same parameters it
+/// would reach unwrapped. Wrappers that need to observe parameter changes do so by reading them,
+/// not by intercepting the write.
+impl<E: Env + crate::ParameterizedEnv> crate::ParameterizedEnv for WrappedEnv<E> {
+    type Params = E::Params;
+
+    fn params(&self) -> &Self::Params {
+        self.env.params()
+    }
+
+    fn set_params(&mut self, params: Self::Params) -> crate::utils::result::GymnasiumResult<()> {
+        self.env.set_params(params)
     }
 }

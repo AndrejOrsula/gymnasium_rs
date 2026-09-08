@@ -34,6 +34,9 @@ pub(super) struct RecordRolloutRequest<'a> {
     pub(super) max_active_episode_bytes: usize,
     pub(super) record_path: Option<&'a PathBuf>,
     pub(super) arrow_path: Option<&'a PathBuf>,
+    /// Construction-time parameter overrides, unresolved: the schema that gives them meaning
+    /// belongs to the environment this request names.
+    pub(super) params: &'a [crate::params::ParamAssignment],
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
@@ -89,7 +92,16 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
 
     let catalog = crate::native_env::catalog()?;
     let canonical_id = crate::native_env::canonical_env_id(&catalog, request.env_id)?;
-    preflight_streaming_recording(&catalog, &request)?;
+    let param_overrides =
+        crate::native_env::resolve_overrides(&catalog, &canonical_id, request.params)?;
+    preflight_streaming_recording(&catalog, &request, &param_overrides)?;
+    // The recorded world is part of the dataset's identity, so the overrides travel into the
+    // metadata as one canonical `name=value` tag rather than being left implicit in the run that
+    // produced the file.
+    let param_tag = crate::params::summarize_overrides(
+        &catalog.descriptor(&canonical_id)?.params_schema(),
+        &param_overrides,
+    );
 
     let chunking = NativeRolloutChunking::new(request.chunk_episodes)
         .and_then(|chunking| {
@@ -111,114 +123,129 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
             .with_tag("env_source", "rust")
             .with_tag("source", "gymnasium_cli")
     };
-    let mut writer = streaming_writer(
-        pinned_record_path.as_ref(),
-        pinned_arrow_path.as_ref(),
-        metadata,
-    )?;
     let recorder = gymnasium::envs::NativeRolloutRecorder::new(&catalog);
+    let continuous = catalog.descriptor(request.env_id)?.action_kind()
+        == gymnasium::envs::NativeActionKind::Continuous;
 
     println!("env_id: {}", escape_terminal_text(&canonical_id));
+    if !param_tag.is_empty() {
+        println!("params: {}", escape_terminal_text(&param_tag));
+    }
     if request.num_envs > 1 {
         println!("num_envs: {}", request.num_envs);
         println!("auto_reset_mode: {}", request.auto_reset_mode.as_str());
-        let report = recorder.record_vector_rollout_to_with_observer(
-            gymnasium::envs::NativeVectorRolloutConfig::new(
-                request.env_id,
-                request.num_envs,
-                request.steps,
-            )
-            .with_seed(request.seed)
-            .with_render_mode(request.render_mode)
-            .with_auto_reset_mode(request.auto_reset_mode)
-            .with_metadata_name("gymnasium_cli_vector_rollout")
-            .with_tag("source", "gymnasium_cli"),
-            chunking,
-            &mut writer,
-            |reset_observations, reset_render_texts| {
-                println!(
-                    "reset: {}",
-                    summarize_tensor_record(reset_observations)
-                );
-                for text in reset_render_texts {
-                    if !text.is_empty() {
-                        println!("{}", escape_terminal_text_preserving_newlines(text));
-                    }
-                }
-                Ok(())
-            },
-            |step| {
-                println!(
-                    "step={} rewards={:?} terminations={:?} truncations={:?} worker_steps={} observations={}",
-                    step.step_index(),
-                    step.rewards(),
-                    step.terminations(),
-                    step.truncations(),
-                    summarize_vector_worker_steps(step.worker_steps()),
-                    summarize_tensor_record(step.observations())
-                );
-                for text in step.render_texts() {
-                    if !text.is_empty() {
-                        println!("{}", escape_terminal_text_preserving_newlines(text));
-                    }
-                }
-                Ok(())
-            },
-        )?;
-        writer.finish()?;
-        print_published_outputs(pinned_record_path.as_ref(), pinned_arrow_path.as_ref());
-        tracing::info!(
-            recorded_steps = report.recorded_steps(),
-            episodes_written = report.episodes_written(),
-            chunks_written = report.chunks_written(),
-            "CLI streamed vector recording published"
-        );
-    } else {
-        let report = recorder.record_rollout_to_with_observer(
-            gymnasium::envs::NativeRolloutConfig::new(request.env_id, request.steps)
-                .with_seed(request.seed)
-                .with_render_mode(request.render_mode)
-                .with_metadata_name("gymnasium_cli_rollout")
-                .with_tag("source", "gymnasium_cli"),
-            chunking,
-            &mut writer,
-            |reset_observation, reset_render_text| {
-                println!("reset: {}", summarize_tensor_record(reset_observation));
-                if !reset_render_text.is_empty() {
-                    println!(
-                        "{}",
-                        escape_terminal_text_preserving_newlines(reset_render_text)
-                    );
-                }
-                Ok(())
-            },
-            |step| {
-                println!(
-                    "step={} reward={} terminated={} truncated={} observation={}",
-                    step.step_index(),
-                    step.reward(),
-                    step.terminated(),
-                    step.truncated(),
-                    summarize_tensor_record(step.observation())
-                );
-                if !step.render_text().is_empty() {
-                    println!(
-                        "{}",
-                        escape_terminal_text_preserving_newlines(step.render_text())
-                    );
-                }
-                Ok(())
-            },
-        )?;
-        writer.finish()?;
-        print_published_outputs(pinned_record_path.as_ref(), pinned_arrow_path.as_ref());
-        tracing::info!(
-            recorded_steps = report.recorded_steps(),
-            episodes_written = report.episodes_written(),
-            chunks_written = report.chunks_written(),
-            "CLI streamed scalar recording published"
-        );
     }
+
+    // The action dtype is part of the writer's type, so the two families take separate branches
+    // that differ only in that type and in which recorder entry point they call. Everything the
+    // operator sees is produced by the shared printers above, so the two families print alike.
+    let cfg = gymnasium::envs::NativeVectorRolloutConfig::new(
+        request.env_id,
+        request.num_envs,
+        request.steps,
+    )
+    .with_seed(request.seed)
+    .with_render_mode(request.render_mode.clone())
+    .with_auto_reset_mode(request.auto_reset_mode)
+    .with_metadata_name("gymnasium_cli_vector_rollout")
+    .with_tag("source", "gymnasium_cli")
+    .with_params_map(param_overrides.clone());
+    let cfg = if param_tag.is_empty() {
+        cfg
+    } else {
+        cfg.with_tag("env_params", param_tag.clone())
+    };
+    let scalar_cfg = gymnasium::envs::NativeRolloutConfig::new(request.env_id, request.steps)
+        .with_seed(request.seed)
+        .with_render_mode(request.render_mode)
+        .with_metadata_name("gymnasium_cli_rollout")
+        .with_tag("source", "gymnasium_cli")
+        .with_params_map(param_overrides);
+    let scalar_cfg = if param_tag.is_empty() {
+        scalar_cfg
+    } else {
+        scalar_cfg.with_tag("env_params", param_tag.clone())
+    };
+
+    let report = match (request.num_envs > 1, continuous) {
+        (true, false) => {
+            let mut writer = streaming_writer::<usize>(
+                pinned_record_path.as_ref(),
+                pinned_arrow_path.as_ref(),
+                metadata,
+            )?;
+            let report = recorder.record_vector_rollout_to_with_observer(
+                cfg,
+                chunking,
+                &mut writer,
+                print_vector_reset,
+                print_vector_step,
+            )?;
+            writer.finish()?;
+            report
+        }
+        (true, true) => {
+            let mut writer = streaming_writer::<f32>(
+                pinned_record_path.as_ref(),
+                pinned_arrow_path.as_ref(),
+                metadata,
+            )?;
+            let report = recorder.record_continuous_vector_rollout_to_with_observer(
+                cfg,
+                chunking,
+                &mut writer,
+                print_vector_reset,
+                print_vector_step,
+            )?;
+            writer.finish()?;
+            report
+        }
+        (false, false) => {
+            let mut writer = streaming_writer::<usize>(
+                pinned_record_path.as_ref(),
+                pinned_arrow_path.as_ref(),
+                metadata,
+            )?;
+            let report = recorder.record_rollout_to_with_observer(
+                scalar_cfg,
+                chunking,
+                &mut writer,
+                print_scalar_reset,
+                print_scalar_step,
+            )?;
+            writer.finish()?;
+            report
+        }
+        (false, true) => {
+            let mut writer = streaming_writer::<f32>(
+                pinned_record_path.as_ref(),
+                pinned_arrow_path.as_ref(),
+                metadata,
+            )?;
+            let report = recorder.record_continuous_rollout_to_with_observer(
+                scalar_cfg,
+                chunking,
+                &mut writer,
+                print_scalar_reset,
+                print_scalar_step,
+            )?;
+            writer.finish()?;
+            report
+        }
+    };
+
+    print_published_outputs(pinned_record_path.as_ref(), pinned_arrow_path.as_ref());
+    tracing::info!(
+        recorded_steps = report.recorded_steps(),
+        episodes_written = report.episodes_written(),
+        chunks_written = report.chunks_written(),
+        execution = if request.num_envs > 1 {
+            "vector"
+        } else {
+            "scalar"
+        },
+        "CLI streamed recording published"
+    );
 
     Ok(())
 }
@@ -246,10 +273,94 @@ fn preflight_recording_output_paths(output_paths: &[&Path]) -> CliResult<()> {
     Ok(())
 }
 
+/// Print one scalar step exactly as the command always has, for either action family.
+#[cfg(all(feature = "envs", feature = "dataset"))]
+#[allow(clippy::unnecessary_wraps)] // the recorder's observer signature returns Result
+fn print_scalar_step<A>(
+    step: &gymnasium::envs::NativeRecordedStep<A>,
+) -> gymnasium::GymnasiumResult<()>
+where
+    A: gymnasium::DType,
+{
+    println!(
+        "step={} reward={} terminated={} truncated={} observation={}",
+        step.step_index(),
+        step.reward(),
+        step.terminated(),
+        step.truncated(),
+        summarize_tensor_record(step.observation())
+    );
+    if !step.render_text().is_empty() {
+        println!(
+            "{}",
+            escape_terminal_text_preserving_newlines(step.render_text())
+        );
+    }
+    Ok(())
+}
+
+/// Print one vector step exactly as the command always has, for either action family.
+#[cfg(all(feature = "envs", feature = "dataset"))]
+#[allow(clippy::unnecessary_wraps)] // the recorder's observer signature returns Result
+fn print_vector_step<A>(
+    step: &gymnasium::envs::NativeRecordedVectorStep<A>,
+) -> gymnasium::GymnasiumResult<()>
+where
+    A: gymnasium::DType,
+{
+    println!(
+        "step={} rewards={:?} terminations={:?} truncations={:?} worker_steps={} observations={}",
+        step.step_index(),
+        step.rewards(),
+        step.terminations(),
+        step.truncations(),
+        summarize_vector_worker_steps(step.worker_steps()),
+        summarize_tensor_record(step.observations())
+    );
+    for text in step.render_texts() {
+        if !text.is_empty() {
+            println!("{}", escape_terminal_text_preserving_newlines(text));
+        }
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "envs", feature = "dataset"))]
+#[allow(clippy::unnecessary_wraps)] // the recorder's observer signature returns Result
+fn print_scalar_reset(
+    reset_observation: &gymnasium::TensorRecord<f32>,
+    reset_render_text: &str,
+) -> gymnasium::GymnasiumResult<()> {
+    println!("reset: {}", summarize_tensor_record(reset_observation));
+    if !reset_render_text.is_empty() {
+        println!(
+            "{}",
+            escape_terminal_text_preserving_newlines(reset_render_text)
+        );
+    }
+    Ok(())
+}
+
+#[cfg(all(feature = "envs", feature = "dataset"))]
+#[allow(clippy::unnecessary_wraps)] // the recorder's observer signature returns Result
+fn print_vector_reset(
+    reset_observations: &gymnasium::TensorRecord<f32>,
+    reset_render_texts: &[String],
+) -> gymnasium::GymnasiumResult<()> {
+    println!("reset: {}", summarize_tensor_record(reset_observations));
+    for text in reset_render_texts {
+        if !text.is_empty() {
+            println!("{}", escape_terminal_text_preserving_newlines(text));
+        }
+    }
+    Ok(())
+}
+
 #[cfg(all(feature = "envs", feature = "dataset"))]
 fn preflight_streaming_recording(
     catalog: &gymnasium::envs::NativeEnvCatalog,
     request: &RecordRolloutRequest<'_>,
+    param_overrides: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
 ) -> gymnasium::GymnasiumResult<()> {
     let descriptor = catalog.descriptor(request.env_id)?;
     let capability = if request.num_envs > 1 {
@@ -261,12 +372,13 @@ fn preflight_streaming_recording(
         return Err(GymnasiumError::UnsupportedEnvironmentCapability {
             environment_id: descriptor.id().to_string(),
             capability: if request.num_envs > 1 {
-                "discrete-action vector trajectory recording"
+                "vector trajectory recording"
             } else {
-                "discrete-action trajectory recording"
+                "trajectory recording"
             },
         });
     }
+    let continuous = descriptor.action_kind() == gymnasium::envs::NativeActionKind::Continuous;
 
     if request.num_envs > 1 {
         let worker_offset = u64::try_from(request.num_envs - 1).map_err(|_| {
@@ -280,20 +392,30 @@ fn preflight_streaming_recording(
                 request.num_envs - 1
             ))
         })?;
-        let mut env = catalog.make_discrete_vector(
-            gymnasium::envs::NativeVectorEnvConfig::new(request.env_id, request.num_envs)
-                .with_seed(request.seed)
-                .with_render_mode(request.render_mode.clone())
-                .with_auto_reset_mode(request.auto_reset_mode),
-        )?;
-        gymnasium::VectorEnv::close(&mut env)?;
+        let cfg = gymnasium::envs::NativeVectorEnvConfig::new(request.env_id, request.num_envs)
+            .with_seed(request.seed)
+            .with_render_mode(request.render_mode.clone())
+            .with_auto_reset_mode(request.auto_reset_mode)
+            .with_params_map(param_overrides.clone());
+        if continuous {
+            let mut env = catalog.make_continuous_vector(cfg)?;
+            gymnasium::VectorEnv::close(&mut env)?;
+        } else {
+            let mut env = catalog.make_discrete_vector(cfg)?;
+            gymnasium::VectorEnv::close(&mut env)?;
+        }
     } else {
-        let mut env = catalog.make_discrete(
-            gymnasium::envs::NativeEnvConfig::new(request.env_id)
-                .with_seed(request.seed)
-                .with_render_mode(request.render_mode.clone()),
-        )?;
-        gymnasium::Env::close(&mut env)?;
+        let cfg = gymnasium::envs::NativeEnvConfig::new(request.env_id)
+            .with_seed(request.seed)
+            .with_render_mode(request.render_mode.clone())
+            .with_params_map(param_overrides.clone());
+        if continuous {
+            let mut env = catalog.make_continuous(cfg)?;
+            gymnasium::Env::close(&mut env)?;
+        } else {
+            let mut env = catalog.make_discrete(cfg)?;
+            gymnasium::Env::close(&mut env)?;
+        }
     }
 
     Ok(())
@@ -377,13 +499,13 @@ where
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
-struct DynTrajectoryWriter(Box<dyn gymnasium::TrajectoryWriter<f32, usize, f32>>);
+struct DynTrajectoryWriter<A = usize>(Box<dyn gymnasium::TrajectoryWriter<f32, A, f32>>);
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
-impl gymnasium::TrajectoryWriter<f32, usize, f32> for DynTrajectoryWriter {
+impl<A> gymnasium::TrajectoryWriter<f32, A, f32> for DynTrajectoryWriter<A> {
     fn write_batch(
         &mut self,
-        batch: &gymnasium::TrajectoryBatch<f32, usize, f32>,
+        batch: &gymnasium::TrajectoryBatch<f32, A, f32>,
     ) -> gymnasium::GymnasiumResult<()> {
         self.0.write_batch(batch)
     }
@@ -394,11 +516,14 @@ impl gymnasium::TrajectoryWriter<f32, usize, f32> for DynTrajectoryWriter {
 }
 
 #[cfg(all(feature = "envs", feature = "dataset", not(feature = "arrow")))]
-fn streaming_writer(
+fn streaming_writer<A>(
     record_path: Option<&PathBuf>,
     _arrow_path: Option<&PathBuf>,
     _metadata: gymnasium::DatasetMetadata,
-) -> CliResult<DynTrajectoryWriter> {
+) -> CliResult<DynTrajectoryWriter<A>>
+where
+    A: gymnasium::DType + serde::Serialize + 'static,
+{
     let path = record_path.ok_or_else(|| {
         CliError::unsupported("a JSONL output path is required when the arrow feature is disabled")
     })?;
@@ -424,10 +549,13 @@ impl DelayedArrowWriter {
         }
     }
 
-    fn ensure_writer(
+    fn ensure_writer<A>(
         &mut self,
-        batch: &gymnasium::TrajectoryBatch<f32, usize, f32>,
-    ) -> gymnasium::GymnasiumResult<&mut gymnasium::ArrowIpcTrajectoryWriter<File>> {
+        batch: &gymnasium::TrajectoryBatch<f32, A, f32>,
+    ) -> gymnasium::GymnasiumResult<&mut gymnasium::ArrowIpcTrajectoryWriter<File>>
+    where
+        A: gymnasium::DType + serde::Serialize,
+    {
         if self.writer.is_none() {
             self.writer = Some(gymnasium::ArrowIpcTrajectoryWriter::create(
                 &self.path, batch,
@@ -441,20 +569,21 @@ impl DelayedArrowWriter {
 }
 
 #[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
-impl gymnasium::TrajectoryWriter<f32, usize, f32> for DelayedArrowWriter {
+impl<A> gymnasium::TrajectoryWriter<f32, A, f32> for DelayedArrowWriter
+where
+    A: gymnasium::DType + serde::Serialize,
+{
     fn write_batch(
         &mut self,
-        batch: &gymnasium::TrajectoryBatch<f32, usize, f32>,
+        batch: &gymnasium::TrajectoryBatch<f32, A, f32>,
     ) -> gymnasium::GymnasiumResult<()> {
         self.ensure_writer(batch)?.write_batch(batch)
     }
 
     fn finish(&mut self) -> gymnasium::GymnasiumResult<()> {
         if self.writer.is_none() {
-            let batch = gymnasium::TrajectoryBatch::<f32, usize, f32>::new(
-                self.metadata.clone(),
-                Vec::new(),
-            );
+            let batch =
+                gymnasium::TrajectoryBatch::<f32, A, f32>::new(self.metadata.clone(), Vec::new());
             self.writer = Some(gymnasium::ArrowIpcTrajectoryWriter::create(
                 &self.path, &batch,
             )?);
@@ -480,10 +609,13 @@ enum StreamingOutputWriter {
 }
 
 #[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
-impl gymnasium::TrajectoryWriter<f32, usize, f32> for StreamingOutputWriter {
+impl<A> gymnasium::TrajectoryWriter<f32, A, f32> for StreamingOutputWriter
+where
+    A: gymnasium::DType + serde::Serialize,
+{
     fn write_batch(
         &mut self,
-        batch: &gymnasium::TrajectoryBatch<f32, usize, f32>,
+        batch: &gymnasium::TrajectoryBatch<f32, A, f32>,
     ) -> gymnasium::GymnasiumResult<()> {
         match self {
             Self::Jsonl(writer) => writer.write_batch(batch),
@@ -516,7 +648,7 @@ impl gymnasium::TrajectoryWriter<f32, usize, f32> for StreamingOutputWriter {
     fn finish(&mut self) -> gymnasium::GymnasiumResult<()> {
         match self {
             Self::Jsonl(writer) => writer.finish(),
-            Self::Arrow(writer) => writer.finish(),
+            Self::Arrow(writer) => gymnasium::TrajectoryWriter::<f32, A, f32>::finish(writer),
             Self::Both {
                 jsonl_path,
                 arrow_path,
@@ -530,7 +662,7 @@ impl gymnasium::TrajectoryWriter<f32, usize, f32> for StreamingOutputWriter {
                         source,
                     ));
                 }
-                if let Err(source) = arrow.finish() {
+                if let Err(source) = gymnasium::TrajectoryWriter::<f32, A, f32>::finish(arrow) {
                     return Err(aggregate_publication_error(
                         vec![jsonl_path.clone()],
                         Some(arrow_path.clone()),
@@ -570,11 +702,14 @@ fn aggregate_publication_error(
 }
 
 #[cfg(all(feature = "envs", feature = "dataset", feature = "arrow"))]
-fn streaming_writer(
+fn streaming_writer<A>(
     record_path: Option<&PathBuf>,
     arrow_path: Option<&PathBuf>,
     metadata: gymnasium::DatasetMetadata,
-) -> CliResult<DynTrajectoryWriter> {
+) -> CliResult<DynTrajectoryWriter<A>>
+where
+    A: gymnasium::DType + serde::Serialize + 'static,
+{
     let writer = match (record_path, arrow_path) {
         (Some(record_path), Some(arrow_path)) => {
             let jsonl =
@@ -652,7 +787,8 @@ mod tests {
 
         writer.write_batch(&batch).unwrap();
         fs::write(&arrow_path, b"replacement").unwrap();
-        let error = writer.finish().unwrap_err();
+        let error =
+            gymnasium::TrajectoryWriter::<f32, usize, f32>::finish(&mut writer).unwrap_err();
 
         match &error {
             GymnasiumError::DatasetPublicationError {
@@ -732,7 +868,8 @@ mod tests {
         let arrow_path = test_path("create-arrow");
         let metadata = gymnasium::DatasetMetadata::new("test", "rs/test");
 
-        let error = match streaming_writer(Some(&jsonl_path), Some(&arrow_path), metadata) {
+        let error = match streaming_writer::<usize>(Some(&jsonl_path), Some(&arrow_path), metadata)
+        {
             Ok(_) => panic!("a JSONL creation failure must be reported"),
             Err(error) => error,
         };
@@ -770,7 +907,7 @@ mod tests {
         writer.write_batch(&batch).unwrap();
         assert!(!jsonl_path.exists());
         assert!(!arrow_path.exists());
-        writer.finish().unwrap();
+        gymnasium::TrajectoryWriter::<f32, usize, f32>::finish(&mut writer).unwrap();
 
         assert!(jsonl_path.is_file());
         assert!(arrow_path.is_file());

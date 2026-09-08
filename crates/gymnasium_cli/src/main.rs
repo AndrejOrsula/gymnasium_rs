@@ -18,6 +18,7 @@ const DEFAULT_RECORD_MAX_ACTIVE_EPISODE_BYTES: usize = 64 * 1024 * 1024;
 
 #[cfg(any(feature = "envs", feature = "python"))]
 mod pacing;
+mod params;
 mod parsing;
 #[cfg(feature = "python")]
 mod python_env;
@@ -102,6 +103,9 @@ enum Command {
         /// Include aliases next to canonical environment IDs.
         #[arg(long)]
         aliases: bool,
+        /// Print each environment's parameter schema as optimiser-DSL lines.
+        #[arg(long = "params")]
+        params: bool,
     },
     /// Run the Gymnasium environment checker for a native environment.
     Check {
@@ -113,8 +117,15 @@ enum Command {
         /// Exit nonzero if the checker reports any issue.
         #[arg(long)]
         strict: bool,
+        /// Environment parameter override, repeatable: `--param NAME=VALUE`.
+        ///
+        /// Applied before the environment is constructed, which is the only point at which a
+        /// `Static` field is writable. Names may be canonical or declared aliases; see
+        /// `gymnasium_cli params <id>`.
+        #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
+        param: Vec<params::ParamAssignment>,
     },
-    /// Run a short random-action rollout. Unrecorded rollouts support both action families; --record/--arrow are discrete-only.
+    /// Run a short random-action rollout. Recorded and unrecorded rollouts support both action families.
     Rollout {
         /// Environment ID or alias.
         env_id: String,
@@ -145,8 +156,15 @@ enum Command {
         /// Maximum deterministic logical bytes retained by one active episode while recording. [default: 67108864] when recording.
         #[arg(long = "max-active-episode-bytes", alias = "max-episode-bytes")]
         max_active_episode_bytes: Option<usize>,
+        /// Environment parameter override, repeatable: `--param NAME=VALUE`.
+        ///
+        /// Applied before the environment is constructed, which is the only point at which a
+        /// `Static` field is writable. Names may be canonical or declared aliases; see
+        /// `gymnasium_cli params <id>`.
+        #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
+        param: Vec<params::ParamAssignment>,
     },
-    /// Record a short random-action rollout for a native environment (discrete-action catalog environments only).
+    /// Record a short random-action rollout for a native environment (both action families).
     Record {
         /// Environment ID or alias.
         env_id: String,
@@ -187,6 +205,13 @@ enum Command {
             default_value_t = 64 * 1024 * 1024
         )]
         max_active_episode_bytes: usize,
+        /// Environment parameter override, repeatable: `--param NAME=VALUE`.
+        ///
+        /// Applied before the environment is constructed, which is the only point at which a
+        /// `Static` field is writable. Names may be canonical or declared aliases; see
+        /// `gymnasium_cli params <id>`.
+        #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
+        param: Vec<params::ParamAssignment>,
     },
     /// Inspect recorded trajectory datasets.
     Dataset {
@@ -231,6 +256,31 @@ enum Command {
         /// Frames per second used when an environment reports no native cadence.
         #[arg(long, default_value = "20")]
         fallback_fps: NonZeroU32,
+        /// View the GPU-resident twin of the environment instead of the host one.
+        ///
+        /// Requires a build with the `cubecl-wgpu` feature and a working WGPU device. Each tile
+        /// is one device lane: a rendered frame for the pixel row, a vector scene for the rest.
+        #[arg(long)]
+        resident: bool,
+        /// Environment parameter override, repeatable: `--param NAME=VALUE`.
+        ///
+        /// Applied before the environment is constructed, which is the only point at which a
+        /// `Static` field is writable. Names may be canonical or declared aliases; see
+        /// `gymnasium_cli params <id>`.
+        #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
+        param: Vec<params::ParamAssignment>,
+    },
+    /// Print an environment's parameter schema as optimiser-DSL `name=spec` lines.
+    Params {
+        /// Environment ID or alias.
+        env_id: String,
+        /// Include every field, not only the searchable ones.
+        ///
+        /// Non-searchable fields print as their fixed default literal, which is what they are:
+        /// a `Static` field cannot be written after construction, and an `I64` or `Bool` field is
+        /// not an axis of the continuous search space.
+        #[arg(long)]
+        all: bool,
     },
 }
 
@@ -244,6 +294,7 @@ impl Command {
             Self::Dataset { .. } => "dataset",
             Self::Watch { .. } => "watch",
             Self::View { .. } => "view",
+            Self::Params { .. } => "params",
         }
     }
 }
@@ -322,6 +373,10 @@ type CliResult<T> = Result<T, CliError>;
 #[cfg_attr(not(all(feature = "envs", feature = "ratatui")), allow(dead_code))]
 struct ViewRequest<'a> {
     env_id: &'a str,
+    /// Construction-time parameter overrides applied to every rendered tile.
+    params: &'a [params::ParamAssignment],
+    /// Whether to view the device-resident twin instead of the host environment.
+    resident: bool,
     interactive: bool,
     vector: bool,
     count: usize,
@@ -473,12 +528,14 @@ impl Default for WatchLimitArgs {
 
 fn run(args: Args) -> CliResult<()> {
     match args.command {
-        Command::List { aliases } => list_envs(aliases),
+        Command::List { aliases, params } => list_envs(aliases, params),
         Command::Check {
             env_id,
             seed,
             strict,
-        } => check_env(&env_id, seed, strict),
+            param,
+        } => check_env(&env_id, seed, strict, &param),
+        Command::Params { env_id, all } => print_params(&env_id, all),
         Command::Rollout {
             env_id,
             steps,
@@ -489,6 +546,7 @@ fn run(args: Args) -> CliResult<()> {
             chunk_episodes,
             max_active_episode_transitions,
             max_active_episode_bytes,
+            param,
         } => {
             let recording_requested = record.is_some() || arrow.is_some();
             let recording_option_given = chunk_episodes.is_some()
@@ -500,7 +558,7 @@ fn run(args: Args) -> CliResult<()> {
                         "rollout recording options require --record or --arrow",
                     ));
                 }
-                return rollout(&env_id, steps, seed, render_mode);
+                return rollout(&env_id, steps, seed, render_mode, &param);
             }
 
             recording::record_rollout(recording::RecordRolloutRequest {
@@ -517,6 +575,7 @@ fn run(args: Args) -> CliResult<()> {
                     .unwrap_or(DEFAULT_RECORD_MAX_ACTIVE_EPISODE_BYTES),
                 record_path: record.as_ref(),
                 arrow_path: arrow.as_ref(),
+                params: &param,
             })
         }
         Command::Record {
@@ -531,6 +590,7 @@ fn run(args: Args) -> CliResult<()> {
             chunk_episodes,
             max_active_episode_transitions,
             max_active_episode_bytes,
+            param,
         } => recording::record_rollout(recording::RecordRolloutRequest {
             env_id: &env_id,
             steps,
@@ -543,6 +603,7 @@ fn run(args: Args) -> CliResult<()> {
             max_active_episode_bytes,
             record_path: Some(&path),
             arrow_path: arrow.as_ref(),
+            params: &param,
         }),
         Command::Dataset { command } => match command {
             DatasetCommand::Inspect { path } => dataset::inspect_dataset(&path),
@@ -566,6 +627,8 @@ fn run(args: Args) -> CliResult<()> {
             height,
             seed,
             fallback_fps,
+            param,
+            resident,
         } => view(ViewRequest {
             env_id: &env_id,
             interactive,
@@ -576,6 +639,8 @@ fn run(args: Args) -> CliResult<()> {
             height,
             seed,
             fallback_fps,
+            params: &param,
+            resident,
         }),
     }
 }
@@ -600,30 +665,70 @@ fn watch(request: WatchRequest<'_>) -> CliResult<()> {
 }
 
 #[cfg(feature = "envs")]
-fn list_envs(aliases: bool) -> CliResult<()> {
-    native_env::list_envs(aliases)
+fn list_envs(aliases: bool, schemas: bool) -> CliResult<()> {
+    native_env::list_envs(aliases, schemas)
 }
 
 #[cfg(not(feature = "envs"))]
-fn list_envs(_aliases: bool) -> CliResult<()> {
+fn list_envs(_aliases: bool, _schemas: bool) -> CliResult<()> {
     Err(availability::native_envs_unavailable())
 }
 
-fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> {
-    if routes_to_native(env_id)? {
-        return check_native_env(env_id, seed, strict);
-    }
-
-    check_python_env(env_id, seed, strict)
-}
-
 #[cfg(feature = "envs")]
-fn check_native_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> {
-    native_env::check_env(env_id, seed, strict)
+fn print_params(env_id: &str, all: bool) -> CliResult<()> {
+    native_env::print_params(env_id, all)
 }
 
 #[cfg(not(feature = "envs"))]
-fn check_native_env(_env_id: &str, _seed: u64, _strict: bool) -> CliResult<()> {
+fn print_params(_env_id: &str, _all: bool) -> CliResult<()> {
+    Err(availability::native_envs_unavailable())
+}
+
+fn check_env(
+    env_id: &str,
+    seed: u64,
+    strict: bool,
+    overrides: &[params::ParamAssignment],
+) -> CliResult<()> {
+    if routes_to_native(env_id)? {
+        return check_native_env(env_id, seed, strict, overrides);
+    }
+
+    reject_python_params(env_id, overrides)?;
+    check_python_env(env_id, seed, strict)
+}
+
+/// Refuse `--param` for a Python-hosted environment.
+///
+/// The parameter contract is the native schema's; a Python environment has no
+/// published schema here, so silently ignoring the flag would be the worst
+/// outcome: the run would look configured and would not be.
+fn reject_python_params(env_id: &str, overrides: &[params::ParamAssignment]) -> CliResult<()> {
+    if overrides.is_empty() {
+        return Ok(());
+    }
+    Err(CliError::unsupported(format!(
+        "--param is only supported for Rust-native environments; '{env_id}' is Python-hosted"
+    )))
+}
+
+#[cfg(feature = "envs")]
+fn check_native_env(
+    env_id: &str,
+    seed: u64,
+    strict: bool,
+    overrides: &[params::ParamAssignment],
+) -> CliResult<()> {
+    native_env::check_env(env_id, seed, strict, overrides)
+}
+
+#[cfg(not(feature = "envs"))]
+fn check_native_env(
+    _env_id: &str,
+    _seed: u64,
+    _strict: bool,
+    _overrides: &[params::ParamAssignment],
+) -> CliResult<()> {
     Err(availability::native_envs_unavailable())
 }
 
@@ -637,17 +742,30 @@ fn check_python_env(env_id: &str, _seed: u64, _strict: bool) -> CliResult<()> {
     Err(availability::python_envs_unavailable(env_id))
 }
 
-fn rollout(env_id: &str, steps: u64, seed: u64, render_mode: RenderMode) -> CliResult<()> {
+fn rollout(
+    env_id: &str,
+    steps: u64,
+    seed: u64,
+    render_mode: RenderMode,
+    overrides: &[params::ParamAssignment],
+) -> CliResult<()> {
     if routes_to_native(env_id)? {
-        return rollout_native(env_id, steps, seed, render_mode);
+        return rollout_native(env_id, steps, seed, render_mode, overrides);
     }
 
+    reject_python_params(env_id, overrides)?;
     rollout_python(env_id, steps, seed, render_mode)
 }
 
 #[cfg(feature = "envs")]
-fn rollout_native(env_id: &str, steps: u64, seed: u64, render_mode: RenderMode) -> CliResult<()> {
-    native_env::rollout(env_id, steps, seed, render_mode)
+fn rollout_native(
+    env_id: &str,
+    steps: u64,
+    seed: u64,
+    render_mode: RenderMode,
+    overrides: &[params::ParamAssignment],
+) -> CliResult<()> {
+    native_env::rollout(env_id, steps, seed, render_mode, overrides)
 }
 
 #[cfg(not(feature = "envs"))]
@@ -656,6 +774,7 @@ fn rollout_native(
     _steps: u64,
     _seed: u64,
     _render_mode: RenderMode,
+    _overrides: &[params::ParamAssignment],
 ) -> CliResult<()> {
     Err(availability::native_envs_unavailable())
 }

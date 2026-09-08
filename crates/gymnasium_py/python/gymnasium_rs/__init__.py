@@ -15,8 +15,17 @@ PYTHON_CONVERSION_MAX_ELEMENTS = _sys.PYTHON_CONVERSION_MAX_ELEMENTS
 PYTHON_CONVERSION_MAX_STRING_BYTES = _sys.PYTHON_CONVERSION_MAX_STRING_BYTES
 
 
-def _validate_reset_options(options: dict, *, allow_reset_mask: bool) -> object | None:
-    """Validate reset-option keys without copies or dictionary/string hooks."""
+def _validate_reset_options(
+    options: dict, *, allow_reset_mask: bool
+) -> tuple[object | None, object | None]:
+    """Validate reset-option keys without copies or dictionary/string hooks.
+
+    Returns the ``reset_mask`` and ``params`` values, each ``None`` when the
+    option was not supplied. ``params`` is the reserved key of the parameter
+    contract: for a scalar env it is a mapping of parameter name to value, and
+    for a vector env it is either one such mapping applied to every lane or one
+    entry per lane.
+    """
 
     if not isinstance(options, dict):
         raise TypeError("reset options must be a dict")
@@ -30,6 +39,7 @@ def _validate_reset_options(options: dict, *, allow_reset_mask: bool) -> object 
     string_bytes = 0
     unsupported = None
     reset_mask = None
+    params = None
     for key, value in dict.items(options):
         if not isinstance(key, str):
             raise TypeError("reset option keys must be strings")
@@ -50,8 +60,11 @@ def _validate_reset_options(options: dict, *, allow_reset_mask: bool) -> object 
                 f"observed {string_bytes}, limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
             )
         is_reset_mask = str.__eq__(key, "reset_mask") is True
+        is_params = str.__eq__(key, "params") is True
         if is_reset_mask and allow_reset_mask:
             reset_mask = value
+        elif is_params:
+            params = value
         elif unsupported is None:
             unsupported = str.__str__(key)
 
@@ -60,7 +73,7 @@ def _validate_reset_options(options: dict, *, allow_reset_mask: bool) -> object 
             f"Rust{'Vector' if allow_reset_mask else ''}Env reset options are not supported yet: "
             f"{unsupported}"
         )
-    return reset_mask
+    return reset_mask, params
 
 
 # Gymnasium's registry is process-global.  This lock serializes calls made by
@@ -86,8 +99,13 @@ class RustEnv(gym.Env):
         *,
         seed: int | None = None,
         render_mode: str | None = None,
+        params: dict | None = None,
+        **param_kwargs,
     ) -> None:
-        self._inner = NativeEnv(env_id, seed=seed, render_mode=render_mode)
+        params = _merge_params(params, param_kwargs)
+        self._inner = NativeEnv(
+            env_id, seed=seed, render_mode=render_mode, params=params
+        )
         self.metadata = self._inner.metadata
         self.render_mode = self._inner.render_mode
         self.action_space = self._inner.action_space
@@ -98,10 +116,27 @@ class RustEnv(gym.Env):
     def unwrapped(self) -> "RustEnv":
         return self
 
+    @property
+    def params(self) -> dict:
+        """Current parameter values, keyed by canonical schema name."""
+
+        return self._inner.params
+
+    def params_schema(self) -> list[dict]:
+        """The published parameter schema, in schema order."""
+
+        return self._inner.params_schema()
+
+    def set_params(self, params: dict | None = None, **param_kwargs) -> None:
+        """Write ``Dynamic`` parameters between steps."""
+
+        self._inner.set_params(_merge_params(params, param_kwargs))
+
     def reset(self, *, seed: int | None = None, options: dict | None = None):
+        params = None
         if options is not None:
-            _validate_reset_options(options, allow_reset_mask=False)
-        return self._inner.reset(seed=seed)
+            _, params = _validate_reset_options(options, allow_reset_mask=False)
+        return self._inner.reset(seed=seed, params=params)
 
     def step(self, action):
         return self._inner.step(action)
@@ -129,7 +164,10 @@ class RustVectorEnv(gym.vector.VectorEnv):
         auto_reset_mode: (
             str | gym.vector.AutoresetMode
         ) = gym.vector.AutoresetMode.NEXT_STEP,
+        params: dict | None = None,
+        **param_kwargs,
     ) -> None:
+        params = _merge_params(params, param_kwargs)
         if not HAS_ENVS:
             raise RuntimeError(
                 "Rust-native environments are unavailable because gymnasium_rs was built "
@@ -142,6 +180,7 @@ class RustVectorEnv(gym.vector.VectorEnv):
             seed=seed,
             render_mode=render_mode,
             auto_reset_mode=_auto_reset_mode_to_rust(auto_reset_mode),
+            params=params,
         )
         self.num_envs = self._inner.num_envs
         self.metadata = self._inner.metadata
@@ -166,9 +205,28 @@ class RustVectorEnv(gym.vector.VectorEnv):
         options: dict | None = None,
     ):
         reset_mask = None
+        params = None
         if options is not None:
-            reset_mask = _validate_reset_options(options, allow_reset_mask=True)
-        return self._inner.reset(seed=seed, reset_mask=reset_mask)
+            reset_mask, params = _validate_reset_options(options, allow_reset_mask=True)
+        return self._inner.reset(seed=seed, reset_mask=reset_mask, params=params)
+
+    @property
+    def params(self) -> list[dict]:
+        """Per-lane parameter values, in lane order."""
+
+        return self._inner.params
+
+    def params_schema(self) -> list[dict]:
+        """The published parameter schema, in schema order."""
+
+        return self._inner.params_schema()
+
+    def set_params(
+        self, params: dict | None = None, *, index: int | None = None, **param_kwargs
+    ) -> None:
+        """Write ``Dynamic`` parameters to one lane, or to every lane."""
+
+        self._inner.set_params(_merge_params(params, param_kwargs), index=index)
 
     def step(self, actions):
         return self._inner.step(actions)
@@ -186,13 +244,46 @@ class RustVectorEnv(gym.vector.VectorEnv):
         return f"RustVectorEnv(id={self._inner.env_id!r}, num_envs={self.num_envs})"
 
 
+def _merge_params(params: dict | None, param_kwargs: dict) -> dict:
+    """Combine an explicit ``params`` mapping with parameter keyword arguments.
+
+    Both spellings exist because both are natural: ``make(env_id, gravity=5.0)``
+    reads like Gymnasium's own constructor kwargs, while ``params={...}`` is what
+    a program with a computed level passes. A name given twice is an error rather
+    than a silent precedence rule, because the two spellings would otherwise
+    disagree about which value the environment received.
+    """
+
+    if params is None:
+        return dict(param_kwargs)
+    if not isinstance(params, dict):
+        raise TypeError("params must be a dict of parameter name to value")
+    duplicates = sorted(set(params) & set(param_kwargs))
+    if duplicates:
+        raise ValueError(
+            "parameter(s) given both in params and as keyword arguments: "
+            + ", ".join(duplicates)
+        )
+    merged = dict(params)
+    merged.update(param_kwargs)
+    return merged
+
+
 def make(
     env_id: str,
     *,
     seed: int | None = None,
     render_mode: str | None = None,
+    params: dict | None = None,
+    **param_kwargs,
 ) -> RustEnv:
-    return RustEnv(env_id, seed=seed, render_mode=render_mode)
+    return RustEnv(
+        env_id,
+        seed=seed,
+        render_mode=render_mode,
+        params=params,
+        **param_kwargs,
+    )
 
 
 def make_vec(
@@ -204,6 +295,8 @@ def make_vec(
     auto_reset_mode: (
         str | gym.vector.AutoresetMode
     ) = gym.vector.AutoresetMode.NEXT_STEP,
+    params: dict | None = None,
+    **param_kwargs,
 ) -> RustVectorEnv:
     return RustVectorEnv(
         env_id,
@@ -211,6 +304,8 @@ def make_vec(
         seed=seed,
         render_mode=render_mode,
         auto_reset_mode=auto_reset_mode,
+        params=params,
+        **param_kwargs,
     )
 
 

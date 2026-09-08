@@ -29,20 +29,29 @@
 //! validated [`ViewState`] shared by headless and interactive dispatch.
 
 mod dispatch;
+#[cfg(feature = "cubecl-wgpu")]
+mod resident;
 mod scalar;
 mod support;
 mod vector;
 
 use dispatch::{render_headless_view, run_interactive_view};
 
+use std::collections::BTreeMap;
+
+use gymnasium::InfoValue;
+
 use crate::{native_env, CliError, CliResult};
 
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 struct ViewState {
     env_id: String,
     count: usize,
     focus: usize,
     seed: u64,
+    /// Construction-time parameter overrides, already resolved against the environment's
+    /// published schema, applied identically to every tile or lane.
+    params: BTreeMap<String, InfoValue>,
 }
 
 impl ViewState {
@@ -51,6 +60,7 @@ impl ViewState {
         count: usize,
         focus: Option<usize>,
         seed: u64,
+        params: BTreeMap<String, InfoValue>,
     ) -> CliResult<Self> {
         if count == 0 {
             return Err(CliError::unsupported(
@@ -70,6 +80,7 @@ impl ViewState {
             count,
             focus,
             seed,
+            params,
         })
     }
 
@@ -79,6 +90,7 @@ impl ViewState {
             .with_count(self.count)
             .with_seed(self.seed)
             .with_focus(Some(self.focus))
+            .with_params_map(self.params.clone())
     }
 }
 
@@ -93,6 +105,8 @@ pub(super) fn view(request: crate::ViewRequest<'_>) -> CliResult<()> {
         height,
         seed,
         fallback_fps,
+        params,
+        resident,
     } = request;
     if width == 0 || height == 0 {
         return Err(CliError::unsupported(
@@ -104,10 +118,30 @@ pub(super) fn view(request: crate::ViewRequest<'_>) -> CliResult<()> {
             "view --vec requires --interactive; headless vector viewing is not supported",
         ));
     }
+    // Refused rather than ignored: a resident view is already one fixed-width device environment
+    // of N lanes, so `--vec` asks for something it is, and accepting the flag silently would
+    // leave the operator believing it selected a different model.
+    if vector && resident {
+        return Err(CliError::unsupported(
+            "view --resident is already a fixed-width device environment; --vec does not apply",
+        ));
+    }
 
     let catalog = native_env::catalog()?;
-    let canonical_id = native_env::canonical_env_id(&catalog, env_id)?;
-    let state = ViewState::new(canonical_id, count, focus, seed)?;
+    // A resident view resolves through discovery rather than through the registry: the
+    // resident-only rows are deliberately absent from the registry, and refusing to VIEW the one
+    // environment that exists only on the device would defeat the point of the flag.
+    let canonical_id = if resident {
+        native_env::discovered_env_id(&catalog, env_id)?
+    } else {
+        native_env::canonical_env_id(&catalog, env_id)?
+    };
+    let param_overrides = native_env::resolve_overrides(&catalog, &canonical_id, params)?;
+    let state = ViewState::new(canonical_id, count, focus, seed, param_overrides)?;
+
+    if resident {
+        return view_resident(&state, interactive, width, height, fallback_fps);
+    }
 
     if interactive {
         return run_interactive_view(&catalog, &state, vector, fallback_fps);
@@ -117,17 +151,85 @@ pub(super) fn view(request: crate::ViewRequest<'_>) -> CliResult<()> {
     Ok(())
 }
 
+/// Dispatch the device-resident view, or explain why this build cannot.
+///
+/// A parameter override is refused here rather than ignored: the resident construction door takes
+/// its own override map (the resident `Static` rule is stricter than the host one), and silently
+/// dropping a `--param` would show a world the operator did not ask for.
+#[cfg(feature = "cubecl-wgpu")]
+fn view_resident(
+    state: &ViewState,
+    interactive: bool,
+    width: u16,
+    height: u16,
+    fallback_fps: std::num::NonZeroU32,
+) -> CliResult<()> {
+    if !state.params.is_empty() {
+        return Err(CliError::unsupported(
+            "view --resident does not accept --param yet; construct the resident environment \
+             directly to retarget it",
+        ));
+    }
+    if interactive {
+        let mut app =
+            resident::ResidentLiveApp::new(&state.env_id, state.count, state.seed, fallback_fps)?;
+        return dispatch::run_resident_view(&mut app, state.focus);
+    }
+    print!(
+        "{}",
+        resident::render_headless_resident_view(
+            &state.env_id,
+            state.count,
+            state.focus,
+            state.seed,
+            width,
+            height,
+        )?
+    );
+    Ok(())
+}
+
+#[cfg(not(feature = "cubecl-wgpu"))]
+fn view_resident(
+    state: &ViewState,
+    _interactive: bool,
+    _width: u16,
+    _height: u16,
+    _fallback_fps: std::num::NonZeroU32,
+) -> CliResult<()> {
+    Err(CliError::unsupported(format!(
+        "device-resident viewing of '{}' requires rebuilding the CLI with the cubecl-wgpu feature",
+        state.env_id
+    )))
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;
 
     #[test]
     fn view_state_validates_initial_count_and_focus() {
-        let state = ViewState::new("rs/classic_control/cart_pole", 3, Some(2), 7).unwrap();
+        let state = ViewState::new(
+            "rs/classic_control/cart_pole",
+            3,
+            Some(2),
+            7,
+            BTreeMap::new(),
+        )
+        .unwrap();
         assert_eq!(state.count, 3);
         assert_eq!(state.focus, 2);
 
-        assert!(ViewState::new("rs/classic_control/cart_pole", 0, None, 7).is_err());
-        assert!(ViewState::new("rs/classic_control/cart_pole", 3, Some(3), 7).is_err());
+        assert!(
+            ViewState::new("rs/classic_control/cart_pole", 0, None, 7, BTreeMap::new()).is_err()
+        );
+        assert!(ViewState::new(
+            "rs/classic_control/cart_pole",
+            3,
+            Some(3),
+            7,
+            BTreeMap::new()
+        )
+        .is_err());
     }
 }

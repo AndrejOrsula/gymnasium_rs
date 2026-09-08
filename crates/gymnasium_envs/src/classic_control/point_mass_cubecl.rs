@@ -26,12 +26,36 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
-use gymnasium_core::{CubeClWgpuBuffer, GymnasiumResult};
+use gymnasium_core::{CubeClWgpuBuffer, EnvParams, GymnasiumResult};
+
+use super::point_mass_params::{PointMassParams, POINT_MASS_PARAM_COUNT};
+
+/// PointMass's per-lane scene: the arena and the mass, sized by the lane's own arena bound.
+impl super::resident::ResidentSceneEnv for WgpuResidentPointMass {
+    fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
+        let observations =
+            <Self as super::resident::ResidentContinuousEnv>::lane_observations(self)?;
+        observations
+            .iter()
+            .enumerate()
+            .map(|(lane, obs)| {
+                let params = PointMassParams::from_values(&self.core.lane_params_f64(lane)?)?;
+                let state = super::point_mass::PointMassState::new(
+                    f64::from(obs[0]),
+                    f64::from(obs[1]),
+                    f64::from(obs[2]),
+                    f64::from(obs[3]),
+                );
+                Ok(super::visual::point_mass_scene(state, &params))
+            })
+            .collect()
+    }
+}
 
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
 use super::resident::{
-    catch_provider_panic, fresh_u32_flag_buffer, hash_draw, launch_dims, resident_lease,
+    catch_provider_panic, check_resident_params, hash_draw, launch_dims, resident_lease,
     validate_buffer_bytes, validate_device_continuous_action_buffer, validate_launch_elements,
     ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore,
 };
@@ -51,7 +75,8 @@ const PM_STEP_CAP: u32 = 200;
 /// inelastic per-component wall stop) + the dense reward `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step
 /// position and the RAW action; a lane whose `in_done` is set (it hit the 200-step cap last
 /// step) is RESET instead — fresh `‖p‖ ∈ [1.5, 2.5)`, angle `∈ [-π, π)`, `v = 0` drawn
-/// on-device, `reward = 0`, `first = 1`, per-lane `episode` advanced + `step_count` zeroed.
+/// on-device, `reward = 0`, `first = 1`, per-lane `episode` (counter slot 0) advanced +
+/// `step_count` (slot 1) zeroed.
 /// The action buffer is `[N, 2]` lane-major: lane `i`'s thrust dims at `in_action[i*2 + k]` —
 /// the ACT_DIM > 1 indexing this env exists to exercise.
 #[cube(launch)]
@@ -67,8 +92,8 @@ fn point_mass_autoreset_step(
     in_action: &Array<f32>,
     in_done: &Array<u32>,
     seed: &Array<u32>,
-    episode: &mut Array<u32>,
-    step_count: &mut Array<u32>,
+    counters: &mut Array<u32>,
+    params: &Array<f32>,
     out_state: &mut Array<f32>,
     out_terminated: &mut Array<u32>,
     out_reward: &mut Array<f32>,
@@ -81,12 +106,17 @@ fn point_mass_autoreset_step(
     if ABSOLUTE_POS < n {
         let idx = ABSOLUTE_POS;
         let lane = u32::cast_from(ABSOLUTE_POS);
+        // Per-lane parameters, one flat row of POINT_MASS_PARAM_COUNT slots per lane. The
+        // indices are the ones `point_mass_params` publishes; the host test pins them against
+        // the schema.
+        let p = idx * 11;
         if in_done[idx] == 1u32 {
-            // RESET PATH: draw a fresh init state on-device — radius in the outer ring
-            // [1.5, 2.5), angle in [-π, π), zero velocity.
-            let ep = episode[idx];
+            // RESET PATH: draw a fresh init state on-device — radius in the outer ring, angle in
+            // [-π, π), zero velocity.
+            let ep = counters[idx * 2];
             let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
-            let radius = hash_draw(base ^ 1u32, 1.5f32, 1.0f32);
+            let radius_low = params[p + 2];
+            let radius = hash_draw(base ^ 1u32, radius_low, params[p + 3] - radius_low);
             let angle = hash_draw(base ^ 2u32, -3.14159265f32, 6.2831853f32);
             out_state[idx * 4] = radius * angle.cos();
             out_state[idx * 4 + 1] = radius * angle.sin();
@@ -95,16 +125,19 @@ fn point_mass_autoreset_step(
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
             out_first[idx] = 1u32;
-            episode[idx] = ep + 1u32;
-            step_count[idx] = 0u32;
+            counters[idx * 2] = ep + 1u32;
+            counters[idx * 2 + 1] = 0u32;
         } else {
-            let arena = 3.0f32;
-            let max_speed = 5.0f32;
-            let dt = 0.05f32;
-            let drag = 0.1f32;
+            let drag = params[p];
+            let action_cost = params[p + 1];
+            let arena = params[p + 4];
+            let max_speed = params[p + 5];
+            let dt = params[p + 6];
             // Per-dimension action bounds — DIFFERENT per dimension (the point of this env).
-            let ax_bound = 1.0f32;
-            let ay_bound = 2.0f32;
+            let ax_low = params[p + 7];
+            let ay_low = params[p + 8];
+            let ax_high = params[p + 9];
+            let ay_high = params[p + 10];
 
             let x = in_state[idx * 4];
             let y = in_state[idx * 4 + 1];
@@ -115,16 +148,8 @@ fn point_mass_autoreset_step(
             let a1 = in_action[idx * 2 + 1];
             // Thrust clipped per dimension into ITS OWN bounds before the dynamics (the reward
             // penalty below deliberately uses the RAW a0/a1).
-            let fx = select(
-                a0 < 0.0f32 - ax_bound,
-                0.0f32 - ax_bound,
-                select(a0 > ax_bound, ax_bound, a0),
-            );
-            let fy = select(
-                a1 < 0.0f32 - ay_bound,
-                0.0f32 - ay_bound,
-                select(a1 > ay_bound, ay_bound, a1),
-            );
+            let fx = select(a0 < ax_low, ax_low, select(a0 > ax_high, ax_high, a0));
+            let fy = select(a1 < ay_low, ay_low, select(a1 > ay_high, ay_high, a1));
 
             // v' = clamp(v + a·dt - drag·v·dt, ±max_speed), per component.
             let nvx0 = vx + fx * dt - drag * vx * dt;
@@ -165,9 +190,9 @@ fn point_mass_autoreset_step(
             let nvy = select(ny >= arena, vy_high_wall, vy_walled);
 
             // Dense, always <= 0: `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step position + RAW action.
-            let reward = 0.0f32 - ((nx * nx + ny * ny).sqrt() + 0.05f32 * (a0 * a0 + a1 * a1));
+            let reward = 0.0f32 - ((nx * nx + ny * ny).sqrt() + action_cost * (a0 * a0 + a1 * a1));
 
-            let sc = step_count[idx] + 1u32;
+            let sc = counters[idx * 2 + 1] + 1u32;
             out_state[idx * 4] = nx;
             out_state[idx * 4 + 1] = ny;
             out_state[idx * 4 + 2] = nvx;
@@ -175,7 +200,7 @@ fn point_mass_autoreset_step(
             out_terminated[idx] = select(sc >= PM_STEP_CAP, 1u32, 0u32);
             out_reward[idx] = reward;
             out_first[idx] = 0u32;
-            step_count[idx] = sc;
+            counters[idx * 2 + 1] = sc;
         }
     }
 }
@@ -197,7 +222,8 @@ fn pack_obs_point_mass(state: &Array<f32>, out: &mut Array<f32>) {
 }
 
 /// A fully GPU-RESIDENT batched PointMass2D on the wgpu runtime — the first resident continuous
-/// env with a MULTI-DIMENSIONAL action. State (`x`, `y`, `vx`, `vy`, `step_count`) lives as
+/// env with a MULTI-DIMENSIONAL action. State (`x`, `y`, `vx`, `vy`, and the per-lane counters)
+/// lives as
 /// device handles held across steps; [`Self::step_device`] runs one on-device step (physics +
 /// dense reward + step-cap autoreset) driven by a CONTINUOUS `[N, 2]` `f32` thrust lease, and
 /// [`ResidentContinuousEnv::obs_packed_buffer`] emits the `[N, 4]` `[x, y, vx, vy]` observation
@@ -212,10 +238,9 @@ pub struct WgpuResidentPointMass {
     /// Shared resident plumbing: the packed `[N, 4]` lane-major state (lane `i`'s dims at
     /// `state[i*4 + d]`, d = 0:x, 1:y, 2:vx, 3:vy), the `done`/`episode` autoreset flags and the
     /// RNG seed.
+    /// The per-lane step counter that drives the 200-step-cap autoreset lives in this core's
+    /// merged counter buffer, in slot 1.
     core: ResidentCore,
-    /// `[N]` per-lane step counter (drives the 200-step-cap autoreset). Kept out of
-    /// [`ResidentCore`] because the pixel envs have no step cap.
-    step_count: Handle,
 }
 
 impl WgpuResidentPointMass {
@@ -238,6 +263,20 @@ impl WgpuResidentPointMass {
 
     /// Fallible constructor with an explicit WGPU device selector.
     pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        Self::try_new_with_params_on(num_envs, seed, PointMassParams::defaults(), device)
+    }
+
+    /// Fallible constructor that gives every lane an explicit parameter set.
+    ///
+    /// The parameters are the same [`PointMassParams`] the host environment takes, cast once to
+    /// `f32` for the device, and every lane starts at the same level.
+    pub fn try_new_with_params_on(
+        num_envs: usize,
+        seed: u64,
+        params: PointMassParams,
+        device: WgpuDevice,
+    ) -> GymnasiumResult<Self> {
+        check_resident_params(&params)?;
         let (low, high) = <Self as ResidentContinuousEnv>::action_bounds()?;
         let obs_elements =
             validate_launch_elements(num_envs, Self::OBS_DIM, "PointMass observation")?;
@@ -259,20 +298,42 @@ impl WgpuResidentPointMass {
         let core = ResidentCore::try_new_on(
             num_envs,
             4,
+            2,
+            &params.to_f32_values(),
             seed,
             device,
             ActionValidationSpec::Continuous { low, high },
         )?;
-        let step_count = catch_provider_panic("PointMass auxiliary allocation", || {
-            let client = core.client();
-            Ok(fresh_u32_flag_buffer(&client, num_envs, 0))
-        })?;
-        Ok(Self { core, step_count })
+        Ok(Self { core })
     }
 
     /// WGPU device selector used by this environment.
     pub const fn device(&self) -> &WgpuDevice {
         self.core.device()
+    }
+
+    /// Give every lane the same parameters, taking effect on the next launch.
+    ///
+    /// A lane that autoresets on that launch draws its fresh state from the new bounds in the
+    /// kernel, with no host synchronisation: the parameters never leave the device between the
+    /// write and the draw.
+    pub fn set_params(&mut self, params: PointMassParams) -> GymnasiumResult<()> {
+        {
+            check_resident_params(&params)?;
+            self.core.set_all_params(&params.to_f32_values())
+        }
+    }
+
+    /// Give one lane its own level, leaving every other lane untouched.
+    ///
+    /// CubeCL 0.10 exposes no sub-range device write through `ComputeClient`, so this uploads the
+    /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
+    /// is why the mirror exists.
+    pub fn set_lane_params(&mut self, lane: usize, params: PointMassParams) -> GymnasiumResult<()> {
+        {
+            check_resident_params(&params)?;
+            self.core.set_lane_params(lane, &params.to_f32_values())
+        }
     }
 
     /// Last known resident mutation disposition. Provider failures are terminally gated as
@@ -292,9 +353,9 @@ impl WgpuResidentPointMass {
     fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep> {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with
-        // the step-cap `step_count` extra (10th storage buffer) — stays here.
+        // the step-cap counter now shares the core's merged `[N, 2]` counter buffer, freeing a
+        // storage-buffer slot for the per-lane parameter buffer.
         let n = self.core.num_envs;
-        let step_count = self.step_count.clone();
         let step = self
             .core
             .step(PM_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
@@ -307,14 +368,15 @@ impl WgpuResidentPointMass {
                     ArrayArg::from_raw_parts(action_h, n * 2),
                     ArrayArg::from_raw_parts(b.in_done.clone(), n),
                     ArrayArg::from_raw_parts(b.seed.clone(), 1),
-                    ArrayArg::from_raw_parts(b.episode.clone(), n),
-                    ArrayArg::from_raw_parts(step_count.clone(), n),
+                    ArrayArg::from_raw_parts(b.counters.clone(), n * 2),
+                    ArrayArg::from_raw_parts(b.params.clone(), n * POINT_MASS_PARAM_COUNT),
                     ArrayArg::from_raw_parts(b.out_state.clone(), n * 4),
                     ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
                     ArrayArg::from_raw_parts(b.out_reward.clone(), n),
                     ArrayArg::from_raw_parts(b.out_first.clone(), n),
                 );
             })?;
+
         #[cfg(test)]
         let step = self
             .core
@@ -360,7 +422,6 @@ impl WgpuResidentPointMass {
         self.core.reset_flags()?;
         let result = catch_provider_panic("PointMass reset allocation and launch", || {
             let client = self.core.client();
-            self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
             // The autoreset action buffer is [N, ACT_DIM] wide, matching the step kernel's read.
             let reset_actions =
                 vec![0.0f32; self.core.num_envs * <Self as ResidentContinuousEnv>::ACT_DIM];

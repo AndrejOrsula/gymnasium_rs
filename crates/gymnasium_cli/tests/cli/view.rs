@@ -115,7 +115,7 @@ fn view_renders_headless_ratatui_grid() {
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 fn view_renders_headless_grid_for_every_catalog_family() {
     let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
-    for descriptor in catalog.descriptors().unwrap() {
+    for descriptor in catalog.host_descriptors().unwrap() {
         let id = descriptor.id();
         // Wide enough that the longest catalog title fits one of two tiles.
         let output = gymnasium(&[
@@ -148,6 +148,97 @@ fn vector_view_requires_interactive_mode_before_environment_construction() {
         stderr(&output).contains(
             "view --vec requires --interactive; headless vector viewing is not supported"
         ),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+/// `view --resident` renders a deterministic headless grid of device lanes.
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui", feature = "cubecl-wgpu"))]
+fn headless_resident_view_renders_one_tile_per_device_lane() {
+    let output = gymnasium(&[
+        "view",
+        "rs/classic_control/pendulum",
+        "--resident",
+        "--count",
+        "2",
+        "--width",
+        "60",
+        "--height",
+        "14",
+        "--seed",
+        "5",
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let rendered = stdout(&output);
+    assert_eq!(
+        rendered.matches("rs/classic_control/pendulum").count(),
+        2,
+        "one titled tile per lane: {rendered}"
+    );
+
+    // The resident-only row is viewable too, which is the whole reason the flag exists: it has no
+    // host implementation to fall back to.
+    let resident_only = gymnasium(&[
+        "view",
+        "rs/classic_control/flappy",
+        "--resident",
+        "--count",
+        "1",
+        "--width",
+        "40",
+        "--height",
+        "12",
+    ]);
+    assert!(
+        resident_only.status.success(),
+        "stderr: {}",
+        stderr(&resident_only)
+    );
+    assert!(stdout(&resident_only).contains("rs/classic_control/flappy"));
+}
+
+/// A row with no device-resident twin is refused by name.
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui", feature = "cubecl-wgpu"))]
+fn resident_view_refuses_a_row_with_no_device_twin() {
+    let output = gymnasium(&["view", "rs/classic_control/acrobot", "--resident"]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("ships no device-resident implementation"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+/// Without the feature, `--resident` says what to rebuild instead of pretending.
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui", not(feature = "cubecl-wgpu")))]
+fn resident_view_without_the_feature_names_the_missing_feature() {
+    let output = gymnasium(&["view", "rs/classic_control/cart_pole", "--resident"]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("cubecl-wgpu"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+/// `--vec` and `--resident` are refused together rather than one silently winning.
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui", feature = "cubecl-wgpu"))]
+fn resident_view_refuses_the_vector_flag() {
+    let output = gymnasium(&[
+        "view",
+        "rs/classic_control/pendulum",
+        "--resident",
+        "--vec",
+        "--interactive",
+    ]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("--vec does not apply"),
         "stderr: {}",
         stderr(&output)
     );

@@ -6,8 +6,10 @@
 //! owner; the per-environment factories live in the `adapters` registration
 //! table.
 
+use std::collections::BTreeMap;
+
 use gymnasium_core::{
-    EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, RenderMode, VectorAutoResetMode,
+    EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, InfoValue, RenderMode, VectorAutoResetMode,
 };
 
 use super::adapters::{adapter_for_id, continuous_adapter_for_id};
@@ -22,6 +24,7 @@ pub struct NativeEnvConfig {
     env_id: String,
     seed: Option<u64>,
     render_mode: RenderMode,
+    params: BTreeMap<String, InfoValue>,
 }
 
 impl NativeEnvConfig {
@@ -31,6 +34,7 @@ impl NativeEnvConfig {
             env_id: env_id.into(),
             seed: None,
             render_mode: RenderMode::None,
+            params: BTreeMap::new(),
         }
     }
 
@@ -50,6 +54,34 @@ impl NativeEnvConfig {
     pub fn with_render_mode(mut self, render_mode: RenderMode) -> Self {
         self.render_mode = render_mode;
         self
+    }
+
+    /// Construction-time parameter overrides, keyed by canonical schema name or
+    /// declared alias.
+    ///
+    /// Overrides are applied to the environment's parameter set *before*
+    /// [`gymnasium_core::Env::new`] runs, which is the only point at which a
+    /// `Static` field can be written; `Dynamic` fields accept the same names later
+    /// through the `set_params` doors. An unknown name, an out-of-domain value, or
+    /// a value of the wrong kind is rejected at construction and no environment is
+    /// built.
+    #[must_use]
+    pub fn with_params_map(mut self, params: BTreeMap<String, InfoValue>) -> Self {
+        self.params = params;
+        self
+    }
+
+    /// Add one construction-time parameter override.
+    #[must_use]
+    pub fn with_param(mut self, name: impl Into<String>, value: impl Into<InfoValue>) -> Self {
+        self.params.insert(name.into(), value.into());
+        self
+    }
+
+    /// Construction-time parameter overrides carried by this config.
+    #[must_use]
+    pub const fn params(&self) -> &BTreeMap<String, InfoValue> {
+        &self.params
     }
 
     #[must_use]
@@ -87,6 +119,7 @@ pub struct NativeVectorEnvConfig {
     worker_seeds: Option<Vec<Option<u64>>>,
     render_mode: RenderMode,
     auto_reset_mode: VectorAutoResetMode,
+    params: BTreeMap<String, InfoValue>,
 }
 
 impl NativeVectorEnvConfig {
@@ -99,6 +132,7 @@ impl NativeVectorEnvConfig {
             worker_seeds: None,
             render_mode: RenderMode::None,
             auto_reset_mode: VectorAutoResetMode::NextStep,
+            params: BTreeMap::new(),
         }
     }
 
@@ -126,6 +160,34 @@ impl NativeVectorEnvConfig {
     pub const fn with_auto_reset_mode(mut self, auto_reset_mode: VectorAutoResetMode) -> Self {
         self.auto_reset_mode = auto_reset_mode;
         self
+    }
+
+    /// Construction-time parameter overrides, keyed by canonical schema name or
+    /// declared alias.
+    ///
+    /// Overrides are applied to every lane's parameter set *before*
+    /// [`gymnasium_core::Env::new`] runs, which is the only point at which a
+    /// `Static` field can be written; `Dynamic` fields accept the same names later
+    /// through the `set_params` doors. An unknown name, an out-of-domain value, or
+    /// a value of the wrong kind is rejected at construction and no environment is
+    /// built.
+    #[must_use]
+    pub fn with_params_map(mut self, params: BTreeMap<String, InfoValue>) -> Self {
+        self.params = params;
+        self
+    }
+
+    /// Add one construction-time parameter override applied to every lane.
+    #[must_use]
+    pub fn with_param(mut self, name: impl Into<String>, value: impl Into<InfoValue>) -> Self {
+        self.params.insert(name.into(), value.into());
+        self
+    }
+
+    /// Construction-time parameter overrides carried by this config.
+    #[must_use]
+    pub const fn params(&self) -> &BTreeMap<String, InfoValue> {
+        &self.params
     }
 
     #[must_use]
@@ -179,6 +241,130 @@ impl NativeVectorEnvConfig {
     }
 }
 
+/// Construction config for a device-resident environment named by a resident-only catalog row.
+///
+/// Resident rows ship no host implementation, so they are absent from the registry and the
+/// erased `make_*` doors refuse them. This config is the catalog-mediated way to construct the
+/// typed device-aware environment anyway: the ID, the lane count, the seed, and the same
+/// parameter override map every host row accepts, so a consumer that already speaks the catalog's
+/// vocabulary does not have to switch to a different one at the device boundary.
+#[derive(Clone, Debug)]
+pub struct NativeResidentEnvConfig {
+    env_id: String,
+    num_envs: usize,
+    seed: u64,
+    params: BTreeMap<String, InfoValue>,
+}
+
+impl NativeResidentEnvConfig {
+    #[must_use]
+    pub fn new(env_id: impl Into<String>, num_envs: usize, seed: u64) -> Self {
+        Self {
+            env_id: env_id.into(),
+            num_envs,
+            seed,
+            params: BTreeMap::new(),
+        }
+    }
+
+    /// Construction-time parameter overrides applied to every lane.
+    ///
+    /// A resident environment's spaces and tensor shapes are compile-time constants, so its
+    /// writes are checked more strictly than a host environment's: a `Static` field must equal
+    /// the schema default even here, because the device kernel was compiled against that value.
+    #[must_use]
+    pub fn with_params_map(mut self, params: BTreeMap<String, InfoValue>) -> Self {
+        self.params = params;
+        self
+    }
+
+    /// Add one construction-time parameter override applied to every lane.
+    #[must_use]
+    pub fn with_param(mut self, name: impl Into<String>, value: impl Into<InfoValue>) -> Self {
+        self.params.insert(name.into(), value.into());
+        self
+    }
+
+    #[must_use]
+    pub fn env_id(&self) -> &str {
+        &self.env_id
+    }
+
+    #[must_use]
+    pub const fn num_envs(&self) -> usize {
+        self.num_envs
+    }
+
+    #[must_use]
+    pub const fn seed(&self) -> u64 {
+        self.seed
+    }
+
+    #[must_use]
+    pub const fn params(&self) -> &BTreeMap<String, InfoValue> {
+        &self.params
+    }
+}
+
+impl NativeEnvCatalog {
+    /// Resolve a resident-only row's parameters from its published schema and an override map.
+    ///
+    /// Shared by every resident constructor door so the refusal for an unknown name, a wrong
+    /// kind, or an out-of-domain value reads the same as it does for a host row, and so the
+    /// typed constructor still owns the resident-specific `Static` rule.
+    #[cfg_attr(not(feature = "cubecl-wgpu"), allow(dead_code))]
+    fn resident_params<P: gymnasium_core::EnvParams>(
+        &self,
+        cfg: &NativeResidentEnvConfig,
+    ) -> GymnasiumResult<P> {
+        let descriptor = self.descriptor(cfg.env_id())?;
+        if !self
+            .resident_only_ids()
+            .iter()
+            .any(|id| *id == descriptor.id())
+        {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "Environment '{}' is not a resident-only row; construct it through the host \
+                 `make_*` doors",
+                descriptor.id()
+            )));
+        }
+        let mut values = P::defaults().to_values();
+        P::schema().apply_map(&mut values, cfg.params(), false)?;
+        P::from_values_checked(&values)
+    }
+
+    /// Construct the device-resident Flappy environment a resident row names.
+    ///
+    /// The lane count and seed come from the config; the WGPU device selector is the caller's,
+    /// because choosing a device is a deployment decision this catalog has no basis to make.
+    #[cfg(feature = "cubecl-wgpu")]
+    pub fn make_resident_flappy(
+        &self,
+        cfg: &NativeResidentEnvConfig,
+        device: cubecl::wgpu::WgpuDevice,
+    ) -> GymnasiumResult<crate::classic_control::WgpuResidentFlappy> {
+        // Checked against the ONE row this door builds, not merely against "is resident-only":
+        // the parameter type is chosen here, so a different resident row would have its override
+        // map resolved against Flappy's schema and would silently get a Flappy environment.
+        let requested = self.descriptor(cfg.env_id())?.id().to_string();
+        if requested != crate::classic_control::FLAPPY_ID {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "Environment '{requested}' is not '{}'; this door builds only the resident Flappy                  environment",
+                crate::classic_control::FLAPPY_ID
+            )));
+        }
+        let params =
+            self.resident_params::<crate::classic_control::flappy_params::FlappyParams>(cfg)?;
+        crate::classic_control::WgpuResidentFlappy::try_new_with_params_on(
+            cfg.num_envs(),
+            cfg.seed(),
+            params,
+            device,
+        )
+    }
+}
+
 impl NativeEnvCatalog {
     /// Compatibility alias for [`Self::make_discrete`].
     pub fn make(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeEnv> {
@@ -186,6 +372,7 @@ impl NativeEnvCatalog {
     }
 
     pub fn make_discrete(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeEnv> {
+        self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
             environment_id = cfg.env_id(),
@@ -204,6 +391,7 @@ impl NativeEnvCatalog {
     }
 
     pub fn make_continuous(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeContinuousEnv> {
+        self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
             environment_id = cfg.env_id(),
@@ -229,6 +417,7 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeVectorEnvConfig,
     ) -> GymnasiumResult<AnyNativeVectorEnv> {
+        self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
             environment_id = cfg.env_id(),
@@ -254,6 +443,7 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeVectorEnvConfig,
     ) -> GymnasiumResult<AnyNativeContinuousVectorEnv> {
+        self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
             environment_id = cfg.env_id(),

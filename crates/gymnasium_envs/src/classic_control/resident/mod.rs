@@ -62,9 +62,9 @@ mod simulation;
 
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub(super) use runtime::catch_provider_panic;
-#[cfg(feature = "cubecl-wgpu")]
-pub(super) use runtime::{fresh_u32_flag_buffer, runtime_client, validate_buffer_bytes};
 pub(super) use runtime::{launch_dims, validate_launch_elements};
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) use runtime::{runtime_client, validate_buffer_bytes};
 
 #[cfg(feature = "cubecl-wgpu")]
 pub(super) use lease::{
@@ -75,11 +75,13 @@ pub(super) use lease::{
 
 #[cfg(feature = "cubecl-wgpu")]
 pub(super) use host::read_device_values;
+#[cfg(feature = "cubecl-wgpu")]
+use host::read_lease_f32;
 
 #[cfg(all(test, feature = "cubecl-wgpu"))]
 pub(crate) use simulation::ResidentFailureStage;
 #[cfg(feature = "cubecl-wgpu")]
-pub(super) use simulation::{hash_draw, ResidentCore};
+pub(super) use simulation::{check_resident_params, hash_draw, ResidentCore};
 
 #[cfg(feature = "cubecl-wgpu")]
 use cubecl::server::Handle;
@@ -87,7 +89,8 @@ use cubecl::server::Handle;
 use cubecl::wgpu::WgpuDevice;
 #[cfg(feature = "cubecl-wgpu")]
 use gymnasium_core::{
-    CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult, VectorAutoResetMode, VectorInfo,
+    CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult, RenderFrame, Scene,
+    VectorAutoResetMode, VectorInfo,
 };
 
 /// The per-transition device signals from a resident env's [`ResidentPixelEnv::step_device`]:
@@ -348,6 +351,54 @@ pub trait ResidentPixelEnv {
     /// consumer can check it against its own device before binding it to a kernel.
     fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer>;
 
+    /// Read this environment's pixel lease back and convert it into one host
+    /// [`RenderFrame::RgbArray`] per lane, in lane order.
+    ///
+    /// This is the terminal-facing counterpart of [`Self::render_packed_buffer`]: the lease is
+    /// what a conv policy binds on-device, and these frames are what a viewer draws. The
+    /// readback is deliberate and synchronous — a display is a host activity, so the frames it
+    /// shows have to come back to the host once — and the channel-to-component mapping is the
+    /// shared one in `classic_control::pixels`, so both resident pixel environments show the same
+    /// meaning for the same channel.
+    fn render_frames(&self) -> GymnasiumResult<Vec<RenderFrame>>
+    where
+        Self: Sized,
+    {
+        let buffer = self.render_packed_buffer()?;
+        let expected = self.num_envs() * Self::RENDER_C * Self::RENDER_H * Self::RENDER_W;
+        let values = read_lease_f32(&buffer, expected, "resident render")?;
+        crate::classic_control::pixels::lease_frames(
+            &values,
+            self.num_envs(),
+            Self::RENDER_C,
+            Self::RENDER_H,
+            Self::RENDER_W,
+        )
+    }
+
+    /// One checked step driven by a HOST action row (`[N]` discrete actions).
+    ///
+    /// The device-lease door is the one a trainer uses: its actions come from a policy that is
+    /// already on the device, and a host round-trip there would be pure loss. A viewer, a script,
+    /// or a smoke test has its actions on the host instead, and without this door each of them
+    /// would have to reach for CubeCL directly to upload a handful of integers. The upload is
+    /// this environment's own client, so the resulting lease is on the right device by
+    /// construction, and validation is still the checked door's.
+    fn step_host_actions(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep>
+    where
+        Self: Sized,
+    {
+        let num_envs = self.num_envs();
+        if actions.len() != num_envs {
+            return Err(GymnasiumError::ValueError(format!(
+                "a resident host action row must hold {num_envs} actions, got {}",
+                actions.len()
+            )));
+        }
+        let lease = upload_action_lease_u32(actions, self.device())?;
+        self.step_device(lease)
+    }
+
     /// One checked resident step driven by a DEVICE action lease (`[N]` `u32`, straight from an
     /// on-device policy). The action remains device-resident, but validation is synchronous: a
     /// provider kernel overwrites reusable validity flags and those flags are read on the host
@@ -360,6 +411,19 @@ pub trait ResidentPixelEnv {
     /// unchanged. Value validation uses a provider-side kernel because CubeCL does not expose a
     /// fallible host read of an arbitrary device action without synchronizing it.
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep>;
+}
+
+/// A resident environment that can draw one UI-agnostic [`Scene`] per lane on the host.
+///
+/// Kept separate from [`ResidentPixelEnv`] and [`ResidentContinuousEnv`] on purpose: those two
+/// traits describe what a TRAINER binds on-device, and a scene is neither an observation nor an
+/// action. A viewer wants scenes; a trainer never asks for one. Implementations read their own
+/// lease, decode each lane's state, and pass that lane's OWN parameters to the shared visual
+/// owner, so a retargeted lane is drawn as the world it simulates.
+#[cfg(feature = "cubecl-wgpu")]
+pub trait ResidentSceneEnv {
+    /// One scene per lane, in lane order.
+    fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>>;
 }
 
 /// A GPU-resident CONTINUOUS-action environment whose observation is an on-device packed state
@@ -470,6 +534,48 @@ pub trait ResidentContinuousEnv {
     /// consumer can check it against its own device before binding it to a kernel.
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer>;
 
+    /// Read the packed `[N, OBS_DIM]` observation lease back and split it per lane.
+    ///
+    /// The split is what a per-lane host view needs: a scene is drawn from ONE lane's
+    /// observation, and every consumer that reconstructs the lane boundaries itself is one
+    /// more place that can get `OBS_DIM` wrong.
+    fn lane_observations(&self) -> GymnasiumResult<Vec<Vec<f32>>>
+    where
+        Self: Sized,
+    {
+        let buffer = self.obs_packed_buffer()?;
+        let values = read_lease_f32(
+            &buffer,
+            self.num_envs() * Self::OBS_DIM,
+            "resident observation",
+        )?;
+        Ok(values
+            .chunks_exact(Self::OBS_DIM)
+            .map(<[f32]>::to_vec)
+            .collect())
+    }
+
+    /// One checked step driven by a HOST action row (`[N, ACT_DIM]`, row-major).
+    ///
+    /// The host-side counterpart of [`Self::step_device`], for the same reason its pixel sibling
+    /// has one: a viewer or a script holds its actions on the host, and without this door it
+    /// would have to reach for CubeCL to upload them.
+    fn step_host_actions(&mut self, actions: &[f32]) -> GymnasiumResult<DeviceStep>
+    where
+        Self: Sized,
+    {
+        let expected = self.num_envs() * Self::ACT_DIM;
+        if actions.len() != expected {
+            return Err(GymnasiumError::ValueError(format!(
+                "a resident host action row must hold {expected} values, got {}",
+                actions.len()
+            )));
+        }
+        let lease =
+            upload_action_lease_f32(actions, vec![self.num_envs(), Self::ACT_DIM], self.device())?;
+        self.step_device(lease)
+    }
+
     /// One checked resident step driven by a DEVICE `f32` action lease (`[N, ACT_DIM]`
     /// torque/force values, straight from an on-device policy). The action remains device-resident,
     /// but validation is synchronous: reusable validity flags are read on the host before the
@@ -482,4 +588,39 @@ pub trait ResidentContinuousEnv {
     /// resident state unchanged. Value validation uses a provider-side kernel because CubeCL does
     /// not expose a fallible host read of an arbitrary device action without synchronizing it.
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep>;
+}
+
+/// Upload a host `[N]` discrete action row as a typed device lease on `device`.
+#[cfg(feature = "cubecl-wgpu")]
+fn upload_action_lease_u32(
+    actions: &[u32],
+    device: &WgpuDevice,
+) -> GymnasiumResult<CubeClWgpuBuffer> {
+    use cubecl::prelude::CubeElement;
+
+    let shape = vec![actions.len()];
+    let handle = runtime::catch_provider_panic("resident host action upload", || {
+        let client = runtime::runtime_client(device);
+        Ok(client.create_from_slice(u32::as_bytes(actions)))
+    })?;
+    // SAFETY (`resident_lease`): the handle was just allocated from the runtime client for
+    // `device`, which is the selector recorded on the lease.
+    unsafe { lease::resident_lease(handle, shape, DeviceDType::U32, device) }
+}
+
+/// Upload a host `[N, ACT_DIM]` continuous action row as a typed device lease on `device`.
+#[cfg(feature = "cubecl-wgpu")]
+fn upload_action_lease_f32(
+    actions: &[f32],
+    shape: Vec<usize>,
+    device: &WgpuDevice,
+) -> GymnasiumResult<CubeClWgpuBuffer> {
+    use cubecl::prelude::CubeElement;
+
+    let handle = runtime::catch_provider_panic("resident host action upload", || {
+        let client = runtime::runtime_client(device);
+        Ok(client.create_from_slice(f32::as_bytes(actions)))
+    })?;
+    // SAFETY (`resident_lease`): as above.
+    unsafe { lease::resident_lease(handle, shape, DeviceDType::F32, device) }
 }

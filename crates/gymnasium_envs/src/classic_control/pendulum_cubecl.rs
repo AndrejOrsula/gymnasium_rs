@@ -29,12 +29,35 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
-use gymnasium_core::{CubeClWgpuBuffer, GymnasiumResult};
+use gymnasium_core::{CubeClWgpuBuffer, EnvParams, GymnasiumResult};
+
+use super::pendulum_params::{PendulumParams, PENDULUM_PARAM_COUNT};
+
+/// Pendulum's per-lane scene: the rod length comes from the lane's own parameters, so a lane
+/// retargeted to a longer rod is drawn with one.
+impl super::resident::ResidentSceneEnv for WgpuResidentPendulum {
+    fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
+        let observations =
+            <Self as super::resident::ResidentContinuousEnv>::lane_observations(self)?;
+        observations
+            .iter()
+            .enumerate()
+            .map(|(lane, obs)| {
+                let params = PendulumParams::from_values(&self.core.lane_params_f64(lane)?)?;
+                let state = super::pendulum::PendulumState::new(
+                    f64::from(obs[1]).atan2(f64::from(obs[0])),
+                    f64::from(obs[2]),
+                );
+                Ok(super::visual::pendulum_scene(state, &params))
+            })
+            .collect()
+    }
+}
 
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
 use super::resident::{
-    catch_provider_panic, fresh_u32_flag_buffer, hash_draw, launch_dims, resident_lease,
+    catch_provider_panic, check_resident_params, hash_draw, launch_dims, resident_lease,
     validate_buffer_bytes, validate_device_continuous_action_buffer, validate_launch_elements,
     ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore,
 };
@@ -53,7 +76,7 @@ const PENDULUM_STEP_CAP: u32 = 200;
 /// clamped to `[-2, 2]`, `θ̇` clamped to `[-8, 8]`) + the dense cost reward `-(θ² + 0.1·θ̇² +
 /// 0.001·u²)` on the current (normalised) state; a lane whose `in_done` is set (it hit the 200-step
 /// cap last step) is RESET instead — fresh `θ ∈ [-π, π]`, `θ̇ ∈ [-1, 1]` drawn on-device, `reward =
-/// 0`, `first = 1`, per-lane `episode` advanced + `step_count` zeroed. `in_done` is the prior step's
+/// 0`, `first = 1`, per-lane `episode` (counter slot 0) advanced + `step_count` (slot 1) zeroed. `in_done` is the prior step's
 /// internal `out_terminated`, so a K-step rollout resets capped lanes with ZERO host sync. The
 /// public transition exposes that internal done signal as `truncated`.
 #[cube(launch)]
@@ -70,8 +93,8 @@ fn pendulum_autoreset_step(
     in_action: &Array<f32>,
     in_done: &Array<u32>,
     seed: &Array<u32>,
-    episode: &mut Array<u32>,
-    step_count: &mut Array<u32>,
+    counters: &mut Array<u32>,
+    params: &Array<f32>,
     out_state: &mut Array<f32>,
     out_terminated: &mut Array<u32>,
     out_reward: &mut Array<f32>,
@@ -83,23 +106,32 @@ fn pendulum_autoreset_step(
     if ABSOLUTE_POS < in_action.len() {
         let idx = ABSOLUTE_POS;
         let lane = u32::cast_from(ABSOLUTE_POS);
+        // Per-lane parameters, one flat row of PENDULUM_PARAM_COUNT slots per lane. The indices
+        // are the ones `pendulum_params` publishes; the host test pins them against the schema.
+        let p = idx * 8;
         if in_done[idx] == 1u32 {
-            let ep = episode[idx];
+            let ep = counters[idx * 2];
             let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
-            out_state[idx * 2] = hash_draw(base ^ 1u32, -3.14159265f32, 6.2831853f32);
-            out_state[idx * 2 + 1] = hash_draw(base ^ 2u32, -1.0f32, 2.0f32);
+            let theta_bound = params[p + 3];
+            let thetadot_bound = params[p + 4];
+            out_state[idx * 2] = hash_draw(base ^ 1u32, 0.0f32 - theta_bound, 2.0f32 * theta_bound);
+            out_state[idx * 2 + 1] = hash_draw(
+                base ^ 2u32,
+                0.0f32 - thetadot_bound,
+                2.0f32 * thetadot_bound,
+            );
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
             out_first[idx] = 1u32;
-            episode[idx] = ep + 1u32;
-            step_count[idx] = 0u32;
+            counters[idx * 2] = ep + 1u32;
+            counters[idx * 2 + 1] = 0u32;
         } else {
-            let g = 10.0f32;
-            let m = 1.0f32;
-            let l = 1.0f32;
-            let dt = 0.05f32;
-            let max_torque = 2.0f32;
-            let max_speed = 8.0f32;
+            let g = params[p];
+            let m = params[p + 1];
+            let l = params[p + 2];
+            let dt = params[p + 5];
+            let max_speed = params[p + 6];
+            let max_torque = params[p + 7];
             let pi = 3.14159265f32;
             let two_pi = 6.2831853f32;
             let theta = in_state[idx * 2];
@@ -124,13 +156,13 @@ fn pendulum_autoreset_step(
             let nth0 = theta + newthdot * dt;
             let nth1 = select(nth0 > pi, nth0 - two_pi, nth0);
             let nth = select(nth1 < 0.0f32 - pi, nth1 + two_pi, nth1);
-            let sc = step_count[idx] + 1u32;
+            let sc = counters[idx * 2 + 1] + 1u32;
             out_state[idx * 2] = nth;
             out_state[idx * 2 + 1] = newthdot;
             out_terminated[idx] = select(sc >= PENDULUM_STEP_CAP, 1u32, 0u32);
             out_reward[idx] = reward;
             out_first[idx] = 0u32;
-            step_count[idx] = sc;
+            counters[idx * 2 + 1] = sc;
         }
     }
 }
@@ -155,7 +187,7 @@ fn pack_obs_pendulum(state: &Array<f32>, out: &mut Array<f32>) {
 }
 
 /// A fully GPU-RESIDENT batched continuous Pendulum on the wgpu runtime — the continuous resident
-/// collector env. State (`theta`, `theta_dot`, `step_count`) lives as device handles held across
+/// collector env. State (`theta`, `theta_dot`, and the per-lane counters) lives as device handles held across
 /// steps; [`Self::step_device`] runs one on-device step (physics + dense reward + step-cap
 /// autoreset) driven by a CONTINUOUS `f32` action lease, and
 /// [`ResidentContinuousEnv::obs_packed_buffer`] emits the
@@ -171,10 +203,9 @@ pub struct WgpuResidentPendulum {
     /// seed. Packing the two per-dim arrays into one buffer drops the autoreset kernel's
     /// storage-buffer count so it fits WebGPU's 10-per-stage limit (native Vulkan allowed the
     /// 12-buffer per-dim form).
+    /// The per-lane step counter that drives the 200-step-cap autoreset lives in this core's
+    /// merged counter buffer, in slot 1.
     core: ResidentCore,
-    /// `[N]` per-lane step counter (Pendulum-specific: drives the 200-step-cap autoreset). Kept out
-    /// of [`ResidentCore`] because the pixel envs have no step cap.
-    step_count: Handle,
 }
 
 impl WgpuResidentPendulum {
@@ -197,6 +228,20 @@ impl WgpuResidentPendulum {
 
     /// Fallible constructor with an explicit WGPU device selector.
     pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        Self::try_new_with_params_on(num_envs, seed, PendulumParams::defaults(), device)
+    }
+
+    /// Fallible constructor that gives every lane an explicit parameter set.
+    ///
+    /// The parameters are the same [`PendulumParams`] the host environment takes, cast once to
+    /// `f32` for the device, and every lane starts at the same level.
+    pub fn try_new_with_params_on(
+        num_envs: usize,
+        seed: u64,
+        params: PendulumParams,
+        device: WgpuDevice,
+    ) -> GymnasiumResult<Self> {
+        check_resident_params(&params)?;
         let obs_elements =
             validate_launch_elements(num_envs, Self::OBS_DIM, "Pendulum observation")?;
         validate_buffer_bytes(
@@ -208,20 +253,42 @@ impl WgpuResidentPendulum {
         let core = ResidentCore::try_new_on(
             num_envs,
             2,
+            2,
+            &params.to_f32_values(),
             seed,
             device,
             ActionValidationSpec::Continuous { low, high },
         )?;
-        let step_count = catch_provider_panic("Pendulum auxiliary allocation", || {
-            let client = core.client();
-            Ok(fresh_u32_flag_buffer(&client, num_envs, 0))
-        })?;
-        Ok(Self { core, step_count })
+        Ok(Self { core })
     }
 
     /// WGPU device selector used by this environment.
     pub const fn device(&self) -> &WgpuDevice {
         self.core.device()
+    }
+
+    /// Give every lane the same parameters, taking effect on the next launch.
+    ///
+    /// A lane that autoresets on that launch draws its fresh state from the new bounds in the
+    /// kernel, with no host synchronisation: the parameters never leave the device between the
+    /// write and the draw.
+    pub fn set_params(&mut self, params: PendulumParams) -> GymnasiumResult<()> {
+        {
+            check_resident_params(&params)?;
+            self.core.set_all_params(&params.to_f32_values())
+        }
+    }
+
+    /// Give one lane its own level, leaving every other lane untouched.
+    ///
+    /// CubeCL 0.10 exposes no sub-range device write through `ComputeClient`, so this uploads the
+    /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
+    /// is why the mirror exists.
+    pub fn set_lane_params(&mut self, lane: usize, params: PendulumParams) -> GymnasiumResult<()> {
+        {
+            check_resident_params(&params)?;
+            self.core.set_lane_params(lane, &params.to_f32_values())
+        }
     }
 
     /// Last known resident mutation disposition. Provider failures are terminally gated as
@@ -241,10 +308,10 @@ impl WgpuResidentPendulum {
     fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep> {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
-        // Pendulum-specific `step_count` extra (10th storage buffer) — stays here. The ONE packed
-        // `[N, 2]` lane-major output buffer keeps the kernel at 10 storage buffers (WebGPU's limit).
+        // The ONE packed `[N, 2]` lane-major output buffer and the merged `[N, 2]` counter buffer
+        // together keep the kernel at 9 storage buffers, one under WebGPU's per-stage limit, so
+        // the per-lane parameter buffer has a slot to occupy.
         let n = self.core.num_envs;
-        let step_count = self.step_count.clone();
         let step = self
             .core
             .step(PENDULUM_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
@@ -256,8 +323,8 @@ impl WgpuResidentPendulum {
                     ArrayArg::from_raw_parts(action_h, n),
                     ArrayArg::from_raw_parts(b.in_done.clone(), n),
                     ArrayArg::from_raw_parts(b.seed.clone(), 1),
-                    ArrayArg::from_raw_parts(b.episode.clone(), n),
-                    ArrayArg::from_raw_parts(step_count.clone(), n),
+                    ArrayArg::from_raw_parts(b.counters.clone(), n * 2),
+                    ArrayArg::from_raw_parts(b.params.clone(), n * PENDULUM_PARAM_COUNT),
                     ArrayArg::from_raw_parts(b.out_state.clone(), n * 2),
                     ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
                     ArrayArg::from_raw_parts(b.out_reward.clone(), n),
@@ -311,7 +378,6 @@ impl WgpuResidentPendulum {
         self.core.reset_flags()?;
         let result = catch_provider_panic("Pendulum reset allocation and launch", || {
             let client = self.core.client();
-            self.step_count = fresh_u32_flag_buffer(&client, self.core.num_envs, 0);
             // The autoreset action buffer is [N, ACT_DIM] wide (byte-identical at ACT_DIM = 1).
             let reset_actions =
                 vec![0.0f32; self.core.num_envs * <Self as ResidentContinuousEnv>::ACT_DIM];

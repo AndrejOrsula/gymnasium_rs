@@ -1,0 +1,724 @@
+//! Environment parameters: ownership, the reset-time and between-step doors, and stickiness.
+//!
+//! These pin the properties an environment-design or randomization loop depends on. Each one is
+//! written so that it fails for a specific, nameable reason rather than by comparing a whole
+//! trajectory, because a whole-trajectory comparison tells you something changed without telling
+//! you what.
+
+use gymnasium_core::{
+    check_parameterized_env, check_params_reset_stability, CheckOptions, Env, EnvParams, InfoValue,
+    ParameterizedEnv, ResetOptions,
+};
+use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
+use gymnasium_envs::{PendulumConfig, PendulumEnv};
+
+use std::collections::BTreeMap;
+
+fn env() -> PendulumEnv {
+    PendulumEnv::new(PendulumConfig::default().with_seed(7)).unwrap()
+}
+
+fn torque(value: f32) -> gymnasium_envs::classic_control::ContinuousAction {
+    PendulumEnv::action(value).unwrap()
+}
+
+#[test]
+fn pendulum_conforms_to_the_parameter_contract() {
+    let mut env = env();
+    env.reset().unwrap();
+    let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+    assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+}
+
+#[test]
+fn a_parameter_write_leaves_the_reset_stream_untouched() {
+    let mut env = env();
+    let mut perturbation = PendulumParams::defaults();
+    perturbation.gravity = 3.0;
+    let report = check_params_reset_stability(
+        &mut env,
+        CheckOptions::warning().with_seed(11),
+        perturbation,
+    )
+    .unwrap();
+    assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+}
+
+/// Changing gravity mid-episode changes the very next transition and nothing before it.
+#[test]
+fn a_between_step_parameter_change_takes_effect_on_the_next_step() {
+    let mut baseline = env();
+    let mut retargeted = env();
+
+    let first_baseline = baseline
+        .reset_with(ResetOptions::new().with_seed(3))
+        .unwrap();
+    let first_retargeted = retargeted
+        .reset_with(ResetOptions::new().with_seed(3))
+        .unwrap();
+    assert_eq!(
+        first_baseline.observation.as_slice().unwrap(),
+        first_retargeted.observation.as_slice().unwrap(),
+        "the two environments must start identically"
+    );
+
+    // One shared step, so the states are still equal when the write lands.
+    let before_baseline = baseline.step(torque(0.5)).unwrap();
+    let before_retargeted = retargeted.step(torque(0.5)).unwrap();
+    assert_eq!(
+        before_baseline.observation.as_slice().unwrap(),
+        before_retargeted.observation.as_slice().unwrap()
+    );
+
+    retargeted
+        .set_params_map(&BTreeMap::from([("g".to_string(), InfoValue::F64(1.0))]))
+        .unwrap();
+    assert_eq!(retargeted.params().gravity, 1.0);
+
+    let after_baseline = baseline.step(torque(0.5)).unwrap();
+    let after_retargeted = retargeted.step(torque(0.5)).unwrap();
+    assert_ne!(
+        after_baseline.observation.as_slice().unwrap(),
+        after_retargeted.observation.as_slice().unwrap(),
+        "a gravity change must alter the next transition"
+    );
+}
+
+#[test]
+fn parameters_are_sticky_across_resets() {
+    let mut env = env();
+    env.set_params_map(&BTreeMap::from([(
+        "gravity".to_string(),
+        InfoValue::F64(2.5),
+    )]))
+    .unwrap();
+
+    for _ in 0..3 {
+        env.reset_with(ResetOptions::new().with_seed(1)).unwrap();
+        assert_eq!(
+            env.params().gravity,
+            2.5,
+            "a reset must not restore default parameters"
+        );
+    }
+}
+
+/// A pinned initial state must consume no draw, or replaying a recorded level would desynchronise
+/// every later draw in the episode.
+#[test]
+fn a_pinned_initial_state_consumes_no_random_draw() {
+    let pinned = ResetOptions::new().with_seed(5).with_info(BTreeMap::from([(
+        "initial_state".to_string(),
+        InfoValue::List(vec![InfoValue::F64(0.25), InfoValue::F64(-0.5)]),
+    )]));
+
+    let mut pinned_env = env();
+    let reset = pinned_env.reset_with(pinned).unwrap();
+    let observation = reset.observation.as_slice().unwrap().to_vec();
+    assert!((observation[0] - 0.25_f32.cos()).abs() < 1e-6);
+    assert!((observation[2] - (-0.5)).abs() < 1e-6);
+
+    // The next draw after a pinned reset must equal the FIRST draw of a freshly seeded episode,
+    // which is only true if the pinned reset drew nothing.
+    let after_pinned = pinned_env
+        .reset_with(ResetOptions::new().with_info(BTreeMap::new()))
+        .unwrap();
+
+    let mut fresh_env = env();
+    let first_seeded_draw = fresh_env
+        .reset_with(ResetOptions::new().with_seed(5))
+        .unwrap();
+    assert_eq!(
+        after_pinned.observation.as_slice().unwrap(),
+        first_seeded_draw.observation.as_slice().unwrap(),
+        "a pinned reset must leave the random stream where the seed put it, so the next draw is \
+         the stream's first"
+    );
+}
+
+#[test]
+fn reset_options_apply_parameters_before_the_state_is_drawn() {
+    let mut env = env();
+    let reset = env
+        .reset_with(ResetOptions::new().with_seed(9).with_info(BTreeMap::from([(
+            "params".to_string(),
+            InfoValue::Map(BTreeMap::from([(
+                "reset_thetadot_bound".to_string(),
+                InfoValue::F64(0.001),
+            )])),
+        )])))
+        .unwrap();
+
+    // If the parameters were applied after the draw, the velocity would come from the default
+    // bound of 1.0 and would almost surely exceed this.
+    let thetadot = reset.observation.as_slice().unwrap()[2];
+    assert!(
+        thetadot.abs() <= 0.001,
+        "reset parameters must apply before the draw, got thetadot={thetadot}"
+    );
+}
+
+#[test]
+fn a_default_reset_records_no_parameter_provenance() {
+    let mut env = env();
+    let reset = env.reset_with(ResetOptions::new().with_seed(2)).unwrap();
+    assert!(
+        reset.info.is_empty(),
+        "a default environment must record exactly what it recorded before parameters existed: {:?}",
+        reset.info
+    );
+}
+
+#[test]
+fn a_non_default_reset_records_only_what_differs_and_echoes_the_tag() {
+    let mut env =
+        PendulumEnv::new(PendulumConfig::default().with_seed(2).with_gravity(4.0)).unwrap();
+    let reset = env
+        .reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+            "tag".to_string(),
+            InfoValue::String("level-7".to_string()),
+        )])))
+        .unwrap();
+
+    let Some(InfoValue::Map(params)) = reset.info.get("params") else {
+        panic!("expected parameter provenance, got {:?}", reset.info);
+    };
+    assert_eq!(
+        params.keys().collect::<Vec<_>>(),
+        vec!["gravity"],
+        "only the fields that differ from the defaults are recorded"
+    );
+    assert_eq!(params.get("gravity"), Some(&InfoValue::F64(4.0)));
+    assert_eq!(
+        reset.info.get("tag"),
+        Some(&InfoValue::String("level-7".to_string()))
+    );
+}
+
+#[test]
+fn static_parameters_are_refused_after_construction() {
+    let mut env = env();
+    let mut params = *env.params();
+    params.max_torque = 4.0;
+    let error = env.set_params(params).unwrap_err().to_string();
+    assert!(error.contains("static"), "{error}");
+    assert_eq!(env.params().max_torque, 2.0);
+
+    assert!(env
+        .set_params_map(&BTreeMap::from([(
+            "max_torque".to_string(),
+            InfoValue::F64(4.0)
+        )]))
+        .is_err());
+}
+
+#[test]
+fn an_out_of_domain_parameter_is_rejected_and_never_clamped() {
+    let mut env = env();
+    let error = env
+        .set_params_map(&BTreeMap::from([(
+            "mass".to_string(),
+            InfoValue::F64(-1.0),
+        )]))
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("domain"), "{error}");
+    assert_eq!(env.params().mass, 1.0, "a rejected write changes nothing");
+}
+
+#[test]
+fn an_unknown_reset_parameter_is_rejected_rather_than_ignored() {
+    let mut env = env();
+    let outcome = env.reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+        "params".to_string(),
+        InfoValue::Map(BTreeMap::from([(
+            "friction".to_string(),
+            InfoValue::F64(0.1),
+        )])),
+    )])));
+    let error = match outcome {
+        Ok(_) => panic!("an unknown parameter must be rejected, not ignored"),
+        Err(error) => error.to_string(),
+    };
+    assert!(error.contains("unknown parameter `friction`"), "{error}");
+}
+
+mod mountain_car_continuous {
+    use super::*;
+    use gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
+    use gymnasium_envs::{MountainCarContinuousConfig, MountainCarContinuousEnv};
+
+    fn env() -> MountainCarContinuousEnv {
+        MountainCarContinuousEnv::new(MountainCarContinuousConfig::default().with_seed(4)).unwrap()
+    }
+
+    #[test]
+    fn it_conforms_to_the_parameter_contract() {
+        let mut env = env();
+        env.reset().unwrap();
+        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+    }
+
+    #[test]
+    fn a_parameter_write_leaves_the_reset_stream_untouched() {
+        let mut env = env();
+        let mut perturbation = MountainCarContinuousParams::defaults();
+        perturbation.power = 0.003;
+        let report = check_params_reset_stability(
+            &mut env,
+            CheckOptions::warning().with_seed(13),
+            perturbation,
+        )
+        .unwrap();
+        assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+    }
+
+    /// Moving the goal is the curriculum knob this environment exists to offer, so it must change
+    /// termination without touching either published space.
+    #[test]
+    fn moving_the_goal_changes_termination_and_no_space() {
+        let mut env = env();
+        let observation_space_before = format!("{:?}", Env::observation_space(&env));
+        let action_space_before = format!("{:?}", Env::action_space(&env));
+
+        // The goal test has to move BOTH knobs: the car starts at rest and the first step gives
+        // it a negative velocity, so a goal position alone would still fail the velocity clause.
+        env.set_params_map(&BTreeMap::from([
+            ("goal_position".to_string(), InfoValue::F64(-1.2)),
+            ("goal_velocity".to_string(), InfoValue::F64(-0.07)),
+        ]))
+        .unwrap();
+
+        assert_eq!(
+            observation_space_before,
+            format!("{:?}", Env::observation_space(&env))
+        );
+        assert_eq!(
+            action_space_before,
+            format!("{:?}", Env::action_space(&env))
+        );
+
+        // With the goal moved behind the start, the very first step terminates.
+        env.reset_with(ResetOptions::new().with_seed(1)).unwrap();
+        let step = env
+            .step(MountainCarContinuousEnv::action(0.0).unwrap())
+            .unwrap();
+        assert!(
+            step.terminated,
+            "a goal that every reachable state satisfies must terminate immediately"
+        );
+    }
+
+    #[test]
+    fn an_inverted_reset_range_is_refused_at_the_door() {
+        let mut env = env();
+        let error = env
+            .set_params_map(&BTreeMap::from([(
+                "reset_low".to_string(),
+                InfoValue::F64(-0.1),
+            )]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("strictly below"), "{error}");
+        assert_eq!(
+            env.params().reset_low,
+            -0.6,
+            "a rejected write changes nothing"
+        );
+    }
+
+    #[test]
+    fn space_bounds_are_refused_after_construction() {
+        let mut env = env();
+        let mut params = *env.params();
+        params.max_speed = 0.1;
+        let error = env.set_params(params).unwrap_err().to_string();
+        assert!(error.contains("static"), "{error}");
+        assert_eq!(env.params().max_speed, 0.07);
+    }
+}
+
+mod cart_pole {
+    use super::*;
+    use gymnasium_envs::classic_control::cart_pole_params::CartPoleParams;
+    use gymnasium_envs::{CartPoleConfig, CartPoleEnv};
+
+    fn env() -> CartPoleEnv {
+        CartPoleEnv::new(CartPoleConfig::default().with_seed(21)).unwrap()
+    }
+
+    #[test]
+    fn it_conforms_to_the_parameter_contract() {
+        let mut env = env();
+        env.reset().unwrap();
+        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+    }
+
+    #[test]
+    fn a_parameter_write_leaves_the_reset_stream_untouched() {
+        let mut env = env();
+        let mut perturbation = CartPoleParams::defaults();
+        perturbation.mass_pole = 0.3;
+        let report = check_params_reset_stability(
+            &mut env,
+            CheckOptions::warning().with_seed(17),
+            perturbation,
+        )
+        .unwrap();
+        assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+    }
+
+    /// The reward variant is the one boolean field in the workspace, so it pins the exactness rule
+    /// the map codec applies to non-`F64` kinds.
+    #[test]
+    fn the_boolean_reward_variant_travels_through_the_map_codec() {
+        let mut env = env();
+        assert!(!env.params().sutton_barto_reward);
+
+        env.set_params_map(&BTreeMap::from([(
+            "sutton_barto_reward".to_string(),
+            InfoValue::Bool(true),
+        )]))
+        .unwrap();
+        assert!(env.params().sutton_barto_reward);
+
+        // An optimiser that only speaks `f64` needs no shim, provided the value is exact.
+        env.set_params_map(&BTreeMap::from([(
+            "sutton_barto_reward".to_string(),
+            InfoValue::F64(0.0),
+        )]))
+        .unwrap();
+        assert!(!env.params().sutton_barto_reward);
+
+        let error = env
+            .set_params_map(&BTreeMap::from([(
+                "sutton_barto_reward".to_string(),
+                InfoValue::F64(0.5),
+            )]))
+            .unwrap_err()
+            .to_string();
+        assert!(error.contains("bool"), "{error}");
+    }
+
+    /// The reward variant changes what a terminated step pays, and nothing else.
+    #[test]
+    fn the_reward_variant_changes_the_terminating_reward() {
+        let mut env = env();
+        env.set_params_map(&BTreeMap::from([
+            ("sutton_barto_reward".to_string(), InfoValue::Bool(true)),
+            // A threshold this tight terminates on the first step from any legal reset.
+            ("force_mag".to_string(), InfoValue::F64(600.0)),
+        ]))
+        .unwrap();
+        env.reset_with(ResetOptions::new().with_seed(3)).unwrap();
+
+        let mut step = env.step(CartPoleEnv::action(1).unwrap()).unwrap();
+        let mut guard = 0;
+        while !step.terminated && guard < 50 {
+            step = env.step(CartPoleEnv::action(1).unwrap()).unwrap();
+            guard += 1;
+        }
+        assert!(step.terminated, "the episode must terminate to be scored");
+        assert_eq!(
+            step.reward, -1.0,
+            "the Sutton and Barto variant pays -1 on termination and 0 elsewhere"
+        );
+    }
+
+    #[test]
+    fn space_defining_parameters_are_refused_after_construction() {
+        let mut env = env();
+        let mut params = *env.params();
+        params.x_threshold = 1.0;
+        let error = env.set_params(params).unwrap_err().to_string();
+        assert!(error.contains("static"), "{error}");
+        assert_eq!(env.params().x_threshold, 2.4);
+    }
+}
+
+mod mountain_car {
+    use super::*;
+    use gymnasium_envs::classic_control::mountain_car_params::MountainCarParams;
+    use gymnasium_envs::{MountainCarConfig, MountainCarEnv};
+
+    fn env() -> MountainCarEnv {
+        MountainCarEnv::new(MountainCarConfig::default().with_seed(23)).unwrap()
+    }
+
+    #[test]
+    fn it_conforms_to_the_parameter_contract() {
+        let mut env = env();
+        env.reset().unwrap();
+        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+    }
+
+    #[test]
+    fn a_parameter_write_leaves_the_reset_stream_untouched() {
+        let mut env = env();
+        let mut perturbation = MountainCarParams::defaults();
+        perturbation.force = 0.002;
+        let report = check_params_reset_stability(
+            &mut env,
+            CheckOptions::warning().with_seed(19),
+            perturbation,
+        )
+        .unwrap();
+        assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+    }
+
+    /// Moving the goal behind the start is the curriculum knob, and it must move no space.
+    #[test]
+    fn moving_the_goal_changes_termination_and_no_space() {
+        let mut env = env();
+        let observation_space_before = format!("{:?}", Env::observation_space(&env));
+        let action_space_before = format!("{:?}", Env::action_space(&env));
+
+        env.set_params_map(&BTreeMap::from([
+            ("goal_position".to_string(), InfoValue::F64(-1.2)),
+            ("goal_velocity".to_string(), InfoValue::F64(-0.07)),
+        ]))
+        .unwrap();
+
+        assert_eq!(
+            observation_space_before,
+            format!("{:?}", Env::observation_space(&env))
+        );
+        assert_eq!(
+            action_space_before,
+            format!("{:?}", Env::action_space(&env))
+        );
+
+        env.reset_with(ResetOptions::new().with_seed(1)).unwrap();
+        let step = env.step(MountainCarEnv::action(0).unwrap()).unwrap();
+        assert!(
+            step.terminated,
+            "a goal every reachable state satisfies must terminate immediately"
+        );
+    }
+
+    #[test]
+    fn space_bounds_are_refused_after_construction() {
+        let mut env = env();
+        let mut params = *env.params();
+        params.max_position = 1.0;
+        let error = env.set_params(params).unwrap_err().to_string();
+        assert!(error.contains("static"), "{error}");
+        assert_eq!(env.params().max_position, 0.6);
+    }
+}
+
+mod point_mass {
+    use super::*;
+    use gymnasium_envs::classic_control::point_mass_params::PointMassParams;
+    use gymnasium_envs::{PointMassConfig, PointMassEnv};
+
+    fn env() -> PointMassEnv {
+        PointMassEnv::new(PointMassConfig::default().with_seed(29)).unwrap()
+    }
+
+    #[test]
+    fn it_conforms_to_the_parameter_contract() {
+        let mut env = env();
+        env.reset().unwrap();
+        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+    }
+
+    #[test]
+    fn a_parameter_write_leaves_the_reset_stream_untouched() {
+        let mut env = env();
+        let mut perturbation = PointMassParams::defaults();
+        perturbation.drag = 0.2;
+        let report = check_params_reset_stability(
+            &mut env,
+            CheckOptions::warning().with_seed(31),
+            perturbation,
+        )
+        .unwrap();
+        assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+    }
+
+    /// Drag is the dynamics knob a randomization loop reaches for, and it must bite immediately.
+    #[test]
+    fn a_drag_change_takes_effect_on_the_next_step() {
+        let mut baseline = env();
+        let mut retargeted = env();
+        baseline
+            .reset_with(ResetOptions::new().with_seed(5))
+            .unwrap();
+        retargeted
+            .reset_with(ResetOptions::new().with_seed(5))
+            .unwrap();
+
+        retargeted
+            .set_params_map(&BTreeMap::from([("drag".to_string(), InfoValue::F64(0.9))]))
+            .unwrap();
+
+        // Drag acts on velocity, and both start at rest, so the first step is identical by
+        // construction: the difference appears on the second.
+        baseline
+            .step(PointMassEnv::action(1.0, 0.0).unwrap())
+            .unwrap();
+        retargeted
+            .step(PointMassEnv::action(1.0, 0.0).unwrap())
+            .unwrap();
+        let a = baseline
+            .step(PointMassEnv::action(1.0, 0.0).unwrap())
+            .unwrap();
+        let b = retargeted
+            .step(PointMassEnv::action(1.0, 0.0).unwrap())
+            .unwrap();
+        assert_ne!(
+            a.observation.as_slice().unwrap(),
+            b.observation.as_slice().unwrap(),
+            "a drag change must alter the transition that follows it"
+        );
+    }
+
+    #[test]
+    fn space_defining_parameters_are_refused_after_construction() {
+        let mut env = env();
+        let mut params = *env.params();
+        params.action_high_x = 2.0;
+        let error = env.set_params(params).unwrap_err().to_string();
+        assert!(error.contains("static"), "{error}");
+        assert_eq!(env.params().action_high_x, 1.0);
+    }
+}
+
+mod acrobot {
+    use super::*;
+    use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
+    use gymnasium_envs::{AcrobotConfig, AcrobotEnv};
+
+    fn env() -> AcrobotEnv {
+        AcrobotEnv::new(AcrobotConfig::default().with_seed(37)).unwrap()
+    }
+
+    #[test]
+    fn it_conforms_to_the_parameter_contract() {
+        let mut env = env();
+        env.reset().unwrap();
+        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+    }
+
+    #[test]
+    fn a_parameter_write_leaves_the_reset_stream_untouched() {
+        let mut env = env();
+        let mut perturbation = AcrobotParams::defaults();
+        perturbation.link_mass_2 = 1.5;
+        let report = check_params_reset_stability(
+            &mut env,
+            CheckOptions::warning().with_seed(41),
+            perturbation,
+        )
+        .unwrap();
+        assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+    }
+
+    /// Acrobot's state is four numbers while its observation is six, so the pinned-state door has
+    /// to be read in state coordinates. This pins that, and that pinning still costs no draw.
+    #[test]
+    fn a_pinned_initial_state_is_installed_exactly_and_consumes_no_draw() {
+        let mut env = env();
+        let reset = env
+            .reset_with(
+                ResetOptions::new()
+                    .with_seed(43)
+                    .with_info(BTreeMap::from([(
+                        "initial_state".to_string(),
+                        InfoValue::List(vec![
+                            InfoValue::F64(0.3),
+                            InfoValue::F64(-0.2),
+                            InfoValue::F64(0.5),
+                            InfoValue::F64(-0.4),
+                        ]),
+                    )])),
+            )
+            .unwrap();
+
+        let observation = reset.observation.as_slice().unwrap().to_vec();
+        assert!((observation[0] - 0.3_f32.cos()).abs() < 1e-6);
+        assert!((observation[1] - 0.3_f32.sin()).abs() < 1e-6);
+        assert!((observation[4] - 0.5).abs() < 1e-6);
+        assert!((observation[5] - (-0.4)).abs() < 1e-6);
+
+        let after_pinned = env
+            .reset_with(ResetOptions::new().with_info(BTreeMap::new()))
+            .unwrap();
+        let mut fresh = AcrobotEnv::new(AcrobotConfig::default().with_seed(37)).unwrap();
+        let first_seeded_draw = fresh.reset_with(ResetOptions::new().with_seed(43)).unwrap();
+        assert_eq!(
+            after_pinned.observation.as_slice().unwrap(),
+            first_seeded_draw.observation.as_slice().unwrap(),
+            "a pinned reset must leave the random stream where the seed put it"
+        );
+    }
+
+    #[test]
+    fn a_pinned_state_outside_the_velocity_limits_is_refused() {
+        let mut env = env();
+        let outcome = env.reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+            "initial_state".to_string(),
+            InfoValue::List(vec![
+                InfoValue::F64(0.0),
+                InfoValue::F64(0.0),
+                InfoValue::F64(1.0e3),
+                InfoValue::F64(0.0),
+            ]),
+        )])));
+        let error = match outcome {
+            Ok(_) => panic!("a velocity outside the observation space must be refused"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("dtheta1"), "{error}");
+    }
+
+    #[test]
+    fn space_defining_parameters_are_refused_after_construction() {
+        let mut env = env();
+        let mut params = *env.params();
+        params.max_vel_1 = 1.0;
+        let error = env.set_params(params).unwrap_err().to_string();
+        assert!(error.contains("static"), "{error}");
+        assert_eq!(env.params().max_vel_1, 4.0 * std::f64::consts::PI);
+    }
+
+    /// The torque behind each discrete action is a dynamics knob, not a space: the action space
+    /// stays `{0, 1, 2}` however hard the actuator pushes, so a randomization loop may write it.
+    #[test]
+    fn the_torque_magnitude_is_writable_and_changes_the_next_transition() {
+        let mut baseline = env();
+        let mut retargeted = env();
+        baseline
+            .reset_with(ResetOptions::new().with_seed(47))
+            .unwrap();
+        retargeted
+            .reset_with(ResetOptions::new().with_seed(47))
+            .unwrap();
+
+        let action_space_before = format!("{:?}", Env::action_space(&retargeted));
+        retargeted
+            .set_params_map(&BTreeMap::from([(
+                "torque_magnitude".to_string(),
+                InfoValue::F64(5.0),
+            )]))
+            .unwrap();
+        assert_eq!(
+            action_space_before,
+            format!("{:?}", Env::action_space(&retargeted))
+        );
+
+        let a = baseline.step(AcrobotEnv::action(2).unwrap()).unwrap();
+        let b = retargeted.step(AcrobotEnv::action(2).unwrap()).unwrap();
+        assert_ne!(
+            a.observation.as_slice().unwrap(),
+            b.observation.as_slice().unwrap(),
+            "a stronger actuator must change the next transition"
+        );
+    }
+}

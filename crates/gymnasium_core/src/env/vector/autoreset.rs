@@ -13,7 +13,7 @@ use super::{
 };
 use crate::env::{Env, RenderOutput};
 use crate::{
-    space::SpaceCompatibility, utils::error::catch_provider_call, EnvironmentOperation,
+    space::SpaceCompatibility, utils::error::catch_provider_call, EnvParams, EnvironmentOperation,
     GymnasiumError, Info, MutationDisposition, Result, Space, VectorOperation,
 };
 
@@ -1119,5 +1119,113 @@ where
             MutationDisposition::ProviderUnknown,
             source,
         ))
+    }
+}
+
+/// Per-lane parameter doors.
+///
+/// These are inherent methods rather than a trait so that a `SyncVectorEnv` over an environment
+/// with no parameters is entirely unaffected: the bound is checked per method, at the call site.
+///
+/// The point of a per-lane door is that an outer procedure can retarget one lane, leaving the
+/// other lanes' trajectories untouched. That is what a level-design or curriculum loop needs
+/// while the batch keeps stepping, and it is why these writes touch no worker state, no space,
+/// and no random number generator.
+impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
+    /// The parameters of one lane.
+    pub fn worker_params(&self, worker_index: usize) -> Result<&E::Params> {
+        let env = self.envs.get(worker_index).ok_or_else(|| {
+            GymnasiumError::ValueError(format!(
+                "worker index {worker_index} is out of range for {} workers",
+                self.envs.len()
+            ))
+        })?;
+        Ok(env.params())
+    }
+
+    /// Retarget one lane, leaving every other lane untouched.
+    pub fn set_worker_params(&mut self, worker_index: usize, params: E::Params) -> Result<()> {
+        self.ensure_mutable_access_allowed()?;
+        let num_envs = self.envs.len();
+        let env = self.envs.get_mut(worker_index).ok_or_else(|| {
+            GymnasiumError::ValueError(format!(
+                "worker index {worker_index} is out of range for {num_envs} workers"
+            ))
+        })?;
+        env.set_params(params)
+            .map_err(|source| GymnasiumError::VectorWorkerError {
+                worker_index,
+                operation: "set_params",
+                source: Box::new(source),
+            })
+    }
+
+    /// Retarget every lane from one parameter set per lane.
+    ///
+    /// The whole batch is validated before any lane is written, so a rejected value in the last
+    /// lane leaves no lane changed and the batch never runs a partially applied level set.
+    pub fn set_all_params(&mut self, params: &[E::Params]) -> Result<()> {
+        self.ensure_mutable_access_allowed()?;
+        if params.len() != self.envs.len() {
+            return Err(GymnasiumError::ValueError(format!(
+                "expected one parameter set per worker ({}), got {}",
+                self.envs.len(),
+                params.len()
+            )));
+        }
+        // Validate the whole batch before writing any lane. A batch that fails halfway would
+        // leave the aggregate running a level set nobody asked for, which is exactly the state an
+        // outer design loop cannot recover from.
+        let schema = E::Params::schema();
+        for (worker_index, candidate) in params.iter().enumerate() {
+            schema
+                .check_values(&candidate.to_values())
+                .and_then(|()| candidate.validate())
+                .map_err(|source| GymnasiumError::VectorWorkerError {
+                    worker_index,
+                    operation: "set_params",
+                    source: Box::new(source),
+                })?;
+        }
+        for (worker_index, candidate) in params.iter().enumerate() {
+            self.envs[worker_index]
+                .set_params(candidate.clone())
+                .map_err(|source| GymnasiumError::VectorWorkerError {
+                    worker_index,
+                    operation: "set_params",
+                    source: Box::new(source),
+                })?;
+        }
+        Ok(())
+    }
+
+    /// Apply the same partial `Dynamic` parameter map to every lane.
+    pub fn set_all_params_map(
+        &mut self,
+        map: &std::collections::BTreeMap<String, crate::InfoValue>,
+    ) -> Result<()> {
+        self.ensure_mutable_access_allowed()?;
+        let mut updated = Vec::with_capacity(self.envs.len());
+        for env in &self.envs {
+            let mut params = env.params().clone();
+            params.apply_map(map, true)?;
+            updated.push(params);
+        }
+        self.set_all_params(&updated)
+    }
+
+    /// Apply a partial `Dynamic` parameter map to ONE lane, leaving every other lane alone.
+    ///
+    /// This is the door a population-based or level-replay loop needs: lanes hold different
+    /// levels at the same time, so a write to one lane must not be a write to the batch.
+    pub fn set_worker_params_map(
+        &mut self,
+        worker_index: usize,
+        map: &std::collections::BTreeMap<String, crate::InfoValue>,
+    ) -> Result<()> {
+        self.ensure_mutable_access_allowed()?;
+        let mut params = self.worker_params(worker_index)?.clone();
+        params.apply_map(map, true)?;
+        self.set_worker_params(worker_index, params)
     }
 }

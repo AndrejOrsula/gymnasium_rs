@@ -1,0 +1,250 @@
+//! The parameter contract as an external consumer sees it.
+//!
+//! The unit tests inside `gymnasium_core` cover the codec rules against a crate-private double.
+//! This suite exists for a different reason: it declares a schema and an [`EnvParams`] impl using
+//! only the crate's public re-exports, so a missing export or a `pub(crate)` type that should be
+//! public fails here rather than in a downstream crate.
+
+use std::collections::BTreeMap;
+
+use gymnasium_core::{
+    EnvParams, GymnasiumError, GymnasiumResult, InfoValue, ParamField, ParamKind, ParamMutability,
+    ParamSchema, Scale, INITIAL_STATE_KEY, IS_SUCCESS_KEY, PARAMS_KEY, TAG_KEY,
+};
+
+/// A two-field cart with one coupled pair, so cross-field validation has a witness.
+#[derive(Clone, Debug, PartialEq)]
+struct CartParams {
+    power: f64,
+    reset_low: f64,
+    reset_high: f64,
+    max_lanes: i64,
+}
+
+const FIELDS: &[ParamField] = &[
+    ParamField::new("power", ParamKind::F64, 0.0015, (1e-5, 1.0))
+        .with_scale(Scale::Log)
+        .with_default_range(0.0005, 0.005)
+        .with_doc("engine power"),
+    ParamField::new("reset_low", ParamKind::F64, -0.6, (-1.2, 0.6)).with_default_range(-0.6, -0.5),
+    ParamField::new("reset_high", ParamKind::F64, -0.4, (-1.2, 0.6))
+        .with_default_range(-0.45, -0.2),
+    ParamField::new("max_lanes", ParamKind::I64, 8.0, (1.0, 1024.0))
+        .with_mutability(ParamMutability::Static),
+];
+
+const SCHEMA: ParamSchema = ParamSchema::new(FIELDS);
+
+impl EnvParams for CartParams {
+    fn schema() -> ParamSchema {
+        SCHEMA
+    }
+
+    fn defaults() -> Self {
+        Self {
+            power: 0.0015,
+            reset_low: -0.6,
+            reset_high: -0.4,
+            max_lanes: 8,
+        }
+    }
+
+    fn to_values(&self) -> Vec<f64> {
+        vec![
+            self.power,
+            self.reset_low,
+            self.reset_high,
+            self.max_lanes as f64,
+        ]
+    }
+
+    fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
+        Ok(Self {
+            power: values[0],
+            reset_low: values[1],
+            reset_high: values[2],
+            max_lanes: values[3] as i64,
+        })
+    }
+
+    fn validate(&self) -> GymnasiumResult<()> {
+        if self.reset_low >= self.reset_high {
+            return Err(GymnasiumError::ValueError(format!(
+                "reset_low ({}) must be below reset_high ({})",
+                self.reset_low, self.reset_high
+            )));
+        }
+        Ok(())
+    }
+}
+
+#[test]
+fn schema_is_well_formed_and_default_ranges_are_box_valid() {
+    SCHEMA.validate_schema().expect("schema is well formed");
+
+    // Every corner of the default randomization box must satisfy the cross-field constraint, so a
+    // sampler never needs to reject a draw it was told to make.
+    let low = SCHEMA.fields()[1].default_range;
+    let high = SCHEMA.fields()[2].default_range;
+    assert!(
+        low.1 < high.0,
+        "default ranges {low:?} and {high:?} overlap, so some sampled level would be invalid"
+    );
+}
+
+#[test]
+fn every_codec_round_trips_through_the_public_api() {
+    let params = CartParams {
+        power: 0.002,
+        reset_low: -0.5,
+        reset_high: -0.3,
+        max_lanes: 16,
+    };
+
+    let mut via_values = CartParams::from_values_checked(&params.to_values()).unwrap();
+    assert_eq!(via_values, params);
+
+    via_values = CartParams::defaults();
+    via_values.apply_map(&params.to_map(), false).unwrap();
+    assert_eq!(via_values, params);
+
+    via_values = CartParams::defaults();
+    via_values.apply_text(&params.to_text(), false).unwrap();
+    assert_eq!(via_values, params);
+}
+
+#[test]
+fn cross_field_constraints_are_enforced_on_every_entry_point() {
+    let inverted = [0.0015, -0.3, -0.5, 8.0];
+    assert!(CartParams::from_values_checked(&inverted).is_err());
+
+    let mut params = CartParams::defaults();
+    let error = params
+        .apply_map(
+            &BTreeMap::from([("reset_low".to_string(), InfoValue::F64(0.0))]),
+            true,
+        )
+        .unwrap_err()
+        .to_string();
+    assert!(error.contains("must be below"), "{error}");
+    assert_eq!(params, CartParams::defaults());
+
+    assert!(params.apply_text("reset_low=0.0", true).is_err());
+    assert_eq!(params, CartParams::defaults());
+}
+
+#[test]
+fn static_fields_are_excluded_from_the_search_projection() {
+    assert_eq!(SCHEMA.searchable_indices(), vec![0, 1, 2]);
+    assert_eq!(SCHEMA.dynamic_indices(), vec![0, 1, 2]);
+    assert_eq!(
+        SCHEMA.field("max_lanes").unwrap().mutability,
+        ParamMutability::Static
+    );
+}
+
+#[test]
+fn provenance_map_is_empty_at_defaults() {
+    assert!(CartParams::defaults().to_non_default_map().is_empty());
+    let mut params = CartParams::defaults();
+    params.power = 0.002;
+    assert_eq!(
+        params.to_non_default_map().keys().collect::<Vec<_>>(),
+        vec!["power"]
+    );
+}
+
+#[test]
+fn reserved_keys_are_published_and_distinct() {
+    let keys = [PARAMS_KEY, INITIAL_STATE_KEY, TAG_KEY, IS_SUCCESS_KEY];
+    let mut unique = keys.to_vec();
+    unique.sort_unstable();
+    unique.dedup();
+    assert_eq!(unique.len(), keys.len(), "reserved keys must be distinct");
+    assert_eq!(PARAMS_KEY, "params");
+    assert_eq!(INITIAL_STATE_KEY, "initial_state");
+    assert_eq!(TAG_KEY, "tag");
+    assert_eq!(IS_SUCCESS_KEY, "is_success");
+}
+
+#[test]
+fn strict_and_parameter_aware_reset_doors_differ_only_in_vocabulary() {
+    use gymnasium_core::ResetOptions;
+
+    let plain = ResetOptions::new().with_seed(7);
+    assert_eq!(plain.native_scalar_seed().unwrap(), Some(7));
+    let decoded = plain.native_scalar_reset().unwrap();
+    assert_eq!(decoded.seed, Some(7));
+    assert!(decoded.params.is_none() && decoded.initial_state.is_none() && decoded.tag.is_none());
+
+    let with_params = ResetOptions::new().with_seed(7).with_info(BTreeMap::from([
+        (
+            PARAMS_KEY.to_string(),
+            InfoValue::Map(BTreeMap::from([(
+                "power".to_string(),
+                InfoValue::F64(0.002),
+            )])),
+        ),
+        (
+            INITIAL_STATE_KEY.to_string(),
+            InfoValue::List(vec![InfoValue::F64(-0.5), InfoValue::I64(0)]),
+        ),
+        (
+            TAG_KEY.to_string(),
+            InfoValue::String("trial-3".to_string()),
+        ),
+    ]));
+
+    // The strict door refuses the reserved keys, so adding parameter support to one environment
+    // never widens what a seed-only sibling accepts.
+    assert!(with_params.native_scalar_seed().is_err());
+
+    let decoded = with_params.native_scalar_reset().unwrap();
+    assert_eq!(decoded.seed, Some(7));
+    assert_eq!(decoded.initial_state, Some(vec![-0.5, 0.0]));
+    assert_eq!(decoded.tag, Some("trial-3"));
+
+    let mut params = CartParams::defaults();
+    params.apply_map(decoded.params.unwrap(), true).unwrap();
+    assert_eq!(params.power, 0.002);
+}
+
+#[test]
+fn unreserved_reset_keys_are_reported_as_unsupported() {
+    use gymnasium_core::ResetOptions;
+
+    let options = ResetOptions::new().with_info(BTreeMap::from([
+        (TAG_KEY.to_string(), InfoValue::String("ok".to_string())),
+        ("level".to_string(), InfoValue::I64(2)),
+    ]));
+    let error = options.native_scalar_reset().unwrap_err();
+    match error {
+        GymnasiumError::UnsupportedResetOptions { info_keys, .. } => {
+            assert_eq!(info_keys, vec!["level".to_string()], "only the unknown key");
+        }
+        other => panic!("expected UnsupportedResetOptions, got {other:?}"),
+    }
+}
+
+#[test]
+fn reserved_reset_keys_reject_wrongly_typed_payloads() {
+    use gymnasium_core::ResetOptions;
+
+    for (key, value) in [
+        (PARAMS_KEY, InfoValue::F64(1.0)),
+        (INITIAL_STATE_KEY, InfoValue::F64(1.0)),
+        (TAG_KEY, InfoValue::I64(1)),
+    ] {
+        let options =
+            ResetOptions::new().with_info(BTreeMap::from([(key.to_string(), value.clone())]));
+        let error = options.native_scalar_reset().unwrap_err().to_string();
+        assert!(error.contains(key), "{error}");
+    }
+
+    let options = ResetOptions::new().with_info(BTreeMap::from([(
+        INITIAL_STATE_KEY.to_string(),
+        InfoValue::List(vec![InfoValue::String("x".to_string())]),
+    )]));
+    let error = options.native_scalar_reset().unwrap_err().to_string();
+    assert!(error.contains("only numbers"), "{error}");
+}

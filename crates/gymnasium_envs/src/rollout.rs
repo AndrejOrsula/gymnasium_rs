@@ -3,18 +3,19 @@
 use gymnasium_core::{
     space::SpaceSampleUniform,
     telemetry::{RunId, TELEMETRY_SCHEMA_VERSION},
-    AutoResetMode, DatasetMetadata, Env, EnvSpec, Episode, GymnasiumError, GymnasiumResult, Info,
-    RecorderOptions, ScalarTrajectoryRecorder, TensorRecord, TrajectoryBatch, TrajectoryWriter,
-    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorTrajectoryRecorder, VectorWorkerStep,
+    AutoResetMode, DType, DatasetMetadata, Env, EnvSpec, Episode, GymnasiumError, GymnasiumResult,
+    Info, RecorderOptions, ScalarTrajectoryRecorder, TensorRecord, TrajectoryBatch,
+    TrajectoryWriter, VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorTrajectoryRecorder,
+    VectorWorkerStep,
 };
 use rand::SeedableRng;
 
 use crate::{
     catalog::{
-        AnyNativeEnv, AnyNativeVectorEnv, NativeCapability, NativeEnvCatalog, NativeEnvConfig,
-        NativeVectorEnvConfig,
+        AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
+        NativeCapability, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig,
     },
-    classic_control::{render_mode_produces_text, DiscreteAction},
+    classic_control::{render_mode_produces_text, Observation},
     preview::run_with_cleanup,
 };
 
@@ -27,6 +28,7 @@ pub struct NativeRolloutConfig {
     render_mode: gymnasium_core::RenderMode,
     metadata_name: String,
     tags: Vec<(String, String)>,
+    params: std::collections::BTreeMap<String, gymnasium_core::InfoValue>,
 }
 
 impl NativeRolloutConfig {
@@ -42,7 +44,29 @@ impl NativeRolloutConfig {
                 ("schema".to_string(), "experimental".to_string()),
                 ("env_source".to_string(), "rust".to_string()),
             ],
+            params: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// Construction-time parameter overrides applied before the environment exists.
+    ///
+    /// Recorded runs carry the overrides in two places on purpose: here, where they change the
+    /// simulated world, and in the dataset metadata tags, where they say which world was
+    /// recorded. A dataset whose parameters were not the defaults is otherwise
+    /// indistinguishable from one whose were.
+    #[must_use]
+    pub fn with_params_map(
+        mut self,
+        params: std::collections::BTreeMap<String, gymnasium_core::InfoValue>,
+    ) -> Self {
+        self.params = params;
+        self
+    }
+
+    /// Construction-time parameter overrides carried by this config.
+    #[must_use]
+    pub const fn params(&self) -> &std::collections::BTreeMap<String, gymnasium_core::InfoValue> {
+        &self.params
     }
 
     #[must_use]
@@ -125,6 +149,7 @@ pub struct NativeVectorRolloutConfig {
     auto_reset_mode: VectorAutoResetMode,
     metadata_name: String,
     tags: Vec<(String, String)>,
+    params: std::collections::BTreeMap<String, gymnasium_core::InfoValue>,
 }
 
 impl NativeVectorRolloutConfig {
@@ -143,7 +168,28 @@ impl NativeVectorRolloutConfig {
                 ("env_source".to_string(), "rust".to_string()),
                 ("rollout_kind".to_string(), "vector".to_string()),
             ],
+            params: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// Construction-time parameter overrides applied to every lane before it exists.
+    ///
+    /// Recorded runs carry the overrides in two places on purpose: here, where they change the
+    /// simulated world, and in the dataset metadata tags, where they say which world was
+    /// recorded.
+    #[must_use]
+    pub fn with_params_map(
+        mut self,
+        params: std::collections::BTreeMap<String, gymnasium_core::InfoValue>,
+    ) -> Self {
+        self.params = params;
+        self
+    }
+
+    /// Construction-time parameter overrides carried by this config.
+    #[must_use]
+    pub const fn params(&self) -> &std::collections::BTreeMap<String, gymnasium_core::InfoValue> {
+        &self.params
     }
 
     #[must_use]
@@ -240,15 +286,15 @@ impl NativeVectorRolloutConfig {
 /// are not bounded. Use [`NativeRolloutRecorder::record_rollout_to`] to stream
 /// completed episodes through a [`TrajectoryWriter`] with bounded buffering.
 #[derive(Clone, Debug)]
-pub struct NativeRecordedRollout {
+pub struct NativeRecordedRollout<A = usize> {
     spec: EnvSpec,
     reset_observation: TensorRecord<f32>,
     reset_render_text: String,
-    steps: Vec<NativeRecordedStep>,
-    batch: TrajectoryBatch<f32, usize, f32>,
+    steps: Vec<NativeRecordedStep<A>>,
+    batch: TrajectoryBatch<f32, A, f32>,
 }
 
-impl NativeRecordedRollout {
+impl<A: DType> NativeRecordedRollout<A> {
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec
@@ -268,17 +314,17 @@ impl NativeRecordedRollout {
     }
 
     #[must_use]
-    pub fn steps(&self) -> &[NativeRecordedStep] {
+    pub fn steps(&self) -> &[NativeRecordedStep<A>] {
         &self.steps
     }
 
     #[must_use]
-    pub const fn trajectory_batch(&self) -> &TrajectoryBatch<f32, usize, f32> {
+    pub const fn trajectory_batch(&self) -> &TrajectoryBatch<f32, A, f32> {
         &self.batch
     }
 
     #[must_use]
-    pub fn into_trajectory_batch(self) -> TrajectoryBatch<f32, usize, f32> {
+    pub fn into_trajectory_batch(self) -> TrajectoryBatch<f32, A, f32> {
         self.batch
     }
 }
@@ -289,9 +335,9 @@ impl NativeRecordedRollout {
 /// action, observation, reward, terminal flags, and the environment's
 /// unfiltered step info.
 #[derive(Clone, Debug)]
-pub struct NativeRecordedStep {
+pub struct NativeRecordedStep<A = usize> {
     step_index: u64,
-    action: TensorRecord<usize>,
+    action: TensorRecord<A>,
     observation: TensorRecord<f32>,
     reward: f32,
     terminated: bool,
@@ -300,14 +346,14 @@ pub struct NativeRecordedStep {
     render_text: String,
 }
 
-impl NativeRecordedStep {
+impl<A: DType> NativeRecordedStep<A> {
     #[must_use]
     pub const fn step_index(&self) -> u64 {
         self.step_index
     }
 
     #[must_use]
-    pub const fn action(&self) -> &TensorRecord<usize> {
+    pub const fn action(&self) -> &TensorRecord<A> {
         &self.action
     }
 
@@ -356,17 +402,17 @@ impl NativeRecordedStep {
 /// [`NativeRolloutRecorder::record_vector_rollout_to`] to stream completed
 /// episodes through a [`TrajectoryWriter`] with bounded buffering.
 #[derive(Clone, Debug)]
-pub struct NativeRecordedVectorRollout {
+pub struct NativeRecordedVectorRollout<A = usize> {
     spec: EnvSpec,
     num_envs: usize,
     auto_reset_mode: VectorAutoResetMode,
     reset_observations: TensorRecord<f32>,
     reset_render_texts: Vec<String>,
-    steps: Vec<NativeRecordedVectorStep>,
-    batch: TrajectoryBatch<f32, usize, f32>,
+    steps: Vec<NativeRecordedVectorStep<A>>,
+    batch: TrajectoryBatch<f32, A, f32>,
 }
 
-impl NativeRecordedVectorRollout {
+impl<A: DType> NativeRecordedVectorRollout<A> {
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec
@@ -397,17 +443,17 @@ impl NativeRecordedVectorRollout {
     }
 
     #[must_use]
-    pub fn steps(&self) -> &[NativeRecordedVectorStep] {
+    pub fn steps(&self) -> &[NativeRecordedVectorStep<A>] {
         &self.steps
     }
 
     #[must_use]
-    pub const fn trajectory_batch(&self) -> &TrajectoryBatch<f32, usize, f32> {
+    pub const fn trajectory_batch(&self) -> &TrajectoryBatch<f32, A, f32> {
         &self.batch
     }
 
     #[must_use]
-    pub fn into_trajectory_batch(self) -> TrajectoryBatch<f32, usize, f32> {
+    pub fn into_trajectory_batch(self) -> TrajectoryBatch<f32, A, f32> {
         self.batch
     }
 }
@@ -420,9 +466,9 @@ impl NativeRecordedVectorRollout {
 /// `final_infos`), and the worker-step classification, so no transition fact
 /// retained by [`TrajectoryBatch`] is dropped here.
 #[derive(Clone, Debug)]
-pub struct NativeRecordedVectorStep {
+pub struct NativeRecordedVectorStep<A = usize> {
     step_index: u64,
-    actions: TensorRecord<usize>,
+    actions: TensorRecord<A>,
     observations: TensorRecord<f32>,
     rewards: Vec<f32>,
     terminations: Vec<bool>,
@@ -436,14 +482,14 @@ pub struct NativeRecordedVectorStep {
     render_texts: Vec<String>,
 }
 
-impl NativeRecordedVectorStep {
+impl<A: DType> NativeRecordedVectorStep<A> {
     #[must_use]
     pub const fn step_index(&self) -> u64 {
         self.step_index
     }
 
     #[must_use]
-    pub const fn actions(&self) -> &TensorRecord<usize> {
+    pub const fn actions(&self) -> &TensorRecord<A> {
         &self.actions
     }
 
@@ -757,14 +803,15 @@ impl StreamProgress {
         self.peak_active_episode_bytes = self.peak_active_episode_bytes.max(bytes);
     }
 
-    fn write_chunk<W>(
+    fn write_chunk<A, W>(
         &mut self,
         writer: &mut W,
         metadata: &DatasetMetadata,
-        episodes: Vec<Episode<f32, usize, f32>>,
+        episodes: Vec<Episode<f32, A, f32>>,
     ) -> GymnasiumResult<()>
     where
-        W: TrajectoryWriter<f32, usize, f32>,
+        A: DType,
+        W: TrajectoryWriter<f32, A, f32>,
     {
         if episodes.is_empty() {
             return Ok(());
@@ -781,14 +828,15 @@ impl StreamProgress {
     /// one batch is always written so empty rollouts remain readable. The
     /// active count is supplied separately so final active episodes do not
     /// inflate completed-buffer metrics.
-    fn finish<W>(
+    fn finish<A, W>(
         &mut self,
         writer: &mut W,
-        final_batch: &TrajectoryBatch<f32, usize, f32>,
+        final_batch: &TrajectoryBatch<f32, A, f32>,
         final_active_episodes: usize,
     ) -> GymnasiumResult<()>
     where
-        W: TrajectoryWriter<f32, usize, f32>,
+        A: DType,
+        W: TrajectoryWriter<f32, A, f32>,
     {
         let completed_in_final_batch = final_batch.len().saturating_sub(final_active_episodes);
         self.observe_buffered(completed_in_final_batch);
@@ -824,6 +872,88 @@ impl StreamProgress {
     }
 }
 
+/// A scalar catalog environment that the recorder can drive for either action family.
+///
+/// Both erased families already agree on observations, rewards, and info; they differ only in
+/// action dtype and tensor type. Naming that agreement here lets one recording implementation
+/// serve both, which is what removes the last "discrete-only" capability from the catalog.
+pub trait RecordableScalarEnv:
+    Env<DType = f32, TensorLike = Observation, RewardType = f32, InfoType = Info> + Sized
+{
+    /// Construct this family from the catalog, failing if the row is of the other family.
+    fn make_from_catalog(catalog: &NativeEnvCatalog, cfg: NativeEnvConfig)
+        -> GymnasiumResult<Self>;
+
+    /// Render one frame as text, or an empty string when the mode produces none.
+    fn render_text_frame(&mut self) -> GymnasiumResult<String>;
+}
+
+impl RecordableScalarEnv for AnyNativeEnv {
+    fn make_from_catalog(
+        catalog: &NativeEnvCatalog,
+        cfg: NativeEnvConfig,
+    ) -> GymnasiumResult<Self> {
+        catalog.make_discrete(cfg)
+    }
+
+    fn render_text_frame(&mut self) -> GymnasiumResult<String> {
+        self.render_text()
+    }
+}
+
+impl RecordableScalarEnv for AnyNativeContinuousEnv {
+    fn make_from_catalog(
+        catalog: &NativeEnvCatalog,
+        cfg: NativeEnvConfig,
+    ) -> GymnasiumResult<Self> {
+        catalog.make_continuous(cfg)
+    }
+
+    fn render_text_frame(&mut self) -> GymnasiumResult<String> {
+        self.render_text()
+    }
+}
+
+/// A vector catalog environment that the recorder can drive for either action family.
+pub trait RecordableVectorEnv:
+    VectorEnv<DType = f32, TensorLike = Observation, RewardType = f32> + Sized
+{
+    /// Construct this family from the catalog, failing if the row is of the other family.
+    fn make_from_catalog(
+        catalog: &NativeEnvCatalog,
+        cfg: NativeVectorEnvConfig,
+    ) -> GymnasiumResult<Self>;
+
+    /// Render one frame per lane as text.
+    fn render_text_frames(&mut self) -> GymnasiumResult<Vec<String>>;
+}
+
+impl RecordableVectorEnv for AnyNativeVectorEnv {
+    fn make_from_catalog(
+        catalog: &NativeEnvCatalog,
+        cfg: NativeVectorEnvConfig,
+    ) -> GymnasiumResult<Self> {
+        catalog.make_discrete_vector(cfg)
+    }
+
+    fn render_text_frames(&mut self) -> GymnasiumResult<Vec<String>> {
+        self.render_texts()
+    }
+}
+
+impl RecordableVectorEnv for AnyNativeContinuousVectorEnv {
+    fn make_from_catalog(
+        catalog: &NativeEnvCatalog,
+        cfg: NativeVectorEnvConfig,
+    ) -> GymnasiumResult<Self> {
+        catalog.make_continuous_vector(cfg)
+    }
+
+    fn render_text_frames(&mut self) -> GymnasiumResult<Vec<String>> {
+        self.render_texts()
+    }
+}
+
 /// Captures scalar and vector rollouts for Rust-native environments.
 pub struct NativeRolloutRecorder<'catalog> {
     catalog: &'catalog NativeEnvCatalog,
@@ -852,6 +982,29 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         &self,
         cfg: NativeRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedRollout> {
+        self.record_rollout_for::<AnyNativeEnv>(cfg)
+    }
+
+    /// Records a scalar continuous-action rollout and materializes it in memory.
+    ///
+    /// The continuous twin of [`Self::record_rollout`], separate only because the recorded action
+    /// dtype is part of the returned type.
+    pub fn record_continuous_rollout(
+        &self,
+        cfg: NativeRolloutConfig,
+    ) -> GymnasiumResult<NativeRecordedRollout<f32>> {
+        self.record_rollout_for::<AnyNativeContinuousEnv>(cfg)
+    }
+
+    fn record_rollout_for<E>(
+        &self,
+        cfg: NativeRolloutConfig,
+    ) -> GymnasiumResult<NativeRecordedRollout<E::ActionDType>>
+    where
+        E: RecordableScalarEnv,
+        E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
+        E::ActionTensorLike: Clone,
+    {
         // Lifecycle span per the `gymnasium_core::telemetry` contract: each
         // recorded-rollout operation is one lifecycle unit with its own run ID.
         let span = tracing::info_span!(
@@ -869,30 +1022,31 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         // produces them; other modes record empty frames instead of coercing
         // typed output (or no output) into text.
         let capture_render_text = render_mode_produces_text(cfg.render_mode());
-        let env = self.catalog.make(
+        let env = E::make_from_catalog(
+            self.catalog,
             NativeEnvConfig::new(cfg.env_id())
                 .with_seed(cfg.seed())
-                .with_render_mode(cfg.render_mode().clone()),
+                .with_render_mode(cfg.render_mode().clone())
+                .with_params_map(cfg.params().clone()),
         )?;
         let (reset_observation, reset_render_text, steps, batch) = run_with_cleanup(
             env,
             |env| {
                 let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
-                let mut recorder =
-                    ScalarTrajectoryRecorder::<AnyNativeEnv>::new(RecorderOptions::default());
+                let mut recorder = ScalarTrajectoryRecorder::<E>::new(RecorderOptions::default());
 
                 let reset = env.reset()?;
                 let reset_observation = TensorRecord::from_tensor(&reset.observation)?;
                 recorder.record_reset(&reset.observation, &reset.info)?;
                 let reset_render_text = if capture_render_text {
-                    env.render_text()?
+                    env.render_text_frame()?
                 } else {
                     String::new()
                 };
 
                 let mut steps = Vec::with_capacity(step_capacity_hint(cfg.steps()));
                 for step_index in 1..=cfg.steps() {
-                    let action: DiscreteAction = env.action_space().sample(&mut rng)?;
+                    let action = Env::action_space(env).sample(&mut rng)?;
                     let step = env.step(action.clone())?;
                     let action_record = TensorRecord::from_tensor(&action)?;
                     let observation_record = TensorRecord::from_tensor(&step.observation)?;
@@ -905,7 +1059,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                         &step.info,
                     )?;
                     let render_text = if capture_render_text {
-                        env.render_text()?
+                        env.render_text_frame()?
                     } else {
                         String::new()
                     };
@@ -931,7 +1085,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 let batch = recorder.into_trajectory_batch(metadata_from_spec(&cfg, &spec));
                 Ok((reset_observation, reset_render_text, steps, batch))
             },
-            |env: &mut AnyNativeEnv| env.close(),
+            |env: &mut E| env.close(),
         )?;
 
         tracing::info!(
@@ -962,6 +1116,26 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         &self,
         cfg: NativeVectorRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedVectorRollout> {
+        self.record_vector_rollout_for::<AnyNativeVectorEnv>(cfg)
+    }
+
+    /// Records a continuous-action vector rollout and materializes it in memory.
+    pub fn record_continuous_vector_rollout(
+        &self,
+        cfg: NativeVectorRolloutConfig,
+    ) -> GymnasiumResult<NativeRecordedVectorRollout<f32>> {
+        self.record_vector_rollout_for::<AnyNativeContinuousVectorEnv>(cfg)
+    }
+
+    fn record_vector_rollout_for<E>(
+        &self,
+        cfg: NativeVectorRolloutConfig,
+    ) -> GymnasiumResult<NativeRecordedVectorRollout<E::ActionDType>>
+    where
+        E: RecordableVectorEnv,
+        E::BatchedActionSpace: SpaceSampleUniform<E::ActionDType, E::BatchedActionTensorLike>,
+        E::BatchedActionTensorLike: Clone,
+    {
         let span = tracing::info_span!(
             "gymnasium.rollout.record",
             environment_id = cfg.env_id(),
@@ -979,17 +1153,19 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         // produces them; other modes record empty per-worker frames instead of
         // coercing typed output (or no output) into text.
         let capture_render_text = render_mode_produces_text(cfg.render_mode());
-        let env = self.catalog.make_vector(
+        let env = E::make_from_catalog(
+            self.catalog,
             NativeVectorEnvConfig::new(cfg.env_id(), cfg.num_envs())
                 .with_seed(cfg.seed())
                 .with_render_mode(cfg.render_mode().clone())
-                .with_auto_reset_mode(cfg.auto_reset_mode()),
+                .with_auto_reset_mode(cfg.auto_reset_mode())
+                .with_params_map(cfg.params().clone()),
         )?;
         let (reset_observations, reset_render_texts, steps, batch) = run_with_cleanup(
             env,
             |env| {
                 let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
-                let mut recorder = VectorTrajectoryRecorder::<f32, usize, f32>::new(
+                let mut recorder = VectorTrajectoryRecorder::<f32, E::ActionDType, f32>::new(
                     cfg.num_envs(),
                     RecorderOptions::default()
                         .with_auto_reset_mode(dataset_auto_reset_mode(cfg.auto_reset_mode())),
@@ -999,21 +1175,21 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 let reset_observations = TensorRecord::from_tensor(&reset.observations)?;
                 recorder.record_reset(env, &reset)?;
                 let reset_render_texts = if capture_render_text {
-                    env.render_texts()?
+                    env.render_text_frames()?
                 } else {
                     vec![String::new(); cfg.num_envs()]
                 };
 
                 let mut steps = Vec::with_capacity(step_capacity_hint(cfg.steps()));
                 for step_index in 1..=cfg.steps() {
-                    let actions: DiscreteAction = env.batched_action_space().sample(&mut rng)?;
+                    let actions = VectorEnv::batched_action_space(env).sample(&mut rng)?;
                     let step = env.step(actions.clone())?;
                     let action_record = TensorRecord::from_tensor(&actions)?;
                     let observation_record = TensorRecord::from_tensor(&step.observations)?;
                     recorder.record_step(env, &actions, &step)?;
                     let worker_steps = step.worker_steps(cfg.num_envs())?;
                     let render_texts = if capture_render_text {
-                        env.render_texts()?
+                        env.render_text_frames()?
                     } else {
                         vec![String::new(); cfg.num_envs()]
                     };
@@ -1059,7 +1235,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 let batch = recorder.into_trajectory_batch(metadata);
                 Ok((reset_observations, reset_render_texts, steps, batch))
             },
-            |env: &mut AnyNativeVectorEnv| env.close(),
+            |env: &mut E| env.close(),
         )?;
 
         tracing::info!(
@@ -1101,7 +1277,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
     where
         W: TrajectoryWriter<f32, usize, f32>,
     {
-        self.record_rollout_to_with_observer_inner(
+        self.record_rollout_to_with_observer_inner::<AnyNativeEnv, _, _, _>(
             cfg,
             chunking,
             writer,
@@ -1127,7 +1303,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         ResetObserver: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
         StepObserver: FnMut(&NativeRecordedStep) -> GymnasiumResult<()>,
     {
-        self.record_rollout_to_with_observer_inner(
+        self.record_rollout_to_with_observer_inner::<AnyNativeEnv, _, _, _>(
             cfg,
             chunking,
             writer,
@@ -1137,7 +1313,31 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         )
     }
 
-    fn record_rollout_to_with_observer_inner<W, ResetObserver, StepObserver>(
+    /// Streams a continuous-action scalar rollout, with observers, to a writer.
+    pub fn record_continuous_rollout_to_with_observer<W, ResetObserver, StepObserver>(
+        &self,
+        cfg: NativeRolloutConfig,
+        chunking: NativeRolloutChunking,
+        writer: &mut W,
+        observe_reset: ResetObserver,
+        observe_step: StepObserver,
+    ) -> GymnasiumResult<NativeStreamedRolloutReport>
+    where
+        W: TrajectoryWriter<f32, f32, f32>,
+        ResetObserver: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
+        StepObserver: FnMut(&NativeRecordedStep<f32>) -> GymnasiumResult<()>,
+    {
+        self.record_rollout_to_with_observer_inner::<AnyNativeContinuousEnv, _, _, _>(
+            cfg,
+            chunking,
+            writer,
+            observe_reset,
+            observe_step,
+            StreamObserverMode::Full,
+        )
+    }
+
+    fn record_rollout_to_with_observer_inner<E, W, ResetObserver, StepObserver>(
         &self,
         cfg: NativeRolloutConfig,
         chunking: NativeRolloutChunking,
@@ -1147,9 +1347,12 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         observer_mode: StreamObserverMode,
     ) -> GymnasiumResult<NativeStreamedRolloutReport>
     where
-        W: TrajectoryWriter<f32, usize, f32>,
+        E: RecordableScalarEnv,
+        E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
+        E::ActionTensorLike: Clone,
+        W: TrajectoryWriter<f32, E::ActionDType, f32>,
         ResetObserver: FnMut(&TensorRecord<f32>, &str) -> GymnasiumResult<()>,
-        StepObserver: FnMut(&NativeRecordedStep) -> GymnasiumResult<()>,
+        StepObserver: FnMut(&NativeRecordedStep<E::ActionDType>) -> GymnasiumResult<()>,
     {
         let span = tracing::info_span!(
             "gymnasium.rollout.record_to",
@@ -1190,19 +1393,19 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             }
         }
         let metadata = metadata_from_spec(&cfg, &spec);
-        let env = self
-            .catalog
-            .make(
-                NativeEnvConfig::new(cfg.env_id())
-                    .with_seed(cfg.seed())
-                    .with_render_mode(cfg.render_mode().clone()),
-            )
-            .map_err(|error| progress.abort_error(error))?;
+        let env = E::make_from_catalog(
+            self.catalog,
+            NativeEnvConfig::new(cfg.env_id())
+                .with_seed(cfg.seed())
+                .with_render_mode(cfg.render_mode().clone())
+                .with_params_map(cfg.params().clone()),
+        )
+        .map_err(|error| progress.abort_error(error))?;
         let result = run_with_cleanup(
             env,
             |env| {
                 let mut rng = rand::rngs::StdRng::seed_from_u64(cfg.seed());
-                let mut recorder = ScalarTrajectoryRecorder::<AnyNativeEnv>::new(
+                let mut recorder = ScalarTrajectoryRecorder::<E>::new(
                     RecorderOptions::default()
                         .with_max_active_episode_transitions(
                             chunking.max_active_episode_transitions(),
@@ -1219,7 +1422,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 recorder.record_reset(&reset.observation, &reset.info)?;
                 if observer_mode == StreamObserverMode::Full {
                     let reset_render_text = if render_mode_produces_text(cfg.render_mode()) {
-                        env.render_text()?
+                        env.render_text_frame()?
                     } else {
                         String::new()
                     };
@@ -1237,7 +1440,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
 
                 let mut recorded_steps = 0_u64;
                 for step_index in 1..=cfg.steps() {
-                    let action: DiscreteAction = env.action_space().sample(&mut rng)?;
+                    let action = Env::action_space(env).sample(&mut rng)?;
                     let step = env.step(action.clone())?;
                     if observer_mode == StreamObserverMode::Full {
                         let action_record = TensorRecord::from_tensor(&action)?;
@@ -1252,7 +1455,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                         )?;
                         recorded_steps += 1;
                         let render_text = if render_mode_produces_text(cfg.render_mode()) {
-                            env.render_text()?
+                            env.render_text_frame()?
                         } else {
                             String::new()
                         };
@@ -1300,7 +1503,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 progress.finish(writer, &final_batch, final_active_episodes)?;
                 Ok(recorded_steps)
             },
-            |env: &mut AnyNativeEnv| env.close(),
+            |env: &mut E| env.close(),
         );
         let recorded_steps = result.map_err(|error| progress.abort_error(error))?;
 
@@ -1340,7 +1543,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
     where
         W: TrajectoryWriter<f32, usize, f32>,
     {
-        self.record_vector_rollout_to_with_observer_inner(
+        self.record_vector_rollout_to_with_observer_inner::<AnyNativeVectorEnv, _, _, _, _>(
             cfg,
             chunking,
             writer,
@@ -1365,7 +1568,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         W: TrajectoryWriter<f32, usize, f32>,
         F: FnMut(u64, &[VectorWorkerStep]) -> GymnasiumResult<()>,
     {
-        self.record_vector_rollout_to_with_observer_inner(
+        self.record_vector_rollout_to_with_observer_inner::<AnyNativeVectorEnv, _, _, _, _>(
             cfg,
             chunking,
             writer,
@@ -1392,7 +1595,32 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         ResetObserver: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
         StepObserver: FnMut(&NativeRecordedVectorStep) -> GymnasiumResult<()>,
     {
-        self.record_vector_rollout_to_with_observer_inner(
+        self.record_vector_rollout_to_with_observer_inner::<AnyNativeVectorEnv, _, _, _, _>(
+            cfg,
+            chunking,
+            writer,
+            observe_reset,
+            observe_step,
+            |_step_index, _worker_steps| Ok(()),
+            StreamObserverMode::Full,
+        )
+    }
+
+    /// Streams a continuous-action vector rollout, with observers, to a writer.
+    pub fn record_continuous_vector_rollout_to_with_observer<W, ResetObserver, StepObserver>(
+        &self,
+        cfg: NativeVectorRolloutConfig,
+        chunking: NativeRolloutChunking,
+        writer: &mut W,
+        observe_reset: ResetObserver,
+        observe_step: StepObserver,
+    ) -> GymnasiumResult<NativeStreamedRolloutReport>
+    where
+        W: TrajectoryWriter<f32, f32, f32>,
+        ResetObserver: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
+        StepObserver: FnMut(&NativeRecordedVectorStep<f32>) -> GymnasiumResult<()>,
+    {
+        self.record_vector_rollout_to_with_observer_inner::<AnyNativeContinuousVectorEnv, _, _, _, _>(
             cfg,
             chunking,
             writer,
@@ -1405,6 +1633,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
 
     #[allow(clippy::too_many_arguments)]
     fn record_vector_rollout_to_with_observer_inner<
+        E,
         W,
         ResetObserver,
         FullStepObserver,
@@ -1420,9 +1649,12 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         observer_mode: StreamObserverMode,
     ) -> GymnasiumResult<NativeStreamedRolloutReport>
     where
-        W: TrajectoryWriter<f32, usize, f32>,
+        E: RecordableVectorEnv,
+        E::BatchedActionSpace: SpaceSampleUniform<E::ActionDType, E::BatchedActionTensorLike>,
+        E::BatchedActionTensorLike: Clone,
+        W: TrajectoryWriter<f32, E::ActionDType, f32>,
         ResetObserver: FnMut(&TensorRecord<f32>, &[String]) -> GymnasiumResult<()>,
-        FullStepObserver: FnMut(&NativeRecordedVectorStep) -> GymnasiumResult<()>,
+        FullStepObserver: FnMut(&NativeRecordedVectorStep<E::ActionDType>) -> GymnasiumResult<()>,
         StepObserver: FnMut(u64, &[VectorWorkerStep]) -> GymnasiumResult<()>,
     {
         let span = tracing::info_span!(
@@ -1468,15 +1700,15 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         let metadata = metadata_from_spec(&cfg, &spec)
             .with_tag("num_envs", cfg.num_envs().to_string())
             .with_tag("auto_reset_mode", cfg.auto_reset_mode().as_str());
-        let env = self
-            .catalog
-            .make_vector(
-                NativeVectorEnvConfig::new(cfg.env_id(), cfg.num_envs())
-                    .with_seed(cfg.seed())
-                    .with_render_mode(cfg.render_mode().clone())
-                    .with_auto_reset_mode(cfg.auto_reset_mode()),
-            )
-            .map_err(|error| progress.abort_error(error))?;
+        let env = E::make_from_catalog(
+            self.catalog,
+            NativeVectorEnvConfig::new(cfg.env_id(), cfg.num_envs())
+                .with_seed(cfg.seed())
+                .with_render_mode(cfg.render_mode().clone())
+                .with_auto_reset_mode(cfg.auto_reset_mode())
+                .with_params_map(cfg.params().clone()),
+        )
+        .map_err(|error| progress.abort_error(error))?;
         let result = run_with_cleanup(
             env,
             |env| {
@@ -1485,7 +1717,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                     .with_auto_reset_mode(dataset_auto_reset_mode(cfg.auto_reset_mode()))
                     .with_max_active_episode_transitions(chunking.max_active_episode_transitions())
                     .with_max_active_episode_bytes(chunking.max_active_episode_bytes());
-                let mut recorder = VectorTrajectoryRecorder::<f32, usize, f32>::new(
+                let mut recorder = VectorTrajectoryRecorder::<f32, E::ActionDType, f32>::new(
                     cfg.num_envs(),
                     recorder_options,
                 );
@@ -1499,7 +1731,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 recorder.record_reset(env, &reset)?;
                 if observer_mode == StreamObserverMode::Full {
                     let reset_render_texts = if render_mode_produces_text(cfg.render_mode()) {
-                        env.render_texts()?
+                        env.render_text_frames()?
                     } else {
                         vec![String::new(); cfg.num_envs()]
                     };
@@ -1517,7 +1749,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
 
                 let mut recorded_steps = 0_u64;
                 for step_index in 1..=cfg.steps() {
-                    let actions: DiscreteAction = env.batched_action_space().sample(&mut rng)?;
+                    let actions = VectorEnv::batched_action_space(env).sample(&mut rng)?;
                     let step = env.step(actions.clone())?;
                     if observer_mode == StreamObserverMode::Full {
                         let action_record = TensorRecord::from_tensor(&actions)?;
@@ -1526,7 +1758,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                         recorded_steps += 1;
                         let worker_steps = step.worker_steps(cfg.num_envs())?;
                         let render_texts = if render_mode_produces_text(cfg.render_mode()) {
-                            env.render_texts()?
+                            env.render_text_frames()?
                         } else {
                             vec![String::new(); cfg.num_envs()]
                         };
@@ -1590,7 +1822,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 progress.finish(writer, &final_batch, final_active_episodes)?;
                 Ok(recorded_steps)
             },
-            |env: &mut AnyNativeVectorEnv| env.close(),
+            |env: &mut E| env.close(),
         );
         let recorded_steps = result.map_err(|error| progress.abort_error(error))?;
 

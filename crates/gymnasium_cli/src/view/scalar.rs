@@ -43,12 +43,14 @@ impl ScalarTile {
         env_id: &str,
         index: usize,
         base_seed: u64,
+        params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
     ) -> CliResult<Self> {
         let seed = tile_seed(base_seed, index)?;
         let mut env = catalog.make_family(
             gymnasium::envs::NativeEnvConfig::new(env_id)
                 .with_seed(seed)
-                .with_render_mode(RenderMode::Scene),
+                .with_render_mode(RenderMode::Scene)
+                .with_params_map(params.clone()),
         )?;
         let observation = match env.reset() {
             Ok(reset) => reset.observation,
@@ -147,6 +149,8 @@ pub(super) struct ScalarLiveApp {
     catalog: gymnasium::envs::NativeEnvCatalog,
     env_id: String,
     base_seed: u64,
+    /// Resolved construction-time overrides, reapplied whenever a tile is added.
+    params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
     tiles: Vec<ScalarTile>,
     step_interval: Duration,
 }
@@ -157,6 +161,7 @@ impl ScalarLiveApp {
         env_id: impl Into<String>,
         count: usize,
         base_seed: u64,
+        params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
         fallback_fps: NonZeroU32,
     ) -> CliResult<Self> {
         if count == 0 {
@@ -167,7 +172,7 @@ impl ScalarLiveApp {
         let env_id = env_id.into();
         let mut tiles = Vec::with_capacity(count);
         for index in 0..count {
-            match ScalarTile::new(&catalog, &env_id, index, base_seed) {
+            match ScalarTile::new(&catalog, &env_id, index, base_seed, &params) {
                 Ok(tile) => tiles.push(tile),
                 Err(primary) => {
                     let cleanup = close_scalar_tiles(&mut tiles);
@@ -181,6 +186,7 @@ impl ScalarLiveApp {
             catalog,
             env_id,
             base_seed,
+            params,
             tiles,
             step_interval,
         })
@@ -195,7 +201,13 @@ impl ScalarLiveApp {
 
     fn add_scalar_tile(&mut self) -> CliResult<()> {
         let index = self.tiles.len();
-        let tile = ScalarTile::new(&self.catalog, &self.env_id, index, self.base_seed)?;
+        let tile = ScalarTile::new(
+            &self.catalog,
+            &self.env_id,
+            index,
+            self.base_seed,
+            &self.params,
+        )?;
         self.tiles.push(tile);
         Ok(())
     }
@@ -299,10 +311,24 @@ mod tests {
             .collect::<Vec<_>>();
 
         for env_id in env_ids {
-            let mut first =
-                ScalarLiveApp::new(catalog.clone(), &env_id, 2, 11, DEFAULT_FALLBACK_FPS).unwrap();
-            let mut second =
-                ScalarLiveApp::new(catalog.clone(), &env_id, 2, 11, DEFAULT_FALLBACK_FPS).unwrap();
+            let mut first = ScalarLiveApp::new(
+                catalog.clone(),
+                &env_id,
+                2,
+                11,
+                std::collections::BTreeMap::new(),
+                DEFAULT_FALLBACK_FPS,
+            )
+            .unwrap();
+            let mut second = ScalarLiveApp::new(
+                catalog.clone(),
+                &env_id,
+                2,
+                11,
+                std::collections::BTreeMap::new(),
+                DEFAULT_FALLBACK_FPS,
+            )
+            .unwrap();
 
             assert_eq!(first.tile_count(), 2);
             assert!(!first.step_interval().is_zero());
@@ -334,6 +360,7 @@ mod tests {
             "rs/classic_control/cart_pole",
             1,
             29,
+            std::collections::BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -368,6 +395,7 @@ mod tests {
             "rs/classic_control/mountain_car",
             2,
             41,
+            std::collections::BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -376,6 +404,7 @@ mod tests {
             "rs/classic_control/mountain_car",
             2,
             41,
+            std::collections::BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -409,6 +438,7 @@ mod tests {
             "rs/classic_control/cart_pole",
             1,
             7,
+            std::collections::BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -432,6 +462,7 @@ mod tests {
             "rs/classic_control/cart_pole",
             2,
             5,
+            std::collections::BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -458,6 +489,7 @@ mod tests {
             "rs/classic_control/cart_pole",
             2,
             u64::MAX,
+            std::collections::BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .err()

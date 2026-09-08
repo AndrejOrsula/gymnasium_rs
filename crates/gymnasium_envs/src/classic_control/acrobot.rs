@@ -2,11 +2,12 @@ use std::{f64::consts::PI, time::Duration};
 
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
-    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
-    ResetOptions, ResetReturn, StepReturn,
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
+    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
 };
 use rand::{rngs::StdRng, RngExt};
 
+use super::acrobot_params::{AcrobotParams, ACROBOT_PARAM_SCHEMA};
 use super::{
     discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
     render_frame, seeded_rng, validate_finite_config, validate_state_field, DiscreteAction,
@@ -16,19 +17,7 @@ use super::{
 pub const ACROBOT_ID: &str = "rs/classic_control/acrobot";
 pub const ACROBOT_MAX_EPISODE_STEPS: u64 = 500;
 
-// Physics constants, matching Gymnasium's `AcrobotEnv` (the "book" formulation).
-const DT: f64 = 0.2;
-const LINK_LENGTH_1: f64 = 1.0;
-const LINK_MASS_1: f64 = 1.0;
-const LINK_MASS_2: f64 = 1.0;
-const LINK_COM_POS_1: f64 = 0.5;
-const LINK_COM_POS_2: f64 = 0.5;
-const LINK_MOI: f64 = 1.0;
-const GRAVITY: f64 = 9.8;
-const MAX_VEL_1: f64 = 4.0 * PI;
-const MAX_VEL_2: f64 = 9.0 * PI;
-const AVAIL_TORQUE: [f64; 3] = [-1.0, 0.0, 1.0];
-const RESET_BOUND: f64 = 0.1;
+// Physics lives in `acrobot_params`, the single owner of every Acrobot constant.
 
 /// Internal Acrobot state: two joint angles and their angular velocities.
 ///
@@ -72,6 +61,17 @@ pub struct AcrobotConfig {
     pub seed: Option<u64>,
     pub render_mode: RenderMode,
     pub initial_state: Option<AcrobotState>,
+    /// Physics, reset distribution, and declared bounds, owned by [`AcrobotParams`].
+    pub params: AcrobotParams,
+}
+
+impl AcrobotConfig {
+    /// Replace the whole parameter set.
+    #[must_use]
+    pub fn with_params(mut self, params: AcrobotParams) -> Self {
+        self.params = params;
+        self
+    }
 }
 
 impl Default for AcrobotConfig {
@@ -80,11 +80,12 @@ impl Default for AcrobotConfig {
             seed: None,
             render_mode: RenderMode::None,
             initial_state: None,
+            params: AcrobotParams::default(),
         }
     }
 }
 
-impl_classic_config!(AcrobotConfig, AcrobotState);
+impl_classic_config!(AcrobotConfig, AcrobotState, AcrobotParams);
 
 pub struct AcrobotEnv {
     cfg: AcrobotConfig,
@@ -113,11 +114,12 @@ impl AcrobotEnv {
     }
 
     fn sample_initial_state(&mut self) -> AcrobotState {
+        let bound = self.cfg.params.reset_bound;
         AcrobotState::new(
-            self.rng.random_range(-RESET_BOUND..RESET_BOUND),
-            self.rng.random_range(-RESET_BOUND..RESET_BOUND),
-            self.rng.random_range(-RESET_BOUND..RESET_BOUND),
-            self.rng.random_range(-RESET_BOUND..RESET_BOUND),
+            self.rng.random_range(-bound..bound),
+            self.rng.random_range(-bound..bound),
+            self.rng.random_range(-bound..bound),
+            self.rng.random_range(-bound..bound),
         )
     }
 
@@ -127,20 +129,70 @@ impl AcrobotEnv {
             .unwrap_or_else(|| self.sample_initial_state())
     }
 
-    fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
-        let state = self.reset_state();
+    /// One reset, optionally pinned to an exact state and tagged.
+    ///
+    /// A pinned state consumes no draw, so replaying a recorded level leaves the random stream
+    /// where the caller's seeding put it.
+    fn reset_core_with(
+        &mut self,
+        pinned: Option<AcrobotState>,
+        tag: Option<&str>,
+    ) -> GymnasiumResult<ResetReturn<Self>> {
+        let state = match pinned {
+            Some(state) => {
+                let params = self.cfg.params;
+                validate_state_field(
+                    "Acrobot",
+                    "dtheta1",
+                    state.dtheta1,
+                    -params.max_vel_1..=params.max_vel_1,
+                )?;
+                validate_state_field(
+                    "Acrobot",
+                    "dtheta2",
+                    state.dtheta2,
+                    -params.max_vel_2..=params.max_vel_2,
+                )?;
+                state
+            }
+            None => self.reset_state(),
+        };
         self.state = Some(state);
+
+        let mut info = Info::new();
+        let non_default = self.cfg.params.to_non_default_map();
+        if !non_default.is_empty() {
+            info.insert(
+                gymnasium_core::PARAMS_KEY,
+                gymnasium_core::InfoValue::Map(non_default),
+            );
+        }
+        if let Some(tag) = tag {
+            info.insert(
+                gymnasium_core::TAG_KEY,
+                gymnasium_core::InfoValue::String(tag.to_string()),
+            );
+        }
+
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: Info::new(),
+            info,
         })
+    }
+
+    fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+        self.reset_core_with(None, None)
     }
 
     fn render_text(&self) -> String {
         match self.state {
             Some(state) => format!(
-                "Acrobot theta1={:.6} theta2={:.6} dtheta1={:.6} dtheta2={:.6}",
-                state.theta1, state.theta2, state.dtheta1, state.dtheta2,
+                "Acrobot theta1={:.6} theta2={:.6} dtheta1={:.6} dtheta2={:.6}\n{}",
+                state.theta1,
+                state.theta2,
+                state.dtheta1,
+                state.dtheta2,
+                super::visual::acrobot_strip(state, &self.cfg.params),
             ),
             None => "Acrobot <needs reset>".to_string(),
         }
@@ -170,16 +222,21 @@ impl Env for AcrobotEnv {
     where
         Self: Sized,
     {
+        ACROBOT_PARAM_SCHEMA.check_values(&cfg.params.to_values())?;
+        cfg.params.validate()?;
         if let Some(state) = cfg.initial_state {
             // The joint angles are trig-encoded into the observation, so any
             // finite angle observes in-space; the angular velocities have
             // declared observation-space domains.
             validate_finite_config("Acrobot", "initial_state theta1", state.theta1)?;
             validate_finite_config("Acrobot", "initial_state theta2", state.theta2)?;
-            validate_state_field("Acrobot", "dtheta1", state.dtheta1, -MAX_VEL_1..=MAX_VEL_1)?;
-            validate_state_field("Acrobot", "dtheta2", state.dtheta2, -MAX_VEL_2..=MAX_VEL_2)?;
+            let max_vel_1 = cfg.params.max_vel_1;
+            let max_vel_2 = cfg.params.max_vel_2;
+            validate_state_field("Acrobot", "dtheta1", state.dtheta1, -max_vel_1..=max_vel_1)?;
+            validate_state_field("Acrobot", "dtheta2", state.dtheta2, -max_vel_2..=max_vel_2)?;
         }
 
+        let params = cfg.params;
         Ok(Self {
             rng: seeded_rng(cfg.seed),
             cfg,
@@ -191,8 +248,8 @@ impl Env for AcrobotEnv {
                     (-1.0, 1.0),
                     (-1.0, 1.0),
                     (-1.0, 1.0),
-                    (-(MAX_VEL_1 as f32), MAX_VEL_1 as f32),
-                    (-(MAX_VEL_2 as f32), MAX_VEL_2 as f32),
+                    (-(params.max_vel_1 as f32), params.max_vel_1 as f32),
+                    (-(params.max_vel_2 as f32), params.max_vel_2 as f32),
                 ],
             )?,
             state: None,
@@ -208,17 +265,19 @@ impl Env for AcrobotEnv {
             GymnasiumError::EnvLifecycleError("Acrobot step called before reset".to_string())
         })?;
 
-        let torque = AVAIL_TORQUE[action];
+        let params = self.cfg.params;
+        let torque = params.available_torques()[action];
         let ns = rk4_step(
             [state.theta1, state.theta2, state.dtheta1, state.dtheta2],
             torque,
+            &params,
         );
 
         let next = AcrobotState::new(
             wrap(ns[0], -PI, PI),
             wrap(ns[1], -PI, PI),
-            ns[2].clamp(-MAX_VEL_1, MAX_VEL_1),
-            ns[3].clamp(-MAX_VEL_2, MAX_VEL_2),
+            ns[2].clamp(-params.max_vel_1, params.max_vel_1),
+            ns[3].clamp(-params.max_vel_2, params.max_vel_2),
         );
 
         let terminated = -next.theta1.cos() - (next.theta2 + next.theta1).cos() > 1.0;
@@ -244,10 +303,31 @@ impl Env for AcrobotEnv {
     where
         Self: Sized,
     {
-        if let Some(seed) = options.native_scalar_seed()? {
+        // Reseed, then apply and validate parameters, then install or draw the state.
+        let request = options.native_scalar_reset()?;
+        if let Some(seed) = request.seed {
             self.rng = seeded_rng(Some(seed));
         }
-        self.reset_core()
+        if let Some(map) = request.params {
+            let mut params = self.cfg.params;
+            params.apply_map(map, true)?;
+            self.set_params(params)?;
+        }
+
+        let pinned = match &request.initial_state {
+            Some(values) => {
+                let [theta1, theta2, dtheta1, dtheta2] = values.as_slice() else {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "Acrobot initial_state needs exactly 4 values \
+                         [theta1, theta2, dtheta1, dtheta2], got {}",
+                        values.len()
+                    )));
+                };
+                Some(AcrobotState::new(*theta1, *theta2, *dtheta1, *dtheta2))
+            }
+            None => None,
+        };
+        self.reset_core_with(pinned, request.tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -256,19 +336,46 @@ impl Env for AcrobotEnv {
             "Acrobot",
             || self.render_text(),
             || {
-                self.state
-                    .ok_or_else(|| {
-                        GymnasiumError::EnvLifecycleError(
-                            "Acrobot scene render requires reset before render".to_string(),
-                        )
-                    })?
-                    .observation()
+                let state = self.state.ok_or_else(|| {
+                    GymnasiumError::EnvLifecycleError(
+                        "Acrobot scene render requires reset before render".to_string(),
+                    )
+                })?;
+                Ok(super::visual::acrobot_scene(state, &self.cfg.params))
             },
         )
     }
 
     fn render_fps(&self) -> Option<u32> {
-        Some((1.0 / DT).round() as u32)
+        Some((1.0 / self.cfg.params.dt).round() as u32)
+    }
+}
+
+/// Acrobot's parameters, through the shared contract.
+impl ParameterizedEnv for AcrobotEnv {
+    type Params = AcrobotParams;
+
+    fn params(&self) -> &Self::Params {
+        &self.cfg.params
+    }
+
+    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
+        ACROBOT_PARAM_SCHEMA.check_values(&params.to_values())?;
+        params.validate()?;
+        let current = self.cfg.params;
+        if params.dt != current.dt
+            || params.max_vel_1 != current.max_vel_1
+            || params.max_vel_2 != current.max_vel_2
+        {
+            return Err(GymnasiumError::ValueError(
+                "Acrobot dt and the two velocity limits are static: they define the published \
+                 decision interval and observation space, which must not change for a \
+                 constructed environment"
+                    .to_string(),
+            ));
+        }
+        self.cfg.params = params;
+        Ok(())
     }
 }
 
@@ -305,13 +412,13 @@ fn scale4(a: [f64; 4], s: f64) -> [f64; 4] {
 /// the reference appends the (constant) torque as a 5th state dimension whose
 /// derivative is 0, so integrating the 4 real components with a constant torque
 /// is bit-identical.
-fn rk4_step(y0: [f64; 4], torque: f64) -> [f64; 4] {
-    let dt = DT;
+fn rk4_step(y0: [f64; 4], torque: f64, params: &AcrobotParams) -> [f64; 4] {
+    let dt = params.dt;
     let dt2 = dt / 2.0;
-    let k1 = dsdt(y0, torque);
-    let k2 = dsdt(add4(y0, scale4(k1, dt2)), torque);
-    let k3 = dsdt(add4(y0, scale4(k2, dt2)), torque);
-    let k4 = dsdt(add4(y0, scale4(k3, dt)), torque);
+    let k1 = dsdt(y0, torque, params);
+    let k2 = dsdt(add4(y0, scale4(k1, dt2)), torque, params);
+    let k3 = dsdt(add4(y0, scale4(k2, dt2)), torque, params);
+    let k4 = dsdt(add4(y0, scale4(k3, dt)), torque, params);
     [
         y0[0] + dt / 6.0 * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0]),
         y0[1] + dt / 6.0 * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1]),
@@ -325,15 +432,16 @@ fn rk4_step(y0: [f64; 4], torque: f64) -> [f64; 4] {
 /// Returns `[dtheta1, dtheta2, ddtheta1, ddtheta2]`. The arithmetic grouping
 /// (explicit squares, association order) is chosen to match Gymnasium's numpy
 /// expression bit-for-bit — numpy's `x**2` fast path is `x*x`.
-fn dsdt(s: [f64; 4], torque: f64) -> [f64; 4] {
-    let m1 = LINK_MASS_1;
-    let m2 = LINK_MASS_2;
-    let l1 = LINK_LENGTH_1;
-    let lc1 = LINK_COM_POS_1;
-    let lc2 = LINK_COM_POS_2;
-    let i1 = LINK_MOI;
-    let i2 = LINK_MOI;
-    let g = GRAVITY;
+fn dsdt(s: [f64; 4], torque: f64, params: &AcrobotParams) -> [f64; 4] {
+    let m1 = params.link_mass_1;
+    let m2 = params.link_mass_2;
+    let l1 = params.link_length_1;
+    let lc1 = params.link_com_pos_1;
+    let lc2 = params.link_com_pos_2;
+    // The reference shares one moment of inertia between both links, so both read one field.
+    let i1 = params.link_moi;
+    let i2 = params.link_moi;
+    let g = params.gravity;
     let [theta1, theta2, dtheta1, dtheta2] = s;
 
     let cos_t2 = theta2.cos();

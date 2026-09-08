@@ -382,3 +382,21 @@ pub trait EnvExt: Env + Sized {
 }
 
 impl<E: Env> EnvExt for E {}
+
+/// Parameters pass through the lifecycle checker unchanged.
+///
+/// Setting a parameter is not a lifecycle event: it touches neither the environment's state nor
+/// its reset-before-step obligation, so [`CheckedEnv`] forwards it without consulting or
+/// advancing [`EnvLifecycleState`]. Doing otherwise would make a randomizer's write look like a
+/// misuse of the environment.
+impl<E: Env + crate::ParameterizedEnv> crate::ParameterizedEnv for CheckedEnv<E> {
+    type Params = E::Params;
+
+    fn params(&self) -> &Self::Params {
+        self.env.params()
+    }
+
+    fn set_params(&mut self, params: Self::Params) -> Result<()> {
+        self.env.set_params(params)
+    }
+}

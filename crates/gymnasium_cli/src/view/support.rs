@@ -132,8 +132,24 @@ mod tests {
         ];
 
         for (env_id, expected) in cases {
-            let mut scalar = ScalarLiveApp::new(catalog.clone(), env_id, 1, 13, fallback).unwrap();
-            let mut vector = VectorLiveApp::new(&catalog, env_id, 2, 13, fallback).unwrap();
+            let mut scalar = ScalarLiveApp::new(
+                catalog.clone(),
+                env_id,
+                1,
+                13,
+                std::collections::BTreeMap::new(),
+                fallback,
+            )
+            .unwrap();
+            let mut vector = VectorLiveApp::new(
+                &catalog,
+                env_id,
+                2,
+                13,
+                std::collections::BTreeMap::new(),
+                fallback,
+            )
+            .unwrap();
             assert_eq!(scalar.step_interval(), expected, "scalar {env_id}");
             assert_eq!(vector.step_interval(), expected, "vector {env_id}");
             assert_eq!(

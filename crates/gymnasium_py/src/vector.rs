@@ -57,7 +57,7 @@ pub(crate) struct PyNativeVectorEnv {
 #[pymethods]
 impl PyNativeVectorEnv {
     #[new]
-    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode="next_step"))]
+    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode="next_step", params=None))]
     #[cfg(feature = "envs")]
     fn new(
         env_id: &str,
@@ -65,16 +65,22 @@ impl PyNativeVectorEnv {
         seed: Option<&Bound<'_, PyAny>>,
         render_mode: Option<String>,
         auto_reset_mode: &str,
+        params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
         let render_mode = parse_render_mode(render_mode.as_deref())?;
         let auto_reset_mode = parse_auto_reset_mode(auto_reset_mode)?;
         let seeds = parse_vector_seed(seed, num_envs)?;
+        let overrides = match params {
+            Some(params) => crate::params::params_from_py(params)?,
+            None => std::collections::BTreeMap::new(),
+        };
         let (inner, spec) = make_native_vector_env(
             env_id,
             num_envs,
             seeds,
             render_mode.clone(),
             auto_reset_mode,
+            &overrides,
         )?;
         Ok(Self {
             env_id: spec.id().to_string(),
@@ -87,7 +93,7 @@ impl PyNativeVectorEnv {
     }
 
     #[new]
-    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode=None))]
+    #[pyo3(signature = (env_id, num_envs, *, seed=None, render_mode=None, auto_reset_mode=None, params=None))]
     #[cfg(not(feature = "envs"))]
     fn new(
         env_id: &Bound<'_, PyAny>,
@@ -95,8 +101,9 @@ impl PyNativeVectorEnv {
         seed: Option<&Bound<'_, PyAny>>,
         render_mode: Option<&Bound<'_, PyAny>>,
         auto_reset_mode: Option<&Bound<'_, PyAny>>,
+        params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let _ = (env_id, num_envs, seed, render_mode, auto_reset_mode);
+        let _ = (env_id, num_envs, seed, render_mode, auto_reset_mode, params);
         Err(envs_unavailable_error())
     }
 
@@ -145,16 +152,37 @@ impl PyNativeVectorEnv {
         self.inner.observation_space_py(py)
     }
 
-    #[pyo3(signature = (*, seed=None, reset_mask=None))]
+    /// Per-lane parameter values, in lane order.
+    #[getter]
+    fn params(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.inner.params_py(py, self.num_envs)
+    }
+
+    /// The environment's published parameter schema, in schema order.
+    fn params_schema(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        self.inner.params_schema_py(py)
+    }
+
+    /// Write `Dynamic` parameters to one lane, or to every lane when `index` is omitted.
+    ///
+    /// A per-lane write is all-or-nothing at the lane it names: a refused value
+    /// leaves every lane, including that one, exactly as it was.
+    #[pyo3(signature = (params, *, index=None))]
+    fn set_params(&mut self, params: &Bound<'_, PyAny>, index: Option<usize>) -> PyResult<()> {
+        self.inner.set_params_py(params, index)
+    }
+
+    #[pyo3(signature = (*, seed=None, reset_mask=None, params=None))]
     fn reset(
         &mut self,
         py: Python<'_>,
         seed: Option<&Bound<'_, PyAny>>,
         reset_mask: Option<&Bound<'_, PyAny>>,
+        params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         #[cfg(not(feature = "envs"))]
         {
-            let _ = (self, py, seed, reset_mask);
+            let _ = (self, py, seed, reset_mask, params);
             Err(envs_unavailable_error())
         }
 
@@ -162,12 +190,40 @@ impl PyNativeVectorEnv {
         {
             let seeds = parse_vector_seed(seed, self.num_envs)?;
             let reset_mask = parse_reset_mask(reset_mask, self.num_envs)?;
+            let worker_params = parse_worker_params(params, self.num_envs)?;
             let mut options = VectorResetOptions::new();
             if let Some(reset_mask) = reset_mask {
                 options = options.with_reset_mask(reset_mask);
             }
-            if let Some(seeds) = seeds {
+            if let Some(seeds) = seeds.clone() {
                 options = options.with_worker_seeds(seeds);
+            }
+            if let Some(worker_params) = worker_params {
+                // Worker options carry both halves, so a per-lane seed and a per-lane parameter
+                // write in the same call reach the same lane together instead of one silently
+                // replacing the other.
+                let worker_options = worker_params
+                    .into_iter()
+                    .enumerate()
+                    .map(|(lane, params)| {
+                        let mut lane_options = gymnasium::ResetOptions::new();
+                        if let Some(Some(seed)) = seeds.as_ref().map(|seeds| seeds[lane]) {
+                            lane_options = lane_options.with_seed(seed);
+                        }
+                        match params {
+                            Some(params) if !params.is_empty() => {
+                                let mut info = std::collections::BTreeMap::new();
+                                info.insert(
+                                    gymnasium::PARAMS_KEY.to_string(),
+                                    gymnasium::InfoValue::Map(params),
+                                );
+                                lane_options.with_info(info)
+                            }
+                            _ => lane_options,
+                        }
+                    })
+                    .collect::<Vec<_>>();
+                options = options.with_worker_options(worker_options);
             }
             self.inner.reset_py(py, options)
         }
@@ -244,6 +300,60 @@ impl NativeVecEnv {
             }
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
+        }
+    }
+
+    fn params_py(&self, py: Python<'_>, num_envs: usize) -> PyResult<Py<PyAny>> {
+        #[cfg(not(feature = "envs"))]
+        {
+            let _ = (py, num_envs);
+            return Err(envs_unavailable_error());
+        }
+        #[cfg(feature = "envs")]
+        {
+            let lanes = pyo3::types::PyList::empty(py);
+            for lane in 0..num_envs {
+                let map = match self {
+                    Self::Discrete(env) => env.worker_params_map(lane),
+                    Self::Continuous(env) => env.worker_params_map(lane),
+                }
+                .map_err(gymnasium_error_to_py)?;
+                lanes.append(crate::params::params_to_py(py, &map)?)?;
+            }
+            Ok(lanes.into_any().unbind())
+        }
+    }
+
+    fn params_schema_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => crate::params::schema_to_py(py, &env.params_schema()),
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => crate::params::schema_to_py(py, &env.params_schema()),
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => {
+                let _ = py;
+                Err(envs_unavailable_error())
+            }
+        }
+    }
+
+    fn set_params_py(&mut self, params: &Bound<'_, PyAny>, index: Option<usize>) -> PyResult<()> {
+        #[cfg(not(feature = "envs"))]
+        {
+            let _ = (params, index);
+            return Err(envs_unavailable_error());
+        }
+        #[cfg(feature = "envs")]
+        {
+            let map = crate::params::params_from_py(params)?;
+            match (self, index) {
+                (Self::Discrete(env), Some(lane)) => env.set_worker_params_map(lane, &map),
+                (Self::Continuous(env), Some(lane)) => env.set_worker_params_map(lane, &map),
+                (Self::Discrete(env), None) => env.set_all_params_map(&map),
+                (Self::Continuous(env), None) => env.set_all_params_map(&map),
+            }
+            .map_err(gymnasium_error_to_py)
         }
     }
 
@@ -337,6 +447,7 @@ pub(crate) fn make_native_vector_env(
     seeds: Option<Vec<Option<u64>>>,
     render_mode: RenderMode,
     auto_reset_mode: VectorAutoResetMode,
+    params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
 ) -> PyResult<(NativeVecEnv, EnvSpec)> {
     if num_envs == 0 {
         return Err(PyValueError::new_err(
@@ -363,7 +474,8 @@ pub(crate) fn make_native_vector_env(
     let cfg = gymnasium::envs::NativeVectorEnvConfig::new(env_id, num_envs)
         .with_worker_seeds(seeds)
         .with_render_mode(render_mode)
-        .with_auto_reset_mode(auto_reset_mode);
+        .with_auto_reset_mode(auto_reset_mode)
+        .with_params_map(params.clone());
     let env = match descriptor.action_kind() {
         gymnasium::envs::NativeActionKind::Discrete => NativeVecEnv::Discrete(
             catalog
@@ -393,6 +505,7 @@ pub(crate) fn make_native_vector_env(
     _seeds: Option<Vec<Option<u64>>>,
     _render_mode: RenderMode,
     _auto_reset_mode: VectorAutoResetMode,
+    _params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
 ) -> PyResult<(NativeVecEnv, EnvSpec)> {
     Err(envs_unavailable_error())
 }
@@ -512,6 +625,48 @@ fn parse_seed_sequence_bounded<'py>(
             })
         })
         .collect()
+}
+
+#[cfg(feature = "envs")]
+/// Parse the `params` argument of a vector reset into one optional map per lane.
+///
+/// Two shapes are accepted, because both are natural for different callers: a
+/// single dict, which is the same level for every lane, and a per-lane sequence
+/// of dicts or `None`, which is what a level-design loop assigns when each lane
+/// gets its own level. A sequence of the wrong length is refused rather than
+/// padded, so a lane never silently keeps the previous level.
+fn parse_worker_params(
+    params: Option<&Bound<'_, PyAny>>,
+    num_envs: usize,
+) -> PyResult<Option<Vec<Option<std::collections::BTreeMap<String, gymnasium::InfoValue>>>>> {
+    let Some(params) = params else {
+        return Ok(None);
+    };
+    if params.is_none() {
+        return Ok(None);
+    }
+
+    if let Ok(list) = params.cast::<PyList>() {
+        if list.len() != num_envs {
+            return Err(PyValueError::new_err(format!(
+                "Vector reset parameter list must contain exactly {num_envs} entries, got {}",
+                list.len()
+            )));
+        }
+        let mut lanes = Vec::with_capacity(num_envs);
+        for index in 0..num_envs {
+            let item = list.get_item(index)?;
+            if item.is_none() {
+                lanes.push(None);
+            } else {
+                lanes.push(Some(crate::params::params_from_py(&item)?));
+            }
+        }
+        return Ok(Some(lanes));
+    }
+
+    let shared = crate::params::params_from_py(params)?;
+    Ok(Some(vec![Some(shared); num_envs]))
 }
 
 #[cfg(feature = "envs")]

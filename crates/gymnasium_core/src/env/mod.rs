@@ -9,13 +9,22 @@ mod checker;
 mod r#dyn;
 mod info;
 mod lifecycle;
+mod params;
 mod render;
 mod return_types;
 mod vector;
 
-pub use checker::{check_env, CheckIssue, CheckOptions, CheckReport, EnvCheckMode};
+pub use checker::{
+    check_env, check_parameterized_env, check_params_reset_stability, CheckIssue, CheckOptions,
+    CheckReport, EnvCheckMode,
+};
 pub use info::{Info, InfoValue, IntoInfo, ELAPSED_STEPS_KEY};
 pub use lifecycle::{CheckedEnv, EnvExt, EnvLifecycleState};
+pub use params::{
+    EnvParams, NativeResetRequest, ParamField, ParamKind, ParamMutability, ParamSchema,
+    ParameterizedEnv, Scale, SplitLevel, INITIAL_STATE_KEY, INIT_PREFIX, IS_SUCCESS_KEY,
+    PARAMS_KEY, TAG_KEY,
+};
 pub use r#dyn::{BoxDynEnv, BoxDynEnvFor, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn};
 pub use render::{OpaqueRenderOutput, Primitive, RenderFrame, RenderMode, RenderOutput, Scene};
 pub use return_types::{ResetReturn, StepReturn};
@@ -238,7 +247,12 @@ impl ResetOptions {
         &self.info
     }
 
-    /// Return the supported seed for a native scalar reset, rejecting unsupported info first.
+    /// Return the supported seed for a native scalar reset, rejecting ALL info first.
+    ///
+    /// This is the strict door, for environments that consume nothing but a seed. It rejects the
+    /// reserved parameter keys as well; an environment that understands them calls
+    /// [`ResetOptions::native_scalar_reset`] instead. Keeping both means adding parameter support
+    /// to one environment never silently widens what its siblings accept.
     pub fn native_scalar_seed(&self) -> Result<Option<u64>> {
         if self.info.is_empty() {
             Ok(self.seed)
@@ -248,6 +262,14 @@ impl ResetOptions {
                 info_keys: self.info.keys().cloned().collect(),
             })
         }
+    }
+
+    /// Decode the seed plus the reserved parameter keys for a native scalar reset.
+    ///
+    /// The vocabulary is exactly [`PARAMS_KEY`], [`INITIAL_STATE_KEY`], and [`TAG_KEY`]; any
+    /// other info key is reported as unsupported rather than ignored.
+    pub fn native_scalar_reset(&self) -> Result<params::NativeResetRequest<'_>> {
+        params::NativeResetRequest::decode(self.seed, &self.info)
     }
 
     /// Return whether this value requests the ordinary no-options reset behavior.

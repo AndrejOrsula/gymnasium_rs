@@ -89,3 +89,33 @@ fn native_commands_report_missing_envs_feature() {
         stderr(&output)
     );
 }
+
+/// `list` names every environment the crate ships and marks the ones it cannot build here.
+///
+/// A bare ID in this listing is a promise that the row constructs; the marker is what keeps that
+/// promise true while still telling an operator that the environment exists.
+#[test]
+#[cfg(feature = "envs")]
+fn list_marks_resident_only_rows_and_leaves_host_rows_bare() {
+    let listed = gymnasium(&["list"]);
+    assert!(listed.status.success(), "stderr: {}", stderr(&listed));
+    let listed = stdout(&listed);
+
+    assert!(
+        listed.contains("rs/classic_control/flappy [resident-only]"),
+        "stdout: {listed}"
+    );
+
+    let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+    for id in catalog.ids() {
+        let line = listed
+            .lines()
+            .find(|line| line.split_whitespace().next() == Some(id))
+            .unwrap_or_else(|| panic!("{id} missing from list: {listed}"));
+        assert_eq!(line.trim(), id, "a host-constructible row must list bare");
+    }
+
+    // The marked row must genuinely refuse construction through the CLI.
+    let checked = gymnasium(&["check", "rs/classic_control/flappy", "--seed", "1"]);
+    assert!(!checked.status.success(), "stdout: {}", stdout(&checked));
+}

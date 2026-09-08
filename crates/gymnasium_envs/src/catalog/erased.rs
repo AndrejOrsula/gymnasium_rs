@@ -7,10 +7,13 @@
 //! stays in `descriptors`; this module owns only what an already-constructed
 //! erased environment does.
 
+use std::collections::BTreeMap;
+
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
-    Env, EnvSpec, GymnasiumResult, Info, RenderOutput, ResetOptions, ResetReturn, StepReturn,
-    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    Env, EnvParams, EnvSpec, GymnasiumResult, Info, InfoValue, ParamSchema, ParameterizedEnv,
+    RenderOutput, ResetOptions, ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv,
+    VectorResetOptions, VectorResetReturn, VectorStepReturn,
 };
 
 use super::adapters::{
@@ -18,7 +21,10 @@ use super::adapters::{
     AnyNativeVectorEnvInner,
 };
 use super::{unsupported_capability, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind};
-use crate::classic_control::{ContinuousAction, DiscreteAction, Observation};
+use crate::classic_control::{
+    AcrobotEnv, CartPoleEnv, ContinuousAction, DiscreteAction, MountainCarContinuousEnv,
+    MountainCarEnv, Observation, PendulumEnv, PointMassEnv,
+};
 
 /// Type-erased scalar Rust-native environment.
 pub struct AnyNativeEnv {
@@ -57,6 +63,54 @@ impl AnyNativeEnv {
     pub fn render_text(&mut self) -> GymnasiumResult<String> {
         let output = self.render()?;
         text_frame(self.spec.id(), output)
+    }
+
+    /// The parameter schema this environment publishes.
+    ///
+    /// An erased handle is the only thing a catalog consumer holds, so without this door a
+    /// randomization or level-design loop would have to re-derive the schema from the typed
+    /// environment it deliberately never names.
+    #[must_use]
+    pub fn params_schema(&self) -> ParamSchema {
+        match &self.inner {
+            AnyNativeEnvInner::CartPole(_) => <CartPoleEnv as ParameterizedEnv>::params_schema(),
+            AnyNativeEnvInner::MountainCar(_) => {
+                <MountainCarEnv as ParameterizedEnv>::params_schema()
+            }
+            AnyNativeEnvInner::Acrobot(_) => <AcrobotEnv as ParameterizedEnv>::params_schema(),
+        }
+    }
+
+    /// Every parameter of this environment, by canonical name.
+    #[must_use]
+    pub fn params_map(&self) -> BTreeMap<String, InfoValue> {
+        match &self.inner {
+            AnyNativeEnvInner::CartPole(env) => env.params_map(),
+            AnyNativeEnvInner::MountainCar(env) => env.params_map(),
+            AnyNativeEnvInner::Acrobot(env) => env.params_map(),
+        }
+    }
+
+    /// Write the named parameters, leaving the rest alone.
+    ///
+    /// Static fields, unknown names, and out-of-domain values are refused, and a refused write
+    /// changes nothing. The rules are the typed environment's own; this door only erases the
+    /// type.
+    pub fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
+        match &mut self.inner {
+            AnyNativeEnvInner::CartPole(env) => env.set_params_map(map),
+            AnyNativeEnvInner::MountainCar(env) => env.set_params_map(map),
+            AnyNativeEnvInner::Acrobot(env) => env.set_params_map(map),
+        }
+    }
+
+    /// Write parameters from the `name=value` text form, which is what a command line carries.
+    pub fn set_params_text(&mut self, text: &str) -> GymnasiumResult<()> {
+        match &mut self.inner {
+            AnyNativeEnvInner::CartPole(env) => env.set_params_text(text),
+            AnyNativeEnvInner::MountainCar(env) => env.set_params_text(text),
+            AnyNativeEnvInner::Acrobot(env) => env.set_params_text(text),
+        }
     }
 }
 
@@ -197,6 +251,57 @@ impl AnyNativeContinuousEnv {
         let output = self.render()?;
         text_frame(self.spec.id(), output)
     }
+
+    /// The parameter schema this environment publishes.
+    ///
+    /// An erased handle is the only thing a catalog consumer holds, so without this door a
+    /// randomization or level-design loop would have to re-derive the schema from the typed
+    /// environment it deliberately never names.
+    #[must_use]
+    pub fn params_schema(&self) -> ParamSchema {
+        match &self.inner {
+            AnyNativeContinuousEnvInner::Pendulum(_) => {
+                <PendulumEnv as ParameterizedEnv>::params_schema()
+            }
+            AnyNativeContinuousEnvInner::MountainCarContinuous(_) => {
+                <MountainCarContinuousEnv as ParameterizedEnv>::params_schema()
+            }
+            AnyNativeContinuousEnvInner::PointMass(_) => {
+                <PointMassEnv as ParameterizedEnv>::params_schema()
+            }
+        }
+    }
+
+    /// Every parameter of this environment, by canonical name.
+    #[must_use]
+    pub fn params_map(&self) -> BTreeMap<String, InfoValue> {
+        match &self.inner {
+            AnyNativeContinuousEnvInner::Pendulum(env) => env.params_map(),
+            AnyNativeContinuousEnvInner::MountainCarContinuous(env) => env.params_map(),
+            AnyNativeContinuousEnvInner::PointMass(env) => env.params_map(),
+        }
+    }
+
+    /// Write the named parameters, leaving the rest alone.
+    ///
+    /// Static fields, unknown names, and out-of-domain values are refused, and a refused write
+    /// changes nothing. The rules are the typed environment's own; this door only erases the type.
+    pub fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
+        match &mut self.inner {
+            AnyNativeContinuousEnvInner::Pendulum(env) => env.set_params_map(map),
+            AnyNativeContinuousEnvInner::MountainCarContinuous(env) => env.set_params_map(map),
+            AnyNativeContinuousEnvInner::PointMass(env) => env.set_params_map(map),
+        }
+    }
+
+    /// Write parameters from the `name=value` text form, which is what a command line carries.
+    pub fn set_params_text(&mut self, text: &str) -> GymnasiumResult<()> {
+        match &mut self.inner {
+            AnyNativeContinuousEnvInner::Pendulum(env) => env.set_params_text(text),
+            AnyNativeContinuousEnvInner::MountainCarContinuous(env) => env.set_params_text(text),
+            AnyNativeContinuousEnvInner::PointMass(env) => env.set_params_text(text),
+        }
+    }
 }
 
 impl Env for AnyNativeContinuousEnv {
@@ -328,6 +433,66 @@ impl AnyNativeVectorEnv {
     #[must_use]
     pub const fn kind(&self) -> NativeEnvKind {
         self.kind
+    }
+
+    /// The parameter schema every lane of this vector environment publishes.
+    #[must_use]
+    pub fn params_schema(&self) -> ParamSchema {
+        match &self.inner {
+            AnyNativeVectorEnvInner::CartPole(_) => {
+                <CartPoleEnv as ParameterizedEnv>::params_schema()
+            }
+            AnyNativeVectorEnvInner::MountainCar(_) => {
+                <MountainCarEnv as ParameterizedEnv>::params_schema()
+            }
+            AnyNativeVectorEnvInner::Acrobot(_) => {
+                <AcrobotEnv as ParameterizedEnv>::params_schema()
+            }
+        }
+    }
+
+    /// One lane's parameters, by canonical name.
+    pub fn worker_params_map(
+        &self,
+        worker_index: usize,
+    ) -> GymnasiumResult<BTreeMap<String, InfoValue>> {
+        match &self.inner {
+            AnyNativeVectorEnvInner::CartPole(env) => Ok(env.worker_params(worker_index)?.to_map()),
+            AnyNativeVectorEnvInner::MountainCar(env) => {
+                Ok(env.worker_params(worker_index)?.to_map())
+            }
+            AnyNativeVectorEnvInner::Acrobot(env) => Ok(env.worker_params(worker_index)?.to_map()),
+        }
+    }
+
+    /// Retarget one lane, leaving every other lane's level untouched.
+    ///
+    /// This is the door a population-based or level-replay loop needs: lanes hold different
+    /// levels at the same time, and a write to one is not a write to the batch.
+    pub fn set_worker_params_map(
+        &mut self,
+        worker_index: usize,
+        map: &BTreeMap<String, InfoValue>,
+    ) -> GymnasiumResult<()> {
+        match &mut self.inner {
+            AnyNativeVectorEnvInner::CartPole(env) => env.set_worker_params_map(worker_index, map),
+            AnyNativeVectorEnvInner::MountainCar(env) => {
+                env.set_worker_params_map(worker_index, map)
+            }
+            AnyNativeVectorEnvInner::Acrobot(env) => env.set_worker_params_map(worker_index, map),
+        }
+    }
+
+    /// Give every lane the same parameters.
+    ///
+    /// The whole batch is validated before any lane is written, so a rejected level leaves every
+    /// lane exactly as it was.
+    pub fn set_all_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
+        match &mut self.inner {
+            AnyNativeVectorEnvInner::CartPole(env) => env.set_all_params_map(map),
+            AnyNativeVectorEnvInner::MountainCar(env) => env.set_all_params_map(map),
+            AnyNativeVectorEnvInner::Acrobot(env) => env.set_all_params_map(map),
+        }
     }
 
     /// Render one frame per worker and convert each to text.
@@ -540,6 +705,76 @@ impl AnyNativeContinuousVectorEnv {
     #[must_use]
     pub fn env_id(&self) -> &str {
         self.spec.id()
+    }
+
+    /// The parameter schema every lane of this vector environment publishes.
+    #[must_use]
+    pub fn params_schema(&self) -> ParamSchema {
+        match &self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(_) => {
+                <PendulumEnv as ParameterizedEnv>::params_schema()
+            }
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(_) => {
+                <MountainCarContinuousEnv as ParameterizedEnv>::params_schema()
+            }
+            AnyNativeContinuousVectorEnvInner::PointMass(_) => {
+                <PointMassEnv as ParameterizedEnv>::params_schema()
+            }
+        }
+    }
+
+    /// One lane's parameters, by canonical name.
+    pub fn worker_params_map(
+        &self,
+        worker_index: usize,
+    ) -> GymnasiumResult<BTreeMap<String, InfoValue>> {
+        match &self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => {
+                Ok(env.worker_params(worker_index)?.to_map())
+            }
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
+                Ok(env.worker_params(worker_index)?.to_map())
+            }
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => {
+                Ok(env.worker_params(worker_index)?.to_map())
+            }
+        }
+    }
+
+    /// Retarget one lane, leaving every other lane's level untouched.
+    ///
+    /// This is the door a population-based or level-replay loop needs: lanes hold different
+    /// levels at the same time, and a write to one is not a write to the batch.
+    pub fn set_worker_params_map(
+        &mut self,
+        worker_index: usize,
+        map: &BTreeMap<String, InfoValue>,
+    ) -> GymnasiumResult<()> {
+        match &mut self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => {
+                env.set_worker_params_map(worker_index, map)
+            }
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
+                env.set_worker_params_map(worker_index, map)
+            }
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => {
+                env.set_worker_params_map(worker_index, map)
+            }
+        }
+    }
+
+    /// Give every lane the same parameters.
+    ///
+    /// The whole batch is validated before any lane is written, so a rejected level leaves every
+    /// lane exactly as it was.
+    pub fn set_all_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
+        match &mut self.inner {
+            AnyNativeContinuousVectorEnvInner::Pendulum(env) => env.set_all_params_map(map),
+            AnyNativeContinuousVectorEnvInner::MountainCarContinuous(env) => {
+                env.set_all_params_map(map)
+            }
+            AnyNativeContinuousVectorEnvInner::PointMass(env) => env.set_all_params_map(map),
+        }
     }
 
     /// Render one frame per worker and convert each to text.

@@ -20,6 +20,25 @@ use std::collections::{BTreeMap, HashMap};
 /// final repeat of an episode that terminates or truncates mid-repeat is genuinely shorter.
 pub const ELAPSED_STEPS_KEY: &str = "elapsed_steps";
 
+/// Reserved keys shared by every environment, listed in one place so an emitter and a consumer
+/// cannot disagree about them.
+///
+/// Two channels carry reserved keys and they are deliberately separate:
+///
+/// - **Reset options in, via [`crate::ResetOptions`]:** [`crate::PARAMS_KEY`] carries a partial
+///   parameter map, [`crate::INITIAL_STATE_KEY`] pins the exact initial state for one reset, and
+///   [`crate::TAG_KEY`] carries an opaque label. An environment decodes exactly these through
+///   [`crate::ResetOptions::native_scalar_reset`]; anything else is unsupported, never ignored.
+/// - **Info out:** a reset emits [`crate::PARAMS_KEY`] only when the environment's parameters
+///   differ from their schema defaults, so a default run's records stay byte-identical to what
+///   they were before parameters existed. It echoes [`crate::TAG_KEY`] verbatim when one was
+///   supplied. A step emits [`crate::IS_SUCCESS_KEY`] only on the terminating step of a
+///   goal-reaching environment that was constructed with success reporting enabled.
+/// - [`ELAPSED_STEPS_KEY`] is documented on its own constant above.
+///
+/// Device-resident environments carry no per-step info, so the tag echo and `is_success` are
+/// host-tier only.
+///
 /// Deterministic key-value metadata returned by environments.
 ///
 /// `Info` is intentionally separate from observations and rewards. It is meant for diagnostics,

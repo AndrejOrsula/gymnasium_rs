@@ -20,8 +20,8 @@ struct StreamingCapabilityWriter {
     episodes: usize,
 }
 
-impl TrajectoryWriter<f32, usize, f32> for StreamingCapabilityWriter {
-    fn write_batch(&mut self, batch: &TrajectoryBatch<f32, usize, f32>) -> GymnasiumResult<()> {
+impl<A> TrajectoryWriter<f32, A, f32> for StreamingCapabilityWriter {
+    fn write_batch(&mut self, batch: &TrajectoryBatch<f32, A, f32>) -> GymnasiumResult<()> {
         self.writes += 1;
         self.episodes += batch.len();
         Ok(())
@@ -143,7 +143,11 @@ fn native_dataset_smokes_cover_every_discrete_catalog_env() {
 
 #[test]
 #[cfg(feature = "dataset")]
-fn native_dataset_rejects_continuous_catalog_envs_explicitly() {
+fn typed_recording_doors_reject_the_other_action_family() {
+    // Recording now works for both families, but each typed door still records one of them,
+    // because the recorded action dtype is part of the returned type. Asking the discrete door
+    // for a continuous row is a caller error, not a missing capability, and it must say so
+    // rather than silently coercing the actions.
     let catalog = NativeEnvCatalog::new().unwrap();
 
     for env_id in catalog.continuous_ids() {
@@ -168,6 +172,30 @@ fn native_dataset_rejects_continuous_catalog_envs_explicitly() {
                 capability: "discrete-action vector trajectory recording",
             } if environment_id == env_id
         ));
+
+        // ...and the continuous door records the same row without complaint.
+        let scalar = catalog
+            .record_continuous_rollout(NativeRolloutConfig::new(env_id, 2).with_seed(5))
+            .unwrap_or_else(|error| panic!("{env_id} continuous scalar recording failed: {error}"));
+        assert_eq!(scalar.spec().id(), env_id);
+        assert_eq!(scalar.steps().len(), 2);
+
+        let vector = catalog
+            .record_continuous_vector_rollout(
+                NativeVectorRolloutConfig::new(env_id, 2, 2).with_seed(6),
+            )
+            .unwrap_or_else(|error| panic!("{env_id} continuous vector recording failed: {error}"));
+        assert_eq!(vector.spec().id(), env_id);
+        assert_eq!(vector.num_envs(), 2);
+    }
+
+    for env_id in catalog.discrete_ids() {
+        assert!(catalog
+            .record_continuous_rollout(NativeRolloutConfig::new(env_id, 2))
+            .is_err());
+        assert!(catalog
+            .record_continuous_vector_rollout(NativeVectorRolloutConfig::new(env_id, 2, 2))
+            .is_err());
     }
 }
 
@@ -177,116 +205,81 @@ fn native_streaming_recording_capabilities_cover_every_catalog_id() {
     let catalog = NativeEnvCatalog::new().unwrap();
     let recorder = NativeRolloutRecorder::new(&catalog);
 
-    for descriptor in catalog.descriptors().unwrap() {
+    for descriptor in catalog.host_descriptors().unwrap() {
         let id = descriptor.id();
         let capabilities = descriptor.capabilities();
         let mut scalar_writer = StreamingCapabilityWriter::default();
         let mut vector_writer = StreamingCapabilityWriter::default();
 
-        match descriptor.action_kind() {
-            gymnasium_envs::NativeActionKind::Discrete => {
-                assert_eq!(
-                    capabilities.streaming_recording_scalar(),
-                    NativeCapability::Supported,
-                    "{id} scalar streaming capability"
-                );
-                let scalar = recorder
-                    .record_rollout_to(
-                        NativeRolloutConfig::new(id, 1).with_seed(31),
-                        NativeRolloutChunking::new(1).unwrap(),
-                        &mut scalar_writer,
-                    )
-                    .unwrap_or_else(|error| panic!("{id} scalar streaming failed: {error}"));
-                assert_eq!(scalar.spec().id(), id);
-                assert_eq!(scalar.recorded_steps(), 1);
-                assert_eq!(scalar.episodes_written(), 1);
-                assert!(
-                    scalar_writer.writes > 0,
-                    "{id} scalar route wrote no chunks"
-                );
-                assert_eq!(scalar_writer.episodes, scalar.episodes_written());
+        // Both families advertise the same streaming capability and must actually stream. The
+        // only difference is which typed entry point carries the row's action dtype.
+        assert_eq!(
+            capabilities.streaming_recording_scalar(),
+            NativeCapability::Supported,
+            "{id} scalar streaming capability"
+        );
+        assert_eq!(
+            capabilities.streaming_recording_vector(),
+            NativeCapability::Supported,
+            "{id} vector streaming capability"
+        );
 
-                assert_eq!(
-                    capabilities.streaming_recording_vector(),
-                    NativeCapability::Supported,
-                    "{id} vector streaming capability"
-                );
-                let vector = recorder
-                    .record_vector_rollout_to(
-                        NativeVectorRolloutConfig::new(id, 2, 1).with_seed(37),
-                        NativeRolloutChunking::new(1).unwrap(),
-                        &mut vector_writer,
-                    )
-                    .unwrap_or_else(|error| panic!("{id} vector streaming failed: {error}"));
-                assert_eq!(vector.spec().id(), id);
-                assert_eq!(vector.recorded_steps(), 1);
-                assert_eq!(vector.episodes_written(), 2);
-                assert!(
-                    vector_writer.writes > 0,
-                    "{id} vector route wrote no chunks"
-                );
-                assert_eq!(vector_writer.episodes, vector.episodes_written());
-            }
-            gymnasium_envs::NativeActionKind::Continuous => {
-                // The streaming recorder currently samples typed discrete
-                // actions only. Continuous IDs must stay an explicit,
-                // side-effect-free unsupported disposition until that route
-                // exists; do not silently fall back to a scalar entry point.
-                assert!(matches!(
-                    capabilities.streaming_recording_scalar(),
-                    NativeCapability::Unsupported { reason }
-                        if reason == "continuous-action streamed trajectory recording is unsupported by the native catalog"
-                ));
-                assert!(matches!(
-                    capabilities.streaming_recording_vector(),
-                    NativeCapability::Unsupported { reason }
-                        if reason == "continuous-action streamed vector trajectory recording is unsupported by the native catalog"
-                ));
-                let scalar_error = recorder
-                    .record_rollout_to(
-                        NativeRolloutConfig::new(id, 1),
-                        NativeRolloutChunking::new(1).unwrap(),
-                        &mut scalar_writer,
-                    )
-                    .unwrap_err();
-                assert!(matches!(
-                    scalar_error,
-                    GymnasiumError::StreamedRolloutError {
-                        chunks_written: 0,
-                        source,
-                    } if matches!(source.as_ref(), GymnasiumError::UnsupportedEnvironmentCapability {
-                        environment_id,
-                        capability: "continuous-action streamed trajectory recording is unsupported by the native catalog",
-                    } if environment_id == id)
-                ));
-                let vector_error = recorder
-                    .record_vector_rollout_to(
-                        NativeVectorRolloutConfig::new(id, 2, 1),
-                        NativeRolloutChunking::new(1).unwrap(),
-                        &mut vector_writer,
-                    )
-                    .unwrap_err();
-                assert!(matches!(
-                    vector_error,
-                    GymnasiumError::StreamedRolloutError {
-                        chunks_written: 0,
-                        source,
-                    } if matches!(source.as_ref(), GymnasiumError::UnsupportedEnvironmentCapability {
-                        environment_id,
-                        capability: "continuous-action streamed vector trajectory recording is unsupported by the native catalog",
-                    } if environment_id == id)
-                ));
-                assert_eq!(
-                    scalar_writer.writes, 0,
-                    "{id} unsupported scalar mutated writer"
-                );
-                assert_eq!(
-                    vector_writer.writes, 0,
-                    "{id} unsupported vector mutated writer"
-                );
-            }
-            _ => panic!("{id} uses an unknown action family"),
-        }
+        let continuous = descriptor.action_kind() == gymnasium_envs::NativeActionKind::Continuous;
+        let (scalar, vector) = if continuous {
+            let scalar = recorder
+                .record_continuous_rollout_to_with_observer(
+                    NativeRolloutConfig::new(id, 1).with_seed(31),
+                    NativeRolloutChunking::new(1).unwrap(),
+                    &mut scalar_writer,
+                    |_observation, _text| Ok(()),
+                    |_step| Ok(()),
+                )
+                .unwrap_or_else(|error| panic!("{id} scalar streaming failed: {error}"));
+            let vector = recorder
+                .record_continuous_vector_rollout_to_with_observer(
+                    NativeVectorRolloutConfig::new(id, 2, 1).with_seed(37),
+                    NativeRolloutChunking::new(1).unwrap(),
+                    &mut vector_writer,
+                    |_observations, _texts| Ok(()),
+                    |_step| Ok(()),
+                )
+                .unwrap_or_else(|error| panic!("{id} vector streaming failed: {error}"));
+            (scalar, vector)
+        } else {
+            let scalar = recorder
+                .record_rollout_to(
+                    NativeRolloutConfig::new(id, 1).with_seed(31),
+                    NativeRolloutChunking::new(1).unwrap(),
+                    &mut scalar_writer,
+                )
+                .unwrap_or_else(|error| panic!("{id} scalar streaming failed: {error}"));
+            let vector = recorder
+                .record_vector_rollout_to(
+                    NativeVectorRolloutConfig::new(id, 2, 1).with_seed(37),
+                    NativeRolloutChunking::new(1).unwrap(),
+                    &mut vector_writer,
+                )
+                .unwrap_or_else(|error| panic!("{id} vector streaming failed: {error}"));
+            (scalar, vector)
+        };
+
+        assert_eq!(scalar.spec().id(), id);
+        assert_eq!(scalar.recorded_steps(), 1);
+        assert_eq!(scalar.episodes_written(), 1);
+        assert!(
+            scalar_writer.writes > 0,
+            "{id} scalar route wrote no chunks"
+        );
+        assert_eq!(scalar_writer.episodes, scalar.episodes_written());
+
+        assert_eq!(vector.spec().id(), id);
+        assert_eq!(vector.recorded_steps(), 1);
+        assert_eq!(vector.episodes_written(), 2);
+        assert!(
+            vector_writer.writes > 0,
+            "{id} vector route wrote no chunks"
+        );
+        assert_eq!(vector_writer.episodes, vector.episodes_written());
     }
 }
 

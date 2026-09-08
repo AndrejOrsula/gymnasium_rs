@@ -1,0 +1,416 @@
+//! Conformance of the parameter contract, exercised through a real [`Env`] double.
+//!
+//! The suite deliberately contains a *misbehaving* environment alongside a well-behaved one. A
+//! checker that only ever sees correct implementations proves nothing, so every rule the pass
+//! enforces is paired with a double that breaks exactly that rule.
+
+#![cfg(feature = "ndarray")]
+
+use std::collections::BTreeMap;
+
+use gymnasium_core::{
+    check_parameterized_env, check_params_reset_stability, space::BoxSpace, CheckOptions,
+    CheckReport, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info, InfoValue,
+    ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, RenderOutput,
+    ResetOptions, ResetReturn, Scale, StepReturn, SyncVectorEnv, VectorAutoResetMode,
+};
+
+type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
+
+fn array(data: Vec<f32>) -> ArrayF32 {
+    ndarray::Array::from_shape_vec(ndarray::IxDyn(&[data.len()]), data).expect("valid test array")
+}
+
+/// A falling point mass: `gravity` accelerates it, `spawn_height` seeds it, `lanes` is structural.
+#[derive(Clone, Debug, PartialEq)]
+struct DropParams {
+    gravity: f64,
+    spawn_height: f64,
+    lanes: i64,
+}
+
+const FIELDS: &[ParamField] = &[
+    ParamField::new("gravity", ParamKind::F64, 9.8, (0.1, 100.0))
+        .with_aliases(&["g"])
+        .with_default_range(5.0, 15.0)
+        .with_scale(Scale::Log),
+    ParamField::new("spawn_height", ParamKind::F64, 1.0, (0.0, 10.0)),
+    ParamField::new("lanes", ParamKind::I64, 1.0, (1.0, 8.0))
+        .with_mutability(ParamMutability::Static),
+];
+
+const SCHEMA: ParamSchema = ParamSchema::new(FIELDS);
+
+impl EnvParams for DropParams {
+    fn schema() -> ParamSchema {
+        SCHEMA
+    }
+
+    fn defaults() -> Self {
+        Self {
+            gravity: 9.8,
+            spawn_height: 1.0,
+            lanes: 1,
+        }
+    }
+
+    fn to_values(&self) -> Vec<f64> {
+        vec![self.gravity, self.spawn_height, self.lanes as f64]
+    }
+
+    fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
+        Ok(Self {
+            gravity: values[0],
+            spawn_height: values[1],
+            lanes: values[2] as i64,
+        })
+    }
+}
+
+#[derive(Clone, Copy, Default)]
+struct DropConfig;
+
+impl EnvConfig for DropConfig {}
+
+struct DropEnv {
+    action_space: BoxSpace<f32>,
+    observation_space: BoxSpace<f32>,
+    params: DropParams,
+    height: f64,
+    /// Hidden state that a conforming `set_params` must never touch.
+    drift: f64,
+    /// Set by the misbehaving variant to break exactly one rule at a time.
+    fault: Fault,
+}
+
+#[derive(Clone, Copy, Default, PartialEq)]
+enum Fault {
+    #[default]
+    None,
+    /// Accepts writes to a `Static` field.
+    AcceptsStaticWrites,
+    /// Clamps out-of-domain values instead of rejecting them.
+    ClampsDomain,
+    /// Advances hidden state on every parameter write, standing in for a `set_params` that
+    /// consumes a draw from the environment's random number generator.
+    DisturbsRngOnWrite,
+}
+
+impl DropEnv {
+    fn with_fault(fault: Fault) -> Self {
+        let mut env = Self::new(DropConfig).unwrap();
+        env.fault = fault;
+        env
+    }
+}
+
+impl Env for DropEnv {
+    type DType = f32;
+    type TensorLike = ArrayF32;
+    type ActionDType = f32;
+    type ActionTensorLike = ArrayF32;
+    type Config = DropConfig;
+    type ActionSpace = BoxSpace<f32>;
+    type ObservationSpace = BoxSpace<f32>;
+    type RewardType = f32;
+    type InfoType = Info;
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        &self.action_space
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        &self.observation_space
+    }
+
+    fn new(_cfg: Self::Config) -> GymnasiumResult<Self> {
+        Ok(Self {
+            action_space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
+            observation_space: BoxSpace::new_identical_bounds(vec![1], -1000.0, 1000.0)?,
+            params: DropParams::defaults(),
+            height: 0.0,
+            drift: 0.0,
+            fault: Fault::None,
+        })
+    }
+
+    fn step(&mut self, _action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
+        self.height -= self.params.gravity * 0.01;
+        Ok(StepReturn {
+            observation: array(vec![self.height as f32]),
+            reward: 0.0,
+            terminated: self.height <= 0.0,
+            truncated: false,
+            info: Info::new(),
+        })
+    }
+
+    fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+        self.reset_with(ResetOptions::new())
+    }
+
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
+        let request = options.native_scalar_reset()?;
+        if let Some(map) = request.params {
+            let mut params = self.params.clone();
+            params.apply_map(map, true)?;
+            self.params = params;
+        }
+
+        // A deterministic stand-in for a reset draw: the seed perturbs the spawn height, so a
+        // parameter write that consumed randomness or moved state would show up as a different
+        // observation for the same seed.
+        let jitter = f64::from((request.seed.unwrap_or(0) % 7) as u32) * 0.01;
+        self.height = request
+            .initial_state
+            .as_ref()
+            .and_then(|state| state.first().copied())
+            .unwrap_or(self.params.spawn_height + jitter + self.drift);
+
+        let mut info = Info::new();
+        let non_default = self.params.to_non_default_map();
+        if !non_default.is_empty() {
+            info.insert("params", InfoValue::Map(non_default));
+        }
+        if let Some(tag) = request.tag {
+            info.insert("tag", InfoValue::String(tag.to_string()));
+        }
+
+        Ok(ResetReturn {
+            observation: array(vec![self.height as f32]),
+            info,
+        })
+    }
+
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        Ok(RenderOutput::text("drop"))
+    }
+
+    fn close(&mut self) -> GymnasiumResult<()> {
+        Ok(())
+    }
+}
+
+impl ParameterizedEnv for DropEnv {
+    type Params = DropParams;
+
+    fn params(&self) -> &Self::Params {
+        &self.params
+    }
+
+    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
+        let mut params = params;
+        match self.fault {
+            Fault::ClampsDomain => {
+                params.gravity = params.gravity.clamp(0.1, 100.0);
+            }
+            Fault::DisturbsRngOnWrite => self.drift += 0.25,
+            _ => {}
+        }
+        DropParams::schema().check_values(&params.to_values())?;
+        params.validate()?;
+        self.params = params;
+        Ok(())
+    }
+
+    fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
+        let mut params = self.params.clone();
+        // The faulty variant permits static writes; the correct one demands dynamic-only.
+        params.apply_map(map, self.fault != Fault::AcceptsStaticWrites)?;
+        self.set_params(params)
+    }
+}
+
+fn has(report: &CheckReport, check: &str) -> bool {
+    report.issues().iter().any(|issue| issue.check == check)
+}
+
+#[test]
+fn a_conforming_environment_passes_every_parameter_check() {
+    let mut env = DropEnv::new(DropConfig).unwrap();
+    let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+    assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+
+    let mut perturbed = DropParams::defaults();
+    perturbed.gravity = 3.0;
+    let report =
+        check_params_reset_stability(&mut env, CheckOptions::warning().with_seed(5), perturbed)
+            .unwrap();
+    assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+}
+
+#[test]
+fn strict_mode_turns_issues_into_an_error() {
+    let mut env = DropEnv::with_fault(Fault::AcceptsStaticWrites);
+    assert!(check_parameterized_env(&mut env, CheckOptions::strict()).is_err());
+}
+
+#[test]
+fn accepting_a_static_write_is_reported() {
+    let mut env = DropEnv::with_fault(Fault::AcceptsStaticWrites);
+    let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+    assert!(has(&report, "params_static_write"), "{:?}", report.issues());
+}
+
+#[test]
+fn clamping_instead_of_rejecting_is_reported() {
+    let mut env = DropEnv::with_fault(Fault::ClampsDomain);
+    let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+    assert!(has(&report, "params_domain"), "{:?}", report.issues());
+}
+
+#[test]
+fn a_parameter_write_that_disturbs_the_reset_stream_is_reported() {
+    let mut env = DropEnv::with_fault(Fault::DisturbsRngOnWrite);
+    let report = check_params_reset_stability(
+        &mut env,
+        CheckOptions::warning().with_seed(3),
+        DropParams::defaults(),
+    )
+    .unwrap();
+    assert!(
+        has(&report, "params_reset_stability"),
+        "the identity write advanced hidden state and must be caught: {:?}",
+        report.issues()
+    );
+}
+
+#[test]
+fn parameters_are_sticky_across_resets() {
+    let mut env = DropEnv::new(DropConfig).unwrap();
+    env.set_params_map(&BTreeMap::from([(
+        "spawn_height".to_string(),
+        InfoValue::F64(4.0),
+    )]))
+    .unwrap();
+
+    for _ in 0..3 {
+        let reset = env.reset_with(ResetOptions::new().with_seed(0)).unwrap();
+        assert_eq!(reset.observation.as_slice().unwrap(), &[4.0]);
+        assert_eq!(env.params().spawn_height, 4.0);
+    }
+}
+
+#[test]
+fn reset_options_apply_parameters_pin_state_and_echo_the_tag() {
+    let mut env = DropEnv::new(DropConfig).unwrap();
+    let options = ResetOptions::new().with_seed(1).with_info(BTreeMap::from([
+        (
+            "params".to_string(),
+            InfoValue::Map(BTreeMap::from([("g".to_string(), InfoValue::F64(3.5))])),
+        ),
+        (
+            "initial_state".to_string(),
+            InfoValue::List(vec![InfoValue::F64(7.5)]),
+        ),
+        ("tag".to_string(), InfoValue::String("level-42".to_string())),
+    ]));
+
+    let reset = env.reset_with(options).unwrap();
+    assert_eq!(reset.observation.as_slice().unwrap(), &[7.5]);
+    assert_eq!(env.params().gravity, 3.5);
+    assert_eq!(
+        reset.info.get("tag"),
+        Some(&InfoValue::String("level-42".to_string()))
+    );
+
+    // Provenance is emitted only for what actually differs from the defaults.
+    let Some(InfoValue::Map(params)) = reset.info.get("params") else {
+        panic!("expected a params provenance map, got {:?}", reset.info);
+    };
+    assert_eq!(params.keys().collect::<Vec<_>>(), vec!["gravity"]);
+}
+
+#[test]
+fn a_default_reset_emits_no_parameter_provenance() {
+    let mut env = DropEnv::new(DropConfig).unwrap();
+    let reset = env.reset_with(ResetOptions::new().with_seed(2)).unwrap();
+    assert!(
+        reset.info.is_empty(),
+        "a default environment must record what it always recorded: {:?}",
+        reset.info
+    );
+}
+
+#[test]
+fn only_the_retargeted_lane_changes() {
+    let envs = (0..4)
+        .map(|_| DropEnv::new(DropConfig).unwrap())
+        .collect::<Vec<_>>();
+    let mut vector = SyncVectorEnv::from_envs(envs, VectorAutoResetMode::NextStep).unwrap();
+
+    let mut retargeted = DropParams::defaults();
+    retargeted.gravity = 2.5;
+    vector.set_worker_params(2, retargeted).unwrap();
+
+    for lane in 0..4 {
+        let expected = if lane == 2 { 2.5 } else { 9.8 };
+        assert_eq!(vector.worker_params(lane).unwrap().gravity, expected);
+    }
+}
+
+#[test]
+fn a_rejected_lane_leaves_every_lane_unchanged() {
+    let envs = (0..3)
+        .map(|_| DropEnv::new(DropConfig).unwrap())
+        .collect::<Vec<_>>();
+    let mut vector = SyncVectorEnv::from_envs(envs, VectorAutoResetMode::NextStep).unwrap();
+
+    let mut good = DropParams::defaults();
+    good.gravity = 4.0;
+    let mut bad = DropParams::defaults();
+    bad.gravity = 500.0;
+
+    let error = vector
+        .set_all_params(&[good.clone(), good, bad])
+        .unwrap_err();
+    assert!(
+        matches!(
+            error,
+            GymnasiumError::VectorWorkerError {
+                worker_index: 2,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+    for lane in 0..3 {
+        assert_eq!(
+            vector.worker_params(lane).unwrap().gravity,
+            9.8,
+            "lane {lane} must be untouched after a rejected batch"
+        );
+    }
+}
+
+#[test]
+fn out_of_range_lane_indices_are_rejected() {
+    let envs = vec![DropEnv::new(DropConfig).unwrap()];
+    let mut vector = SyncVectorEnv::from_envs(envs, VectorAutoResetMode::NextStep).unwrap();
+    assert!(vector.worker_params(1).is_err());
+    assert!(vector.set_worker_params(1, DropParams::defaults()).is_err());
+    assert!(vector.set_all_params(&[]).is_err());
+}
+
+#[test]
+fn parameters_reach_through_wrapper_and_checker_stacks() {
+    use gymnasium_core::{CheckedEnv, EnvExt};
+
+    let mut checked: CheckedEnv<DropEnv> = DropEnv::new(DropConfig).unwrap().checked();
+    checked
+        .set_params_map(&BTreeMap::from([(
+            "gravity".to_string(),
+            InfoValue::F64(5.0),
+        )]))
+        .unwrap();
+    assert_eq!(checked.params().gravity, 5.0);
+
+    let mut wrapped = gymnasium_core::wrappers::WrappedEnv::new(DropEnv::new(DropConfig).unwrap());
+    wrapped
+        .set_params_map(&BTreeMap::from([(
+            "gravity".to_string(),
+            InfoValue::F64(6.0),
+        )]))
+        .unwrap();
+    assert_eq!(wrapped.params().gravity, 6.0);
+}

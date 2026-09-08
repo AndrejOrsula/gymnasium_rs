@@ -423,7 +423,9 @@ fn assert_vector_conformance(catalog: &NativeEnvCatalog, descriptor: &NativeEnvD
 #[test]
 fn every_catalog_descriptor_matches_live_scalar_and_vector_spaces() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    let descriptors = catalog.descriptors().unwrap();
+    // Conformance is asserted by constructing each environment, so this walks the rows the
+    // catalog can construct. Resident-only rows are covered by the discovery test below.
+    let descriptors = catalog.host_descriptors().unwrap();
     let mut actual_ids = catalog.ids();
     actual_ids.sort_unstable();
     assert_eq!(actual_ids, EXPECTED_CATALOG_IDS.to_vec());
@@ -445,7 +447,7 @@ fn every_catalog_descriptor_matches_live_scalar_and_vector_spaces() {
 #[test]
 fn every_catalog_descriptor_advertises_generic_host_capabilities() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    for descriptor in catalog.descriptors().unwrap() {
+    for descriptor in catalog.host_descriptors().unwrap() {
         let capabilities = descriptor.capabilities();
         assert_eq!(
             capabilities.render_modes(),
@@ -461,57 +463,351 @@ fn every_catalog_descriptor_advertises_generic_host_capabilities() {
 
         assert_eq!(capabilities.execution_scalar(), NativeCapability::Supported);
         assert_eq!(capabilities.execution_vector(), NativeCapability::Supported);
-        assert!(capabilities.resident_execution().reason().is_some());
+
+        // A host row advertises a resident twin only when one is actually shipped. The four
+        // twins say so; the two without a device implementation still carry a reason.
+        let has_resident_twin = matches!(
+            descriptor.id(),
+            "rs/classic_control/cart_pole"
+                | "rs/classic_control/pendulum"
+                | "rs/classic_control/mountain_car_continuous"
+                | "rs/classic_control/point_mass"
+        );
+        if has_resident_twin {
+            #[cfg(feature = "cubecl-wgpu")]
+            assert_eq!(
+                capabilities.resident_execution(),
+                NativeCapability::Supported,
+                "{} ships a resident twin",
+                descriptor.id()
+            );
+            #[cfg(not(feature = "cubecl-wgpu"))]
+            assert_eq!(
+                capabilities.resident_execution().required_feature(),
+                Some("cubecl-wgpu"),
+                "{} ships a resident twin behind a feature",
+                descriptor.id()
+            );
+        } else {
+            assert!(capabilities.resident_execution().reason().is_some());
+        }
 
         // Text preview drives every family through the sampled-action
         // catalog door; vector text preview stays unprovided for both.
         assert_eq!(capabilities.preview_scalar(), NativeCapability::Supported);
         assert!(capabilities.preview_vector().reason().is_some());
 
-        match descriptor.action_kind() {
-            NativeActionKind::Discrete => {
-                #[cfg(feature = "dataset")]
-                assert_eq!(capabilities.recording_scalar(), NativeCapability::Supported);
-                #[cfg(not(feature = "dataset"))]
-                assert_eq!(
-                    capabilities.recording_scalar().required_feature(),
-                    Some("dataset"),
-                );
-                #[cfg(feature = "dataset")]
-                assert_eq!(capabilities.recording_vector(), NativeCapability::Supported);
-                #[cfg(not(feature = "dataset"))]
-                assert_eq!(
-                    capabilities.recording_vector().required_feature(),
-                    Some("dataset"),
-                );
-                #[cfg(feature = "dataset")]
-                assert_eq!(
-                    capabilities.streaming_recording_scalar(),
-                    NativeCapability::Supported
-                );
-                #[cfg(not(feature = "dataset"))]
-                assert_eq!(
-                    capabilities.streaming_recording_scalar().required_feature(),
-                    Some("dataset"),
-                );
-                #[cfg(feature = "dataset")]
-                assert_eq!(
-                    capabilities.streaming_recording_vector(),
-                    NativeCapability::Supported
-                );
-                #[cfg(not(feature = "dataset"))]
-                assert_eq!(
-                    capabilities.streaming_recording_vector().required_feature(),
-                    Some("dataset"),
-                );
-            }
-            NativeActionKind::Continuous => {
-                assert!(capabilities.recording_scalar().reason().is_some());
-                assert!(capabilities.recording_vector().reason().is_some());
-                assert!(capabilities.streaming_recording_scalar().reason().is_some());
-                assert!(capabilities.streaming_recording_vector().reason().is_some());
-            }
-            _ => panic!("{} uses an unknown action family", descriptor.id()),
+        // Recording capability is now identical for both action families: the recorder is
+        // generic over the action dtype, so a continuous row records exactly like a discrete one.
+        // Asserting this outside the family match is the point, not an abbreviation of it.
+        assert!(matches!(
+            descriptor.action_kind(),
+            NativeActionKind::Discrete | NativeActionKind::Continuous
+        ));
+        #[cfg(feature = "dataset")]
+        {
+            assert_eq!(capabilities.recording_scalar(), NativeCapability::Supported);
+            assert_eq!(capabilities.recording_vector(), NativeCapability::Supported);
+            assert_eq!(
+                capabilities.streaming_recording_scalar(),
+                NativeCapability::Supported
+            );
+            assert_eq!(
+                capabilities.streaming_recording_vector(),
+                NativeCapability::Supported
+            );
         }
+        #[cfg(not(feature = "dataset"))]
+        {
+            assert_eq!(
+                capabilities.recording_scalar().required_feature(),
+                Some("dataset"),
+            );
+            assert_eq!(
+                capabilities.recording_vector().required_feature(),
+                Some("dataset"),
+            );
+            assert_eq!(
+                capabilities.streaming_recording_scalar().required_feature(),
+                Some("dataset"),
+            );
+            assert_eq!(
+                capabilities.streaming_recording_vector().required_feature(),
+                Some("dataset"),
+            );
+        }
+    }
+}
+
+/// Discovery must name every environment this crate ships, and must stay honest about which ones
+/// it can build here.
+///
+/// The rule this pins is a closure rule in both directions. Every shipped resident environment
+/// has exactly one descriptor, so a device implementation cannot exist without being
+/// discoverable; and every descriptor that declares resident execution names a concrete type, so
+/// discovery cannot promise a twin that does not exist. `CartPoleCubeVectorEnv` is generic over
+/// `CartPolePhysics` with two shipped backends, which are two ways to run one environment rather
+/// than two environments, so it contributes one descriptor.
+#[test]
+fn resident_environments_are_discoverable_but_never_host_constructible() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    // The five shipped resident environments: four twins of a host row plus resident-only Flappy.
+    let twins = [
+        "rs/classic_control/cart_pole",
+        "rs/classic_control/pendulum",
+        "rs/classic_control/mountain_car_continuous",
+        "rs/classic_control/point_mass",
+    ];
+    let resident_only = ["rs/classic_control/flappy"];
+
+    for id in twins.iter().chain(resident_only.iter()) {
+        let descriptor = catalog
+            .descriptor(id)
+            .unwrap_or_else(|error| panic!("{id} must be discoverable: {error}"));
+        assert_eq!(descriptor.id(), *id);
+        assert!(
+            descriptor.capabilities().resident_execution().is_declared(),
+            "{id} must declare resident execution"
+        );
+    }
+
+    assert_eq!(catalog.resident_only_ids(), resident_only.to_vec());
+    assert_eq!(
+        catalog.all_ids().len(),
+        catalog.ids().len() + resident_only.len()
+    );
+
+    // A resident-only row is discoverable through the full list and absent from the constructible
+    // one, so no existing consumer of `ids()` starts failing at construction time.
+    for id in resident_only {
+        assert!(catalog.all_ids().contains(&id), "{id} missing from all_ids");
+        assert!(
+            !catalog.ids().contains(&id),
+            "{id} must not be host-constructible"
+        );
+        assert!(
+            catalog.spec(id).is_err(),
+            "{id} must not enter the registry, or Python would export it"
+        );
+
+        // Every erased construction door refuses it, and says why.
+        let doors: Vec<gymnasium_core::GymnasiumError> = vec![
+            catalog
+                .make(gymnasium_envs::NativeEnvConfig::new(id))
+                .err()
+                .expect("make must refuse a resident-only id"),
+            catalog
+                .make_discrete(gymnasium_envs::NativeEnvConfig::new(id))
+                .err()
+                .expect("make_discrete must refuse a resident-only id"),
+            catalog
+                .make_continuous(gymnasium_envs::NativeEnvConfig::new(id))
+                .err()
+                .expect("make_continuous must refuse a resident-only id"),
+            catalog
+                .make_vector(gymnasium_envs::NativeVectorEnvConfig::new(id, 2))
+                .err()
+                .expect("make_vector must refuse a resident-only id"),
+            catalog
+                .make_continuous_vector(gymnasium_envs::NativeVectorEnvConfig::new(id, 2))
+                .err()
+                .expect("make_continuous_vector must refuse a resident-only id"),
+        ];
+        for error in doors {
+            assert!(
+                matches!(
+                    error,
+                    gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability { .. }
+                ),
+                "{id} must fail as an unsupported capability, not as a lookup miss: {error:?}"
+            );
+        }
+    }
+}
+
+/// A resident-only row advertises no host capability it cannot honour.
+#[test]
+fn resident_only_rows_advertise_no_host_capability() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    for id in catalog.resident_only_ids() {
+        let capabilities = catalog.descriptor(id).unwrap().capabilities();
+        assert!(capabilities.execution_scalar().reason().is_some());
+        assert!(capabilities.execution_vector().reason().is_some());
+        assert!(capabilities.preview_scalar().reason().is_some());
+        assert!(capabilities.recording_scalar().reason().is_some());
+        assert!(capabilities.recording_vector().reason().is_some());
+        assert!(capabilities.streaming_recording_scalar().reason().is_some());
+        assert!(capabilities.streaming_recording_vector().reason().is_some());
+        assert!(capabilities.resident_execution().is_declared());
+    }
+}
+
+/// The list Python registration exports must stay host-constructible.
+///
+/// `gymnasium_py` registers `catalog.ids()`. If a resident-only row ever leaked into that list, a
+/// Python caller would see an environment that `gymnasium_rs.make` cannot build, so this pins the
+/// boundary at the catalog rather than relying on the binding to filter.
+#[test]
+fn the_python_export_list_contains_no_resident_only_rows() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let exported = catalog.ids();
+    for id in catalog.resident_only_ids() {
+        assert!(
+            !exported.contains(&id),
+            "{id} would be exported to Python but cannot be constructed"
+        );
+    }
+    for id in &exported {
+        assert!(
+            catalog.spec(id).is_ok(),
+            "{id} is exported but has no registry spec"
+        );
+    }
+}
+
+/// Independent oracle for the published parameter schema of every catalog row.
+///
+/// The schema is a published contract: its field names, kinds, order, and mutability class are
+/// what a search space, a CLI `--param` name, and a recorded level all quote. This list is
+/// deliberately hand-written rather than derived, so renaming a field, reordering the schema, or
+/// reclassifying a field's mutability fails here and has to be an intentional contract change.
+/// One pinned field: canonical name, kind, and mutability class.
+type PinnedField = (&'static str, &'static str, &'static str);
+
+const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 7] = [
+    (
+        "rs/classic_control/acrobot",
+        &[
+            ("link_length_1", "f64", "dynamic"),
+            ("link_mass_1", "f64", "dynamic"),
+            ("link_mass_2", "f64", "dynamic"),
+            ("link_com_pos_1", "f64", "dynamic"),
+            ("link_com_pos_2", "f64", "dynamic"),
+            ("link_moi", "f64", "dynamic"),
+            ("gravity", "f64", "dynamic"),
+            ("reset_bound", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+            ("max_vel_1", "f64", "static"),
+            ("max_vel_2", "f64", "static"),
+            ("torque_magnitude", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/classic_control/cart_pole",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("mass_cart", "f64", "dynamic"),
+            ("mass_pole", "f64", "dynamic"),
+            ("length", "f64", "dynamic"),
+            ("force_mag", "f64", "dynamic"),
+            ("reset_low", "f64", "dynamic"),
+            ("reset_high", "f64", "dynamic"),
+            ("sutton_barto_reward", "bool", "dynamic"),
+            ("tau", "f64", "static"),
+            ("x_threshold", "f64", "static"),
+            ("theta_threshold_radians", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/classic_control/mountain_car",
+        &[
+            ("force", "f64", "dynamic"),
+            ("gravity", "f64", "dynamic"),
+            ("goal_position", "f64", "dynamic"),
+            ("goal_velocity", "f64", "dynamic"),
+            ("reset_low", "f64", "dynamic"),
+            ("reset_high", "f64", "dynamic"),
+            ("min_position", "f64", "static"),
+            ("max_position", "f64", "static"),
+            ("max_speed", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/classic_control/mountain_car_continuous",
+        &[
+            ("power", "f64", "dynamic"),
+            ("gravity", "f64", "dynamic"),
+            ("goal_position", "f64", "dynamic"),
+            ("goal_velocity", "f64", "dynamic"),
+            ("reset_low", "f64", "dynamic"),
+            ("reset_high", "f64", "dynamic"),
+            ("min_position", "f64", "static"),
+            ("max_position", "f64", "static"),
+            ("max_speed", "f64", "static"),
+            ("min_action", "f64", "static"),
+            ("max_action", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/classic_control/pendulum",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("mass", "f64", "dynamic"),
+            ("length", "f64", "dynamic"),
+            ("reset_theta_bound", "f64", "dynamic"),
+            ("reset_thetadot_bound", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+            ("max_speed", "f64", "static"),
+            ("max_torque", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/classic_control/point_mass",
+        &[
+            ("drag", "f64", "dynamic"),
+            ("action_cost", "f64", "static"),
+            ("reset_radius_low", "f64", "dynamic"),
+            ("reset_radius_high", "f64", "dynamic"),
+            ("arena_bound", "f64", "static"),
+            ("max_speed", "f64", "static"),
+            ("dt", "f64", "static"),
+            ("action_low_x", "f64", "static"),
+            ("action_low_y", "f64", "static"),
+            ("action_high_x", "f64", "static"),
+            ("action_high_y", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/classic_control/flappy",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("flap_velocity", "f64", "dynamic"),
+            ("scroll_speed", "f64", "dynamic"),
+            ("gap_half_height", "f64", "dynamic"),
+            ("gap_draw_low", "f64", "dynamic"),
+            ("gap_draw_span", "f64", "dynamic"),
+        ],
+    ),
+];
+
+#[test]
+fn every_catalog_row_publishes_its_pinned_parameter_schema() {
+    let catalog = NativeEnvCatalog::new().expect("native catalog");
+    for (id, expected) in EXPECTED_PARAM_SCHEMAS {
+        let descriptor = catalog
+            .descriptor(id)
+            .unwrap_or_else(|error| panic!("{id} resolves to a descriptor: {error}"));
+        let schema = descriptor.params_schema();
+        let actual: Vec<PinnedField> = schema
+            .fields()
+            .iter()
+            .map(|field| (field.name, field.kind.as_str(), field.mutability.as_str()))
+            .collect();
+        assert_eq!(
+            actual, expected,
+            "{id} publishes a different parameter schema than the pinned contract"
+        );
+        schema
+            .validate_schema()
+            .unwrap_or_else(|error| panic!("{id} publishes a malformed schema: {error}"));
+    }
+
+    let known: Vec<&str> = EXPECTED_PARAM_SCHEMAS.iter().map(|(id, _)| *id).collect();
+    for id in catalog.all_ids() {
+        assert!(
+            known.contains(&id),
+            "{id} is a catalog row with no pinned parameter schema"
+        );
     }
 }

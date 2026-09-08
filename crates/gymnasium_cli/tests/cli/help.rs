@@ -19,18 +19,14 @@ fn help_documents_native_action_family_boundaries() {
     assert!(rollout.status.success(), "stderr: {}", stderr(&rollout));
     let rollout_help = stdout(&rollout);
     assert!(
-        rollout_help.contains("Unrecorded rollouts support both action families"),
-        "stdout: {rollout_help}"
-    );
-    assert!(
-        rollout_help.contains("--record/--arrow are discrete-only"),
+        rollout_help.contains("Recorded and unrecorded rollouts support both action families"),
         "stdout: {rollout_help}"
     );
 
     let record = gymnasium(&["record", "--help"]);
     assert!(record.status.success(), "stderr: {}", stderr(&record));
     assert!(
-        stdout(&record).contains("discrete-action catalog environments only"),
+        stdout(&record).contains("both action families"),
         "record help should state its native capability boundary: {}",
         stdout(&record)
     );

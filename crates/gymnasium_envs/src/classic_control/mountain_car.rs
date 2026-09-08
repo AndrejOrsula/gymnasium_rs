@@ -1,10 +1,11 @@
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
-    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
-    ResetOptions, ResetReturn, StepReturn,
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
+    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
 };
 use rand::{rngs::StdRng, RngExt};
 
+use super::mountain_car_params::{MountainCarParams, MOUNTAIN_CAR_PARAM_SCHEMA};
 use super::{
     discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
     render_frame, seeded_rng, validate_finite_config, validate_reset_range, validate_state_field,
@@ -14,12 +15,8 @@ use super::{
 pub const MOUNTAIN_CAR_ID: &str = "rs/classic_control/mountain_car";
 pub const MOUNTAIN_CAR_MAX_EPISODE_STEPS: u64 = 200;
 
-const MIN_POSITION: f64 = -1.2;
-const MAX_POSITION: f64 = 0.6;
-const MAX_SPEED: f64 = 0.07;
-const GOAL_POSITION: f64 = 0.5;
-const FORCE: f64 = 0.001;
-const GRAVITY: f64 = 0.0025;
+// Physics lives in `mountain_car_params`, the single owner. The visual owner takes the
+// parameters it draws from, so no value needs re-binding here without an instance.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MountainCarState {
@@ -43,9 +40,15 @@ pub struct MountainCarConfig {
     pub seed: Option<u64>,
     pub render_mode: RenderMode,
     pub initial_state: Option<MountainCarState>,
-    pub reset_low: f64,
-    pub reset_high: f64,
-    pub goal_velocity: f64,
+    /// Physics, reset distribution, and declared bounds, owned by [`MountainCarParams`].
+    pub params: MountainCarParams,
+    /// Whether the terminating step reports `is_success` in its `Info`.
+    ///
+    /// Off by default, and deliberately a config flag rather than a schema field: it changes
+    /// what the environment REPORTS, not what it simulates, and a contract switch in the schema
+    /// would make every randomization loop able to turn it on by accident. Default recordings and
+    /// goldens are therefore unmoved.
+    pub report_success: bool,
 }
 
 impl Default for MountainCarConfig {
@@ -54,14 +57,23 @@ impl Default for MountainCarConfig {
             seed: None,
             render_mode: RenderMode::None,
             initial_state: None,
-            reset_low: -0.6,
-            reset_high: -0.4,
-            goal_velocity: 0.0,
+            report_success: false,
+            params: MountainCarParams::default(),
         }
     }
 }
 
 impl MountainCarConfig {
+    /// Report `is_success` in the terminating step's `Info`.
+    ///
+    /// The key follows the Gymnasium-Robotics convention, so a consumer that already reads it
+    /// needs no adapter. It is emitted only on the step that terminates, and only when this is on.
+    #[must_use]
+    pub fn with_report_success(mut self, enabled: bool) -> Self {
+        self.report_success = enabled;
+        self
+    }
+
     /// Set the `[low, high)` range every reset draws the initial position from.
     ///
     /// Validated at construction ([`Env::new`]): the bounds must be finite,
@@ -69,8 +81,8 @@ impl MountainCarConfig {
     /// domain `[MIN_POSITION, MAX_POSITION]`.
     #[must_use]
     pub fn with_reset_bounds(mut self, low: f64, high: f64) -> Self {
-        self.reset_low = low;
-        self.reset_high = high;
+        self.params.reset_low = low;
+        self.params.reset_high = high;
         self
     }
 
@@ -78,12 +90,19 @@ impl MountainCarConfig {
     /// terminate. Must be finite; validated at construction ([`Env::new`]).
     #[must_use]
     pub fn with_goal_velocity(mut self, goal_velocity: f64) -> Self {
-        self.goal_velocity = goal_velocity;
+        self.params.goal_velocity = goal_velocity;
+        self
+    }
+
+    /// Replace the whole parameter set.
+    #[must_use]
+    pub fn with_params(mut self, params: MountainCarParams) -> Self {
+        self.params = params;
         self
     }
 }
 
-impl_classic_config!(MountainCarConfig, MountainCarState);
+impl_classic_config!(MountainCarConfig, MountainCarState, MountainCarParams);
 
 pub struct MountainCarEnv {
     cfg: MountainCarConfig,
@@ -114,7 +133,7 @@ impl MountainCarEnv {
     fn sample_initial_state(&mut self) -> MountainCarState {
         MountainCarState::new(
             self.rng
-                .random_range(self.cfg.reset_low..self.cfg.reset_high),
+                .random_range(self.cfg.params.reset_low..self.cfg.params.reset_high),
             0.0,
         )
     }
@@ -126,11 +145,57 @@ impl MountainCarEnv {
     }
 
     fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
-        let state = self.reset_state();
+        self.reset_core_with(None, None)
+    }
+
+    /// One reset, optionally pinned to an exact state and tagged.
+    ///
+    /// A pinned state consumes no draw, so replaying a recorded level leaves the random stream
+    /// where the caller's seeding put it.
+    fn reset_core_with(
+        &mut self,
+        pinned: Option<MountainCarState>,
+        tag: Option<&str>,
+    ) -> GymnasiumResult<ResetReturn<Self>> {
+        let state = match pinned {
+            Some(state) => {
+                let params = self.cfg.params;
+                validate_state_field(
+                    "MountainCar",
+                    "position",
+                    state.position,
+                    params.min_position..=params.max_position,
+                )?;
+                validate_state_field(
+                    "MountainCar",
+                    "velocity",
+                    state.velocity,
+                    -params.max_speed..=params.max_speed,
+                )?;
+                state
+            }
+            None => self.reset_state(),
+        };
         self.state = Some(state);
+
+        let mut info = Info::new();
+        let non_default = self.cfg.params.to_non_default_map();
+        if !non_default.is_empty() {
+            info.insert(
+                gymnasium_core::PARAMS_KEY,
+                gymnasium_core::InfoValue::Map(non_default),
+            );
+        }
+        if let Some(tag) = tag {
+            info.insert(
+                gymnasium_core::TAG_KEY,
+                gymnasium_core::InfoValue::String(tag.to_string()),
+            );
+        }
+
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: Info::new(),
+            info,
         })
     }
 
@@ -140,7 +205,12 @@ impl MountainCarEnv {
                 "MountainCar position={:.6} velocity={:.6}\n{}",
                 state.position,
                 state.velocity,
-                mountain_track(state.position),
+                super::visual::mountain_car_strip(
+                    state.position,
+                    self.cfg.params.goal_position,
+                    self.cfg.params.min_position,
+                    self.cfg.params.max_position,
+                ),
             ),
             None => "MountainCar <needs reset>".to_string(),
         }
@@ -172,26 +242,29 @@ impl Env for MountainCarEnv {
     {
         validate_reset_range(
             "MountainCar",
-            cfg.reset_low,
-            cfg.reset_high,
-            MIN_POSITION..=MAX_POSITION,
+            cfg.params.reset_low,
+            cfg.params.reset_high,
+            cfg.params.min_position..=cfg.params.max_position,
         )?;
-        validate_finite_config("MountainCar", "goal_velocity", cfg.goal_velocity)?;
+        validate_finite_config("MountainCar", "goal_velocity", cfg.params.goal_velocity)?;
+        MOUNTAIN_CAR_PARAM_SCHEMA.check_values(&cfg.params.to_values())?;
+        cfg.params.validate()?;
         if let Some(state) = cfg.initial_state {
             validate_state_field(
                 "MountainCar",
                 "position",
                 state.position,
-                MIN_POSITION..=MAX_POSITION,
+                cfg.params.min_position..=cfg.params.max_position,
             )?;
             validate_state_field(
                 "MountainCar",
                 "velocity",
                 state.velocity,
-                -MAX_SPEED..=MAX_SPEED,
+                -cfg.params.max_speed..=cfg.params.max_speed,
             )?;
         }
 
+        let params = cfg.params;
         Ok(Self {
             rng: seeded_rng(cfg.seed),
             cfg,
@@ -199,8 +272,8 @@ impl Env for MountainCarEnv {
             observation_space: BoxSpace::new_independent_bounds(
                 vec![2],
                 vec![
-                    (MIN_POSITION as f32, MAX_POSITION as f32),
-                    (-(MAX_SPEED as f32), MAX_SPEED as f32),
+                    (params.min_position as f32, params.max_position as f32),
+                    (-(params.max_speed as f32), params.max_speed as f32),
                 ],
             )?,
             state: None,
@@ -216,26 +289,35 @@ impl Env for MountainCarEnv {
             GymnasiumError::EnvLifecycleError("MountainCar step called before reset".to_string())
         })?;
 
-        let mut velocity =
-            state.velocity + (action as f64 - 1.0) * FORCE - (3.0 * state.position).cos() * GRAVITY;
-        velocity = velocity.clamp(-MAX_SPEED, MAX_SPEED);
+        let params = self.cfg.params;
+        let mut velocity = state.velocity + (action as f64 - 1.0) * params.force
+            - (3.0 * state.position).cos() * params.gravity;
+        velocity = velocity.clamp(-params.max_speed, params.max_speed);
 
         let mut position = state.position + velocity;
-        position = position.clamp(MIN_POSITION, MAX_POSITION);
-        if position == MIN_POSITION && velocity < 0.0 {
+        position = position.clamp(params.min_position, params.max_position);
+        if position == params.min_position && velocity < 0.0 {
             velocity = 0.0;
         }
 
         let next = MountainCarState::new(position, velocity);
-        let terminated = position >= GOAL_POSITION && velocity >= self.cfg.goal_velocity;
+        let terminated = position >= params.goal_position && velocity >= params.goal_velocity;
         self.state = Some(next);
+
+        let mut info = Info::new();
+        if terminated && self.cfg.report_success {
+            info.insert(
+                gymnasium_core::IS_SUCCESS_KEY,
+                gymnasium_core::InfoValue::Bool(true),
+            );
+        }
 
         Ok(StepReturn {
             observation: next.observation()?,
             reward: -1.0,
             terminated,
             truncated: false,
-            info: Info::new(),
+            info,
         })
     }
 
@@ -250,10 +332,31 @@ impl Env for MountainCarEnv {
     where
         Self: Sized,
     {
-        if let Some(seed) = options.native_scalar_seed()? {
+        // Reseed, then apply and validate parameters, then install or draw the state.
+        let request = options.native_scalar_reset()?;
+        if let Some(seed) = request.seed {
             self.rng = seeded_rng(Some(seed));
         }
-        self.reset_core()
+        if let Some(map) = request.params {
+            let mut params = self.cfg.params;
+            params.apply_map(map, true)?;
+            self.set_params(params)?;
+        }
+
+        let pinned = match &request.initial_state {
+            Some(values) => {
+                let [position, velocity] = values.as_slice() else {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "MountainCar initial_state needs exactly 2 values [position, velocity], \
+                         got {}",
+                        values.len()
+                    )));
+                };
+                Some(MountainCarState::new(*position, *velocity))
+            }
+            None => None,
+        };
+        self.reset_core_with(pinned, request.tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -262,13 +365,12 @@ impl Env for MountainCarEnv {
             "MountainCar",
             || self.render_text(),
             || {
-                self.state
-                    .ok_or_else(|| {
-                        GymnasiumError::EnvLifecycleError(
-                            "MountainCar scene render requires reset before render".to_string(),
-                        )
-                    })?
-                    .observation()
+                let state = self.state.ok_or_else(|| {
+                    GymnasiumError::EnvLifecycleError(
+                        "MountainCar scene render requires reset before render".to_string(),
+                    )
+                })?;
+                Ok(super::visual::mountain_car_scene(state, &self.cfg.params))
             },
         )
     }
@@ -278,19 +380,33 @@ impl Env for MountainCarEnv {
     }
 }
 
-pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
-    registry.register::<MountainCarEnv>(MountainCarEnv::spec()?)
+/// MountainCar's parameters, through the shared contract.
+impl ParameterizedEnv for MountainCarEnv {
+    type Params = MountainCarParams;
+
+    fn params(&self) -> &Self::Params {
+        &self.cfg.params
+    }
+
+    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
+        MOUNTAIN_CAR_PARAM_SCHEMA.check_values(&params.to_values())?;
+        params.validate()?;
+        let current = self.cfg.params;
+        if params.min_position != current.min_position
+            || params.max_position != current.max_position
+            || params.max_speed != current.max_speed
+        {
+            return Err(GymnasiumError::ValueError(
+                "MountainCar position limits and max_speed are static: they define the published \
+                 observation space, which must not change for a constructed environment"
+                    .to_string(),
+            ));
+        }
+        self.cfg.params = params;
+        Ok(())
+    }
 }
 
-fn mountain_track(position: f64) -> String {
-    const WIDTH: usize = 41;
-    let normalized = ((position - MIN_POSITION) / (MAX_POSITION - MIN_POSITION)).clamp(0.0, 1.0);
-    let car_index = (normalized * (WIDTH - 1) as f64).round() as usize;
-    let goal_index = (((GOAL_POSITION - MIN_POSITION) / (MAX_POSITION - MIN_POSITION))
-        * (WIDTH - 1) as f64)
-        .round() as usize;
-    let mut chars = vec!['-'; WIDTH];
-    chars[goal_index] = 'G';
-    chars[car_index] = 'C';
-    chars.into_iter().collect()
+pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
+    registry.register::<MountainCarEnv>(MountainCarEnv::spec()?)
 }

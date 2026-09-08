@@ -57,7 +57,7 @@ fn mountain_car_render_fps_matches_gymnasium_metadata() {
 fn native_catalog_render_fps_dispatch_covers_both_action_families() {
     let catalog = NativeEnvCatalog::new().unwrap();
 
-    for descriptor in catalog.descriptors().unwrap() {
+    for descriptor in catalog.host_descriptors().unwrap() {
         let env_id = descriptor.id();
         // The descriptor is the catalog's single FPS owner. Per-env tests
         // above pin the physics metadata; this matrix catches wrapper/factory
@@ -417,7 +417,7 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
 fn declared_render_modes_construct_for_every_catalog_environment_family() {
     let catalog = NativeEnvCatalog::new().unwrap();
 
-    for descriptor in catalog.descriptors().unwrap() {
+    for descriptor in catalog.host_descriptors().unwrap() {
         let env_id = descriptor.id().to_string();
         let declared = descriptor.spec().render_modes().to_vec();
         assert!(!declared.is_empty(), "{env_id}");

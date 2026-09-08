@@ -33,6 +33,9 @@ dataset = ["envs", "dep:serde", "dep:serde_json", "gymnasium/dataset"]
 python = ["dep:rand", "gymnasium/python"]
 arrow = ["dataset", "gymnasium/arrow"]
 ratatui = ["envs", "dep:gymnasium_tui", "gymnasium_tui/envs", "gymnasium_tui/runner"]
+# Device-resident viewing. Kept separate from `ratatui` because a GPU-resident build pulls in the
+# whole CubeCL/WGPU stack, which a terminal-only CLI build has no reason to carry.
+cubecl-wgpu = ["ratatui", "gymnasium/cubecl-wgpu"]
 
 [[bin]]
 name = "gymnasium"

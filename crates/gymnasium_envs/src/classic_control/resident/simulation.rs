@@ -51,8 +51,15 @@ pub(crate) struct StepBuffers {
     pub in_done: Handle,
     /// `[1]` RNG seed (clone of `seed_handle`).
     pub seed: Handle,
-    /// `[N]` per-lane episode counter, advanced in place on a reset lane (clone of `episode`).
-    pub episode: Handle,
+    /// `[N · counter_slots]` per-lane `u32` counters, lane-major, advanced in place by the
+    /// kernel (clone of [`ResidentCore::counters`]). Slot 0 is always the episode counter; an
+    /// environment that needs a second per-lane counter takes slot 1 and declares
+    /// `counter_slots = 2` at construction.
+    pub counters: Handle,
+    /// `[N · param_count]` per-lane `f32` parameters, lane-major (clone of
+    /// [`ResidentCore::params`]). Read by kernels as `params[lane * param_count + k]`, with the
+    /// `k` indices owned by the environment's params module.
+    pub params: Handle,
     /// `[N·state_dim]` fresh packed state this step writes (becomes the next `state`).
     pub out_state: Handle,
     /// `[N]` this step's termination flags (becomes the next `done`).
@@ -157,6 +164,33 @@ fn injected_failure(stage: ResidentFailureStage) -> GymnasiumError {
     GymnasiumError::DependencyError(format!("resident failure injection reached {stage:?}"))
 }
 
+/// Check a parameter set a resident environment is about to install.
+///
+/// This is stricter than the host rule, and deliberately. A host environment derives its
+/// published spaces from its own parameters, so a `Static` field may be chosen at construction.
+/// A resident environment publishes its spaces as compile-time associated constants, so a
+/// `Static` field that differed from the schema default would make the published space a lie
+/// about the environment behind it. Every `Static` field must therefore stay at its default,
+/// at construction and afterwards; the `Dynamic` fields are free.
+pub(crate) fn check_resident_params<P: gymnasium_core::EnvParams>(
+    params: &P,
+) -> GymnasiumResult<()> {
+    let schema = P::schema();
+    let values = params.to_values();
+    schema.check_values(&values)?;
+    params.validate()?;
+    for (field, value) in schema.fields().iter().zip(values.iter()) {
+        if !field.mutability.is_dynamic() && *value != field.default {
+            return Err(GymnasiumError::ValueError(format!(
+                "resident parameter `{}` is static and must stay at its default {} (got {value}): \
+                 this environment publishes its spaces as constants, which that field defines",
+                field.name, field.default
+            )));
+        }
+    }
+    Ok(())
+}
+
 /// The host-side plumbing every GPU-resident wedge env shares: the packed `[N·state_dim]` device
 /// state, the `done`/`episode` autoreset flag buffers, a reusable all-zero signal buffer, and the
 /// RNG `seed` handle — plus the
@@ -180,8 +214,25 @@ pub(crate) struct ResidentCore {
     pub done: Handle,
     /// Immutable `[N]` all-zero flags used for transition signals an environment cannot emit.
     zero_flags: Handle,
-    /// `[N]` per-lane episode counter, advanced on-device on each reset (drives the reset PRNG).
-    pub episode: Handle,
+    /// `[N · counter_slots]` per-lane `u32` counters, lane-major. Slot 0 is the episode counter
+    /// that drives the reset PRNG; slot 1, when present, is the environment's second counter
+    /// (`step_count` for the continuous envs, `pipe_serial` for Flappy).
+    ///
+    /// The two counters share one buffer because WebGPU allows ten storage buffers per stage and
+    /// those kernels were already at ten. Merging them frees the slot the per-lane parameter
+    /// buffer needs.
+    pub counters: Handle,
+    /// Number of `u32` counter slots each lane owns: 1 (episode only) or 2.
+    counter_slots: usize,
+    /// `[N · param_count]` per-lane `f32` parameters, lane-major, where `param_count` is the
+    /// length of the row each environment's params module publishes.
+    pub params: Handle,
+    /// Host mirror of the parameter buffer, in the same lane-major layout.
+    ///
+    /// CubeCL 0.10's `ComputeClient` exposes no sub-range write, so retargeting one lane means
+    /// uploading the whole buffer. Keeping the mirror means that upload needs no device read
+    /// first, so a per-lane write costs one allocation and no synchronisation.
+    host_params: Vec<f32>,
     /// `[1]` RNG seed feeding the in-kernel murmur3 reset draws.
     pub seed_handle: Handle,
     /// Per-environment validation scratch and immutable continuous bounds. The checked action
@@ -205,6 +256,8 @@ impl ResidentCore {
     pub fn try_new_on(
         num_envs: usize,
         state_dim: usize,
+        counter_slots: usize,
+        lane_params: &[f32],
         seed: u64,
         device: WgpuDevice,
         action_validation: ActionValidationSpec,
@@ -219,6 +272,29 @@ impl ResidentCore {
                 "resident state_dim must be at least 1".to_string(),
             ));
         }
+        if counter_slots == 0 || counter_slots > 2 {
+            return Err(GymnasiumError::ValueError(format!(
+                "resident counter_slots must be 1 or 2, got {counter_slots}"
+            )));
+        }
+        if lane_params.is_empty() {
+            return Err(GymnasiumError::ValueError(
+                "resident lane parameters must not be empty".to_string(),
+            ));
+        }
+        let param_count = lane_params.len();
+        let param_elements = validate_launch_elements(num_envs, param_count, "parameters")?;
+        validate_buffer_bytes(
+            param_elements,
+            core::mem::size_of::<f32>(),
+            "resident parameters",
+        )?;
+        let counter_elements = validate_launch_elements(num_envs, counter_slots, "counters")?;
+        validate_buffer_bytes(
+            counter_elements,
+            core::mem::size_of::<u32>(),
+            "resident lane counters",
+        )?;
         // All action-shape, bound, and launch arithmetic checks happen before the provider client
         // is acquired. The cache constructor repeats the pure checks defensively while creating
         // its handles inside the panic-containing provider boundary.
@@ -242,6 +318,12 @@ impl ResidentCore {
             || {
                 let client = runtime_client(&device);
                 let zeros_state = vec![0u8; state_bytes];
+                // One lane's parameters, tiled across every lane. A per-lane write is a later
+                // step's door; construction gives every lane the same level.
+                let mut tiled_params = Vec::with_capacity(param_elements);
+                for _ in 0..num_envs {
+                    tiled_params.extend_from_slice(lane_params);
+                }
                 let action_validation = ActionValidationCache::try_new(
                     &client,
                     num_envs,
@@ -254,7 +336,10 @@ impl ResidentCore {
                     state: client.create_from_slice(&zeros_state),
                     done: fresh_u32_flag_buffer(&client, num_envs, 1),
                     zero_flags: fresh_u32_flag_buffer(&client, num_envs, 0),
-                    episode: fresh_u32_flag_buffer(&client, num_envs, 0),
+                    counters: fresh_u32_flag_buffer(&client, counter_elements, 0),
+                    counter_slots,
+                    params: client.create_from_slice(f32::as_bytes(&tiled_params)),
+                    host_params: tiled_params,
                     seed_handle: client.create_from_slice(u32::as_bytes(&[fold_seed(seed)])),
                     action_validation,
                     device,
@@ -426,12 +511,12 @@ impl ResidentCore {
     }
 
     /// Reset the shared autoreset flags for an all-lanes reset: `done` all-1s (so the next launch
-    /// autoresets every lane) and `episode` all-0s. Flag-buffer replacement is a synchronous
+    /// autoresets every lane) and every counter slot all-0s. Flag-buffer replacement is a synchronous
     /// provider boundary: a provider error or recoverable panic is classified as
     /// `ProviderUnknown` and gates the environment because CubeCL exposes no rollback proof.
     /// The caller then launches one zero-action step (its own kernel) to draw fresh on-device init
-    /// states; the continuous envs additionally re-zero their `step_count` (and Flappy its
-    /// `pipe_serial`).
+    /// states. Re-zeroing the merged counter buffer covers the continuous envs' `step_count` and
+    /// Flappy's `pipe_serial` as well, because those share this buffer's second slot.
     pub fn reset_flags(&mut self) -> GymnasiumResult<()> {
         self.ensure_ready(EnvironmentOperation::Reset)?;
         #[cfg(test)]
@@ -439,7 +524,7 @@ impl ResidentCore {
         let result = catch_provider_panic("resident reset flag allocation", || {
             let client = self.client();
             let done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
-            let episode = fresh_u32_flag_buffer(&client, self.num_envs, 0);
+            let counters = fresh_u32_flag_buffer(&client, self.num_envs * self.counter_slots, 0);
             #[cfg(test)]
             if matches!(failure, Some(ResidentFailureStage::ResetProvider)) {
                 return Err(injected_failure(ResidentFailureStage::ResetProvider));
@@ -448,15 +533,100 @@ impl ResidentCore {
             if matches!(failure, Some(ResidentFailureStage::ResetProviderPanic)) {
                 panic!("resident reset provider failure injection");
             }
-            Ok((done, episode))
+            Ok((done, counters))
         });
         match result {
-            Ok((done, episode)) => {
+            Ok((done, counters)) => {
                 self.done = done;
-                self.episode = episode;
+                self.counters = counters;
                 Ok(())
             }
             Err(source) => Err(self.provider_failure(EnvironmentOperation::Reset, source)),
+        }
+    }
+
+    /// Give every lane the same parameter row.
+    ///
+    /// The write lands before the next launch, so a lane whose in-kernel reset happens on that
+    /// launch draws from the new bounds with no host synchronisation. That is the whole point of
+    /// keeping the parameters on the device.
+    pub fn set_all_params(&mut self, lane_params: &[f32]) -> GymnasiumResult<()> {
+        self.check_row(lane_params)?;
+        let mut tiled = Vec::with_capacity(self.host_params.len());
+        for _ in 0..self.num_envs {
+            tiled.extend_from_slice(lane_params);
+        }
+        self.upload_params(tiled)
+    }
+
+    /// Give one lane its own parameter row, leaving every other lane untouched.
+    pub fn set_lane_params(&mut self, lane: usize, lane_params: &[f32]) -> GymnasiumResult<()> {
+        self.check_row(lane_params)?;
+        if lane >= self.num_envs {
+            return Err(GymnasiumError::ValueError(format!(
+                "lane {lane} is out of range for {} lanes",
+                self.num_envs
+            )));
+        }
+        let width = lane_params.len();
+        let mut next = self.host_params.clone();
+        next[lane * width..(lane + 1) * width].copy_from_slice(lane_params);
+        self.upload_params(next)
+    }
+
+    /// One lane's parameter row, in schema order, as the `f64` the host params owner speaks.
+    ///
+    /// The device holds `f32` because that is what the kernels read; the host side of a render
+    /// needs the same numbers back in the parameter type's own precision so a scene draws the
+    /// world the lane simulates rather than the schema default.
+    pub fn lane_params_f64(&self, lane: usize) -> GymnasiumResult<Vec<f64>> {
+        if lane >= self.num_envs {
+            return Err(GymnasiumError::ValueError(format!(
+                "lane {lane} is out of range for {} lanes",
+                self.num_envs
+            )));
+        }
+        let width = self.param_width();
+        Ok(self.host_params[lane * width..(lane + 1) * width]
+            .iter()
+            .map(|value| f64::from(*value))
+            .collect())
+    }
+
+    fn param_width(&self) -> usize {
+        self.host_params.len() / self.num_envs
+    }
+
+    fn check_row(&self, lane_params: &[f32]) -> GymnasiumResult<()> {
+        let width = self.param_width();
+        if lane_params.len() != width {
+            return Err(GymnasiumError::ValueError(format!(
+                "a resident parameter row must hold {width} values, got {}",
+                lane_params.len()
+            )));
+        }
+        if let Some(value) = lane_params.iter().find(|value| !value.is_finite()) {
+            return Err(GymnasiumError::ValueError(format!(
+                "a resident parameter row must be finite, got {value}"
+            )));
+        }
+        Ok(())
+    }
+
+    /// Replace the device buffer and its mirror together, so a failed upload changes neither.
+    fn upload_params(&mut self, values: Vec<f32>) -> GymnasiumResult<()> {
+        self.ensure_ready(EnvironmentOperation::Step)?;
+        let uploaded = catch_provider_panic("resident parameter upload", || {
+            let client = self.client();
+            Ok(client.create_from_slice(f32::as_bytes(&values)))
+        });
+        match uploaded {
+            Ok(handle) => {
+                self.params = handle;
+                self.host_params = values;
+                Ok(())
+            }
+            Err(source) => Err(self.provider_failure(EnvironmentOperation::Step, source)),
         }
     }
 
@@ -498,7 +668,8 @@ impl ResidentCore {
                 in_state: self.state.clone(),
                 in_done: self.done.clone(),
                 seed: self.seed_handle.clone(),
-                episode: self.episode.clone(),
+                counters: self.counters.clone(),
+                params: self.params.clone(),
                 out_state: out_state.clone(),
                 out_terminated: out_terminated.clone(),
                 out_reward: out_reward.clone(),

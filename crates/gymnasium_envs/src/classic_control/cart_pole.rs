@@ -1,11 +1,12 @@
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
-    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode, RenderOutput,
-    ResetOptions, ResetReturn, StepReturn,
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
+    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
 };
 use rand::{rngs::StdRng, RngExt};
 use std::time::Duration;
 
+use super::cart_pole_params::{CartPoleParams, CART_POLE_PARAM_SCHEMA};
 use super::{
     discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
     render_frame, seeded_rng, validate_finite_config, validate_reset_range, validate_state_field,
@@ -15,16 +16,10 @@ use super::{
 pub const CART_POLE_ID: &str = "rs/classic_control/cart_pole";
 pub const CART_POLE_MAX_EPISODE_STEPS: u64 = 500;
 
-const GRAVITY: f64 = 9.8;
-const MASS_CART: f64 = 1.0;
-const MASS_POLE: f64 = 0.1;
-const TOTAL_MASS: f64 = MASS_CART + MASS_POLE;
-const LENGTH: f64 = 0.5;
-const POLE_MASS_LENGTH: f64 = MASS_POLE * LENGTH;
-const FORCE_MAG: f64 = 10.0;
-const TAU: f64 = 0.02;
-const THETA_THRESHOLD_RADIANS: f64 = 12.0 * 2.0 * std::f64::consts::PI / 360.0;
-const X_THRESHOLD: f64 = 2.4;
+// Physics lives in `cart_pole_params`, the single owner shared by this environment, the resident
+// kernels, and the visual owner. Nothing here needs a threshold without an instance any more:
+// the visual owner takes the parameters it draws from, and the stateless name-and-observation
+// scene door asks the schema for its defaults.
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct CartPoleState {
@@ -55,9 +50,8 @@ pub struct CartPoleConfig {
     pub seed: Option<u64>,
     pub render_mode: RenderMode,
     pub initial_state: Option<CartPoleState>,
-    pub reset_low: f64,
-    pub reset_high: f64,
-    pub sutton_barto_reward: bool,
+    /// Physics, reset distribution, and declared bounds, owned by [`CartPoleParams`].
+    pub params: CartPoleParams,
 }
 
 impl Default for CartPoleConfig {
@@ -66,9 +60,7 @@ impl Default for CartPoleConfig {
             seed: None,
             render_mode: RenderMode::None,
             initial_state: None,
-            reset_low: -0.05,
-            reset_high: 0.05,
-            sutton_barto_reward: false,
+            params: CartPoleParams::default(),
         }
     }
 }
@@ -83,19 +75,26 @@ impl CartPoleConfig {
     /// every field.
     #[must_use]
     pub fn with_reset_bounds(mut self, low: f64, high: f64) -> Self {
-        self.reset_low = low;
-        self.reset_high = high;
+        self.params.reset_low = low;
+        self.params.reset_high = high;
+        self
+    }
+
+    /// Replace the whole parameter set.
+    #[must_use]
+    pub fn with_params(mut self, params: CartPoleParams) -> Self {
+        self.params = params;
         self
     }
 
     #[must_use]
     pub fn with_sutton_barto_reward(mut self, enabled: bool) -> Self {
-        self.sutton_barto_reward = enabled;
+        self.params.sutton_barto_reward = enabled;
         self
     }
 }
 
-impl_classic_config!(CartPoleConfig, CartPoleState);
+impl_classic_config!(CartPoleConfig, CartPoleState, CartPoleParams);
 
 /// Validate every configuration invariant shared by scalar and accelerated
 /// CartPole implementations before either constructs state or acquires a
@@ -104,14 +103,17 @@ pub(super) fn validate_cart_pole_config(cfg: &CartPoleConfig) -> GymnasiumResult
     // One reset range feeds all four state fields, so it must fit the
     // tightest per-field domain (the pole angle's); the positions' wider
     // `[-2 * X_THRESHOLD, 2 * X_THRESHOLD]` domain then holds a fortiori.
-    let x_domain = -(X_THRESHOLD * 2.0)..=(X_THRESHOLD * 2.0);
-    let theta_domain = -(THETA_THRESHOLD_RADIANS * 2.0)..=(THETA_THRESHOLD_RADIANS * 2.0);
+    let x_domain = -(cfg.params.x_threshold * 2.0)..=(cfg.params.x_threshold * 2.0);
+    let theta_domain =
+        -(cfg.params.theta_threshold_radians * 2.0)..=(cfg.params.theta_threshold_radians * 2.0);
     validate_reset_range(
         "CartPole",
-        cfg.reset_low,
-        cfg.reset_high,
+        cfg.params.reset_low,
+        cfg.params.reset_high,
         theta_domain.clone(),
     )?;
+    CART_POLE_PARAM_SCHEMA.check_values(&cfg.params.to_values())?;
+    cfg.params.validate()?;
     if let Some(state) = cfg.initial_state {
         validate_state_field("CartPole", "x", state.x, x_domain)?;
         validate_finite_config("CartPole", "initial_state x_dot", state.x_dot)?;
@@ -153,8 +155,8 @@ impl CartPoleEnv {
     }
 
     fn sample_initial_state(&mut self) -> CartPoleState {
-        let low = self.cfg.reset_low;
-        let high = self.cfg.reset_high;
+        let low = self.cfg.params.reset_low;
+        let high = self.cfg.params.reset_high;
         CartPoleState::new(
             self.rng.random_range(low..high),
             self.rng.random_range(low..high),
@@ -170,12 +172,53 @@ impl CartPoleEnv {
     }
 
     fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
-        let state = self.reset_state();
+        self.reset_core_with(None, None)
+    }
+
+    /// One reset, optionally pinned to an exact state and tagged.
+    ///
+    /// A pinned state consumes no draw, so replaying a recorded level leaves the random stream
+    /// where the caller's seeding put it.
+    fn reset_core_with(
+        &mut self,
+        pinned: Option<CartPoleState>,
+        tag: Option<&str>,
+    ) -> GymnasiumResult<ResetReturn<Self>> {
+        let state = match pinned {
+            Some(state) => {
+                let params = self.cfg.params;
+                let x_domain = -(params.x_threshold * 2.0)..=(params.x_threshold * 2.0);
+                let theta_domain = -(params.theta_threshold_radians * 2.0)
+                    ..=(params.theta_threshold_radians * 2.0);
+                validate_state_field("CartPole", "x", state.x, x_domain)?;
+                validate_finite_config("CartPole", "initial_state x_dot", state.x_dot)?;
+                validate_state_field("CartPole", "theta", state.theta, theta_domain)?;
+                validate_finite_config("CartPole", "initial_state theta_dot", state.theta_dot)?;
+                state
+            }
+            None => self.reset_state(),
+        };
         self.state = Some(state);
         self.steps_beyond_terminated = None;
+
+        let mut info = Info::new();
+        let non_default = self.cfg.params.to_non_default_map();
+        if !non_default.is_empty() {
+            info.insert(
+                gymnasium_core::PARAMS_KEY,
+                gymnasium_core::InfoValue::Map(non_default),
+            );
+        }
+        if let Some(tag) = tag {
+            info.insert(
+                gymnasium_core::TAG_KEY,
+                gymnasium_core::InfoValue::String(tag.to_string()),
+            );
+        }
+
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: Info::new(),
+            info,
         })
     }
 
@@ -187,7 +230,7 @@ impl CartPoleEnv {
                 state.x_dot,
                 state.theta,
                 state.theta_dot,
-                cart_track(state.x),
+                super::visual::cart_pole_strip(state, &self.cfg.params),
             ),
             None => "CartPole <needs reset>".to_string(),
         }
@@ -220,9 +263,9 @@ impl Env for CartPoleEnv {
         validate_cart_pole_config(&cfg)?;
 
         let high = [
-            X_THRESHOLD * 2.0,
+            cfg.params.x_threshold * 2.0,
             f64::INFINITY,
-            THETA_THRESHOLD_RADIANS * 2.0,
+            cfg.params.theta_threshold_radians * 2.0,
             f64::INFINITY,
         ];
         let observation_space = BoxSpace::new_independent_bounds(
@@ -251,44 +294,51 @@ impl Env for CartPoleEnv {
             GymnasiumError::EnvLifecycleError("CartPole step called before reset".to_string())
         })?;
 
-        let force = if action == 1 { FORCE_MAG } else { -FORCE_MAG };
+        let params = self.cfg.params;
+        let force = if action == 1 {
+            params.force_mag
+        } else {
+            -params.force_mag
+        };
         let cos_theta = state.theta.cos();
         let sin_theta = state.theta.sin();
 
-        let temp = (force + POLE_MASS_LENGTH * state.theta_dot.powi(2) * sin_theta) / TOTAL_MASS;
-        let theta_acc = (GRAVITY * sin_theta - cos_theta * temp)
-            / (LENGTH * (4.0 / 3.0 - MASS_POLE * cos_theta.powi(2) / TOTAL_MASS));
-        let x_acc = temp - POLE_MASS_LENGTH * theta_acc * cos_theta / TOTAL_MASS;
+        let total_mass = params.total_mass();
+        let polemass_length = params.polemass_length();
+        let temp = (force + polemass_length * state.theta_dot.powi(2) * sin_theta) / total_mass;
+        let theta_acc = (params.gravity * sin_theta - cos_theta * temp)
+            / (params.length * (4.0 / 3.0 - params.mass_pole * cos_theta.powi(2) / total_mass));
+        let x_acc = temp - polemass_length * theta_acc * cos_theta / total_mass;
 
         let next = CartPoleState::new(
-            state.x + TAU * state.x_dot,
-            state.x_dot + TAU * x_acc,
-            state.theta + TAU * state.theta_dot,
-            state.theta_dot + TAU * theta_acc,
+            state.x + params.tau * state.x_dot,
+            state.x_dot + params.tau * x_acc,
+            state.theta + params.tau * state.theta_dot,
+            state.theta_dot + params.tau * theta_acc,
         );
 
-        let terminated = next.x < -X_THRESHOLD
-            || next.x > X_THRESHOLD
-            || next.theta < -THETA_THRESHOLD_RADIANS
-            || next.theta > THETA_THRESHOLD_RADIANS;
+        let terminated = next.x < -params.x_threshold
+            || next.x > params.x_threshold
+            || next.theta < -params.theta_threshold_radians
+            || next.theta > params.theta_threshold_radians;
 
         let reward = if terminated {
             if let Some(steps) = &mut self.steps_beyond_terminated {
                 *steps += 1;
-                if self.cfg.sutton_barto_reward {
+                if self.cfg.params.sutton_barto_reward {
                     -1.0
                 } else {
                     0.0
                 }
             } else {
                 self.steps_beyond_terminated = Some(0);
-                if self.cfg.sutton_barto_reward {
+                if self.cfg.params.sutton_barto_reward {
                     -1.0
                 } else {
                     1.0
                 }
             }
-        } else if self.cfg.sutton_barto_reward {
+        } else if self.cfg.params.sutton_barto_reward {
             0.0
         } else {
             1.0
@@ -315,10 +365,31 @@ impl Env for CartPoleEnv {
     where
         Self: Sized,
     {
-        if let Some(seed) = options.native_scalar_seed()? {
+        // Reseed, then apply and validate parameters, then install or draw the state.
+        let request = options.native_scalar_reset()?;
+        if let Some(seed) = request.seed {
             self.rng = seeded_rng(Some(seed));
         }
-        self.reset_core()
+        if let Some(map) = request.params {
+            let mut params = self.cfg.params;
+            params.apply_map(map, true)?;
+            self.set_params(params)?;
+        }
+
+        let pinned = match &request.initial_state {
+            Some(values) => {
+                let [x, x_dot, theta, theta_dot] = values.as_slice() else {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "CartPole initial_state needs exactly 4 values \
+                         [x, x_dot, theta, theta_dot], got {}",
+                        values.len()
+                    )));
+                };
+                Some(CartPoleState::new(*x, *x_dot, *theta, *theta_dot))
+            }
+            None => None,
+        };
+        self.reset_core_with(pinned, request.tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -327,35 +398,49 @@ impl Env for CartPoleEnv {
             "CartPole",
             || self.render_text(),
             || {
-                self.state
-                    .ok_or_else(|| {
-                        GymnasiumError::EnvLifecycleError(
-                            "CartPole scene render requires reset before render".to_string(),
-                        )
-                    })?
-                    .observation()
+                let state = self.state.ok_or_else(|| {
+                    GymnasiumError::EnvLifecycleError(
+                        "CartPole scene render requires reset before render".to_string(),
+                    )
+                })?;
+                Ok(super::visual::cart_pole_scene(state, &self.cfg.params))
             },
         )
     }
 
     fn render_fps(&self) -> Option<u32> {
-        Some((1.0 / TAU).round() as u32)
+        Some((1.0 / self.cfg.params.tau).round() as u32)
+    }
+}
+
+/// CartPole's parameters, through the shared contract.
+impl ParameterizedEnv for CartPoleEnv {
+    type Params = CartPoleParams;
+
+    fn params(&self) -> &Self::Params {
+        &self.cfg.params
+    }
+
+    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
+        CART_POLE_PARAM_SCHEMA.check_values(&params.to_values())?;
+        params.validate()?;
+        let current = self.cfg.params;
+        if params.tau != current.tau
+            || params.x_threshold != current.x_threshold
+            || params.theta_threshold_radians != current.theta_threshold_radians
+        {
+            return Err(GymnasiumError::ValueError(
+                "CartPole tau and the two failure thresholds are static: they define the \
+                 published decision interval and observation space, which must not change for a \
+                 constructed environment"
+                    .to_string(),
+            ));
+        }
+        self.cfg.params = params;
+        Ok(())
     }
 }
 
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
     registry.register::<CartPoleEnv>(CartPoleEnv::spec()?)
-}
-
-fn cart_track(x: f64) -> String {
-    const WIDTH: usize = 33;
-    let normalized = ((x + X_THRESHOLD) / (2.0 * X_THRESHOLD)).clamp(0.0, 1.0);
-    let cart_index = (normalized * (WIDTH - 1) as f64).round() as usize;
-    // Built directly into the output string: the previous form allocated a
-    // `Vec<char>` and then collected it into a second allocation.
-    let mut track = String::with_capacity(WIDTH);
-    for index in 0..WIDTH {
-        track.push(if index == cart_index { 'C' } else { '-' });
-    }
-    track
 }

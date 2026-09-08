@@ -40,6 +40,8 @@ use gymnasium::backend::python::{
 #[cfg(feature = "envs")]
 mod convert;
 mod modes;
+#[cfg(feature = "envs")]
+mod params;
 mod scalar;
 mod vector;
 
@@ -118,9 +120,12 @@ mod tests {
     fn undeclared_render_modes_fail_before_construction_as_python_value_errors() {
         Python::initialize();
         Python::attach(|py| {
-            let Err(error) =
-                make_native_env("rs/classic_control/cart_pole", None, RenderMode::Image)
-            else {
+            let Err(error) = make_native_env(
+                "rs/classic_control/cart_pole",
+                None,
+                RenderMode::Image,
+                &std::collections::BTreeMap::new(),
+            ) else {
                 panic!("undeclared render mode must fail before construction");
             };
             assert!(error.is_instance_of::<PyValueError>(py));
@@ -140,6 +145,7 @@ mod tests {
                 None,
                 RenderMode::Image,
                 VectorAutoResetMode::NextStep,
+                &std::collections::BTreeMap::new(),
             ) else {
                 panic!("undeclared vector render mode must fail before construction");
             };

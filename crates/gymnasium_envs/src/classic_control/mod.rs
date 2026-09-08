@@ -3,21 +3,30 @@
 use rand::{rngs::StdRng, SeedableRng};
 
 pub mod acrobot;
+pub mod acrobot_params;
 pub mod cart_pole;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod cart_pole_cubecl;
+pub mod cart_pole_params;
 #[cfg(feature = "cubecl-wgpu")]
 pub mod flappy_cubecl;
+pub mod flappy_params;
 pub mod mountain_car;
 pub mod mountain_car_continuous;
 #[cfg(feature = "cubecl-wgpu")]
 pub mod mountain_car_continuous_cubecl;
+pub mod mountain_car_continuous_params;
+pub mod mountain_car_params;
 pub mod pendulum;
 #[cfg(feature = "cubecl-wgpu")]
 pub mod pendulum_cubecl;
+pub mod pendulum_params;
+/// Host-side conversion of a resident `[N, C, H, W]` pixel lease into per-lane RGB frames.
+pub mod pixels;
 pub mod point_mass;
 #[cfg(feature = "cubecl-wgpu")]
 pub mod point_mass_cubecl;
+pub mod point_mass_params;
 /// Shared surface for the GPU-resident wedge envs: the [`resident::ResidentPixelEnv`] and
 /// [`resident::ResidentContinuousEnv`] traits plus [`resident::DeviceStep`], with the resident
 /// area's cross-cutting concerns (runtime acquisition, device-lease validation, simulation
@@ -34,6 +43,7 @@ pub mod resident;
 mod resident;
 /// UI-agnostic drawable [`gymnasium_core::Scene`]s built from a live observation vector.
 mod scene;
+pub(crate) mod visual;
 
 #[cfg(feature = "cubecl-wgpu")]
 pub use flappy_cubecl::WgpuResidentFlappy;
@@ -44,7 +54,7 @@ pub use pendulum_cubecl::WgpuResidentPendulum;
 #[cfg(feature = "cubecl-wgpu")]
 pub use point_mass_cubecl::WgpuResidentPointMass;
 #[cfg(feature = "cubecl-wgpu")]
-pub use resident::{DeviceStep, ResidentContinuousEnv, ResidentPixelEnv};
+pub use resident::{DeviceStep, ResidentContinuousEnv, ResidentPixelEnv, ResidentSceneEnv};
 
 pub use acrobot::{
     register as register_acrobot, AcrobotConfig, AcrobotEnv, AcrobotState, ACROBOT_ID,
@@ -82,8 +92,18 @@ pub type ContinuousAction = ndarray::Array<f32, ndarray::IxDyn>;
 /// Lets the catalog factory build any env's config generically instead of one
 /// hand-written `*_config` helper per env. Implemented by [`impl_classic_config`].
 pub(crate) trait ClassicConfig: gymnasium_core::EnvConfig + Default {
+    /// Parameter set this configuration carries into [`gymnasium_core::Env::new`].
+    type Params: gymnasium_core::EnvParams;
+
     #[must_use]
     fn from_seed_render(seed: Option<u64>, render_mode: gymnasium_core::RenderMode) -> Self;
+
+    /// Mutable access to the carried parameters.
+    ///
+    /// Construction-time writes go through here rather than through the
+    /// post-construction `set_params` door, because `Static` fields are only
+    /// writable before the environment exists.
+    fn params_mut(&mut self) -> &mut Self::Params;
 }
 
 /// Generate the boilerplate every classic-control config shares: the
@@ -93,7 +113,7 @@ pub(crate) trait ClassicConfig: gymnasium_core::EnvConfig + Default {
 /// have `seed: Option<u64>`, `render_mode: RenderMode`, and `initial_state:
 /// Option<$state>` fields.
 macro_rules! impl_classic_config {
-    ($config:ty, $state:ty) => {
+    ($config:ty, $state:ty, $params:ty) => {
         impl $config {
             #[must_use]
             pub fn with_seed(mut self, seed: u64) -> Self {
@@ -131,6 +151,12 @@ macro_rules! impl_classic_config {
         }
 
         impl $crate::classic_control::ClassicConfig for $config {
+            type Params = $params;
+
+            fn params_mut(&mut self) -> &mut $params {
+                &mut self.params
+            }
+
             fn from_seed_render(
                 seed: Option<u64>,
                 render_mode: gymnasium_core::RenderMode,
@@ -234,6 +260,14 @@ pub(crate) fn seeded_rng(seed: Option<u64>) -> StdRng {
 
 /// Apply the provider tag and the standard headless render-mode set that every
 /// classic-control spec advertises.
+/// Canonical catalog ID of the resident-only Flappy environment.
+///
+/// Declared unconditionally, unlike the implementation module, because discovery must be able to
+/// say that this environment exists and needs the `cubecl-wgpu` feature. A build without that
+/// feature still lists the row and still refuses to construct it, which is the difference between
+/// an honest catalog and a silently shorter one.
+pub const FLAPPY_ID: &str = "rs/classic_control/flappy";
+
 pub(crate) fn finish_spec(spec: gymnasium_core::EnvSpec) -> gymnasium_core::EnvSpec {
     spec.with_provider("gymnasium_rs")
         .with_action_repeat(std::num::NonZeroU32::MIN)
@@ -265,27 +299,25 @@ pub(crate) fn render_mode_produces_text(render_mode: &gymnasium_core::RenderMode
 /// `Text`/`Human`/`"ansi"`, a typed [`gymnasium_core::Scene`] for `Scene`,
 /// `RenderOutput::None` for `None`, and typed errors for `Image` and unknown
 /// modes. Closures are evaluated only for the selected output.
+/// Turn one render request into output.
+///
+/// The `scene` closure is the environment's own picture of itself, built by the single visual
+/// owner from the environment's own parameters. That is why it is a closure over the environment
+/// rather than an observation this function decodes: a retargeted environment must draw the
+/// world it simulates, and only the environment knows its parameters. The stateless
+/// name-and-observation door, [`scene_from_obs`], stays available for consumers that have no
+/// environment to ask and draws the published defaults instead.
 pub(crate) fn render_frame(
     render_mode: &gymnasium_core::RenderMode,
     env_name: &str,
     text: impl FnOnce() -> String,
-    observation: impl FnOnce() -> gymnasium_core::GymnasiumResult<Observation>,
+    scene: impl FnOnce() -> gymnasium_core::GymnasiumResult<gymnasium_core::Scene>,
 ) -> gymnasium_core::GymnasiumResult<gymnasium_core::RenderOutput> {
     use gymnasium_core::{RenderMode, RenderOutput};
     match render_mode {
         RenderMode::None => Ok(RenderOutput::None),
         RenderMode::Human | RenderMode::Text => Ok(RenderOutput::text(text())),
-        RenderMode::Scene => {
-            let observation = observation()?;
-            let values = gymnasium_core::backend::TensorLike::to_vec(&observation)?;
-            scene_from_obs(env_name, &values)
-                .map(RenderOutput::scene)
-                .ok_or_else(|| {
-                    gymnasium_core::GymnasiumError::ValueError(format!(
-                        "{env_name} could not build a scene from its current observation"
-                    ))
-                })
-        }
+        RenderMode::Scene => Ok(RenderOutput::scene(scene()?)),
         RenderMode::Image => Err(gymnasium_core::GymnasiumError::DependencyError(format!(
             "{env_name} RGB rendering is not implemented in the headless env crate",
         ))),
@@ -380,7 +412,7 @@ pub(crate) fn extract_continuous_action(
 
 #[cfg(test)]
 mod tests {
-    use super::{observation, render_frame, render_mode_produces_text};
+    use super::{render_frame, render_mode_produces_text};
     use gymnasium_core::{RenderMode, RenderOutput};
 
     #[test]
@@ -399,7 +431,12 @@ mod tests {
                     &mode,
                     "PredicateProbe",
                     || "frame".to_string(),
-                    || observation([0.0]),
+                    || {
+                        Ok(gymnasium_core::Scene {
+                            primitives: Vec::new(),
+                            aspect_ratio: 1.0,
+                        })
+                    },
                 ),
                 Ok(RenderOutput::Text(_))
             );

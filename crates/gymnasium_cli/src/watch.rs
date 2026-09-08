@@ -1328,6 +1328,12 @@ fn print_arrow_summary(path: &Path, summary: &gymnasium::ArrowIpcSummary) {
     println!("schema: {}", escape_terminal_text(schema));
     println!("env_id: {}", escape_terminal_text(env_id));
     println!("dataset_name: {}", escape_terminal_text(dataset_name));
+    // Same reason as `dataset inspect`: the recorded parameter overrides are part of what the
+    // reader is looking at, so they are printed with the identity fields rather than left in the
+    // complete metadata record.
+    if let Some(env_params) = crate::dataset::recorded_env_params(metadata) {
+        println!("env_params: {}", escape_terminal_text(&env_params));
+    }
     println!("batches: {}", summary.num_batches());
     println!("rows: {}", summary.num_rows());
     println!("reset_rows: {}", summary.num_reset_rows());

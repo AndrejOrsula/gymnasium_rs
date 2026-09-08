@@ -7,11 +7,13 @@
 use std::time::Duration;
 
 use gymnasium_core::{
-    space::BoxSpace, Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    space::BoxSpace, Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info,
+    ParameterizedEnv, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
 };
 use rand::{rngs::StdRng, RngExt};
 
+use super::point_mass_params as params_owner;
+use super::point_mass_params::{PointMassParams, POINT_MASS_PARAM_SCHEMA};
 use super::{
     finish_spec, impl_classic_config, observation, render_frame, seeded_rng,
     validate_finite_config, validate_state_field, ContinuousAction, Observation,
@@ -20,27 +22,17 @@ use super::{
 pub const POINT_MASS_ID: &str = "rs/classic_control/point_mass";
 pub const POINT_MASS_MAX_EPISODE_STEPS: u64 = 200;
 
-// Physics constants. The env is original to this repository (no upstream reference); the
-// documented contract is this file plus the golden traces in `dynamics_traces.rs`.
-/// Positions live in the square arena `[-ARENA_BOUND, ARENA_BOUND]^2`.
-const ARENA_BOUND: f64 = 3.0;
-/// Per-COMPONENT velocity clamp (a documented choice: each of `vx`/`vy` is clamped to
-/// `[-MAX_SPEED, MAX_SPEED]` independently, not the speed norm, mirroring how every other
-/// classic-control env clamps its scalar velocity).
-const MAX_SPEED: f64 = 5.0;
-/// Integration timestep (Pendulum's `DT` precedent).
-const DT: f64 = 0.05;
-/// Linear drag coefficient: `v' = v + a·dt - DRAG·v·dt`.
-const DRAG: f64 = 0.1;
-/// Weight of the `‖a‖²` action penalty in the reward.
-const ACTION_COST: f64 = 0.05;
-/// Per-dimension action bounds — deliberately DIFFERENT per dimension (the whole point of this
-/// env): thrust `ax ∈ [-1, 1]`, `ay ∈ [-2, 2]`.
-const ACTION_LOW: [f32; 2] = [-1.0, -2.0];
-const ACTION_HIGH: [f32; 2] = [1.0, 2.0];
-/// Reset draws `‖p‖` uniformly from the outer ring `[RESET_RADIUS_LOW, RESET_RADIUS_HIGH)`.
-const RESET_RADIUS_LOW: f64 = 1.5;
-const RESET_RADIUS_HIGH: f64 = 2.5;
+// The env is original to this repository (no upstream reference); the documented contract is
+// this file plus the golden traces in `dynamics_traces.rs`. Every physical constant is owned by
+// `point_mass_params`; the three re-bound below are the schema defaults, which the descriptor
+// and the scene renderer normalize against so their output stays byte-stable.
+/// Default half-width of the square arena `[-ARENA_BOUND, ARENA_BOUND]^2`.
+const ARENA_BOUND: f64 = params_owner::DEFAULT_ARENA_BOUND;
+/// Default weight of the `‖a‖²` action penalty in the reward.
+const ACTION_COST: f64 = params_owner::DEFAULT_ACTION_COST;
+/// Default per-dimension action bounds, deliberately DIFFERENT per dimension (the whole point of
+/// this env): thrust `ax ∈ [-1, 1]`, `ay ∈ [-2, 2]`.
+const ACTION_HIGH: [f32; 2] = params_owner::DEFAULT_ACTION_HIGH;
 
 /// Internal state: planar position and velocity. The observation IS the state
 /// (4-dim `[x, y, vx, vy]`).
@@ -70,8 +62,8 @@ pub struct PointMassConfig {
     pub initial_state: Option<PointMassState>,
     /// Reset draws the initial distance-from-origin uniformly from
     /// `[reset_radius_low, reset_radius_high)` (velocity starts at 0); defaults `1.5`/`2.5`.
-    pub reset_radius_low: f64,
-    pub reset_radius_high: f64,
+    /// Physics, reset distribution, and declared bounds, owned by [`PointMassParams`].
+    pub params: PointMassParams,
 }
 
 impl Default for PointMassConfig {
@@ -80,8 +72,7 @@ impl Default for PointMassConfig {
             seed: None,
             render_mode: RenderMode::None,
             initial_state: None,
-            reset_radius_low: RESET_RADIUS_LOW,
-            reset_radius_high: RESET_RADIUS_HIGH,
+            params: PointMassParams::default(),
         }
     }
 }
@@ -94,13 +85,13 @@ impl PointMassConfig {
     /// configuration resets inside the declared observation space.
     #[must_use]
     pub fn with_reset_radius(mut self, low: f64, high: f64) -> Self {
-        self.reset_radius_low = low;
-        self.reset_radius_high = high;
+        self.params.reset_radius_low = low;
+        self.params.reset_radius_high = high;
         self
     }
 }
 
-impl_classic_config!(PointMassConfig, PointMassState);
+impl_classic_config!(PointMassConfig, PointMassState, PointMassParams);
 
 pub struct PointMassEnv {
     cfg: PointMassConfig,
@@ -142,7 +133,7 @@ impl PointMassEnv {
         // Draw order is part of the seeded contract: radius first, then angle.
         let radius = self
             .rng
-            .random_range(self.cfg.reset_radius_low..self.cfg.reset_radius_high);
+            .random_range(self.cfg.params.reset_radius_low..self.cfg.params.reset_radius_high);
         let angle = self.rng.random_range(0.0..(2.0 * std::f64::consts::PI));
         PointMassState::new(radius * angle.cos(), radius * angle.sin(), 0.0, 0.0)
     }
@@ -153,20 +144,65 @@ impl PointMassEnv {
             .unwrap_or_else(|| self.sample_initial_state())
     }
 
-    fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
-        let state = self.reset_state();
+    /// One reset, optionally pinned to an exact state and tagged.
+    ///
+    /// A pinned state consumes no draw, so replaying a recorded level leaves the random stream
+    /// where the caller's seeding put it.
+    fn reset_core_with(
+        &mut self,
+        pinned: Option<PointMassState>,
+        tag: Option<&str>,
+    ) -> GymnasiumResult<ResetReturn<Self>> {
+        let state = match pinned {
+            Some(state) => {
+                let arena = self.cfg.params.arena_bound;
+                let max_speed = self.cfg.params.max_speed;
+                for (field, value) in [("x", state.x), ("y", state.y)] {
+                    validate_state_field("PointMass", field, value, -arena..=arena)?;
+                }
+                for (field, value) in [("vx", state.vx), ("vy", state.vy)] {
+                    validate_state_field("PointMass", field, value, -max_speed..=max_speed)?;
+                }
+                state
+            }
+            None => self.reset_state(),
+        };
         self.state = Some(state);
+
+        let mut info = Info::new();
+        let non_default = self.cfg.params.to_non_default_map();
+        if !non_default.is_empty() {
+            info.insert(
+                gymnasium_core::PARAMS_KEY,
+                gymnasium_core::InfoValue::Map(non_default),
+            );
+        }
+        if let Some(tag) = tag {
+            info.insert(
+                gymnasium_core::TAG_KEY,
+                gymnasium_core::InfoValue::String(tag.to_string()),
+            );
+        }
+
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: Info::new(),
+            info,
         })
+    }
+
+    fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+        self.reset_core_with(None, None)
     }
 
     fn render_text(&self) -> String {
         match self.state {
             Some(state) => format!(
-                "PointMass x={:.6} y={:.6} vx={:.6} vy={:.6}",
-                state.x, state.y, state.vx, state.vy,
+                "PointMass x={:.6} y={:.6} vx={:.6} vy={:.6}\n{}",
+                state.x,
+                state.y,
+                state.vx,
+                state.vy,
+                super::visual::point_mass_strip(state, &self.cfg.params),
             ),
             None => "PointMass <needs reset>".to_string(),
         }
@@ -176,12 +212,19 @@ impl PointMassEnv {
 /// One axis of the point-mass integration: drag-damped velocity update, per-component
 /// velocity clamp, position clamp to the arena with an inelastic wall stop (a position that
 /// hits a wall zeroes THAT component's velocity if it still points into the wall).
-fn integrate_axis(position: f64, velocity: f64, thrust: f64) -> (f64, f64) {
-    let mut velocity = velocity + thrust * DT - DRAG * velocity * DT;
-    velocity = velocity.clamp(-MAX_SPEED, MAX_SPEED);
-    let position_unclamped = position + velocity * DT;
-    let position = position_unclamped.clamp(-ARENA_BOUND, ARENA_BOUND);
-    if (position == -ARENA_BOUND && velocity < 0.0) || (position == ARENA_BOUND && velocity > 0.0) {
+fn integrate_axis(
+    position: f64,
+    velocity: f64,
+    thrust: f64,
+    params: &PointMassParams,
+) -> (f64, f64) {
+    let dt = params.dt;
+    let arena = params.arena_bound;
+    let mut velocity = velocity + thrust * dt - params.drag * velocity * dt;
+    velocity = velocity.clamp(-params.max_speed, params.max_speed);
+    let position_unclamped = position + velocity * dt;
+    let position = position_unclamped.clamp(-arena, arena);
+    if (position == -arena && velocity < 0.0) || (position == arena && velocity > 0.0) {
         velocity = 0.0;
     }
     (position, velocity)
@@ -210,48 +253,51 @@ impl Env for PointMassEnv {
     where
         Self: Sized,
     {
-        validate_finite_config("PointMass", "reset_radius_low", cfg.reset_radius_low)?;
-        validate_finite_config("PointMass", "reset_radius_high", cfg.reset_radius_high)?;
-        if cfg.reset_radius_low < 0.0
-            || cfg.reset_radius_low >= cfg.reset_radius_high
-            || cfg.reset_radius_high > ARENA_BOUND
-        {
-            return Err(GymnasiumError::InvalidConfigError(format!(
-                "PointMass reset radius ring [{}, {}) must satisfy 0 <= low < high <= {ARENA_BOUND} \
-                 so every reset lands inside the declared observation space",
-                cfg.reset_radius_low, cfg.reset_radius_high,
-            )));
-        }
+        validate_finite_config("PointMass", "reset_radius_low", cfg.params.reset_radius_low)?;
+        validate_finite_config(
+            "PointMass",
+            "reset_radius_high",
+            cfg.params.reset_radius_high,
+        )?;
+        POINT_MASS_PARAM_SCHEMA.check_values(&cfg.params.to_values())?;
+        cfg.params.validate()?;
         if let Some(state) = cfg.initial_state {
+            let arena = cfg.params.arena_bound;
+            let max_speed = cfg.params.max_speed;
             for (field, value) in [("x", state.x), ("y", state.y)] {
-                validate_state_field("PointMass", field, value, -ARENA_BOUND..=ARENA_BOUND)?;
+                validate_state_field("PointMass", field, value, -arena..=arena)?;
             }
             for (field, value) in [("vx", state.vx), ("vy", state.vy)] {
-                validate_state_field("PointMass", field, value, -MAX_SPEED..=MAX_SPEED)?;
+                validate_state_field("PointMass", field, value, -max_speed..=max_speed)?;
             }
         }
 
+        let params = cfg.params;
         Ok(Self {
             rng: seeded_rng(cfg.seed),
             cfg,
             // Per-dimension bounds are the point of this env: dim 0 (ax) in [-1, 1],
             // dim 1 (ay) in [-2, 2] — inexpressible via `new_identical_bounds`.
-            action_space: BoxSpace::new_independent_bounds(
-                vec![2],
-                vec![
-                    (ACTION_LOW[0], ACTION_HIGH[0]),
-                    (ACTION_LOW[1], ACTION_HIGH[1]),
-                ],
-            )?,
-            observation_space: BoxSpace::new_independent_bounds(
-                vec![4],
-                vec![
-                    (-(ARENA_BOUND as f32), ARENA_BOUND as f32),
-                    (-(ARENA_BOUND as f32), ARENA_BOUND as f32),
-                    (-(MAX_SPEED as f32), MAX_SPEED as f32),
-                    (-(MAX_SPEED as f32), MAX_SPEED as f32),
-                ],
-            )?,
+            action_space: {
+                let (low, high) = params.action_bounds_f32();
+                BoxSpace::new_independent_bounds(
+                    vec![2],
+                    vec![(low[0], high[0]), (low[1], high[1])],
+                )?
+            },
+            observation_space: {
+                let arena = params.arena_bound as f32;
+                let max_speed = params.max_speed as f32;
+                BoxSpace::new_independent_bounds(
+                    vec![4],
+                    vec![
+                        (-arena, arena),
+                        (-arena, arena),
+                        (-max_speed, max_speed),
+                        (-max_speed, max_speed),
+                    ],
+                )?
+            },
             state: None,
         })
     }
@@ -269,11 +315,13 @@ impl Env for PointMassEnv {
         // per dimension, into each dimension's OWN bounds, in f32 (the action dtype) before the
         // f64 dynamics. The reward penalty below uses the RAW action (the MountainCarContinuous
         // convention), so the clip and the penalty deliberately see different values.
-        let ax = f64::from(raw[0].clamp(ACTION_LOW[0], ACTION_HIGH[0]));
-        let ay = f64::from(raw[1].clamp(ACTION_LOW[1], ACTION_HIGH[1]));
+        let params = self.cfg.params;
+        let (action_low, action_high) = params.action_bounds_f32();
+        let ax = f64::from(raw[0].clamp(action_low[0], action_high[0]));
+        let ay = f64::from(raw[1].clamp(action_low[1], action_high[1]));
 
-        let (x, vx) = integrate_axis(state.x, state.vx, ax);
-        let (y, vy) = integrate_axis(state.y, state.vy, ay);
+        let (x, vx) = integrate_axis(state.x, state.vx, ax, &params);
+        let (y, vy) = integrate_axis(state.y, state.vy, ay, &params);
         let next = PointMassState::new(x, y, vx, vy);
         self.state = Some(next);
 
@@ -282,7 +330,7 @@ impl Env for PointMassEnv {
         // f32 reward dtype. The goal is the origin; the env never terminates (the registry's
         // TimeLimit truncates at 200 steps).
         let distance = (x * x + y * y).sqrt();
-        let action_penalty = ACTION_COST
+        let action_penalty = params.action_cost
             * (f64::from(raw[0]) * f64::from(raw[0]) + f64::from(raw[1]) * f64::from(raw[1]));
         let reward = -(distance + action_penalty);
 
@@ -306,10 +354,30 @@ impl Env for PointMassEnv {
     where
         Self: Sized,
     {
-        if let Some(seed) = options.native_scalar_seed()? {
+        // Reseed, then apply and validate parameters, then install or draw the state.
+        let request = options.native_scalar_reset()?;
+        if let Some(seed) = request.seed {
             self.rng = seeded_rng(Some(seed));
         }
-        self.reset_core()
+        if let Some(map) = request.params {
+            let mut params = self.cfg.params;
+            params.apply_map(map, true)?;
+            self.set_params(params)?;
+        }
+
+        let pinned = match &request.initial_state {
+            Some(values) => {
+                let [x, y, vx, vy] = values.as_slice() else {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "PointMass initial_state needs exactly 4 values [x, y, vx, vy], got {}",
+                        values.len()
+                    )));
+                };
+                Some(PointMassState::new(*x, *y, *vx, *vy))
+            }
+            None => None,
+        };
+        self.reset_core_with(pinned, request.tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -318,19 +386,18 @@ impl Env for PointMassEnv {
             "PointMass",
             || self.render_text(),
             || {
-                self.state
-                    .ok_or_else(|| {
-                        GymnasiumError::EnvLifecycleError(
-                            "PointMass scene render requires reset before render".to_string(),
-                        )
-                    })?
-                    .observation()
+                let state = self.state.ok_or_else(|| {
+                    GymnasiumError::EnvLifecycleError(
+                        "PointMass scene render requires reset before render".to_string(),
+                    )
+                })?;
+                Ok(super::visual::point_mass_scene(state, &self.cfg.params))
             },
         )
     }
 
     fn render_fps(&self) -> Option<u32> {
-        Some((1.0 / DT).round() as u32)
+        Some((1.0 / self.cfg.params.dt).round() as u32)
     }
 }
 
@@ -357,6 +424,39 @@ fn extract_point_mass_action(action: &ContinuousAction) -> GymnasiumResult<[f32;
         }
     }
     Ok([values[0], values[1]])
+}
+
+/// PointMass's parameters, through the shared contract.
+impl ParameterizedEnv for PointMassEnv {
+    type Params = PointMassParams;
+
+    fn params(&self) -> &Self::Params {
+        &self.cfg.params
+    }
+
+    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
+        POINT_MASS_PARAM_SCHEMA.check_values(&params.to_values())?;
+        params.validate()?;
+        let current = self.cfg.params;
+        if params.arena_bound != current.arena_bound
+            || params.action_cost != current.action_cost
+            || params.max_speed != current.max_speed
+            || params.dt != current.dt
+            || params.action_low_x != current.action_low_x
+            || params.action_low_y != current.action_low_y
+            || params.action_high_x != current.action_high_x
+            || params.action_high_y != current.action_high_y
+        {
+            return Err(GymnasiumError::ValueError(
+                "PointMass arena_bound, action_cost, max_speed, dt, and the per-dimension \
+                 action bounds are static: they define the published spaces, reward range, and \
+                 decision interval, which must not change for a constructed environment"
+                    .to_string(),
+            ));
+        }
+        self.cfg.params = params;
+        Ok(())
+    }
 }
 
 pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {

@@ -1,11 +1,14 @@
 use std::{f64::consts::PI, time::Duration};
 
 use gymnasium_core::{
-    space::BoxSpace, Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    space::BoxSpace, Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info,
+    ParameterizedEnv, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
 };
 use rand::{rngs::StdRng, RngExt};
 
+use super::pendulum_params::{
+    PendulumParams, DEFAULT_MAX_SPEED, DEFAULT_MAX_TORQUE, PENDULUM_PARAM_SCHEMA,
+};
 use super::{
     continuous_action, extract_continuous_action, finish_spec, impl_classic_config, observation,
     render_frame, seeded_rng, validate_finite_config, validate_state_field, ContinuousAction,
@@ -13,17 +16,35 @@ use super::{
 };
 
 pub const PENDULUM_ID: &str = "rs/classic_control/pendulum";
+
+/// Decode a reset-option `initial_state` list into a Pendulum state.
+fn pendulum_state_from_values(values: &[f64]) -> GymnasiumResult<PendulumState> {
+    let [theta, thetadot] = values else {
+        return Err(GymnasiumError::ValueError(format!(
+            "Pendulum initial_state needs exactly 2 values [theta, thetadot], got {}",
+            values.len()
+        )));
+    };
+    Ok(PendulumState::new(*theta, *thetadot))
+}
+
+/// Validate a state against the same rules construction applies.
+fn validate_pendulum_state(state: &PendulumState, max_speed: f64) -> GymnasiumResult<()> {
+    validate_finite_config("Pendulum", "initial_state theta", state.theta)?;
+    validate_state_field(
+        "Pendulum",
+        "thetadot",
+        state.thetadot,
+        -max_speed..=max_speed,
+    )
+}
 pub const PENDULUM_MAX_EPISODE_STEPS: u64 = 200;
 
-// Physics constants, matching Gymnasium's `PendulumEnv`.
-const DT: f64 = 0.05;
-const MASS: f64 = 1.0;
-const LENGTH: f64 = 1.0;
-const DEFAULT_GRAVITY: f64 = 10.0;
-const MAX_SPEED: f64 = 8.0;
-const MAX_TORQUE: f32 = 2.0;
-const RESET_THETA_BOUND: f64 = PI;
-const RESET_THETADOT_BOUND: f64 = 1.0;
+// Physics lives in `pendulum_params`, the single owner shared by this environment, the resident
+// kernel, and the scene renderer. Only the two values the published `EnvSpec` needs at type level
+// are re-bound here, and both read the owner's defaults rather than restating a literal.
+const MAX_SPEED: f64 = DEFAULT_MAX_SPEED;
+const MAX_TORQUE: f32 = DEFAULT_MAX_TORQUE;
 
 /// Internal Pendulum state: the joint angle and its angular velocity.
 ///
@@ -59,8 +80,8 @@ pub struct PendulumConfig {
     pub seed: Option<u64>,
     pub render_mode: RenderMode,
     pub initial_state: Option<PendulumState>,
-    /// Gravitational acceleration; Gymnasium's `g` make-argument (default 10.0).
-    pub gravity: f64,
+    /// Physics, reset distribution, and declared bounds, owned by [`PendulumParams`].
+    pub params: PendulumParams,
 }
 
 impl Default for PendulumConfig {
@@ -69,7 +90,7 @@ impl Default for PendulumConfig {
             seed: None,
             render_mode: RenderMode::None,
             initial_state: None,
-            gravity: DEFAULT_GRAVITY,
+            params: PendulumParams::default(),
         }
     }
 }
@@ -79,12 +100,19 @@ impl PendulumConfig {
     /// validated at construction ([`Env::new`]).
     #[must_use]
     pub fn with_gravity(mut self, gravity: f64) -> Self {
-        self.gravity = gravity;
+        self.params.gravity = gravity;
+        self
+    }
+
+    /// Replace the whole parameter set.
+    #[must_use]
+    pub fn with_params(mut self, params: PendulumParams) -> Self {
+        self.params = params;
         self
     }
 }
 
-impl_classic_config!(PendulumConfig, PendulumState);
+impl_classic_config!(PendulumConfig, PendulumState, PendulumParams);
 
 pub struct PendulumEnv {
     cfg: PendulumConfig,
@@ -117,10 +145,11 @@ impl PendulumEnv {
     }
 
     fn sample_initial_state(&mut self) -> PendulumState {
+        let theta_bound = self.cfg.params.reset_theta_bound;
+        let thetadot_bound = self.cfg.params.reset_thetadot_bound;
         PendulumState::new(
-            self.rng.random_range(-RESET_THETA_BOUND..RESET_THETA_BOUND),
-            self.rng
-                .random_range(-RESET_THETADOT_BOUND..RESET_THETADOT_BOUND),
+            self.rng.random_range(-theta_bound..theta_bound),
+            self.rng.random_range(-thetadot_bound..thetadot_bound),
         )
     }
 
@@ -131,19 +160,57 @@ impl PendulumEnv {
     }
 
     fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
-        let state = self.reset_state();
+        self.reset_core_with(None, None)
+    }
+
+    /// One reset, optionally pinned to an exact state and tagged.
+    ///
+    /// A pinned state consumes no draw from the generator, so replaying a recorded level leaves
+    /// the random stream exactly where a caller's own seeding put it.
+    fn reset_core_with(
+        &mut self,
+        pinned: Option<PendulumState>,
+        tag: Option<&str>,
+    ) -> GymnasiumResult<ResetReturn<Self>> {
+        let state = match pinned {
+            Some(state) => {
+                validate_pendulum_state(&state, self.cfg.params.max_speed)?;
+                state
+            }
+            None => self.reset_state(),
+        };
         self.state = Some(state);
+
+        // Provenance is emitted only for what actually differs from the schema defaults, so a
+        // default run records exactly what it recorded before parameters existed.
+        let mut info = Info::new();
+        let non_default = self.cfg.params.to_non_default_map();
+        if !non_default.is_empty() {
+            info.insert(
+                gymnasium_core::PARAMS_KEY,
+                gymnasium_core::InfoValue::Map(non_default),
+            );
+        }
+        if let Some(tag) = tag {
+            info.insert(
+                gymnasium_core::TAG_KEY,
+                gymnasium_core::InfoValue::String(tag.to_string()),
+            );
+        }
+
         Ok(ResetReturn {
             observation: state.observation()?,
-            info: Info::new(),
+            info,
         })
     }
 
     fn render_text(&self) -> String {
         match self.state {
             Some(state) => format!(
-                "Pendulum theta={:.6} thetadot={:.6}",
-                state.theta, state.thetadot,
+                "Pendulum theta={:.6} thetadot={:.6}\n{}",
+                state.theta,
+                state.thetadot,
+                super::visual::pendulum_strip(state),
             ),
             None => "Pendulum <needs reset>".to_string(),
         }
@@ -173,7 +240,9 @@ impl Env for PendulumEnv {
     where
         Self: Sized,
     {
-        validate_finite_config("Pendulum", "gravity", cfg.gravity)?;
+        validate_finite_config("Pendulum", "gravity", cfg.params.gravity)?;
+        PENDULUM_PARAM_SCHEMA.check_values(&cfg.params.to_values())?;
+        cfg.params.validate()?;
         if let Some(state) = cfg.initial_state {
             // The angle deliberately stays unbounded (it accumulates across
             // steps and the observation trig-encodes it); only the angular
@@ -214,8 +283,9 @@ impl Env for PendulumEnv {
 
         // Gymnasium clips (not rejects) out-of-bounds torques, in f32 — the
         // reference's action dtype.
-        let torque = torque.clamp(-MAX_TORQUE, MAX_TORQUE);
-        let g = self.cfg.gravity;
+        let params = self.cfg.params;
+        let torque = torque.clamp(-params.max_torque_f32(), params.max_torque_f32());
+        let g = params.gravity;
 
         // Reward is computed on the PRE-step state and the applied torque. The
         // torque term is squared and scaled in f32 (numpy keeps the f32 action
@@ -232,11 +302,14 @@ impl Env for PendulumEnv {
         // the torque to f64 first would diverge from the reference by ~1e-9 for
         // any torque not exactly representable in f32. The gravity term stays
         // f64 (both its operands are f64 in the reference).
-        let torque_accel = f64::from((3.0 / (MASS * (LENGTH * LENGTH))) as f32 * torque);
+        let mass = params.mass;
+        let length = params.length;
+        let dt = params.dt;
+        let torque_accel = f64::from((3.0 / (mass * (length * length))) as f32 * torque);
         let newthdot =
-            state.thetadot + (3.0 * g / (2.0 * LENGTH) * state.theta.sin() + torque_accel) * DT;
-        let newthdot = newthdot.clamp(-MAX_SPEED, MAX_SPEED);
-        let newth = state.theta + newthdot * DT;
+            state.thetadot + (3.0 * g / (2.0 * length) * state.theta.sin() + torque_accel) * dt;
+        let newthdot = newthdot.clamp(-params.max_speed, params.max_speed);
+        let newth = state.theta + newthdot * dt;
 
         let next = PendulumState::new(newth, newthdot);
         self.state = Some(next);
@@ -263,10 +336,24 @@ impl Env for PendulumEnv {
     where
         Self: Sized,
     {
-        if let Some(seed) = options.native_scalar_seed()? {
+        // Order matters and is fixed by the contract: reseed, then apply and validate parameters,
+        // then install or draw the initial state. Applying parameters after the draw would make a
+        // level's reset distribution take effect one episode late.
+        let request = options.native_scalar_reset()?;
+        if let Some(seed) = request.seed {
             self.rng = seeded_rng(Some(seed));
         }
-        self.reset_core()
+        if let Some(map) = request.params {
+            let mut params = self.cfg.params;
+            params.apply_map(map, true)?;
+            self.set_params(params)?;
+        }
+
+        let pinned = match &request.initial_state {
+            Some(values) => Some(pendulum_state_from_values(values)?),
+            None => None,
+        };
+        self.reset_core_with(pinned, request.tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -275,19 +362,51 @@ impl Env for PendulumEnv {
             "Pendulum",
             || self.render_text(),
             || {
-                self.state
-                    .ok_or_else(|| {
-                        GymnasiumError::EnvLifecycleError(
-                            "Pendulum scene render requires reset before render".to_string(),
-                        )
-                    })?
-                    .observation()
+                let state = self.state.ok_or_else(|| {
+                    GymnasiumError::EnvLifecycleError(
+                        "Pendulum scene render requires reset before render".to_string(),
+                    )
+                })?;
+                Ok(super::visual::pendulum_scene(state, &self.cfg.params))
             },
         )
     }
 
     fn render_fps(&self) -> Option<u32> {
-        Some((1.0 / DT).round() as u32)
+        Some((1.0 / self.cfg.params.dt).round() as u32)
+    }
+}
+
+/// Pendulum's parameters are readable and writable through the shared contract.
+///
+/// Writes take effect on the next step for the physics fields and on the next reset for the
+/// reset-distribution fields. Neither touches the state nor the random number generator, so an
+/// outer loop can retarget a live environment without perturbing the trajectory it is scoring.
+impl ParameterizedEnv for PendulumEnv {
+    type Params = PendulumParams;
+
+    fn params(&self) -> &Self::Params {
+        &self.cfg.params
+    }
+
+    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
+        // Validate before storing, so a rejected write leaves the previous parameters in place
+        // rather than half-applying a level.
+        PENDULUM_PARAM_SCHEMA.check_values(&params.to_values())?;
+        params.validate()?;
+        if params.max_torque != self.cfg.params.max_torque
+            || params.max_speed != self.cfg.params.max_speed
+            || params.dt != self.cfg.params.dt
+        {
+            return Err(GymnasiumError::ValueError(
+                "Pendulum max_torque, max_speed, and dt are static: they define the action space, \
+                 the observation space, and the published decision interval, which must not change \
+                 for a constructed environment"
+                    .to_string(),
+            ));
+        }
+        self.cfg.params = params;
+        Ok(())
     }
 }
 

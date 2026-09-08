@@ -255,9 +255,10 @@ mode additionally requires `arrow`. Native headless and live `view` cover every
 catalog environment of both action families, driving each with actions sampled
 from its own action space. Native `check` and `rollout` also support the
 continuous-action catalog environments (Pendulum, MountainCarContinuous, and
-PointMass) when the rollout is unrecorded. Rollout recording and `record`
-currently support only discrete-action catalog environments (CartPole,
-MountainCar, and Acrobot). Live view uses the supported Scene/Text paths; RGB
+PointMass). Rollout recording and `record` cover every catalog environment of
+both action families; a recorded dataset stores discrete actions as integers
+and continuous actions as `f32`, and the recorder picks the encoding from the
+environment's own action family. Live view uses the supported Scene/Text paths; RGB
 and opaque vector rendering are rejected before terminal setup. `watch` consumes a
 completed file offline; it lazily indexes records, decodes at most one
 trajectory episode on demand, and never follows a growing file.
@@ -301,6 +302,68 @@ The hidden `--max-line-bytes` alias remains accepted for
 `--max-record-bytes`. An explicit `--format` selects the schema only; it never
 disables these limits. See `gymnasium watch --help` for the current option
 descriptions.
+
+### Environment parameters
+
+Every catalog environment publishes a parameter schema: an ordered set of named
+fields with a kind (`f64`, `i64`, `bool`), a hard domain, a Gymnasium-parity
+default, a default randomization range, a linear or logarithmic search scale,
+and a mutability class. `Dynamic` fields may be written at any time; `Static`
+fields may be written only at construction, because changing one would change an
+action space, an observation space, a tensor shape, an `EnvSpec`, or
+`render_fps`.
+
+```rust,no_run
+use gymnasium::{Env, ParameterizedEnv};
+use gymnasium::envs::classic_control::cart_pole::{CartPoleConfig, CartPoleEnv};
+
+let mut env = CartPoleEnv::new(CartPoleConfig::default())?;
+env.set_params_text("gravity=5, mass_pole=0.3")?;      // between steps
+let schema = <CartPoleEnv as ParameterizedEnv>::params_schema();
+let space = <CartPoleEnv as ParameterizedEnv>::param_space()?; // searchable axes
+# Ok::<(), gymnasium::GymnasiumError>(())
+```
+
+The same values travel through three codecs that agree by construction: a flat
+`f64` vector in schema order, an `InfoValue::Map` keyed by canonical name, and a
+`key=value` text form. A reset carries them under the reserved `params` option
+key, alongside `initial_state` and `tag`. `ParamSampler` and the
+`DomainRandomization` / `VectorDomainRandomization` wrappers draw a fresh
+parameter set per episode from a seeded stream derived from the environment's
+own seed.
+
+The CLI exposes the schema and the write door:
+
+```bash
+gymnasium params rs/classic_control/cart_pole          # optimiser-DSL lines
+gymnasium params rs/classic_control/cart_pole --all    # every field
+gymnasium list --params                                # schemas under each ID
+gymnasium rollout rs/classic_control/cart_pole --param gravity=5 --param mass_pole=0.3
+gymnasium record rs/classic_control/cart_pole out.jsonl --param gravity=5
+```
+
+`--param NAME=VALUE` is accepted by `check`, `rollout`, `record`, and `view`.
+Names may be canonical or declared aliases, values use the same literal grammar
+`params` prints, and overrides are applied before the environment is
+constructed, which is what makes `Static` fields writable there. A recorded
+dataset carries the applied overrides as its `env_params` metadata tag, and
+`dataset inspect` and `watch` print it.
+
+The Python package accepts parameters as constructor keyword arguments, as an
+explicit mapping, and as a reset option:
+
+```python
+import gymnasium_rs
+
+env = gymnasium_rs.make("rs/classic_control/cart_pole", seed=0, gravity=5.0)
+env.set_params({"mass_pole": 0.3})
+env.reset(seed=1, options={"params": {"gravity": 12.0}})
+env.params_schema()
+
+vec = gymnasium_rs.make_vec("rs/classic_control/cart_pole", num_envs=2, gravity=5.0)
+vec.reset(options={"params": [{"gravity": 5.0}, {"gravity": 12.0}]})
+vec.set_params({"gravity": 9.8}, index=1)
+```
 
 ### Lifecycle and wrapper state
 
@@ -378,6 +441,17 @@ experimental Arrow IPC trajectory dataset:
 
 ```bash
 gymnasium dataset inspect rollout.arrow
+```
+
+Built with the `cubecl-wgpu` feature, `view --resident` renders the GPU-resident
+twin of an environment, one tile per device lane, headless or interactive. The
+pixel row (Flappy) is shown as its rendered frame; the state rows are shown as
+vector scenes. Flappy ships no host implementation, so this is the only way to
+watch it run:
+
+```bash
+gymnasium view rs/classic_control/flappy --resident --count 4
+gymnasium view rs/classic_control/pendulum --resident --interactive --count 4
 ```
 
 Libraries emit structured `tracing` spans and events but never install a

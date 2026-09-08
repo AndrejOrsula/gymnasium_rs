@@ -125,12 +125,13 @@ where
 }
 
 /// Configuration for a deterministic text preview over Rust-native environments.
-#[derive(Clone, Debug, Eq, PartialEq)]
+#[derive(Clone, Debug, PartialEq)]
 pub struct NativeTextPreviewConfig {
     env_id: String,
     count: usize,
     seed: u64,
     focus: Option<usize>,
+    params: std::collections::BTreeMap<String, gymnasium_core::InfoValue>,
 }
 
 impl NativeTextPreviewConfig {
@@ -141,7 +142,24 @@ impl NativeTextPreviewConfig {
             count: 1,
             seed: 0,
             focus: None,
+            params: std::collections::BTreeMap::new(),
         }
+    }
+
+    /// Construction-time parameter overrides applied to every previewed tile.
+    #[must_use]
+    pub fn with_params_map(
+        mut self,
+        params: std::collections::BTreeMap<String, gymnasium_core::InfoValue>,
+    ) -> Self {
+        self.params = params;
+        self
+    }
+
+    /// Construction-time parameter overrides carried by this config.
+    #[must_use]
+    pub const fn params(&self) -> &std::collections::BTreeMap<String, gymnasium_core::InfoValue> {
+        &self.params
     }
 
     #[must_use]
@@ -253,7 +271,8 @@ impl NativeTextPreview {
             let env = catalog.make_family(
                 NativeEnvConfig::new(cfg.env_id())
                     .with_seed(env_seed)
-                    .with_render_mode(RenderMode::Text),
+                    .with_render_mode(RenderMode::Text)
+                    .with_params_map(cfg.params().clone()),
             )?;
             let frame = run_with_cleanup(
                 env,

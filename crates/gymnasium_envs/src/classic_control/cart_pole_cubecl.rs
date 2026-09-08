@@ -41,29 +41,65 @@ use gymnasium_core::CubeClWgpuBuffer;
 use gymnasium_core::{
     batch_tensors,
     space::{BoxSpace, DiscreteSpace, Space},
-    split_batched_tensor, BatchSpace, EnvironmentOperation, GymnasiumError, GymnasiumResult, Info,
-    MutationDisposition, RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo,
-    VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    split_batched_tensor, BatchSpace, EnvParams, EnvironmentOperation, GymnasiumError,
+    GymnasiumResult, Info, MutationDisposition, RenderOutput, VectorAutoResetMode, VectorEnv,
+    VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepReturn,
 };
 use rand::{rngs::StdRng, RngExt};
 
 use super::cart_pole::{validate_cart_pole_config, CartPoleConfig, CartPoleState};
+use super::cart_pole_params::{CartPoleParams, CART_POLE_PARAM_COUNT};
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 use super::resident::catch_provider_panic;
+/// Resident CartPole's per-lane scene, drawn from the packed state lease.
+///
+/// The lane's own parameters set the drawing ranges, so a lane retargeted to a longer pole or a
+/// wider track is drawn with one, exactly as the host environment's `render()` is.
+#[cfg(feature = "cubecl-wgpu")]
+impl super::resident::ResidentSceneEnv for WgpuResidentCartPole {
+    fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
+        let num_envs = self.core.num_envs;
+        let values = read_device_values::<f32>(
+            &self.core.client(),
+            self.core.state.clone(),
+            num_envs * Self::OBS_DIM,
+            "CartPole scene state",
+        )?;
+        values
+            .chunks_exact(Self::OBS_DIM)
+            .enumerate()
+            .map(|(lane, obs)| {
+                let params = CartPoleParams::from_values(&self.core.lane_params_f64(lane)?)?;
+                let state = CartPoleState::new(
+                    f64::from(obs[0]),
+                    f64::from(obs[1]),
+                    f64::from(obs[2]),
+                    f64::from(obs[3]),
+                );
+                Ok(super::visual::cart_pole_scene(state, &params))
+            })
+            .collect()
+    }
+}
+
 #[cfg(all(test, feature = "cubecl-wgpu"))]
 use super::resident::ResidentFailureStage;
 #[cfg(feature = "cubecl-wgpu")]
 use super::resident::{
-    hash_draw, read_device_values, resident_lease, runtime_client, validate_buffer_bytes,
-    validate_device_discrete_action_buffer, validate_host_discrete_action_row,
-    validate_host_discrete_action_rows, ActionValidationSpec, ResidentCore,
+    check_resident_params, hash_draw, read_device_values, resident_lease, runtime_client,
+    validate_buffer_bytes, validate_device_discrete_action_buffer,
+    validate_host_discrete_action_row, validate_host_discrete_action_rows, ActionValidationSpec,
+    ResidentCore,
 };
 use super::resident::{launch_dims, validate_launch_elements};
 use super::{observation, seeded_rng, DiscreteAction, Observation};
 
 // MUST mirror super::cart_pole exactly (the parity test is the drift guard).
-const X_THRESHOLD: f64 = 2.4;
-const THETA_THRESHOLD_RADIANS: f64 = 12.0 * 2.0 * std::f64::consts::PI / 360.0;
+// The published observation space normalizes against the SCHEMA defaults, not against a
+// constructed environment's parameters, so the registered space stays byte-stable. Every other
+// consumer of these two numbers reads `self.cfg.params`.
+const X_THRESHOLD: f64 = super::cart_pole_params::DEFAULT_X_THRESHOLD;
+const THETA_THRESHOLD_RADIANS: f64 = super::cart_pole_params::DEFAULT_THETA_THRESHOLD_RADIANS;
 
 /// Units per cube. cubecl-cpu maps one OS thread per unit, so a fixed block
 /// bounds the thread count regardless of `num_envs`; <=1024 keeps it valid on
@@ -84,6 +120,7 @@ fn cartpole_step_kernel(
     in_theta: &Array<f64>,
     in_theta_dot: &Array<f64>,
     in_action: &Array<u32>,
+    params: &Array<f64>,
     out_x: &mut Array<f64>,
     out_x_dot: &mut Array<f64>,
     out_theta: &mut Array<f64>,
@@ -94,18 +131,22 @@ fn cartpole_step_kernel(
     if ABSOLUTE_POS < in_x.len() {
         let idx = ABSOLUTE_POS;
 
-        let gravity = 9.8f64;
-        let masspole = 0.1f64;
-        let total_mass = 1.1f64;
-        let length = 0.5f64;
-        let polemass_length = 0.05f64;
-        let tau = 0.02f64;
+        // Per-lane parameters, one flat row of CART_POLE_PARAM_COUNT slots per lane. The indices
+        // are the ones `cart_pole_params` publishes; the host test pins them against the schema.
+        let p = idx * 11;
+        let gravity = params[p];
+        let masspole = params[p + 2];
+        let total_mass = params[p + 1] + masspole;
+        let length = params[p + 3];
+        let polemass_length = masspole * length;
+        let force_mag = params[p + 4];
+        let tau = params[p + 8];
 
         let x = in_x[idx];
         let x_dot = in_x_dot[idx];
         let theta = in_theta[idx];
         let theta_dot = in_theta_dot[idx];
-        let force = select(in_action[idx] == 1u32, 10.0f64, -10.0f64);
+        let force = select(in_action[idx] == 1u32, force_mag, 0.0f64 - force_mag);
 
         let costheta = theta.cos();
         let sintheta = theta.sin();
@@ -135,6 +176,7 @@ fn cartpole_step_kernel_f32(
     in_theta: &Array<f32>,
     in_theta_dot: &Array<f32>,
     in_action: &Array<u32>,
+    params: &Array<f32>,
     out_x: &mut Array<f32>,
     out_x_dot: &mut Array<f32>,
     out_theta: &mut Array<f32>,
@@ -142,20 +184,25 @@ fn cartpole_step_kernel_f32(
 ) {
     if ABSOLUTE_POS < in_x.len() {
         let idx = ABSOLUTE_POS;
-        let total_mass = 1.1f32;
-        let length = 0.5f32;
-        let polemass_length = 0.05f32;
-        let tau = 0.02f32;
+        // Same index table as the f64 kernel above, in the precision WGSL supports.
+        let p = idx * 11;
+        let gravity = params[p];
+        let masspole = params[p + 2];
+        let total_mass = params[p + 1] + masspole;
+        let length = params[p + 3];
+        let polemass_length = masspole * length;
+        let force_mag = params[p + 4];
+        let tau = params[p + 8];
         let x = in_x[idx];
         let x_dot = in_x_dot[idx];
         let theta = in_theta[idx];
         let theta_dot = in_theta_dot[idx];
-        let force = select(in_action[idx] == 1u32, 10.0f32, -10.0f32);
+        let force = select(in_action[idx] == 1u32, force_mag, 0.0f32 - force_mag);
         let costheta = theta.cos();
         let sintheta = theta.sin();
         let temp = (force + polemass_length * (theta_dot * theta_dot) * sintheta) / total_mass;
-        let thetaacc = (9.8f32 * sintheta - costheta * temp)
-            / (length * (4.0f32 / 3.0f32 - 0.1f32 * (costheta * costheta) / total_mass));
+        let thetaacc = (gravity * sintheta - costheta * temp)
+            / (length * (4.0f32 / 3.0f32 - masspole * (costheta * costheta) / total_mass));
         let xacc = temp - polemass_length * thetaacc * costheta / total_mass;
         out_x[idx] = x + tau * x_dot;
         out_x_dot[idx] = x_dot + tau * xacc;
@@ -168,7 +215,7 @@ fn cartpole_step_kernel_f32(
 /// Live lanes step physics + termination + reward; a lane whose `in_done` is set (it
 /// terminated last step) is RESET instead — fresh init drawn on-device via the shared
 /// `super::resident::hash_draw` keyed on `(seed, lane, episode)`, `reward = 0`, `first = 1`,
-/// per-lane `episode` counter advanced. `in_done` is the prior step's `out_terminated` device
+/// per-lane `episode` counter (the single counter slot this kernel declares) advanced. `in_done` is the prior step's `out_terminated` device
 /// handle, so a K-step rollout resets terminated lanes with ZERO host sync. See
 /// [`WgpuResidentCartPole`].
 #[cfg(feature = "cubecl-wgpu")]
@@ -179,7 +226,8 @@ fn cartpole_autoreset_step(
     in_action: &Array<u32>,
     in_done: &Array<u32>,
     seed: &Array<u32>,
-    episode: &mut Array<u32>,
+    counters: &mut Array<u32>,
+    params: &Array<f32>,
     out_state: &mut Array<f32>,
     out_terminated: &mut Array<u32>,
     out_reward: &mut Array<f32>,
@@ -191,32 +239,40 @@ fn cartpole_autoreset_step(
     if ABSOLUTE_POS < in_action.len() {
         let idx = ABSOLUTE_POS;
         let lane = u32::cast_from(ABSOLUTE_POS);
+        // Per-lane parameters, one flat row of CART_POLE_PARAM_COUNT slots per lane. The indices
+        // are the ones `cart_pole_params` publishes; the host test pins them against the schema.
+        let p = idx * 11;
         if in_done[idx] == 1u32 {
-            let ep = episode[idx];
+            let ep = counters[idx];
             let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
-            out_state[idx * 4] = hash_draw(base ^ 1u32, -0.05f32, 0.1f32);
-            out_state[idx * 4 + 1] = hash_draw(base ^ 2u32, -0.05f32, 0.1f32);
-            out_state[idx * 4 + 2] = hash_draw(base ^ 3u32, -0.05f32, 0.1f32);
-            out_state[idx * 4 + 3] = hash_draw(base ^ 4u32, -0.05f32, 0.1f32);
+            let reset_low = params[p + 5];
+            let reset_span = params[p + 6] - reset_low;
+            out_state[idx * 4] = hash_draw(base ^ 1u32, reset_low, reset_span);
+            out_state[idx * 4 + 1] = hash_draw(base ^ 2u32, reset_low, reset_span);
+            out_state[idx * 4 + 2] = hash_draw(base ^ 3u32, reset_low, reset_span);
+            out_state[idx * 4 + 3] = hash_draw(base ^ 4u32, reset_low, reset_span);
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
             out_first[idx] = 1u32;
-            episode[idx] = ep + 1u32;
+            counters[idx] = ep + 1u32;
         } else {
-            let total_mass = 1.1f32;
-            let length = 0.5f32;
-            let polemass_length = 0.05f32;
-            let tau = 0.02f32;
+            let gravity = params[p];
+            let masspole = params[p + 2];
+            let total_mass = params[p + 1] + masspole;
+            let length = params[p + 3];
+            let polemass_length = masspole * length;
+            let tau = params[p + 8];
+            let force_mag = params[p + 4];
             let x = in_state[idx * 4];
             let x_dot = in_state[idx * 4 + 1];
             let theta = in_state[idx * 4 + 2];
             let theta_dot = in_state[idx * 4 + 3];
-            let force = select(in_action[idx] == 1u32, 10.0f32, -10.0f32);
+            let force = select(in_action[idx] == 1u32, force_mag, 0.0f32 - force_mag);
             let costheta = theta.cos();
             let sintheta = theta.sin();
             let temp = (force + polemass_length * (theta_dot * theta_dot) * sintheta) / total_mass;
-            let thetaacc = (9.8f32 * sintheta - costheta * temp)
-                / (length * (4.0f32 / 3.0f32 - 0.1f32 * (costheta * costheta) / total_mass));
+            let thetaacc = (gravity * sintheta - costheta * temp)
+                / (length * (4.0f32 / 3.0f32 - masspole * (costheta * costheta) / total_mass));
             let xacc = temp - polemass_length * thetaacc * costheta / total_mass;
             let nx = x + tau * x_dot;
             let nth = theta + tau * theta_dot;
@@ -224,14 +280,20 @@ fn cartpole_autoreset_step(
             out_state[idx * 4 + 1] = x_dot + tau * xacc;
             out_state[idx * 4 + 2] = nth;
             out_state[idx * 4 + 3] = theta_dot + tau * thetaacc;
-            let x_thresh = 2.4f32;
-            let theta_thresh = 0.2094395f32;
-            let flags = select(nx < -x_thresh, 1u32, 0u32)
+            let x_thresh = params[p + 9];
+            let theta_thresh = params[p + 10];
+            let flags = select(nx < 0.0f32 - x_thresh, 1u32, 0u32)
                 + select(nx > x_thresh, 1u32, 0u32)
-                + select(nth < -theta_thresh, 1u32, 0u32)
+                + select(nth < 0.0f32 - theta_thresh, 1u32, 0u32)
                 + select(nth > theta_thresh, 1u32, 0u32);
-            out_terminated[idx] = select(flags > 0u32, 1u32, 0u32);
-            out_reward[idx] = 1.0f32;
+            let terminated = select(flags > 0u32, 1u32, 0u32);
+            out_terminated[idx] = terminated;
+            // The Sutton and Barto variant pays 0 while balancing and -1 on the terminating step.
+            // Autoreset means a terminated lane resets next step, so the scalar env's
+            // `steps_beyond_terminated` case (stepping past a terminal state) is unreachable here.
+            let sutton_barto_reward = select(params[p + 7] > 0.5f32, 1u32, 0u32);
+            let terminal_reward = select(terminated == 1u32, 0.0f32 - 1.0f32, 0.0f32);
+            out_reward[idx] = select(sutton_barto_reward == 1u32, terminal_reward, 1.0f32);
             out_first[idx] = 0u32;
         }
     }
@@ -369,6 +431,35 @@ pub trait CartPolePhysics {
             Ok(self.step(in_x, in_x_dot, in_theta, in_theta_dot, in_action))
         })
     }
+
+    /// Advance every lane one Euler step under an explicit parameter set.
+    ///
+    /// This is the door [`CartPoleCubeVectorEnv`] uses, because its configuration now carries a
+    /// full [`CartPoleParams`] rather than the compile-time constants the kernels used to bake.
+    /// Both built-in backends override it and upload the parameters alongside the state.
+    ///
+    /// The default implementation is for a provider that predates parameters. It delegates to
+    /// [`Self::try_step`] at the schema defaults, where delegating is exactly right, and returns
+    /// an error for any other parameter set rather than silently simulating the wrong world.
+    fn try_step_with_params(
+        &self,
+        params: &CartPoleParams,
+        in_x: &[f64],
+        in_x_dot: &[f64],
+        in_theta: &[f64],
+        in_theta_dot: &[f64],
+        in_action: &[u32],
+    ) -> GymnasiumResult<CartPolePhysicsOutput> {
+        if !params.is_default() {
+            return Err(GymnasiumError::ValueError(
+                "this CartPole physics provider does not implement try_step_with_params, so it \
+                 can only simulate the default parameters; implement that method to support a \
+                 parameterized world"
+                    .to_string(),
+            ));
+        }
+        self.try_step(in_x, in_x_dot, in_theta, in_theta_dot, in_action)
+    }
 }
 
 /// Validate the complete safe-to-unsafe physics boundary before either backend
@@ -485,15 +576,71 @@ impl CartPolePhysics for CpuPhysics {
         in_theta_dot: &[f64],
         in_action: &[u32],
     ) -> CartPolePhysicsOutput {
+        Self::step_with_params(
+            &CartPoleParams::defaults(),
+            in_x,
+            in_x_dot,
+            in_theta,
+            in_theta_dot,
+            in_action,
+        )
+    }
+
+    fn try_step_with_params(
+        &self,
+        params: &CartPoleParams,
+        in_x: &[f64],
+        in_x_dot: &[f64],
+        in_theta: &[f64],
+        in_theta_dot: &[f64],
+        in_action: &[u32],
+    ) -> GymnasiumResult<CartPolePhysicsOutput> {
+        validate_physics_inputs(in_x, in_x_dot, in_theta, in_theta_dot, in_action)?;
+        catch_provider_panic("CartPole physics step", || {
+            Ok(Self::step_with_params(
+                params,
+                in_x,
+                in_x_dot,
+                in_theta,
+                in_theta_dot,
+                in_action,
+            ))
+        })
+    }
+}
+
+#[cfg(feature = "cubecl-cpu")]
+impl CpuPhysics {
+    /// The parameter-aware body both trait doors share.
+    ///
+    /// # Panics
+    ///
+    /// Panics on malformed direct input, matching the legacy infallible door.
+    fn step_with_params(
+        params: &CartPoleParams,
+        in_x: &[f64],
+        in_x_dot: &[f64],
+        in_theta: &[f64],
+        in_theta_dot: &[f64],
+        in_action: &[u32],
+    ) -> CartPolePhysicsOutput {
         let (n, launch_lanes) =
             validate_physics_inputs(in_x, in_x_dot, in_theta, in_theta_dot, in_action)
                 .unwrap_or_else(|error| panic!("invalid CartPole physics input: {error}"));
         if n == 0 {
             return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         }
+        // Every lane of this environment shares one level, so the row is tiled n times; the
+        // kernel indexes it per lane so a future per-lane write needs no layout change.
+        let lane_params = params.to_values();
+        let mut tiled_params = Vec::with_capacity(n * CART_POLE_PARAM_COUNT);
+        for _ in 0..n {
+            tiled_params.extend_from_slice(&lane_params);
+        }
         // The cubecl-cpu MLIR backend's single runtime-acquisition point (the WGPU paths route
         // through the resident area's private `runtime_client`; this is its cpu counterpart).
         let client = CpuRuntime::client(&Default::default());
+        let h_params = client.create_from_slice(f64::as_bytes(&tiled_params));
 
         let h_x = client.create_from_slice(f64::as_bytes(in_x));
         let h_x_dot = client.create_from_slice(f64::as_bytes(in_x_dot));
@@ -518,6 +665,7 @@ impl CartPolePhysics for CpuPhysics {
                 ArrayArg::from_raw_parts(h_theta, n),
                 ArrayArg::from_raw_parts(h_theta_dot, n),
                 ArrayArg::from_raw_parts(h_action, n),
+                ArrayArg::from_raw_parts(h_params, n * CART_POLE_PARAM_COUNT),
                 ArrayArg::from_raw_parts(o_x.clone(), n),
                 ArrayArg::from_raw_parts(o_x_dot.clone(), n),
                 ArrayArg::from_raw_parts(o_theta.clone(), n),
@@ -554,14 +702,88 @@ impl CartPolePhysics for WgpuPhysics {
         in_theta_dot: &[f64],
         in_action: &[u32],
     ) -> CartPolePhysicsOutput {
+        Self::step_with_params(
+            &CartPoleParams::defaults(),
+            in_x,
+            in_x_dot,
+            in_theta,
+            in_theta_dot,
+            in_action,
+        )
+    }
+
+    fn try_step(
+        &self,
+        in_x: &[f64],
+        in_x_dot: &[f64],
+        in_theta: &[f64],
+        in_theta_dot: &[f64],
+        in_action: &[u32],
+    ) -> GymnasiumResult<CartPolePhysicsOutput> {
+        self.try_step_with_params(
+            &CartPoleParams::defaults(),
+            in_x,
+            in_x_dot,
+            in_theta,
+            in_theta_dot,
+            in_action,
+        )
+    }
+
+    fn try_step_with_params(
+        &self,
+        params: &CartPoleParams,
+        in_x: &[f64],
+        in_x_dot: &[f64],
+        in_theta: &[f64],
+        in_theta_dot: &[f64],
+        in_action: &[u32],
+    ) -> GymnasiumResult<CartPolePhysicsOutput> {
+        validate_physics_inputs(in_x, in_x_dot, in_theta, in_theta_dot, in_action)?;
+        catch_provider_panic("CartPole host WGPU physics step", || {
+            Ok(Self::step_with_params(
+                params,
+                in_x,
+                in_x_dot,
+                in_theta,
+                in_theta_dot,
+                in_action,
+            ))
+        })
+    }
+}
+
+#[cfg(feature = "cubecl-wgpu")]
+impl WgpuPhysics {
+    /// The parameter-aware body both trait doors share.
+    ///
+    /// # Panics
+    ///
+    /// Panics on malformed direct input, matching the legacy infallible door.
+    fn step_with_params(
+        params: &CartPoleParams,
+        in_x: &[f64],
+        in_x_dot: &[f64],
+        in_theta: &[f64],
+        in_theta_dot: &[f64],
+        in_action: &[u32],
+    ) -> CartPolePhysicsOutput {
         let (n, launch_lanes) =
             validate_physics_inputs(in_x, in_x_dot, in_theta, in_theta_dot, in_action)
                 .unwrap_or_else(|error| panic!("invalid CartPole physics input: {error}"));
         if n == 0 {
             return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         }
+        // Every lane of this environment shares one level, so the row is tiled n times; the
+        // kernel indexes it per lane so a future per-lane write needs no layout change.
+        let lane_params = params.to_f32_values();
+        let mut tiled_params = Vec::with_capacity(n * CART_POLE_PARAM_COUNT);
+        for _ in 0..n {
+            tiled_params.extend_from_slice(&lane_params);
+        }
         // Acquired through the resident area's one private WGPU acquisition point.
         let client = runtime_client(&Default::default());
+        let h_params = client.create_from_slice(f32::as_bytes(&tiled_params));
 
         let narrow = |v: &[f64]| -> Vec<f32> { v.iter().map(|&x| x as f32).collect() };
         let fx = narrow(in_x);
@@ -592,6 +814,7 @@ impl CartPolePhysics for WgpuPhysics {
                 ArrayArg::from_raw_parts(h_theta, n),
                 ArrayArg::from_raw_parts(h_theta_dot, n),
                 ArrayArg::from_raw_parts(h_action, n),
+                ArrayArg::from_raw_parts(h_params, n * CART_POLE_PARAM_COUNT),
                 ArrayArg::from_raw_parts(o_x.clone(), n),
                 ArrayArg::from_raw_parts(o_x_dot.clone(), n),
                 ArrayArg::from_raw_parts(o_theta.clone(), n),
@@ -611,21 +834,6 @@ impl CartPolePhysics for WgpuPhysics {
             widen(o_theta),
             widen(o_theta_dot),
         )
-    }
-
-    fn try_step(
-        &self,
-        in_x: &[f64],
-        in_x_dot: &[f64],
-        in_theta: &[f64],
-        in_theta_dot: &[f64],
-        in_action: &[u32],
-    ) -> GymnasiumResult<CartPolePhysicsOutput> {
-        validate_physics_inputs(in_x, in_x_dot, in_theta, in_theta_dot, in_action)?;
-        let output = catch_provider_panic("CartPole host WGPU physics step", || {
-            Ok(self.step(in_x, in_x_dot, in_theta, in_theta_dot, in_action))
-        })?;
-        Ok(output)
     }
 }
 
@@ -803,8 +1011,8 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
     }
 
     fn sample_initial_state(&mut self) -> CartPoleState {
-        let low = self.cfg.reset_low;
-        let high = self.cfg.reset_high;
+        let low = self.cfg.params.reset_low;
+        let high = self.cfg.params.reset_high;
         CartPoleState::new(
             self.rng.random_range(low..high),
             self.rng.random_range(low..high),
@@ -819,11 +1027,14 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
             .unwrap_or_else(|| self.sample_initial_state())
     }
 
-    fn terminated(state: CartPoleState) -> bool {
-        state.x < -X_THRESHOLD
-            || state.x > X_THRESHOLD
-            || state.theta < -THETA_THRESHOLD_RADIANS
-            || state.theta > THETA_THRESHOLD_RADIANS
+    /// The termination predicate reads this environment's parameters, not the schema defaults:
+    /// a caller that narrows the pole angle must get an environment that terminates there.
+    fn terminated(&self, state: CartPoleState) -> bool {
+        let params = &self.cfg.params;
+        state.x < -params.x_threshold
+            || state.x > params.x_threshold
+            || state.theta < -params.theta_threshold_radians
+            || state.theta > params.theta_threshold_radians
     }
 
     fn obs_of(state: CartPoleState) -> GymnasiumResult<Observation> {
@@ -831,7 +1042,7 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
     }
 
     fn reward_for(&mut self, worker: usize, terminated: bool) -> f32 {
-        let sutton_barto = self.cfg.sutton_barto_reward;
+        let sutton_barto = self.cfg.params.sutton_barto_reward;
         if terminated {
             // The `Some` arm mirrors the scalar env's "reward 0 after the terminal
             // step" rule. Under the vector autoreset contract it is never taken (a
@@ -1003,7 +1214,8 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
         }
 
         let output = catch_provider_panic("CartPole host physics step", || {
-            self.physics.try_step(
+            self.physics.try_step_with_params(
+                &self.cfg.params,
                 &self.in_x,
                 &self.in_x_dot,
                 &self.in_theta,
@@ -1077,7 +1289,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
                         next_theta[worker_index],
                         next_theta_dot[worker_index],
                     );
-                    let terminated = Self::terminated(next);
+                    let terminated = self.terminated(next);
                     let reward = self.reward_for(worker_index, terminated);
                     let next_obs = Self::obs_of(next)?;
                     self.states[worker_index] = Some(next);
@@ -1152,10 +1364,33 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
         }
     }
 
+    /// One [`RenderOutput`] per lane, in lane order, as the `VectorEnv` render contract asks.
+    ///
+    /// Every lane is dispatched through the same private `render_frame` owner the scalar
+    /// environments use, so the requested render mode means the same thing here: `None` renders
+    /// nothing, `Text`/`ansi` renders the glyph strip, `Scene` renders the vector scene, and
+    /// `Image` is refused. The text and scene both come from the shared visual owner and are
+    /// drawn with THIS environment's parameters, so a retargeted environment is drawn as the
+    /// world it simulates.
+    ///
+    /// A lane that has not been reset yet has no state to draw, so it yields
+    /// [`RenderOutput::None`] whatever the mode: an empty tile is honest, an upright pole at the
+    /// origin is not.
     fn render(&mut self) -> GymnasiumResult<Vec<RenderOutput>> {
         self.ensure_open("render")?;
         self.ensure_healthy(EnvironmentOperation::Render)?;
-        Ok(Vec::new())
+        self.states
+            .iter()
+            .map(|state| match state {
+                Some(state) => super::render_frame(
+                    &self.cfg.render_mode,
+                    "CartPole",
+                    || super::visual::cart_pole_strip(*state, &self.cfg.params),
+                    || Ok(super::visual::cart_pole_scene(*state, &self.cfg.params)),
+                ),
+                None => Ok(RenderOutput::None),
+            })
+            .collect()
     }
 
     fn close(&mut self) -> GymnasiumResult<()> {
@@ -1249,6 +1484,20 @@ impl WgpuResidentCartPole {
 
     /// Fallible constructor with an explicit WGPU device selector.
     pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        Self::try_new_with_params_on(num_envs, seed, CartPoleParams::defaults(), device)
+    }
+
+    /// Fallible constructor that gives every lane an explicit parameter set.
+    ///
+    /// The parameters are the same [`CartPoleParams`] the host environment takes, cast once to
+    /// `f32` for the device, and every lane starts at the same level.
+    pub fn try_new_with_params_on(
+        num_envs: usize,
+        seed: u64,
+        params: CartPoleParams,
+        device: WgpuDevice,
+    ) -> GymnasiumResult<Self> {
+        check_resident_params(&params)?;
         let render_elements = validate_launch_elements(
             num_envs,
             Self::RENDER_C * Self::RENDER_H * Self::RENDER_W,
@@ -1261,10 +1510,14 @@ impl WgpuResidentCartPole {
         )?;
         Ok(Self {
             // Packed `[N, OBS_DIM]` lane-major state buffer (4·N f32), plus the shared
-            // done/episode/seed.
+            // done/counters/params/seed. This kernel takes nine arrays and needs only the episode
+            // counter, so it declares one counter slot and spends its free storage-buffer slot on
+            // the per-lane parameter buffer instead of a counter merge.
             core: ResidentCore::try_new_on(
                 num_envs,
                 Self::OBS_DIM,
+                1,
+                &params.to_f32_values(),
                 seed,
                 device,
                 ActionValidationSpec::Discrete {
@@ -1277,6 +1530,30 @@ impl WgpuResidentCartPole {
     /// WGPU device selector used by this environment.
     pub const fn device(&self) -> &WgpuDevice {
         self.core.device()
+    }
+
+    /// Give every lane the same parameters, taking effect on the next launch.
+    ///
+    /// A lane that autoresets on that launch draws its fresh state from the new bounds in the
+    /// kernel, with no host synchronisation: the parameters never leave the device between the
+    /// write and the draw.
+    pub fn set_params(&mut self, params: CartPoleParams) -> GymnasiumResult<()> {
+        {
+            check_resident_params(&params)?;
+            self.core.set_all_params(&params.to_f32_values())
+        }
+    }
+
+    /// Give one lane its own level, leaving every other lane untouched.
+    ///
+    /// CubeCL 0.10 exposes no sub-range device write through `ComputeClient`, so this uploads the
+    /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
+    /// is why the mirror exists.
+    pub fn set_lane_params(&mut self, lane: usize, params: CartPoleParams) -> GymnasiumResult<()> {
+        {
+            check_resident_params(&params)?;
+            self.core.set_lane_params(lane, &params.to_f32_values())
+        }
     }
 
     /// Number of parallel lanes.
@@ -1425,7 +1702,8 @@ impl WgpuResidentCartPole {
                     ArrayArg::from_raw_parts(action_h, n),
                     ArrayArg::from_raw_parts(b.in_done.clone(), n),
                     ArrayArg::from_raw_parts(b.seed.clone(), 1),
-                    ArrayArg::from_raw_parts(b.episode.clone(), n),
+                    ArrayArg::from_raw_parts(b.counters.clone(), n),
+                    ArrayArg::from_raw_parts(b.params.clone(), n * CART_POLE_PARAM_COUNT),
                     ArrayArg::from_raw_parts(b.out_state.clone(), n * Self::OBS_DIM),
                     ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
                     ArrayArg::from_raw_parts(b.out_reward.clone(), n),

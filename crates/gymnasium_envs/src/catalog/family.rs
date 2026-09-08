@@ -8,10 +8,12 @@
 //! results, so a consumer written against it works for every catalog row
 //! without matching on the action family.
 
+use std::collections::BTreeMap;
+
 use gymnasium_core::{
     space::SpaceSampleUniform, DynResetReturn, DynStepReturn, Env, EnvSpec, GymnasiumResult,
-    RenderOutput, VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn,
-    VectorStepReturn, VectorWorkerStep,
+    InfoValue, ParamSchema, RenderOutput, VectorAutoResetMode, VectorEnv, VectorResetOptions,
+    VectorResetReturn, VectorStepReturn, VectorWorkerStep,
 };
 use rand::rngs::StdRng;
 
@@ -141,6 +143,40 @@ impl AnyNativeFamilyEnv {
         match self {
             Self::Discrete(env) => env.render_text(),
             Self::Continuous(env) => env.render_text(),
+        }
+    }
+
+    /// The parameter schema this environment publishes.
+    #[must_use]
+    pub fn params_schema(&self) -> ParamSchema {
+        match self {
+            Self::Discrete(env) => env.params_schema(),
+            Self::Continuous(env) => env.params_schema(),
+        }
+    }
+
+    /// Every parameter of this environment, by canonical name.
+    #[must_use]
+    pub fn params_map(&self) -> BTreeMap<String, InfoValue> {
+        match self {
+            Self::Discrete(env) => env.params_map(),
+            Self::Continuous(env) => env.params_map(),
+        }
+    }
+
+    /// Write the named parameters, leaving the rest alone.
+    pub fn set_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
+        match self {
+            Self::Discrete(env) => env.set_params_map(map),
+            Self::Continuous(env) => env.set_params_map(map),
+        }
+    }
+
+    /// Write parameters from the `name=value` text form a command line carries.
+    pub fn set_params_text(&mut self, text: &str) -> GymnasiumResult<()> {
+        match self {
+            Self::Discrete(env) => env.set_params_text(text),
+            Self::Continuous(env) => env.set_params_text(text),
         }
     }
 
@@ -366,6 +402,46 @@ impl AnyNativeFamilyVectorEnv {
         }
     }
 
+    /// The parameter schema every lane of this vector environment publishes.
+    #[must_use]
+    pub fn params_schema(&self) -> ParamSchema {
+        match self {
+            Self::Discrete(env) => env.params_schema(),
+            Self::Continuous(env) => env.params_schema(),
+        }
+    }
+
+    /// One lane's parameters, by canonical name.
+    pub fn worker_params_map(
+        &self,
+        worker_index: usize,
+    ) -> GymnasiumResult<BTreeMap<String, InfoValue>> {
+        match self {
+            Self::Discrete(env) => env.worker_params_map(worker_index),
+            Self::Continuous(env) => env.worker_params_map(worker_index),
+        }
+    }
+
+    /// Retarget one lane, leaving every other lane's level untouched.
+    pub fn set_worker_params_map(
+        &mut self,
+        worker_index: usize,
+        map: &BTreeMap<String, InfoValue>,
+    ) -> GymnasiumResult<()> {
+        match self {
+            Self::Discrete(env) => env.set_worker_params_map(worker_index, map),
+            Self::Continuous(env) => env.set_worker_params_map(worker_index, map),
+        }
+    }
+
+    /// Give every lane the same parameters.
+    pub fn set_all_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
+        match self {
+            Self::Discrete(env) => env.set_all_params_map(map),
+            Self::Continuous(env) => env.set_all_params_map(map),
+        }
+    }
+
     #[must_use]
     pub fn render_fps(&self) -> Option<u32> {
         match self {
@@ -395,6 +471,7 @@ impl NativeEnvCatalog {
     /// Construct a scalar environment of whichever action family the ID
     /// registers, for consumers that drive it with sampled actions.
     pub fn make_family(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeFamilyEnv> {
+        self.reject_resident_only(cfg.env_id())?;
         let descriptor = self.descriptor(cfg.env_id())?;
         match descriptor.action_kind() {
             NativeActionKind::Discrete => self.make_discrete(cfg).map(AnyNativeFamilyEnv::Discrete),
@@ -410,6 +487,7 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeVectorEnvConfig,
     ) -> GymnasiumResult<AnyNativeFamilyVectorEnv> {
+        self.reject_resident_only(cfg.env_id())?;
         let descriptor = self.descriptor(cfg.env_id())?;
         match descriptor.action_kind() {
             NativeActionKind::Discrete => self

@@ -4,6 +4,7 @@
 //! - `tracing`: stderr telemetry opt-in policy vs. the stdout command protocol.
 //! - `help`: top-level help surface.
 //! - `native`: native env discovery/check routing and the envs-feature gate.
+//! - `params`: `--param` overrides across commands and the `params`/`list --params` output.
 //! - `rollout`: rollout command semantics and Arrow publication paths.
 //! - `record`: record command JSONL/vector output and the dataset-feature gate.
 //! - `dataset_inspect`: dataset inspect summaries and the arrow-feature gate.
@@ -26,6 +27,7 @@ use std::{
 mod dataset_inspect;
 mod help;
 mod native;
+mod params;
 mod python;
 mod record;
 mod rollout;
@@ -190,6 +192,7 @@ fn select_newest_binary(
 fn enabled_cli_features() -> Vec<String> {
     [
         ("arrow", cfg!(feature = "arrow")),
+        ("cubecl-wgpu", cfg!(feature = "cubecl-wgpu")),
         ("dataset", cfg!(feature = "dataset")),
         ("default", cfg!(feature = "default")),
         ("envs", cfg!(feature = "envs")),

@@ -1,4 +1,32 @@
 //! Gymnasium API for Reinforcement Learning.
+//!
+//! # Designing levels, in one window
+//!
+//! An environment here is a world plus the numbers that define it. Those numbers are readable and
+//! writable through [`ParameterizedEnv`], described by [`ParamSchema`], and searchable as a
+//! [`space::BoxSpace`]. That is enough to run an outer loop that chooses what the learner faces
+//! next, and this crate deliberately stops there: it owns the doors, and never the loop.
+//!
+//! The shape of one window, whether the outer loop is domain randomization, learnability
+//! filtering, or a black-box regret maximiser:
+//!
+//! 1. Ask the environment what is worth searching. [`ParameterizedEnv::param_space`] is the
+//!    physics surface a randomizer varies; [`ParameterizedEnv::level_space`] is the design
+//!    surface, which adds the initial state, because a level is a world plus where the episode
+//!    starts.
+//! 2. Propose levels. An optimiser samples the box; a randomizer uses [`ParamSampler`], which
+//!    draws each field from its own declared range and scale.
+//! 3. Write each level and score it. [`ParameterizedEnv::set_params_map`] retargets a scalar
+//!    environment; `SyncVectorEnv::set_worker_params_map` retargets one lane of a batch, so lanes
+//!    can hold different levels at once. Pass `tag` in the reset options to stamp the episode with
+//!    the trial identity, and read it back from the reset `Info`.
+//! 4. Replay what you scored. A level's `initial_state` reset key pins the exact start, and
+//!    pinning consumes no random draw, so a replayed episode is the episode you scored.
+//! 5. Feed the scores back and open the next window.
+//!
+//! What is deliberately absent: no regret estimator, no level buffer, no curriculum. Those belong
+//! to the learner, which knows its own value function; building them in would make every consumer
+//! inherit one loop's idea of difficulty.
 
 pub mod backend;
 #[cfg(feature = "dataset")]
@@ -31,14 +59,16 @@ pub use dataset::{
     ArrowIpcTrajectoryWriter,
 };
 pub use env::{
-    batch_tensors, check_env, check_vector_env, split_batched_tensor, BatchSpace, BoxDynEnv,
-    BoxDynEnvFor, CheckIssue, CheckOptions, CheckReport, CheckedEnv, DynEnv, DynEnvExt,
-    DynResetReturn, DynStepReturn, Env, EnvCheckMode, EnvConfig, EnvExt, EnvLifecycleState, Info,
-    InfoValue, IntoInfo, OpaqueRenderOutput, Primitive, RenderFrame, RenderMode, RenderOutput,
-    ResetOptions, ResetReturn, Scene, StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
+    batch_tensors, check_env, check_parameterized_env, check_params_reset_stability,
+    check_vector_env, split_batched_tensor, BatchSpace, BoxDynEnv, BoxDynEnvFor, CheckIssue,
+    CheckOptions, CheckReport, CheckedEnv, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn, Env,
+    EnvCheckMode, EnvConfig, EnvExt, EnvLifecycleState, EnvParams, Info, InfoValue, IntoInfo,
+    NativeResetRequest, OpaqueRenderOutput, ParamField, ParamKind, ParamMutability, ParamSchema,
+    ParameterizedEnv, Primitive, RenderFrame, RenderMode, RenderOutput, ResetOptions, ResetReturn,
+    Scale, Scene, SplitLevel, StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
     VectorInfo, VectorResetOptions, VectorResetPlan, VectorResetReturn, VectorStepInfoSource,
     VectorStepObservationSource, VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
-    ELAPSED_STEPS_KEY,
+    ELAPSED_STEPS_KEY, INITIAL_STATE_KEY, INIT_PREFIX, IS_SUCCESS_KEY, PARAMS_KEY, TAG_KEY,
 };
 pub use pacing::Pacer;
 pub use registration::{
@@ -61,11 +91,14 @@ pub use utils::{
 pub use wrappers::{
     action_repeat::ActionRepeat,
     clipping::ActionClipping,
+    domain_randomization::DomainRandomization,
     normalize::{NormalizeObservation, NormalizeObservationState},
     normalize_reward::{NormalizeReward, NormalizeRewardState},
+    param_sampler::{ParamDistribution, ParamSampler},
     record_episode_statistics::{RecordEpisodeStatistics, RecordEpisodeStatisticsState},
     time_limit::TimeLimit,
     vector::{VectorWrapper, WrappedVectorEnv},
+    vector_domain_randomization::VectorDomainRandomization,
     vector_normalize::VectorNormalizeObservation,
     vector_normalize_reward::{VectorNormalizeReward, VectorNormalizeRewardState},
     vector_record_episode_statistics::{

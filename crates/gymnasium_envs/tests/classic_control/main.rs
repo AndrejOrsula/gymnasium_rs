@@ -16,8 +16,12 @@
 // - `rollout_recording`  — dataset-gated rollout recording smokes
 // - `driven_termination` — scripted-policy solve smokes driving real resets to native
 //                          terminal boundaries
+// - `parameters`         — parameter ownership, reset-time and between-step doors, stickiness
 
+mod parameters;
+mod randomization;
 mod support;
+mod visual;
 
 mod catalog;
 mod checker_and_reset;

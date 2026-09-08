@@ -828,3 +828,44 @@ fn interactive_continuous_scalar_and_vector_views_run_under_pty() {
         assert_terminal_sequences(&output, true);
     }
 }
+
+/// The device-resident interactive view opens, runs, and shuts the terminal down cleanly.
+///
+/// This is a smoke test on purpose: it asserts the lifecycle (alternate screen entered, runner
+/// running with the requested lane count, clean exit and terminal restoration), not the pixels.
+/// What is drawn is covered by the host-side conversion and lane-scene tests in
+/// `gymnasium_envs`, which do not need a terminal. Needs a real WGPU device, so it is compiled
+/// only into a `cubecl-wgpu` build.
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui", feature = "cubecl-wgpu"))]
+fn interactive_resident_view_runs_and_restores_the_terminal_under_pty() {
+    let mut harness = PtyHarness::spawn(
+        &[
+            "view",
+            "rs/classic_control/flappy",
+            "--resident",
+            "--interactive",
+            "--count",
+            "2",
+            "--seed",
+            "17",
+        ],
+        None,
+    );
+    let capture = Arc::clone(&harness.capture);
+    capture.wait_from(0, ALT_ENTER, WAIT_TIMEOUT);
+    // A resident view is fixed-width, exactly like the host vector view, so it reports the same
+    // runner mode.
+    capture.wait_from(0, b"running mode=vector tiles=2 speed=1.00x", WAIT_TIMEOUT);
+
+    let pause_mark = capture.mark();
+    harness.send(b" ");
+    capture.wait_for_growth(pause_mark, WAIT_TIMEOUT);
+    capture.wait_quiet(QUIET_PERIOD, WAIT_TIMEOUT);
+
+    harness.send(b"q");
+    let status = harness.finish();
+    let output = capture.snapshot();
+    assert!(status.success(), "resident PTY child status: {status}");
+    assert_terminal_sequences(&output, true);
+}

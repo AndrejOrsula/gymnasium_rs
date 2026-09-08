@@ -23,8 +23,11 @@ use crate::{
     CliError, CliResult,
 };
 
+/// Both variants are boxed: each live model owns per-tile or per-lane state whose size is
+/// unrelated to the other's, so keeping the dispatch enum one pointer wide means neither model
+/// pays for the other's growth.
 enum LiveViewApp {
-    Scalar(ScalarLiveApp),
+    Scalar(Box<ScalarLiveApp>),
     Vector(Box<VectorLiveApp>),
 }
 
@@ -41,6 +44,7 @@ impl LiveViewApp {
                 state.env_id.clone(),
                 state.count,
                 state.seed,
+                state.params.clone(),
                 fallback_fps,
             )
             .map(Box::new)
@@ -51,8 +55,10 @@ impl LiveViewApp {
                 state.env_id.clone(),
                 state.count,
                 state.seed,
+                state.params.clone(),
                 fallback_fps,
             )
+            .map(Box::new)
             .map(Self::Scalar)
         }
     }
@@ -158,6 +164,27 @@ pub(super) fn run_interactive_view(
         &mut app,
         RunnerConfig {
             focus: state.focus,
+            ..RunnerConfig::default()
+        },
+    )
+    .map_err(|error| CliError::unsupported(error.to_string()))
+}
+
+/// Run the interactive device-resident view through the same runner every other live view uses.
+///
+/// The resident app is not a `LiveViewApp` variant: that enum's two variants are host models that
+/// share tile mutation and close semantics, and a resident environment has neither. Sharing the
+/// RUNNER is the part that matters, and that is what this does.
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) fn run_resident_view(
+    app: &mut super::resident::ResidentLiveApp,
+    focus: usize,
+) -> CliResult<()> {
+    validate_stdout_terminal().map_err(|error| CliError::unsupported(error.to_string()))?;
+    run_stdout(
+        app,
+        RunnerConfig {
+            focus,
             ..RunnerConfig::default()
         },
     )

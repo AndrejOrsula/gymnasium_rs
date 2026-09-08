@@ -56,6 +56,10 @@ required-features = ["cubecl-wgpu"]
 name = "cart_pole_wgpu_resident"
 required-features = ["cubecl-wgpu"]
 
+[[test]]
+name = "resident_rendering"
+required-features = ["cubecl-wgpu", "ndarray"]
+
 [[bench]]
 name = "classic_control"
 harness = false

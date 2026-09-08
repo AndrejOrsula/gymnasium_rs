@@ -78,6 +78,7 @@ impl VectorLiveApp {
         env_id: impl Into<String>,
         count: usize,
         base_seed: u64,
+        params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
         fallback_fps: NonZeroU32,
     ) -> CliResult<Self> {
         if count == 0 {
@@ -93,7 +94,8 @@ impl VectorLiveApp {
             gymnasium::envs::NativeVectorEnvConfig::new(&env_id, count)
                 .with_seed(base_seed)
                 .with_render_mode(RenderMode::Scene)
-                .with_auto_reset_mode(VectorAutoResetMode::NextStep),
+                .with_auto_reset_mode(VectorAutoResetMode::NextStep)
+                .with_params_map(params),
         )?;
         let single_observation_shape = env.observation_shape().to_vec();
         let reset = match env.reset(VectorResetOptions::default()) {
@@ -343,10 +345,24 @@ mod tests {
             .collect::<Vec<_>>();
 
         for env_id in env_ids {
-            let mut first =
-                VectorLiveApp::new(&catalog, &env_id, 3, 17, DEFAULT_FALLBACK_FPS).unwrap();
-            let mut second =
-                VectorLiveApp::new(&catalog, &env_id, 3, 17, DEFAULT_FALLBACK_FPS).unwrap();
+            let mut first = VectorLiveApp::new(
+                &catalog,
+                &env_id,
+                3,
+                17,
+                std::collections::BTreeMap::new(),
+                DEFAULT_FALLBACK_FPS,
+            )
+            .unwrap();
+            let mut second = VectorLiveApp::new(
+                &catalog,
+                &env_id,
+                3,
+                17,
+                std::collections::BTreeMap::new(),
+                DEFAULT_FALLBACK_FPS,
+            )
+            .unwrap();
 
             assert_eq!(first.mode(), RunnerMode::Vector);
             assert_eq!(first.env.num_envs(), 3);
@@ -393,6 +409,7 @@ mod tests {
             "rs/classic_control/cart_pole",
             4,
             23,
+            std::collections::BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -430,6 +447,7 @@ mod tests {
             "rs/classic_control/mountain_car",
             3,
             5,
+            std::collections::BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -463,6 +481,7 @@ mod tests {
             "rs/classic_control/acrobot",
             2,
             31,
+            std::collections::BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .unwrap();
@@ -603,6 +622,7 @@ mod tests {
             "rs/classic_control/cart_pole",
             2,
             u64::MAX,
+            std::collections::BTreeMap::new(),
             DEFAULT_FALLBACK_FPS,
         )
         .err()

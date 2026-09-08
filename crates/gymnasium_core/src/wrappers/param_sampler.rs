@@ -1,0 +1,247 @@
+//! Per-field distributions over an environment's parameters, and the sampler that draws them.
+//!
+//! Sampling and design live OUTSIDE the environment. An environment knows what levels it will
+//! accept; it has no opinion about which ones are worth visiting, and building that opinion into
+//! it would make every consumer inherit one loop's curriculum. This module is the opinion, kept
+//! separate and handed in.
+//!
+//! A draw is never silently repaired. Every sampled field goes through the schema's per-field
+//! domain check and then the owner's cross-field `validate`, and a violation is an error. A
+//! sampler that clamped instead would hand back a level the caller did not ask for and did not
+//! know it got, which is the failure mode this whole contract exists to prevent.
+
+use std::sync::Arc;
+
+use rand::{rngs::StdRng, RngExt, SeedableRng};
+
+use crate::{EnvParams, GymnasiumError, ParamKind, ParamSchema, Result, Scale};
+
+/// The distribution one parameter is drawn from.
+#[derive(Clone)]
+pub enum ParamDistribution {
+    /// Always this value. Useful for pinning one field while others vary.
+    Fixed(f64),
+    /// Uniform over `[low, high)`.
+    Uniform {
+        /// Inclusive lower bound.
+        low: f64,
+        /// Exclusive upper bound.
+        high: f64,
+    },
+    /// Uniform in the log domain over `[low, high)`, for fields whose useful range spans orders
+    /// of magnitude. Both bounds must be strictly positive.
+    LogUniform {
+        /// Inclusive lower bound, strictly positive.
+        low: f64,
+        /// Exclusive upper bound, strictly positive.
+        high: f64,
+    },
+    /// Uniform over an explicit set. This is how an `I64` or `Bool` field is randomized, since a
+    /// continuous draw would have to be rounded and the rounding rule is not this module's to
+    /// invent.
+    Choice(Vec<f64>),
+    /// A caller-supplied draw, given the sampler's own generator so it stays inside the same
+    /// reproducible stream.
+    Custom(Arc<dyn Fn(&mut StdRng) -> f64 + Send + Sync>),
+}
+
+impl std::fmt::Debug for ParamDistribution {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        match self {
+            Self::Fixed(value) => write!(formatter, "Fixed({value})"),
+            Self::Uniform { low, high } => write!(formatter, "Uniform({low}, {high})"),
+            Self::LogUniform { low, high } => write!(formatter, "LogUniform({low}, {high})"),
+            Self::Choice(values) => write!(formatter, "Choice({values:?})"),
+            Self::Custom(_) => formatter.write_str("Custom(<closure>)"),
+        }
+    }
+}
+
+impl ParamDistribution {
+    /// The distribution a field's own declaration implies: its default range, on its own scale.
+    ///
+    /// This is what "randomize this environment" means without further instruction, and it is
+    /// why every field carries a default range and a scale.
+    #[must_use]
+    pub fn from_field(field: &crate::ParamField) -> Self {
+        let (low, high) = field.default_range;
+        match field.kind {
+            ParamKind::F64 if matches!(field.scale, Scale::Log) && low > 0.0 => {
+                Self::LogUniform { low, high }
+            }
+            ParamKind::F64 => Self::Uniform { low, high },
+            ParamKind::I64 => {
+                let values = (low.round() as i64..=high.round() as i64)
+                    .map(|value| value as f64)
+                    .collect();
+                Self::Choice(values)
+            }
+            ParamKind::Bool => Self::Choice(vec![0.0, 1.0]),
+        }
+    }
+
+    fn draw(&self, rng: &mut StdRng) -> Result<f64> {
+        match self {
+            Self::Fixed(value) => Ok(*value),
+            Self::Uniform { low, high } => {
+                if high <= low {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "a uniform distribution needs low < high, got [{low}, {high})"
+                    )));
+                }
+                Ok(rng.random_range(*low..*high))
+            }
+            Self::LogUniform { low, high } => {
+                if *low <= 0.0 || high <= low {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "a log-uniform distribution needs 0 < low < high, got [{low}, {high})"
+                    )));
+                }
+                let exponent = rng.random_range(low.ln()..high.ln());
+                Ok(exponent.exp())
+            }
+            Self::Choice(values) => {
+                if values.is_empty() {
+                    return Err(GymnasiumError::ValueError(
+                        "a choice distribution needs at least one value".to_string(),
+                    ));
+                }
+                Ok(values[rng.random_range(0..values.len())])
+            }
+            Self::Custom(draw) => Ok(draw(rng)),
+        }
+    }
+}
+
+/// Draws whole parameter sets for one environment type.
+///
+/// Fields with no declared distribution keep the base value they came in with, so a sampler is a
+/// partial description of a randomization and not a demand to specify every field.
+pub struct ParamSampler<P: EnvParams> {
+    entries: Vec<(usize, ParamDistribution)>,
+    marker: std::marker::PhantomData<fn() -> P>,
+}
+
+impl<P: EnvParams> Default for ParamSampler<P> {
+    fn default() -> Self {
+        Self::new()
+    }
+}
+
+impl<P: EnvParams> Clone for ParamSampler<P> {
+    fn clone(&self) -> Self {
+        Self {
+            entries: self.entries.clone(),
+            marker: std::marker::PhantomData,
+        }
+    }
+}
+
+impl<P: EnvParams> std::fmt::Debug for ParamSampler<P> {
+    fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+        let schema = P::schema();
+        formatter
+            .debug_map()
+            .entries(
+                self.entries
+                    .iter()
+                    .map(|(index, dist)| (schema.fields()[*index].name, dist)),
+            )
+            .finish()
+    }
+}
+
+impl<P: EnvParams> ParamSampler<P> {
+    /// An empty sampler: it draws nothing and leaves every field at its base value.
+    #[must_use]
+    pub fn new() -> Self {
+        Self {
+            entries: Vec::new(),
+            marker: std::marker::PhantomData,
+        }
+    }
+
+    /// Randomize one field.
+    ///
+    /// The name may be canonical or an alias. A `Static` field is refused here rather than at the
+    /// first draw, because a sampler that cannot be used is worth reporting when it is built.
+    pub fn with(mut self, name: &str, distribution: ParamDistribution) -> Result<Self> {
+        let schema = P::schema();
+        let index = schema.index_of(name).ok_or_else(|| {
+            GymnasiumError::ValueError(format!("unknown parameter `{name}` for this schema"))
+        })?;
+        let field = &schema.fields()[index];
+        if !field.mutability.is_dynamic() {
+            return Err(GymnasiumError::ValueError(format!(
+                "parameter `{}` is static and cannot be randomized: it defines a published \
+                 space, shape, or spec that must not change for a constructed environment",
+                field.name
+            )));
+        }
+        self.entries.retain(|(existing, _)| *existing != index);
+        self.entries.push((index, distribution));
+        self.entries.sort_by_key(|(index, _)| *index);
+        Ok(self)
+    }
+
+    /// Randomize every dynamic field over its own declared default range.
+    pub fn over_default_ranges() -> Result<Self> {
+        let schema = P::schema();
+        let mut sampler = Self::new();
+        for field in schema.fields() {
+            if field.mutability.is_dynamic() {
+                sampler = sampler.with(field.name, ParamDistribution::from_field(field))?;
+            }
+        }
+        Ok(sampler)
+    }
+
+    /// Whether this sampler draws anything at all.
+    #[must_use]
+    pub fn is_empty(&self) -> bool {
+        self.entries.is_empty()
+    }
+
+    /// The fields this sampler draws, in schema order.
+    #[must_use]
+    pub fn field_names(&self) -> Vec<&'static str> {
+        let schema: ParamSchema = P::schema();
+        self.entries
+            .iter()
+            .map(|(index, _)| schema.fields()[*index].name)
+            .collect()
+    }
+
+    /// Draw one parameter set, starting from `base`.
+    ///
+    /// Draw order is schema order, so the same generator state yields the same level regardless
+    /// of the order the distributions were declared in.
+    pub fn sample(&self, base: &P, rng: &mut StdRng) -> Result<P> {
+        let mut values = base.to_values();
+        for (index, distribution) in &self.entries {
+            values[*index] = distribution.draw(rng)?;
+        }
+        // Per-field domains, then the owner's cross-field rule. A rejection is an error: a
+        // sampler that repaired the draw would hand back a level nobody asked for.
+        P::from_values_checked(&values)
+    }
+}
+
+/// Derive the sampler's generator seed from the environment's reset seed.
+///
+/// The sampler must not consume the environment's own stream, or turning randomization on would
+/// move the initial-state draws and every seeded comparison against an unwrapped environment
+/// would fail for a reason that has nothing to do with the parameters. Mixing with the 64-bit
+/// golden-ratio constant is the same trick `SplitMix64` uses to decorrelate adjacent seeds.
+#[must_use]
+pub fn derived_sampler_seed(seed: u64) -> u64 {
+    seed ^ 0x9E37_79B9_7F4A_7C15
+}
+
+/// A generator for a sampler, from an optional reset seed.
+#[must_use]
+pub fn sampler_rng(seed: Option<u64>) -> StdRng {
+    seed.map_or_else(rand::make_rng::<StdRng>, |seed| {
+        StdRng::seed_from_u64(derived_sampler_seed(seed))
+    })
+}

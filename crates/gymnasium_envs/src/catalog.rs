@@ -59,7 +59,7 @@ mod erased;
 mod family;
 
 pub use adapters::NativeEnvKind;
-pub use construction::{NativeEnvConfig, NativeVectorEnvConfig};
+pub use construction::{NativeEnvConfig, NativeResidentEnvConfig, NativeVectorEnvConfig};
 pub use descriptors::{
     NativeActionKind, NativeBoxBounds, NativeCapability, NativeDiscreteDomain,
     NativeEnvCapabilities, NativeEnvDescriptor, NativeSpaceSchema,
@@ -71,7 +71,7 @@ pub use family::{
     AnyNativeFamilyEnv, AnyNativeFamilyVectorEnv, NativeFamilyVectorReset, NativeFamilyVectorStep,
 };
 
-use gymnasium_core::{GymnasiumError, GymnasiumResult, Registry};
+use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, Registry};
 
 use crate::preview::{NativeTextPreview, NativeTextPreviewConfig};
 
@@ -79,18 +79,46 @@ use crate::preview::{NativeTextPreview, NativeTextPreviewConfig};
 #[derive(Clone)]
 pub struct NativeEnvCatalog {
     registry: Registry,
+    /// Specs for rows that ship no host implementation.
+    ///
+    /// Held beside the registry rather than in it: a resident-only row must be discoverable
+    /// without becoming constructible through the erased doors or exported to Python.
+    resident_specs: Vec<EnvSpec>,
+}
+
+/// Build the specs for rows that ship no host implementation.
+///
+/// These are ordinary Rust specs so downstream consumers read identity, provider, and render
+/// modes the same way they do for host rows; only their absence from the registry differs.
+fn resident_specs() -> GymnasiumResult<Vec<EnvSpec>> {
+    adapters::resident_registration_ids()
+        .map(|id| {
+            let registration = adapters::resident_registration_for_id(id)
+                .expect("id came from the resident registration table");
+            Ok(EnvSpec::new_rs(id, registration.entry_point)?
+                .with_provider("gymnasium_rs")
+                .with_render_modes(registration.capabilities.render_modes().to_vec()))
+        })
+        .collect()
 }
 
 impl NativeEnvCatalog {
     pub fn new() -> GymnasiumResult<Self> {
         let mut registry = Registry::new();
         register_all(&mut registry)?;
+        // The resident-only row count is deliberately absent from this span: the telemetry
+        // field vocabulary is a documented contract, and a debug convenience is not a reason
+        // to widen it.
+        let resident_specs = resident_specs()?;
         tracing::debug!(
             environment_count = registry.ids().len(),
             alias_count = registry.aliases().len(),
             "initialized native environment catalog"
         );
-        Ok(Self { registry })
+        Ok(Self {
+            registry,
+            resident_specs,
+        })
     }
 
     #[must_use]
@@ -114,6 +142,12 @@ impl NativeEnvCatalog {
     }
 
     #[cfg(feature = "dataset")]
+    /// Records a discrete-action scalar rollout.
+    ///
+    /// The recorded action dtype is part of the returned type, so the two action families keep
+    /// separate entry points here; [`Self::record_continuous_rollout`] is the continuous twin.
+    /// Callers that do not know the family ahead of time read
+    /// [`NativeEnvDescriptor::action_kind`] and pick.
     pub fn record_rollout(
         &self,
         cfg: NativeRolloutConfig,
@@ -126,6 +160,22 @@ impl NativeEnvCatalog {
             ));
         }
         NativeRolloutRecorder::new(self).record_rollout(cfg)
+    }
+
+    /// Records a continuous-action scalar rollout.
+    #[cfg(feature = "dataset")]
+    pub fn record_continuous_rollout(
+        &self,
+        cfg: NativeRolloutConfig,
+    ) -> GymnasiumResult<NativeRecordedRollout<f32>> {
+        let descriptor = self.descriptor(cfg.env_id())?;
+        if descriptor.action_kind() != NativeActionKind::Continuous {
+            return Err(unsupported_capability(
+                descriptor.id(),
+                "continuous-action trajectory recording",
+            ));
+        }
+        NativeRolloutRecorder::new(self).record_continuous_rollout(cfg)
     }
 
     #[cfg(feature = "dataset")]
@@ -141,6 +191,22 @@ impl NativeEnvCatalog {
             ));
         }
         NativeRolloutRecorder::new(self).record_vector_rollout(cfg)
+    }
+
+    /// Records a continuous-action vector rollout.
+    #[cfg(feature = "dataset")]
+    pub fn record_continuous_vector_rollout(
+        &self,
+        cfg: NativeVectorRolloutConfig,
+    ) -> GymnasiumResult<NativeRecordedVectorRollout<f32>> {
+        let descriptor = self.descriptor(cfg.env_id())?;
+        if descriptor.action_kind() != NativeActionKind::Continuous {
+            return Err(unsupported_capability(
+                descriptor.id(),
+                "continuous-action vector trajectory recording",
+            ));
+        }
+        NativeRolloutRecorder::new(self).record_continuous_vector_rollout(cfg)
     }
 }
 

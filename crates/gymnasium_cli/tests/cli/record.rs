@@ -214,22 +214,71 @@ fn record_invalid_render_mode_fails_before_writer_or_stdout() {
 
 #[test]
 #[cfg(all(feature = "envs", feature = "dataset"))]
-fn record_continuous_environment_fails_before_writer_or_stdout() {
-    let path = temp_path("gymnasium-continuous-record", "jsonl");
-    let output = gymnasium(&[
-        "record",
-        "rs/classic_control/pendulum",
-        path.to_str().unwrap(),
-        "--steps",
-        "1",
-    ]);
-
-    assert!(!output.status.success(), "stdout: {}", stdout(&output));
-    assert!(stdout(&output).is_empty(), "stdout: {}", stdout(&output));
+fn every_catalog_environment_records_scalar_and_vector_rollouts() {
+    // The catalog's own list is the source of truth, so a row added later is covered without
+    // touching this test. Both action families must record: the continuous rows were the last
+    // place a capability said "discrete-only".
+    let listing = gymnasium(&["list"]);
+    assert!(listing.status.success(), "stderr: {}", stderr(&listing));
+    let ids = stdout(&listing)
+        .lines()
+        .map(str::trim)
+        // Rows marked resident-only ship no host implementation, so they are not recordable
+        // here; the catalog closure test covers their disposition.
+        .filter(|line| line.starts_with("rs/") && !line.contains("[resident-only]"))
+        .map(|line| {
+            line.split_whitespace()
+                .next()
+                .expect("a listed row starts with its id")
+                .to_string()
+        })
+        .collect::<Vec<_>>();
     assert!(
-        stderr(&output).contains("does not support discrete-action trajectory recording"),
-        "stderr: {}",
-        stderr(&output)
+        !ids.is_empty(),
+        "catalog listing was empty: {}",
+        stdout(&listing)
     );
-    assert!(!path.exists(), "unsupported recording opened {path:?}");
+
+    for id in ids {
+        let slug = id.replace('/', "-");
+
+        let scalar_path = temp_path(&format!("gymnasium-record-scalar-{slug}"), "jsonl");
+        let scalar = gymnasium(&["record", &id, scalar_path.to_str().unwrap(), "--steps", "3"]);
+        assert!(
+            scalar.status.success(),
+            "scalar recording failed for {id}: {}",
+            stderr(&scalar)
+        );
+        assert!(
+            scalar_path.exists(),
+            "scalar recording wrote nothing for {id}"
+        );
+        let scalar_contents = std::fs::read_to_string(&scalar_path).unwrap();
+        assert!(
+            !scalar_contents.trim().is_empty(),
+            "scalar recording is empty for {id}"
+        );
+        let _ = std::fs::remove_file(&scalar_path);
+
+        let vector_path = temp_path(&format!("gymnasium-record-vector-{slug}"), "jsonl");
+        let vector = gymnasium(&[
+            "record",
+            &id,
+            vector_path.to_str().unwrap(),
+            "--steps",
+            "3",
+            "--num-envs",
+            "2",
+        ]);
+        assert!(
+            vector.status.success(),
+            "vector recording failed for {id}: {}",
+            stderr(&vector)
+        );
+        assert!(
+            vector_path.exists(),
+            "vector recording wrote nothing for {id}"
+        );
+        let _ = std::fs::remove_file(&vector_path);
+    }
 }

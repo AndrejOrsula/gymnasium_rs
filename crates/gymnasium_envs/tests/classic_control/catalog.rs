@@ -216,7 +216,7 @@ fn catalog_owns_native_namespace_ids_and_every_resolved_alias() {
 #[test]
 fn native_catalog_descriptors_cover_every_registered_action_family() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    let descriptors = catalog.descriptors().unwrap();
+    let descriptors = catalog.host_descriptors().unwrap();
     assert_eq!(catalog.ids().len(), descriptors.len());
     let discrete_ids = descriptors
         .iter()
@@ -330,7 +330,7 @@ fn native_text_preview_rejects_focus_outside_grid() {
 #[test]
 fn native_text_preview_covers_every_catalog_family() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    for descriptor in catalog.descriptors().unwrap() {
+    for descriptor in catalog.host_descriptors().unwrap() {
         let id = descriptor.id();
         assert!(
             descriptor.capabilities().preview_scalar().is_supported(),
@@ -350,7 +350,7 @@ fn native_text_preview_covers_every_catalog_family() {
 #[test]
 fn family_erased_scalar_and_vector_drivers_replay_the_typed_families() {
     let catalog = NativeEnvCatalog::new().unwrap();
-    for descriptor in catalog.descriptors().unwrap() {
+    for descriptor in catalog.host_descriptors().unwrap() {
         let id = descriptor.id();
         let mut env = catalog
             .make_family(

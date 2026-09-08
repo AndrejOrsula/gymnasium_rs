@@ -5,9 +5,12 @@
 //! one-to-one match. Construction-side policy lives in the sibling
 //! `construction` owner.
 
-use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, Registry, RenderMode};
+use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, ParamSchema, Registry, RenderMode};
 
-use super::adapters::{action_kind_for_id, adapter_for_id, registration_for_id, registration_ids};
+use super::adapters::{
+    action_kind_for_id, adapter_for_id, registration_for_id, registration_ids,
+    resident_registration_for_id,
+};
 use super::{unsupported_capability, NativeEnvCatalog, NativeEnvKind};
 
 /// One discrete domain in a native catalog schema.
@@ -330,6 +333,7 @@ pub struct NativeEnvDescriptor<'catalog> {
     action_schema: NativeSpaceSchema,
     observation_schema: NativeSpaceSchema,
     capabilities: NativeEnvCapabilities,
+    params_schema: ParamSchema,
 }
 
 impl<'catalog> NativeEnvDescriptor<'catalog> {
@@ -365,6 +369,16 @@ impl<'catalog> NativeEnvDescriptor<'catalog> {
     pub const fn capabilities(self) -> NativeEnvCapabilities {
         self.capabilities
     }
+
+    /// Parameter schema this row publishes, available before construction.
+    ///
+    /// Every row has one, including the resident-only rows the erased `make_*`
+    /// doors refuse: knowing what a device-resident environment can be
+    /// configured with is discovery, not construction.
+    #[must_use]
+    pub const fn params_schema(self) -> ParamSchema {
+        self.params_schema
+    }
 }
 
 impl NativeEnvCatalog {
@@ -387,8 +401,47 @@ impl NativeEnvCatalog {
         self.registry.contains(env_id) || env_id.starts_with(Self::ID_NAMESPACE)
     }
 
+    /// Canonical IDs this catalog can construct on the host.
+    ///
+    /// Resident-only rows are excluded on purpose: every existing consumer of this list treats an
+    /// ID as constructible, and quietly widening it would turn a discovery change into a runtime
+    /// failure at each of those call sites. Read [`Self::resident_only_ids`] or
+    /// [`Self::all_ids`] to see them.
     pub fn ids(&self) -> Vec<&str> {
         self.registry.ids()
+    }
+
+    /// Canonical IDs of rows that ship no host implementation.
+    ///
+    /// These are discoverable and carry truthful capabilities, but the erased `make_*` doors
+    /// refuse them; consumers construct the concrete device-aware type directly.
+    pub fn resident_only_ids(&self) -> Vec<&str> {
+        self.resident_specs.iter().map(EnvSpec::id).collect()
+    }
+
+    /// Refuse a resident-only ID at a host construction door.
+    ///
+    /// Called before the registry lookup so the caller gets the truthful reason rather than
+    /// "not registered", which would read as a catalog bug instead of a deliberate boundary.
+    pub(super) fn reject_resident_only(&self, id_or_alias: &str) -> GymnasiumResult<()> {
+        if self
+            .resident_specs
+            .iter()
+            .any(|spec| spec.id() == id_or_alias)
+        {
+            return Err(unsupported_capability(
+                id_or_alias,
+                "host construction: this environment ships a device-resident implementation only",
+            ));
+        }
+        Ok(())
+    }
+
+    /// Every canonical ID this catalog knows, host-constructible first.
+    pub fn all_ids(&self) -> Vec<&str> {
+        let mut ids = self.ids();
+        ids.extend(self.resident_only_ids());
+        ids
     }
 
     pub fn discrete_ids(&self) -> Vec<&str> {
@@ -414,6 +467,21 @@ impl NativeEnvCatalog {
     }
 
     pub fn descriptor(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvDescriptor<'_>> {
+        if let Some(spec) = self
+            .resident_specs
+            .iter()
+            .find(|spec| spec.id() == id_or_alias)
+        {
+            let registration = resident_registration_for_id(spec.id())
+                .expect("resident spec ids come from the resident registration table");
+            return Ok(NativeEnvDescriptor {
+                spec,
+                action_schema: registration.action_schema,
+                observation_schema: registration.observation_schema,
+                capabilities: registration.capabilities,
+                params_schema: (registration.params_schema)(),
+            });
+        }
         let spec = self.spec(id_or_alias)?;
         let Some(registration) = registration_for_id(spec.id()) else {
             return Err(GymnasiumError::RegistrationError(format!(
@@ -427,10 +495,24 @@ impl NativeEnvCatalog {
             action_schema,
             observation_schema,
             capabilities,
+            params_schema: (registration.params_schema_fn())(),
         })
     }
 
+    /// Descriptors for every row this catalog knows, including resident-only ones.
+    ///
+    /// Discovery is deliberately wider than construction: a consumer asking what exists must see
+    /// the resident rows and their dispositions, which is exactly what lets it decide to reach for
+    /// the typed device-aware constructor instead.
     pub fn descriptors(&self) -> GymnasiumResult<Vec<NativeEnvDescriptor<'_>>> {
+        self.all_ids()
+            .into_iter()
+            .map(|id| self.descriptor(id))
+            .collect()
+    }
+
+    /// Descriptors for the rows this catalog can construct on the host.
+    pub fn host_descriptors(&self) -> GymnasiumResult<Vec<NativeEnvDescriptor<'_>>> {
         self.ids()
             .into_iter()
             .map(|id| self.descriptor(id))
