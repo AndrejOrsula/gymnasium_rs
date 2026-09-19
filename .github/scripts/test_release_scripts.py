@@ -11,10 +11,12 @@ import tarfile
 import tempfile
 import unittest
 from pathlib import Path
+from unittest.mock import patch
 
 from cargo_test_hook import isolated_environment
 from check_release_artifacts import _target_for_platform, validate_sdist
 from check_release_version import WORKSPACE_CRATES, validate_release_version
+from sdist_smoke import run_sdist_smoke
 
 VERSION = "0.1.0"
 ROOT_NAME = f"gymnasium_rs-{VERSION}"
@@ -189,6 +191,33 @@ class ReleaseScriptTests(unittest.TestCase):
             _write_sdist(path, (sparse, b"x"))
             with self.assertRaises(ValueError):
                 validate_sdist(path, VERSION)
+
+    def test_sdist_smoke_rejects_unsafe_archive_before_build(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+            link = tarfile.TarInfo(f"{ROOT_NAME}/link")
+            link.type = tarfile.SYMTYPE
+            link.linkname = f"{ROOT_NAME}/Cargo.toml"
+            _write_sdist(path, (link, b""))
+            with patch(
+                "sdist_smoke._run", side_effect=AssertionError("build ran")
+            ) as run:
+                with self.assertRaises(ValueError):
+                    run_sdist_smoke(path, VERSION)
+            run.assert_not_called()
+
+    def test_sdist_smoke_build_failure_reaches_gate(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+            _write_sdist(path)
+            failure = subprocess.CalledProcessError(
+                17,
+                ["python", "-m", "maturin", "build", "--locked"],
+            )
+            with patch("sdist_smoke._run", side_effect=failure):
+                with self.assertRaises(subprocess.CalledProcessError) as raised:
+                    run_sdist_smoke(path, VERSION)
+            self.assertEqual(raised.exception.returncode, 17)
 
     def test_release_version_matches_current_workspace(self) -> None:
         root = Path(__file__).resolve().parents[2]
