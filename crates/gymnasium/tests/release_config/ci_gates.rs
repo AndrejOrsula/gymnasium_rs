@@ -340,6 +340,69 @@ fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
 }
 
 #[test]
+fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    const TOOLCHAIN: &str = "dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87";
+
+    fn job_block(workflow: &str, name: &str) -> String {
+        let marker = format!("  {name}:\n");
+        let (_, rest) = workflow
+            .split_once(&marker)
+            .unwrap_or_else(|| panic!("Python workflow should define the {name} job"));
+        let mut block = String::new();
+        for line in rest.lines() {
+            if line.starts_with("  ") && !line.starts_with("    ") {
+                break;
+            }
+            block.push_str(line);
+            block.push('\n');
+        }
+        block
+    }
+
+    for (job, cargo_marker) in [
+        (
+            "pytest",
+            "python -m maturin build --release --locked --out dist",
+        ),
+        ("wheels_sdist", "PyO3/maturin-action@"),
+        ("wheels_linux", "PyO3/maturin-action@"),
+        ("wheels_windows", "PyO3/maturin-action@"),
+        ("wheels_macos", "PyO3/maturin-action@"),
+    ] {
+        let block = job_block(&workflow, job);
+        let toolchain_index = block
+            .find(TOOLCHAIN)
+            .unwrap_or_else(|| panic!("{job} should provision the pinned stable Rust toolchain"));
+        let stable_input_index = block
+            .find("toolchain: stable")
+            .unwrap_or_else(|| panic!("{job} should select the stable toolchain explicitly"));
+        let cargo_index = block
+            .find(cargo_marker)
+            .unwrap_or_else(|| panic!("{job} should retain its Rust-dependent build step"));
+        assert!(
+            toolchain_index < stable_input_index && stable_input_index < cargo_index,
+            "{job} must select stable Rust before its Cargo/Maturin build"
+        );
+    }
+
+    let pytest = job_block(&workflow, "pytest");
+    assert!(
+        pytest.find(TOOLCHAIN).unwrap() < pytest.find("Swatinem/rust-cache@").unwrap(),
+        "pytest must provision Rust before the Cargo cache"
+    );
+    let sdist = job_block(&workflow, "wheels_sdist");
+    assert!(
+        sdist.find(TOOLCHAIN).unwrap()
+            < sdist
+                .find("python .github/scripts/sdist_smoke.py --dist dist --version")
+                .unwrap(),
+        "wheels_sdist must provision Rust before its source-build smoke test"
+    );
+}
+
+#[test]
 fn release_publication_fails_closed_and_verifies_every_registry_result() {
     let root = workspace_root();
     let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
