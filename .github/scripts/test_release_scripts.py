@@ -12,7 +12,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from cargo_test_hook import test_environment
+from cargo_test_hook import isolated_environment
 from check_release_artifacts import _target_for_platform, validate_sdist
 from check_release_version import WORKSPACE_CRATES, validate_release_version
 
@@ -81,7 +81,7 @@ class ReleaseScriptTests(unittest.TestCase):
             "GIT_SSH_COMMAND": "ssh",
         }
         self.assertEqual(
-            test_environment(original),
+            isolated_environment(original),
             {"CARGO_TARGET_DIR": "/isolated/target", "GIT_SSH_COMMAND": "ssh"},
         )
         self.assertIn("GIT_DIR", original)

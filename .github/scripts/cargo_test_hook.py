@@ -8,7 +8,7 @@ import subprocess
 import sys
 
 
-def test_environment(environ: dict[str, str]) -> dict[str, str]:
+def isolated_environment(environ: dict[str, str]) -> dict[str, str]:
     """Keep credentials/toolchain settings while removing Git's local repo selectors."""
     local_names = subprocess.check_output(
         ["git", "rev-parse", "--local-env-vars"], text=True
@@ -19,7 +19,7 @@ def test_environment(environ: dict[str, str]) -> dict[str, str]:
 if __name__ == "__main__":
     result = subprocess.run(
         ["cargo", "test", *sys.argv[1:]],
-        env=test_environment(dict(os.environ)),
+        env=isolated_environment(dict(os.environ)),
         check=False,
     )
     sys.exit(result.returncode)
