@@ -8,6 +8,7 @@ fails here.
 
 from __future__ import annotations
 
+import numpy as np
 import pytest
 
 import gymnasium_rs
@@ -18,6 +19,7 @@ pytestmark = pytest.mark.skipif(
 
 CART_POLE = "rs/classic_control/cart_pole"
 PENDULUM = "rs/classic_control/pendulum"
+MOUNTAIN_CAR_CONTINUOUS = "rs/classic_control/mountain_car_continuous"
 
 
 def test_make_accepts_a_schema_name_and_an_alias() -> None:
@@ -31,12 +33,246 @@ def test_make_accepts_a_schema_name_and_an_alias() -> None:
         assert "g" not in env.params
 
 
+@pytest.mark.parametrize(
+    ("max_torque", "max_speed"),
+    [(4.0, 16.0), (1.0, 2.0)],
+    ids=["expanded", "narrow"],
+)
+def test_pendulum_custom_static_parameters_publish_instance_spaces(
+    max_torque: float, max_speed: float
+) -> None:
+    with gymnasium_rs.make(
+        PENDULUM,
+        seed=0,
+        dt=0.1,
+        max_torque=max_torque,
+        max_speed=max_speed,
+        reset_thetadot_bound=min(0.5, max_speed),
+    ) as env:
+        reset_thetadot_bound = min(0.5, max_speed)
+        assert env.params["dt"] == pytest.approx(0.1)
+        np.testing.assert_allclose(
+            env.action_space.low, np.array([-max_torque], dtype=np.float32)
+        )
+        np.testing.assert_allclose(
+            env.action_space.high, np.array([max_torque], dtype=np.float32)
+        )
+        np.testing.assert_allclose(
+            env.observation_space.low,
+            np.array([-1.0, -1.0, -max_speed], dtype=np.float32),
+        )
+        np.testing.assert_allclose(
+            env.observation_space.high,
+            np.array([1.0, 1.0, max_speed], dtype=np.float32),
+        )
+        observation, _ = env.reset(seed=1)
+        assert abs(float(observation[2])) <= reset_thetadot_bound
+
+
+def test_mountain_car_continuous_custom_speed_and_reset_bounds_reach_python_spaces() -> (
+    None
+):
+    with gymnasium_rs.make(
+        MOUNTAIN_CAR_CONTINUOUS,
+        seed=7,
+        max_speed=0.05,
+        reset_low=-0.8,
+        reset_high=-0.6,
+    ) as env:
+        np.testing.assert_allclose(
+            env.observation_space.low, np.array([-1.2, -0.05], dtype=np.float32)
+        )
+        np.testing.assert_allclose(
+            env.observation_space.high, np.array([0.6, 0.05], dtype=np.float32)
+        )
+        observation, _ = env.reset(seed=7)
+        assert -0.8 <= float(observation[0]) < -0.6
+        assert observation[1] == pytest.approx(0.0)
+
+
+def test_catalog_metadata_is_instance_local_on_python_wrappers() -> None:
+    with (
+        gymnasium_rs.make(
+            PENDULUM, seed=0, dt=0.1, max_torque=4.0, max_speed=16.0
+        ) as pendulum,
+        gymnasium_rs.make(
+            MOUNTAIN_CAR_CONTINUOUS, seed=0, max_speed=0.05
+        ) as mountain_car,
+    ):
+        assert pendulum.params["dt"] == pytest.approx(0.1)
+        assert pendulum.params["max_torque"] == pytest.approx(4.0)
+        assert pendulum.params["max_speed"] == pytest.approx(16.0)
+        assert mountain_car.params["max_speed"] == pytest.approx(0.05)
+        assert pendulum.metadata["gymnasium_rs_id"] == PENDULUM
+        assert mountain_car.metadata["gymnasium_rs_id"] == MOUNTAIN_CAR_CONTINUOUS
+        assert pendulum.metadata["entry_point"] != mountain_car.metadata["entry_point"]
+        assert pendulum.metadata["render_modes"] == ["ansi", "human", "scene"]
+        assert mountain_car.metadata["render_modes"] == ["ansi", "human", "scene"]
+        assert pendulum.metadata is not mountain_car.metadata
+
+
+def test_mountain_car_continuous_reset_rejects_initial_velocity_above_custom_speed_before_effects() -> (
+    None
+):
+    with (
+        gymnasium_rs.make(
+            MOUNTAIN_CAR_CONTINUOUS,
+            seed=17,
+            max_speed=0.05,
+            gravity=0.003,
+        ) as env,
+        gymnasium_rs.make(
+            MOUNTAIN_CAR_CONTINUOUS,
+            seed=17,
+            max_speed=0.05,
+            gravity=0.003,
+        ) as control,
+    ):
+        before = dict(env.params)
+        with pytest.raises(ValueError, match="initial_state velocity"):
+            env.reset(
+                seed=23,
+                options={
+                    "params": {"gravity": 0.004},
+                    "initial_state": [-0.5, 0.06],
+                },
+            )
+        assert env.params == before
+
+        rejected_observation, _ = env.reset()
+        control_observation, _ = control.reset()
+        np.testing.assert_array_equal(rejected_observation, control_observation)
+
+
+def test_mountain_car_continuous_python_reset_accepts_a_pinned_state_and_tag() -> None:
+    with gymnasium_rs.make(MOUNTAIN_CAR_CONTINUOUS, seed=0, max_speed=0.05) as env:
+        observation, info = env.reset(
+            options={"initial_state": [-0.5, 0.04], "tag": "level-a"}
+        )
+        np.testing.assert_array_equal(
+            observation, np.array([-0.5, 0.04], dtype=np.float32)
+        )
+        assert info["tag"] == "level-a"
+
+
+@pytest.mark.parametrize("character", ["x", "é"])
+def test_direct_native_reset_rejects_oversized_tag_before_state_effects(
+    character: str,
+) -> None:
+    limit = gymnasium_rs.PYTHON_CONVERSION_MAX_STRING_BYTES
+
+    class HostileTag(str):
+        def __len__(self):
+            raise AssertionError("tag length hook must not run")
+
+        def encode(self, *_args, **_kwargs):
+            raise AssertionError("tag encode hook must not run")
+
+        def __str__(self):
+            raise AssertionError("tag string hook must not run")
+
+    native = gymnasium_rs.NativeEnv(MOUNTAIN_CAR_CONTINUOUS, seed=17)
+    control = gymnasium_rs.NativeEnv(MOUNTAIN_CAR_CONTINUOUS, seed=17)
+    try:
+        with pytest.raises(ValueError, match="reset tag string byte budget exceeded"):
+            native.reset(
+                seed=23,
+                tag=HostileTag(character * (limit // len(character.encode()) + 1)),
+            )
+        rejected_observation, _ = native.reset()
+        control_observation, _ = control.reset()
+        np.testing.assert_array_equal(rejected_observation, control_observation)
+    finally:
+        native.close()
+        control.close()
+
+
 def test_make_accepts_an_explicit_params_mapping_and_rejects_a_duplicate() -> None:
     with gymnasium_rs.make(CART_POLE, seed=0, params={"gravity": 5.0}) as env:
         assert env.params["gravity"] == pytest.approx(5.0)
 
     with pytest.raises(ValueError, match="gravity"):
         gymnasium_rs.make(CART_POLE, seed=0, params={"gravity": 5.0}, gravity=6.0)
+
+
+def test_parameter_merge_accepts_dict_subclasses_without_running_hooks() -> None:
+    class HostileDict(dict):
+        def __len__(self):
+            raise AssertionError("dict subclass length hook must not run")
+
+        def __iter__(self):
+            raise AssertionError("dict subclass iterator must not run")
+
+        def keys(self):
+            raise AssertionError("dict subclass keys hook must not run")
+
+        def items(self):
+            raise AssertionError("dict subclass items hook must not run")
+
+        def get(self, *_args, **_kwargs):
+            raise AssertionError("dict subclass get hook must not run")
+
+        def update(self, *_args, **_kwargs):
+            raise AssertionError("dict subclass update hook must not run")
+
+    class HostileString(str):
+        __hash__ = str.__hash__
+
+        def __len__(self):
+            raise AssertionError("string subclass length hook must not run")
+
+        def encode(self, *_args, **_kwargs):
+            raise AssertionError("string subclass encode hook must not run")
+
+        def __eq__(self, _other):
+            raise AssertionError("string subclass equality hook must not run")
+
+        def __str__(self):
+            raise AssertionError("string subclass string hook must not run")
+
+    merged = gymnasium_rs._merge_params(
+        HostileDict({HostileString("gravity"): 5.0}), {}
+    )
+
+    assert merged == {"gravity": 5.0}
+    assert type(next(iter(merged))) is str
+
+
+def test_parameter_merge_checks_types_and_combined_budgets_before_duplicates(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    with pytest.raises(TypeError, match="parameter names must be strings"):
+        gymnasium_rs._merge_params({1: 5.0}, {"1": 6.0})
+    with pytest.raises(TypeError, match="parameter 'gravity'"):
+        gymnasium_rs._merge_params({"gravity": object()}, {})
+
+    monkeypatch.setattr(gymnasium_rs, "PYTHON_CONVERSION_MAX_ELEMENTS", 2)
+    assert gymnasium_rs._merge_params({"gravity": 5.0}, {}) == {"gravity": 5.0}
+    monkeypatch.setattr(gymnasium_rs, "PYTHON_CONVERSION_MAX_ELEMENTS", 3)
+    with pytest.raises(ValueError, match="parameter map element budget exceeded"):
+        gymnasium_rs._merge_params({"gravity": 5.0}, {"mass_pole": 0.3})
+
+    class HostileLongString(str):
+        __hash__ = str.__hash__
+
+        def __len__(self):
+            raise AssertionError("long string length hook must not run")
+
+        def encode(self, *_args, **_kwargs):
+            raise AssertionError("long string encode hook must not run")
+
+        def __str__(self):
+            raise AssertionError("long string conversion hook must not run")
+
+    monkeypatch.setattr(gymnasium_rs, "PYTHON_CONVERSION_MAX_ELEMENTS", 2)
+    monkeypatch.setattr(gymnasium_rs, "PYTHON_CONVERSION_MAX_STRING_BYTES", 4)
+    with pytest.raises(ValueError, match="parameter map string byte budget exceeded"):
+        gymnasium_rs._merge_params({HostileLongString("gravity"): 5.0}, {})
+
+    monkeypatch.setattr(gymnasium_rs, "PYTHON_CONVERSION_MAX_ELEMENTS", 4)
+    monkeypatch.setattr(gymnasium_rs, "PYTHON_CONVERSION_MAX_STRING_BYTES", 10)
+    with pytest.raises(ValueError, match="parameter map string byte budget exceeded"):
+        gymnasium_rs._merge_params({"gravity": 5.0}, {"mass_pole": 0.3})
 
 
 def test_make_rejects_an_unknown_parameter_before_construction() -> None:

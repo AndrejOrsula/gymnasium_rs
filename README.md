@@ -2,8 +2,8 @@
 
 Rust-first [Gymnasium](https://gymnasium.farama.org) environment contracts,
 native environments, Python adapters, datasets and terminal tools. Version 0.1
-is **pre-release**; remaining work includes known randomization, ingress and
-resident-rendering defects.
+is **pre-release**; remaining work includes ongoing correctness, browser and
+downstream compatibility gates.
 
 ## Workspace
 
@@ -82,8 +82,8 @@ PythonMultiBinaryActionEnv and PythonMultiDiscreteActionEnv provide the matching
 integer action adapters; Discrete/MultiDiscrete require non-negative values.
 Object/NumPy conversion has finite depth/element/string budgets and rejects cycles.
 Arbitrary Python provider callbacks can allocate before admission; these limits
-are not a provider-side peak-memory guarantee. Known action-snapshot and parameter
-merge defects remain open.
+are not a provider-side peak-memory guarantee. Action adapters validate and forward
+one owned snapshot; parameter dict inspection uses bounded built-in operations.
 
 TensorLike::from_tensor preserves dtype, shape and owned values across enabled
 backends. to_vec/replace_from_vec are owned export/replacement; optional
@@ -108,9 +108,14 @@ env.close()
 
 Parameters persist across resets. Reset options also accept a one-shot
 initial_state and opaque tag; non-default parameters and supplied tags appear in
-reset info. ParamSampler and scalar/vector DomainRandomization APIs exist, but
-reset timing, masks and failure atomicity are still being stabilized. Do not infer
-reliable episode randomization from their availability.
+reset info. Scalar/vector DomainRandomization sample at actual reset boundaries.
+Selected vector lanes draw in ascending order from their own construction
+parameters; explicit reset parameters override sampled values. Preflight rejection
+preserves the sampler stream; provider failures follow lifecycle disposition rules.
+Sampler callbacks and direct callers now use `SamplerRng` (ChaCha12Rng), replacing
+sampler-facing `StdRng` annotations. Native environment generators remain `StdRng`.
+Sampler transactions copy state through ChaCha12's supported state API; the RNG
+type itself does not implement Rust's `Clone` trait.
 
 CheckedEnv enforces lifecycle ordering; SyncVectorEnv::reset_checked checks masks
 against previous autoresets. ActionRepeat aggregates rewards and nonzero integer
@@ -172,11 +177,14 @@ rendering remains unsupported. WgpuHostCartPoleVectorEnv keeps host state and
 transfers physics columns each step; it is distinct from resident environments.
 
 CubeClWgpuBuffer leases retain device-selector, shape and dtype metadata. Checked
-resident stepping validates synchronously; unsafe unchecked doors require caller
+`step_device` validates synchronously; `step_device_async(actions).await` awaits
+the same validation before stepping. Both resident traits provide the async door;
+third-party implementations default to a typed unsupported-capability error.
+Browser callers must use the async door. Unsafe unchecked doors require caller
 proof of device, shape, dtype, domain, alias and lifetime. Fresh outputs preserve
 old leases. ProviderUnknown/Poisoned resident failures require reconstruction;
 process aborts, foreign panics and asynchronous device failures are not contained.
-Resident lane updates currently replace/upload the full parameter buffer.
+`set_lanes_params` validates a batch before replacing/uploading the full parameter buffer once.
 
 ## Datasets and resource limits
 
@@ -195,8 +203,9 @@ series and 1,000,000 total points. Recording defaults to chunks of 64 completed
 episodes and active-episode caps of 4,096 transitions/64 MiB logical bytes.
 Explicit format selection does not disable limits. Materialized completed
 collections retain all trajectories; Arrow may retain both an immutable snapshot
-and decoder buffers. None is a total-process-memory guarantee. Writer-version and
-aggregate Arrow-row admission defects remain open.
+and decoder buffers. None is a total-process-memory guarantee. Writers reject
+unsupported metadata versions before emitting batch bytes; Arrow readers charge
+one aggregate JSON element budget across each row's payload columns.
 
 Path-based create writers require a trusted, stable, pre-existing real parent.
 They reject aliases and symlink/reparse paths, stage beside the destination, sync,
@@ -217,15 +226,15 @@ exporters and propagation are not implemented.
 Dockerfile builds the locked checkout with digest-pinned bases and installs its
 wheel. [Build](.docker/build.bash), [run](.docker/run.bash),
 [development](.docker/dev.bash) and [Dev Container](.devcontainer/devcontainer.json)
-helpers are for trusted development; current host/device privileges and argument
-handling are still being hardened. The
-[host installer](.docker/host/install_docker.bash) executes elevated installation
-steps; inspect its inputs before running it. Container
-startup/PointMass/provider-boundary smoke is not positive physical-GPU proof. CubeCL
-CPU needs an equipped MLIR runner; ignored parity tests are not passes.
+helpers are for trusted development, with host/device access opt-in. The
+[host installer](.docker/host/install_docker.bash) requires explicit
+`DOCKER_INSTALL_ALLOW_SUDO=true` before elevated installation steps.
+Container startup/PointMass/provider-boundary smoke is not positive physical-GPU
+proof. CubeCL CPU needs an equipped MLIR runner; ignored parity tests are not passes.
 
 The configured wheel matrix is manylinux_2_28_x86_64, Windows x86_64, macOS x86_64
-and macOS arm64. Hosted Windows/macOS evidence remains pending; cross-built Linux
+and macOS arm64. CI selects self-hosted OS/architecture runner labels; runner
+availability and Windows/macOS evidence remain pending. Cross-built Linux
 arm64 is not claimed. Rust/dataset/PTY evidence is Linux-only.
 
 ## License

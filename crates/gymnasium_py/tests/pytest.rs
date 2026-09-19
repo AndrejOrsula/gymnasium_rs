@@ -25,6 +25,7 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
     let build_output = std::process::Command::new("cargo")
         .args([
             "build",
+            "--locked",
             "-p",
             "gymnasium_py",
             "--no-default-features",

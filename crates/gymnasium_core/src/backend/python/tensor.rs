@@ -9,6 +9,11 @@ use super::limits::{optional_shape, PythonConversionBudget};
 
 pub struct PyTensor<T: DType> {
     object: Py<PyAny>,
+    /// Values captured while importing a caller-provided object. Action ingress
+    /// materializes these values into one fresh Python object so validation and
+    /// forwarding see the same snapshot; the original object remains available
+    /// through the explicit Python-object accessors.
+    captured_values: Option<Vec<T>>,
     shape: Vec<usize>,
     dtype: PhantomData<T>,
 }
@@ -17,6 +22,7 @@ impl<T: DType> Clone for PyTensor<T> {
     fn clone(&self) -> Self {
         Python::attach(|py| Self {
             object: self.object.clone_ref(py),
+            captured_values: self.captured_values.clone(),
             shape: self.shape.clone(),
             dtype: PhantomData,
         })
@@ -24,7 +30,22 @@ impl<T: DType> Clone for PyTensor<T> {
 }
 
 impl<T: DType> PyTensor<T> {
+    /// Import a Python object and retain one bounded value capture.
+    ///
+    /// Later [`TensorLike::to_vec`] reads use this
+    /// capture, while [`Self::as_py_any`] and [`Self::into_py_any`] continue to
+    /// expose the original Python object. Adapter observations use their
+    /// private live-object import path; action callers use this constructor.
+    /// Live shape metadata is still checked on each read: a later shape change
+    /// or failing shape getter is rejected, preserving the tensor's shape contract.
     pub fn from_py_any<'py>(object: &Bound<'py, PyAny>) -> Result<Self>
+    where
+        T: for<'a> FromPyObject<'a, 'py>,
+    {
+        Self::from_py_any_inner(object, true)
+    }
+
+    fn from_py_any_inner<'py>(object: &Bound<'py, PyAny>, capture_values: bool) -> Result<Self>
     where
         T: for<'a> FromPyObject<'a, 'py>,
     {
@@ -69,6 +90,7 @@ impl<T: DType> PyTensor<T> {
 
         Ok(Self {
             object: object.clone().unbind(),
+            captured_values: capture_values.then_some(values),
             shape,
             dtype: PhantomData,
         })
@@ -82,7 +104,11 @@ impl<T: DType> PyTensor<T> {
     where
         T: for<'a> FromPyObject<'a, 'py>,
     {
-        Self::from_py_any(object).map_err(|err| with_python_tensor_context(err, context))
+        // Adapter observations retain their pre-existing live-object reads. Action callers use
+        // the public `from_py_any` constructor, which keeps the bounded import capture for
+        // wrapper/vector validation and action ingress.
+        Self::from_py_any_inner(object, false)
+            .map_err(|err| with_python_tensor_context(err, context))
     }
 
     pub fn as_py_any<'py>(&self, py: Python<'py>) -> &Bound<'py, PyAny> {
@@ -91,6 +117,18 @@ impl<T: DType> PyTensor<T> {
 
     pub fn into_py_any(self) -> Py<PyAny> {
         self.object
+    }
+
+    /// Consume this tensor as one owned action snapshot. Imported values reuse
+    /// their capture; tensors built locally are copied from their owned list.
+    #[cfg(all(feature = "python", not(feature = "numpy")))]
+    pub(crate) fn into_action_snapshot(self) -> Result<Self>
+    where
+        T: for<'py> IntoPyObject<'py> + for<'a, 'py> FromPyObject<'a, 'py>,
+    {
+        let shape = self.shape.clone();
+        let values = self.to_vec()?;
+        Self::from_shape_vec(&shape, values)
     }
 }
 
@@ -128,6 +166,7 @@ where
             let object = build_nested_object(py, shape, &data, &mut offset)?;
             Ok(Self {
                 object,
+                captured_values: None,
                 shape: shape.to_vec(),
                 dtype: PhantomData,
             })
@@ -152,6 +191,14 @@ where
             // recorded contract.
             validate_live_shape_metadata(object, &self.shape)?;
             PythonConversionBudget::default().validate_shape(&self.shape, "tensor")?;
+            // Action imports are admitted through one bounded `tolist()` conversion. Reusing
+            // that capture keeps wrapper and vector validation on the same values that action
+            // ingress will consume, while preserving the original Python object for observation
+            // forwarding through `as_py_any`. Adapter observations use the live-object import
+            // path above; tensors built by `from_shape_vec` also retain live nested-list reads.
+            if let Some(values) = &self.captured_values {
+                return Ok(values.clone());
+            }
             let converted = if object.hasattr("tolist").map_err(|err| {
                 GymnasiumError::TypeError(format!(
                     "Python tensor tolist availability check failed: {err}"

@@ -167,12 +167,20 @@ fn watch_arrow_is_summary_only_without_replay_affordances() {
     assert!(rollout.status.success(), "stderr: {}", stderr(&rollout));
 
     let watch = gymnasium(&["watch", path.to_str().unwrap()]);
+    let inspect = gymnasium(&["dataset", "inspect", path.to_str().unwrap()]);
 
     assert!(watch.status.success(), "stderr: {}", stderr(&watch));
+    assert!(inspect.status.success(), "stderr: {}", stderr(&inspect));
     let output = stdout(&watch);
+    let inspect_output = stdout(&inspect);
     assert!(
         output.contains("watch mode: Arrow summary-only"),
         "stdout: {output}"
+    );
+    assert_eq!(
+        output.strip_prefix("watch mode: Arrow summary-only\n"),
+        Some(inspect_output.as_str()),
+        "watch and dataset inspect must share exact Arrow summary output"
     );
     assert!(output.contains("format: arrow_ipc"), "stdout: {output}");
     assert!(output.contains("rows: 3"), "stdout: {output}");

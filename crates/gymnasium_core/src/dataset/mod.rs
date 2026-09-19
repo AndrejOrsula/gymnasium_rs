@@ -88,6 +88,21 @@ pub fn pin_output_paths(paths: &[&Path]) -> GymnasiumResult<Vec<PathBuf>> {
 
 pub const DATASET_SCHEMA_VERSION: u32 = 1;
 
+pub(crate) fn validate_dataset_metadata_version(
+    metadata: &DatasetMetadata,
+    line_number: Option<usize>,
+) -> GymnasiumResult<()> {
+    if metadata.schema_version() != DATASET_SCHEMA_VERSION {
+        let location = line_number.map_or_else(String::new, |line| format!(" at line {line}"));
+        return Err(GymnasiumError::ValueError(format!(
+            "Unsupported dataset schema version {}{location}; expected {}",
+            metadata.schema_version(),
+            DATASET_SCHEMA_VERSION
+        )));
+    }
+    Ok(())
+}
+
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
 pub struct DatasetMetadata {
     name: String,

@@ -31,6 +31,7 @@ use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, EnvParams, GymnasiumResult};
 
+use super::pendulum_params as param_layout;
 use super::pendulum_params::{PendulumParams, PENDULUM_PARAM_COUNT};
 
 /// Pendulum's per-lane scene: the rod length comes from the lane's own parameters, so a lane
@@ -58,8 +59,9 @@ impl super::resident::ResidentSceneEnv for WgpuResidentPendulum {
 use super::resident::ResidentFailureStage;
 use super::resident::{
     catch_provider_panic, check_resident_params, hash_draw, launch_dims, resident_lease,
-    validate_buffer_bytes, validate_device_continuous_action_buffer, validate_launch_elements,
-    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore,
+    validate_buffer_bytes, validate_device_continuous_action_buffer,
+    validate_device_continuous_action_buffer_async, validate_launch_elements, ActionValidationSpec,
+    DeviceStep, ResidentContinuousEnv, ResidentCore,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count.
@@ -108,12 +110,12 @@ fn pendulum_autoreset_step(
         let lane = u32::cast_from(ABSOLUTE_POS);
         // Per-lane parameters, one flat row of PENDULUM_PARAM_COUNT slots per lane. The indices
         // are the ones `pendulum_params` publishes; the host test pins them against the schema.
-        let p = idx * 8;
+        let p = idx * PENDULUM_PARAM_COUNT;
         if in_done[idx] == 1u32 {
             let ep = counters[idx * 2];
             let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
-            let theta_bound = params[p + 3];
-            let thetadot_bound = params[p + 4];
+            let theta_bound = params[p + param_layout::IDX_RESET_THETA_BOUND];
+            let thetadot_bound = params[p + param_layout::IDX_RESET_THETADOT_BOUND];
             out_state[idx * 2] = hash_draw(base ^ 1u32, 0.0f32 - theta_bound, 2.0f32 * theta_bound);
             out_state[idx * 2 + 1] = hash_draw(
                 base ^ 2u32,
@@ -126,12 +128,12 @@ fn pendulum_autoreset_step(
             counters[idx * 2] = ep + 1u32;
             counters[idx * 2 + 1] = 0u32;
         } else {
-            let g = params[p];
-            let m = params[p + 1];
-            let l = params[p + 2];
-            let dt = params[p + 5];
-            let max_speed = params[p + 6];
-            let max_torque = params[p + 7];
+            let g = params[p + param_layout::IDX_GRAVITY];
+            let m = params[p + param_layout::IDX_MASS];
+            let l = params[p + param_layout::IDX_LENGTH];
+            let dt = params[p + param_layout::IDX_DT];
+            let max_speed = params[p + param_layout::IDX_MAX_SPEED];
+            let max_torque = params[p + param_layout::IDX_MAX_TORQUE];
             let pi = 3.14159265f32;
             let two_pi = 6.2831853f32;
             let theta = in_state[idx * 2];
@@ -289,6 +291,23 @@ impl WgpuResidentPendulum {
             check_resident_params(&params)?;
             self.core.set_lane_params(lane, &params.to_f32_values())
         }
+    }
+
+    /// Change selected lanes with one replacement parameter upload.
+    ///
+    /// All candidates and lane indices are validated before installation. Duplicate indices
+    /// are rejected; an empty batch performs no upload. Previously retained leases remain valid.
+    pub fn set_lanes_params(&mut self, updates: &[(usize, PendulumParams)]) -> GymnasiumResult<()> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::SetParams)?;
+        let rows = updates
+            .iter()
+            .map(|(lane, params)| {
+                check_resident_params(params)?;
+                Ok((*lane, params.to_f32_values()))
+            })
+            .collect::<GymnasiumResult<Vec<_>>>()?;
+        self.core.set_lanes_params(&rows)
     }
 
     /// Last known resident mutation disposition. Provider failures are terminally gated as
@@ -464,6 +483,23 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
             self.core.device(),
             self.core.action_validation(),
         )
+        .map_err(|source| {
+            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
+        })?;
+        // SAFETY: the checked validator above established all action metadata and values.
+        unsafe { self.step_device_unchecked(action) }
+    }
+
+    async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
+        validate_device_continuous_action_buffer_async(
+            &action,
+            &[self.core.num_envs, Self::ACT_DIM],
+            self.core.device(),
+            self.core.action_validation(),
+        )
+        .await
         .map_err(|source| {
             ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
         })?;

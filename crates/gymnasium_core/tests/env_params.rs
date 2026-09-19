@@ -8,9 +8,12 @@
 use std::collections::BTreeMap;
 
 use gymnasium_core::{
-    EnvParams, GymnasiumError, GymnasiumResult, InfoValue, ParamField, ParamKind, ParamMutability,
-    ParamSchema, Scale, INITIAL_STATE_KEY, IS_SUCCESS_KEY, PARAMS_KEY, TAG_KEY,
+    EnvParams, GymnasiumError, GymnasiumResult, InfoValue, ParamDistribution, ParamField,
+    ParamKind, ParamMutability, ParamSampler, ParamSchema, SamplerRng, Scale, INITIAL_STATE_KEY,
+    IS_SUCCESS_KEY, PARAMS_KEY, TAG_KEY,
 };
+use rand::{RngExt, SeedableRng};
+use std::sync::Arc;
 
 /// A two-field cart with one coupled pair, so cross-field validation has a witness.
 #[derive(Clone, Debug, PartialEq)]
@@ -75,6 +78,58 @@ impl EnvParams for CartParams {
             )));
         }
         Ok(())
+    }
+}
+
+/// One field of every transport kind, plus a static field, for admission and sampler closure.
+#[derive(Clone, Debug, PartialEq)]
+struct CodecParams {
+    real: f64,
+    count: i64,
+    enabled: bool,
+    lanes: i64,
+}
+
+const CODEC_FIELDS: &[ParamField] = &[
+    ParamField::new("real", ParamKind::F64, 0.0, (-2.0, 2.0)).with_default_range(-1.0, 1.0),
+    ParamField::new("count", ParamKind::I64, 2.0, (0.0, 4.0)).with_default_range(1.0, 3.0),
+    ParamField::new("enabled", ParamKind::Bool, 0.0, (0.0, 1.0)),
+    ParamField::new("lanes", ParamKind::I64, 1.0, (1.0, 8.0))
+        .with_mutability(ParamMutability::Static),
+];
+
+const CODEC_SCHEMA: ParamSchema = ParamSchema::new(CODEC_FIELDS);
+
+impl EnvParams for CodecParams {
+    fn schema() -> ParamSchema {
+        CODEC_SCHEMA
+    }
+
+    fn defaults() -> Self {
+        Self {
+            real: 0.0,
+            count: 2,
+            enabled: false,
+            lanes: 1,
+        }
+    }
+
+    fn to_values(&self) -> Vec<f64> {
+        vec![
+            self.real,
+            self.count as f64,
+            f64::from(u8::from(self.enabled)),
+            self.lanes as f64,
+        ]
+    }
+
+    fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
+        Ok(Self {
+            real: values[0],
+            count: values[1] as i64,
+            enabled: values[2] != 0.0,
+            lanes: values[3] as i64,
+        })
     }
 }
 
@@ -257,4 +312,168 @@ fn text_codec_rejects_wrong_length_before_assignment() {
         assert_eq!(values, vec![0.0; length]);
         assert!(SCHEMA.apply_text(&mut values, "", false).is_err());
     }
+}
+
+#[test]
+fn every_transport_kind_accepts_exact_values_and_rejects_lossy_values_atomically() {
+    CODEC_SCHEMA.validate_schema().unwrap();
+
+    for values in [
+        vec![0.0, 1.5, 0.0, 1.0],
+        vec![0.0, 2.0, 2.0, 1.0],
+        vec![f64::NAN, 2.0, 0.0, 1.0],
+    ] {
+        assert!(CodecParams::from_values_checked(&values).is_err());
+    }
+
+    let mut params = CodecParams::defaults();
+    params
+        .apply_map(
+            &BTreeMap::from([
+                ("real".to_string(), InfoValue::F64(1.25)),
+                ("count".to_string(), InfoValue::F64(4.0)),
+                ("enabled".to_string(), InfoValue::I64(1)),
+            ]),
+            true,
+        )
+        .unwrap();
+    assert_eq!(
+        params,
+        CodecParams {
+            real: 1.25,
+            count: 4,
+            enabled: true,
+            lanes: 1,
+        }
+    );
+
+    for map in [
+        BTreeMap::from([("count".to_string(), InfoValue::F64(1.5))]),
+        BTreeMap::from([("enabled".to_string(), InfoValue::F64(2.0))]),
+        BTreeMap::from([("real".to_string(), InfoValue::F64(f64::NAN))]),
+        BTreeMap::from([("lanes".to_string(), InfoValue::I64(2))]),
+    ] {
+        let before = params.clone();
+        assert!(
+            params.apply_map(&map, true).is_err(),
+            "map {map:?} was accepted"
+        );
+        assert_eq!(params, before, "rejected map changed the candidate");
+    }
+
+    let before = params.clone();
+    assert!(params.apply_text("count=1.5", true).is_err());
+    assert_eq!(params, before);
+    assert!(params.apply_text("enabled=2", true).is_err());
+    assert_eq!(params, before);
+}
+
+#[test]
+fn sampler_admission_covers_bounds_kinds_and_rejection_without_rng_consumption() {
+    let base = CodecParams::defaults();
+
+    let valid = ParamSampler::<CodecParams>::new()
+        .with(
+            "real",
+            ParamDistribution::Uniform {
+                low: -2.0,
+                high: 2.0,
+            },
+        )
+        .unwrap()
+        .with("count", ParamDistribution::Choice(vec![0.0, 4.0]))
+        .unwrap()
+        .with("enabled", ParamDistribution::Choice(vec![0.0, 1.0]))
+        .unwrap();
+    for _ in 0..64 {
+        let sampled = valid
+            .sample(&base, &mut SamplerRng::seed_from_u64(17))
+            .unwrap();
+        assert!((-2.0..2.0).contains(&sampled.real));
+        assert!(matches!(sampled.count, 0 | 4));
+    }
+
+    let log_uniform = ParamSampler::<CodecParams>::new()
+        .with(
+            "real",
+            ParamDistribution::LogUniform {
+                low: 0.25,
+                high: 0.5,
+            },
+        )
+        .unwrap();
+    for _ in 0..64 {
+        let sampled = log_uniform
+            .sample(&base, &mut SamplerRng::seed_from_u64(31))
+            .unwrap();
+        assert!((0.25..0.5).contains(&sampled.real));
+    }
+
+    let defaults = ParamSampler::<CodecParams>::over_default_ranges().unwrap();
+    assert_eq!(defaults.field_names(), vec!["real", "count", "enabled"]);
+    for _ in 0..64 {
+        let sampled = defaults
+            .sample(&base, &mut SamplerRng::seed_from_u64(37))
+            .unwrap();
+        assert!((-1.0..=1.0).contains(&sampled.real));
+        assert!((1..=3).contains(&sampled.count));
+    }
+
+    let invalid_distributions = [
+        ParamDistribution::Fixed(f64::NAN),
+        ParamDistribution::Fixed(f64::INFINITY),
+        ParamDistribution::Fixed(3.0),
+        ParamDistribution::Uniform {
+            low: 1.0,
+            high: 1.0,
+        },
+        ParamDistribution::Uniform {
+            low: 2.0,
+            high: -2.0,
+        },
+        ParamDistribution::Uniform {
+            low: f64::NEG_INFINITY,
+            high: f64::INFINITY,
+        },
+        ParamDistribution::LogUniform {
+            low: 0.0,
+            high: 1.0,
+        },
+        ParamDistribution::LogUniform {
+            low: 2.0,
+            high: 1.0,
+        },
+        ParamDistribution::Choice(Vec::new()),
+        ParamDistribution::Choice(vec![f64::INFINITY]),
+        ParamDistribution::Custom(Arc::new(|_| f64::NAN)),
+    ];
+    for distribution in invalid_distributions {
+        let sampler = ParamSampler::<CodecParams>::new()
+            .with("real", distribution)
+            .unwrap();
+        let mut rng = SamplerRng::seed_from_u64(23);
+        let mut expected = SamplerRng::seed_from_u64(23);
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sampler.sample(&base, &mut rng)
+        }));
+        assert!(result.is_ok(), "invalid distribution must return an error");
+        assert!(result.unwrap().is_err());
+        assert_eq!(rng.random::<u64>(), expected.random::<u64>());
+    }
+
+    for (field, distribution) in [
+        ("count", ParamDistribution::Fixed(1.5)),
+        ("enabled", ParamDistribution::Fixed(2.0)),
+    ] {
+        let sampler = ParamSampler::<CodecParams>::new()
+            .with(field, distribution)
+            .unwrap();
+        assert!(sampler
+            .sample(&base, &mut SamplerRng::seed_from_u64(29))
+            .is_err());
+    }
+
+    assert!(ParamSampler::<CodecParams>::new()
+        .with("lanes", ParamDistribution::Fixed(2.0))
+        .is_err());
 }

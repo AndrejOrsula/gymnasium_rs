@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" &>/dev/null && pwd)"
 REPOSITORY_DIR="$(dirname "${SCRIPT_DIR}")"
@@ -23,6 +23,7 @@ CODE_REMOTE_CMD=(
     "dev-container+$(printf "%s" "${REPOSITORY_DIR}" | xxd -p | tr -d "[:space:]")"
     "${WORKSPACE_FOLDER}"
 )
-echo -e "\033[1;90m${CODE_REMOTE_CMD[*]}\033[0m" | xargs
-# shellcheck disable=SC2048
-exec ${CODE_REMOTE_CMD[*]}
+printf '\033[1;90m'
+printf '%q ' "${CODE_REMOTE_CMD[@]}"
+printf '\033[0m\n'
+exec "${CODE_REMOTE_CMD[@]}"

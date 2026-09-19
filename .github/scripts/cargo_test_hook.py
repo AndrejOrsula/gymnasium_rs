@@ -17,8 +17,11 @@ def isolated_environment(environ: dict[str, str]) -> dict[str, str]:
 
 
 if __name__ == "__main__":
+    cargo_args = list(sys.argv[1:])
+    if "--locked" not in cargo_args:
+        cargo_args.insert(0, "--locked")
     result = subprocess.run(
-        ["cargo", "test", *sys.argv[1:]],
+        ["cargo", "test", *cargo_args],
         env=isolated_environment(dict(os.environ)),
         check=False,
     )

@@ -275,12 +275,14 @@ impl PyNativeEnv {
         self.inner.set_params_py(params)
     }
 
-    #[pyo3(signature = (*, seed=None, params=None))]
+    #[pyo3(signature = (*, seed=None, params=None, initial_state=None, tag=None))]
     fn reset(
         &mut self,
         py: Python<'_>,
         seed: Option<u64>,
         params: Option<&Bound<'_, PyAny>>,
+        initial_state: Option<&Bound<'_, PyAny>>,
+        tag: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         self.ensure_usable()?;
         #[cfg(feature = "envs")]
@@ -288,11 +290,25 @@ impl PyNativeEnv {
             Some(params) => crate::params::params_from_py(params)?,
             None => std::collections::BTreeMap::new(),
         };
+        #[cfg(feature = "envs")]
+        let reset_initial_state = match initial_state {
+            Some(initial_state) => Some(crate::params::initial_state_from_py(initial_state)?),
+            None => None,
+        };
+        #[cfg(feature = "envs")]
+        let reset_tag = match tag {
+            Some(tag) => Some(crate::params::tag_from_py(tag)?),
+            None => None,
+        };
         #[cfg(not(feature = "envs"))]
         let reset_params = {
-            let _ = params;
+            let _ = (params, initial_state, tag);
             std::collections::BTreeMap::new()
         };
+        #[cfg(not(feature = "envs"))]
+        let reset_initial_state: Option<Vec<gymnasium::InfoValue>> = None;
+        #[cfg(not(feature = "envs"))]
+        let reset_tag: Option<String> = None;
         if seed.is_some() {
             // A seeded reset replaces the environment, so the replacement is constructed with the
             // parameters the caller last wrote rather than with the schema defaults: reseeding is
@@ -310,7 +326,14 @@ impl PyNativeEnv {
                         self.render_mode.clone(),
                         &current_params,
                     ),
-                    |inner| inner.reset_py_with(py, &reset_params),
+                    |inner| {
+                        inner.reset_py_with(
+                            py,
+                            &reset_params,
+                            reset_initial_state.as_deref(),
+                            reset_tag.as_deref(),
+                        )
+                    },
                     |inner| inner.close_py(),
                     |primary, cleanup| combine_python_errors(py, primary, cleanup),
                 )
@@ -338,7 +361,12 @@ impl PyNativeEnv {
             self.env_id = self.spec.id().to_string();
             return Ok(reset);
         }
-        self.inner.reset_py_with(py, &reset_params)
+        self.inner.reset_py_with(
+            py,
+            &reset_params,
+            reset_initial_state.as_deref(),
+            reset_tag.as_deref(),
+        )
     }
 
     fn step(&mut self, py: Python<'_>, action: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
@@ -458,22 +486,38 @@ impl NativeEnv {
         &mut self,
         py: Python<'_>,
         params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
+        initial_state: Option<&[gymnasium::InfoValue]>,
+        tag: Option<&str>,
     ) -> PyResult<Py<PyAny>> {
-        if params.is_empty() {
+        if params.is_empty() && initial_state.is_none() && tag.is_none() {
             return self.reset_py(py);
         }
         #[cfg(not(feature = "envs"))]
         {
-            let _ = py;
+            let _ = (py, initial_state, tag);
             Err(envs_unavailable_error())
         }
         #[cfg(feature = "envs")]
         {
             let mut info = std::collections::BTreeMap::new();
-            info.insert(
-                gymnasium::PARAMS_KEY.to_string(),
-                gymnasium::InfoValue::Map(params.clone()),
-            );
+            if !params.is_empty() {
+                info.insert(
+                    gymnasium::PARAMS_KEY.to_string(),
+                    gymnasium::InfoValue::Map(params.clone()),
+                );
+            }
+            if let Some(initial_state) = initial_state {
+                info.insert(
+                    gymnasium::INITIAL_STATE_KEY.to_string(),
+                    gymnasium::InfoValue::List(initial_state.to_vec()),
+                );
+            }
+            if let Some(tag) = tag {
+                info.insert(
+                    gymnasium::TAG_KEY.to_string(),
+                    gymnasium::InfoValue::String(tag.to_owned()),
+                );
+            }
             let options = gymnasium::ResetOptions::new().with_info(info);
             match self {
                 Self::Discrete(env) => {
@@ -582,8 +626,6 @@ pub(crate) fn make_native_env(
     params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
 ) -> PyResult<(NativeEnv, EnvSpec)> {
     let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
-    let spec = catalog.spec(env_id).map_err(gymnasium_error_to_py)?.clone();
-
     // Render-mode support is validated by the catalog's construction owner
     // against the registered spec; unsupported modes fail before construction
     // and surface as Python ValueError.
@@ -607,6 +649,10 @@ pub(crate) fn make_native_env(
                 descriptor.action_kind().as_str()
             )));
         }
+    };
+    let spec = match &env {
+        NativeEnv::Discrete(env) => env.spec().clone(),
+        NativeEnv::Continuous(env) => env.spec().clone(),
     };
     Ok((env, spec))
 }
@@ -982,7 +1028,7 @@ mod replacement_tests {
         Python::attach(|py| {
             let action = py.None();
             let errors = [
-                env.reset(py, None, None)
+                env.reset(py, None, None, None, None)
                     .expect_err("unknown state must block reset"),
                 env.action_space(py)
                     .expect_err("unknown state must block action-space access"),

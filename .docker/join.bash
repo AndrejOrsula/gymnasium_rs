@@ -1,23 +1,28 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 ## Configuration
 # Default repository name (used if inferred name cannot be determined)
 DEFAULT_REPOSITORY_NAME="gymnasium_rs"
 # Flags for executing a command inside the container
-DOCKER_EXEC_OPTS="${DOCKER_EXEC_OPTS:-
-    --interactive
-    --tty
-}"
+if [[ -v DOCKER_EXEC_OPTS ]]; then
+    read -r -a DOCKER_EXEC_OPTIONS <<< "${DOCKER_EXEC_OPTS}"
+else
+    DOCKER_EXEC_OPTIONS=(--interactive --tty)
+fi
 # Default command to execute inside the container
 DEFAULT_CMD="bash"
 
-## If the current user is not in the docker group, all docker commands will be run as root
-WITH_SUDO=""
-if ! grep -qi /etc/group -e "docker.*${USER}"; then
-    echo "INFO: The current user ${USER} is not detected in the docker group. All docker commands will be run as root."
-    WITH_SUDO="sudo"
-fi
+## Docker runs as the invoking user by default. Root access is an explicit opt-in.
+DOCKER_USE_SUDO="${DOCKER_USE_SUDO:-false}"
+case "${DOCKER_USE_SUDO,,}" in
+    true) DOCKER_COMMAND=(sudo docker) ;;
+    false) DOCKER_COMMAND=(docker) ;;
+    *)
+        echo >&2 "ERROR: DOCKER_USE_SUDO must be true or false"
+        exit 2
+        ;;
+esac
 
 ## Get the name of the repository (directory) or use the default
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" &>/dev/null && pwd)"
@@ -29,25 +34,30 @@ else
 fi
 
 ## Parse CMD if provided
-if [ "${#}" -gt "0" ]; then
+CMD=()
+CONTAINER_NAME_SUFFIX=""
+if (( $# > 0 )); then
     # If the first argument is a positive integer, it is parsed as the suffix of the container name
     if [[ "${1}" =~ ^[0-9]+$ ]]; then
         CONTAINER_NAME_SUFFIX="${1}"
-        if [ "${#}" -gt "1" ]; then
-            CMD=${*:2}
+        if (( $# > 1 )); then
+            CMD=("${@:2}")
         else
-            CMD="${DEFAULT_CMD}"
+            CMD=("${DEFAULT_CMD}")
         fi
     else
-        CMD=${*:1}
+        CMD=("$@")
     fi
 else
-    CMD="${DEFAULT_CMD}"
+    CMD=("${DEFAULT_CMD}")
 fi
 
 ## Verify that the container is active
-RUNNING_CONTAINERS=$(${WITH_SUDO} docker container list --format "{{.Names}}" | grep -i "${CONTAINER_NAME}" || :)
-RUNNING_CONTAINERS_COUNT=$(echo "${RUNNING_CONTAINERS}" | wc -w)
+RUNNING_CONTAINERS=$("${DOCKER_COMMAND[@]}" container list --format '{{.Names}}' | grep -i -- "${CONTAINER_NAME}" || true)
+RUNNING_CONTAINERS_COUNT=0
+if [[ -n "${RUNNING_CONTAINERS}" ]]; then
+    RUNNING_CONTAINERS_COUNT=$(wc -l <<< "${RUNNING_CONTAINERS}")
+fi
 if [ "${RUNNING_CONTAINERS_COUNT}" -eq "0" ]; then
     echo >&2 -e "\033[1;31mERROR: There are no active containers with the name \"${CONTAINER_NAME}\". Start the container first before attempting to join it.\033[0m"
     exit 1
@@ -69,7 +79,7 @@ if [[ -n "${CONTAINER_NAME_SUFFIX}" ]]; then
         CONTAINER_NAME_SUFFIX=""
     fi
     # Make sure that the container with the specified suffix is active
-    if ! echo "${RUNNING_CONTAINERS}" | grep -qi "${CONTAINER_NAME}${CONTAINER_NAME_SUFFIX}"; then
+    if ! grep -Fqi -- "${CONTAINER_NAME}${CONTAINER_NAME_SUFFIX}" <<< "${RUNNING_CONTAINERS}"; then
         echo >&2 -e "\033[1;31mERROR: Invalid argument \"${CONTAINER_NAME_SUFFIX}\" — there is no active container with the name \"${CONTAINER_NAME}${CONTAINER_NAME_SUFFIX}\".\033[0m"
         print_running_containers_and_usage
         exit 2
@@ -90,11 +100,12 @@ fi
 ## Execute command inside the container
 # shellcheck disable=SC2206
 DOCKER_EXEC_CMD=(
-    ${WITH_SUDO} docker exec
-    "${DOCKER_EXEC_OPTS}"
+    "${DOCKER_COMMAND[@]}" exec
+    "${DOCKER_EXEC_OPTIONS[@]}"
     "${CONTAINER_NAME}"
-    "${CMD}"
+    "${CMD[@]}"
 )
-echo -e "\033[1;90m${DOCKER_EXEC_CMD[*]}\033[0m" | xargs
-# shellcheck disable=SC2048
-exec ${DOCKER_EXEC_CMD[*]}
+printf '\033[1;90m'
+printf '%q ' "${DOCKER_EXEC_CMD[@]}"
+printf '\033[0m\n'
+exec "${DOCKER_EXEC_CMD[@]}"

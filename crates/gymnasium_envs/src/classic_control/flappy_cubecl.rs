@@ -25,6 +25,7 @@ use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, EnvParams, GymnasiumResult};
 
+use super::flappy_params as param_layout;
 use super::flappy_params::{FlappyParams, FLAPPY_PARAM_COUNT};
 
 /// Flappy's per-lane scene, drawn from the resident state rather than from the rendered pixels.
@@ -35,6 +36,8 @@ use super::flappy_params::{FlappyParams, FLAPPY_PARAM_COUNT};
 #[cfg(feature = "cubecl-wgpu")]
 impl super::resident::ResidentSceneEnv for WgpuResidentFlappy {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::Render)?;
         let num_envs = self.core.num_envs;
         let values = super::resident::read_device_values::<f32>(
             &self.core.client(),
@@ -66,8 +69,9 @@ use super::resident::validate_host_discrete_action_row;
 use super::resident::ResidentFailureStage;
 use super::resident::{
     catch_provider_panic, check_resident_params, hash_draw, launch_dims, resident_lease,
-    validate_buffer_bytes, validate_device_discrete_action_buffer, validate_launch_elements,
-    ActionValidationSpec, DeviceStep, ResidentCore, ResidentPixelEnv,
+    validate_buffer_bytes, validate_device_discrete_action_buffer,
+    validate_device_discrete_action_buffer_async, validate_launch_elements, ActionValidationSpec,
+    DeviceStep, ResidentCore, ResidentPixelEnv,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count and stays
@@ -128,34 +132,42 @@ fn flappy_autoreset_step(
         let lane = u32::cast_from(ABSOLUTE_POS);
         // Per-lane parameters, one flat row of FLAPPY_PARAM_COUNT slots per lane. The indices
         // are the ones `flappy_params` publishes; the host test pins them against the schema.
-        let p = idx * 6;
+        let p = idx * FLAPPY_PARAM_COUNT;
         if in_done[idx] == 1u32 {
             let ep = counters[idx * 2];
             let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
             out_state[idx * 4] = 8.0f32;
             out_state[idx * 4 + 1] = 0.0f32;
             out_state[idx * 4 + 2] = 16.0f32;
-            out_state[idx * 4 + 3] = hash_draw(base ^ 5u32, params[p + 4], params[p + 5]);
+            out_state[idx * 4 + 3] = hash_draw(
+                base ^ 5u32,
+                params[p + param_layout::IDX_GAP_DRAW_LOW],
+                params[p + param_layout::IDX_GAP_DRAW_SPAN],
+            );
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
             out_first[idx] = 1u32;
             counters[idx * 2] = ep + 1u32;
             counters[idx * 2 + 1] = 0u32;
         } else {
-            let gravity = params[p];
+            let gravity = params[p + param_layout::IDX_GRAVITY];
             let bird_y = in_state[idx * 4];
             let bird_vy = in_state[idx * 4 + 1];
             let pipe_x = in_state[idx * 4 + 2];
             let gap_y = in_state[idx * 4 + 3];
 
             // Flap sets an upward velocity; otherwise gravity accrues (y grows downward).
-            let vy = select(in_action[idx] == 1u32, params[p + 1], bird_vy + gravity);
+            let vy = select(
+                in_action[idx] == 1u32,
+                params[p + param_layout::IDX_FLAP_VELOCITY],
+                bird_vy + gravity,
+            );
             let ny = bird_y + vy;
 
             // Pipe scrolls left; on exit it respawns at the right edge with a fresh gap. The draw
             // mixes the per-lane respawn serial so each successive respawn in this episode draws
             // a fresh gap; serial 0 reproduces the previous (seed, lane, episode)-only counter.
-            let npx = pipe_x - params[p + 2];
+            let npx = pipe_x - params[p + param_layout::IDX_SCROLL_SPEED];
             let passed = npx < 0.0f32;
             let rpx = select(passed, 16.0f32, npx);
             let serial = counters[idx * 2 + 1];
@@ -167,8 +179,8 @@ fn flappy_autoreset_step(
                         ^ (counters[idx * 2] * 40503u32)
                         ^ (serial * 2246822519u32))
                         ^ 7u32,
-                    params[p + 4],
-                    params[p + 5],
+                    params[p + param_layout::IDX_GAP_DRAW_LOW],
+                    params[p + param_layout::IDX_GAP_DRAW_SPAN],
                 ),
                 gap_y,
             );
@@ -178,7 +190,7 @@ fn flappy_autoreset_step(
             let dxr = rpx - 4.0f32;
             let adx = select(dxr < 0.0f32, 0.0f32 - dxr, dxr);
             let in_x = select(adx < 1.5f32, 1u32, 0u32);
-            let gap_half = params[p + 3];
+            let gap_half = params[p + param_layout::IDX_GAP_HALF_HEIGHT];
             let outside_gap =
                 select(ny < rgap - gap_half, 1u32, 0u32) + select(ny > rgap + gap_half, 1u32, 0u32);
             let hit_pipe = in_x * select(outside_gap > 0u32, 1u32, 0u32);
@@ -235,7 +247,7 @@ fn render_flappy(in_state: &Array<f32>, params: &Array<f32>, out: &mut Array<f32
         let dpx = select(dpx0 < 0.0f32, 0.0f32 - dpx0, dpx0);
         // The drawn hole reads the SAME per-lane gap half-height the collision test uses, or the
         // picture would desynchronise from the physics the moment a lane is retargeted.
-        let gap_half = params[i * 6 + 3];
+        let gap_half = params[i * FLAPPY_PARAM_COUNT + param_layout::IDX_GAP_HALF_HEIGHT];
         let in_gap =
             select(rf >= gy - gap_half, 1u32, 0u32) * select(rf <= gy + gap_half, 1u32, 0u32);
         let pipe_col = select(dpx < 1.5f32, 1.0f32, 0.0f32);
@@ -362,6 +374,23 @@ impl WgpuResidentFlappy {
             check_resident_params(&params)?;
             self.core.set_lane_params(lane, &params.to_f32_values())
         }
+    }
+
+    /// Change selected lanes with one replacement parameter upload.
+    ///
+    /// All candidates and lane indices are validated before installation. Duplicate indices
+    /// are rejected; an empty batch performs no upload. Previously retained leases remain valid.
+    pub fn set_lanes_params(&mut self, updates: &[(usize, FlappyParams)]) -> GymnasiumResult<()> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::SetParams)?;
+        let rows = updates
+            .iter()
+            .map(|(lane, params)| {
+                check_resident_params(params)?;
+                Ok((*lane, params.to_f32_values()))
+            })
+            .collect::<GymnasiumResult<Vec<_>>>()?;
+        self.core.set_lanes_params(&rows)
     }
 
     /// Last known resident mutation disposition. Provider failures are terminally gated as
@@ -534,6 +563,23 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
             self.core.device(),
             self.core.action_validation(),
         )
+        .map_err(|source| {
+            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
+        })?;
+        // SAFETY: the checked validator above established all action metadata and values.
+        unsafe { self.step_device_unchecked(action) }
+    }
+
+    async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
+        validate_device_discrete_action_buffer_async(
+            &action,
+            &[self.core.num_envs],
+            self.core.device(),
+            self.core.action_validation(),
+        )
+        .await
         .map_err(|source| {
             ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
         })?;

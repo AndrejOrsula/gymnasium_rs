@@ -780,16 +780,39 @@ impl<'a> NativeResetRequest<'a> {
     /// reported through [`GymnasiumError::UnsupportedResetOptions`] so an environment cannot
     /// silently ignore a caller's request.
     pub fn decode(seed: Option<u64>, info: &'a BTreeMap<String, InfoValue>) -> Result<Self> {
-        let unsupported: Vec<String> = info
-            .keys()
-            .filter(|key| !matches!(key.as_str(), PARAMS_KEY | INITIAL_STATE_KEY | TAG_KEY))
-            .cloned()
-            .collect();
-        if !unsupported.is_empty() {
-            return Err(GymnasiumError::UnsupportedResetOptions {
-                seed_requested: seed.is_some(),
-                info_keys: unsupported,
-            });
+        Self::decode_inner(seed, info, true)
+    }
+
+    /// Decode only the reserved fields while leaving provider-specific keys opaque.
+    ///
+    /// Randomization wrappers use this after the wrapped provider's own preflight hook has
+    /// accepted the complete options map. That preserves a provider's custom reset vocabulary
+    /// when it is combined with the generic `params`, `initial_state`, or `tag` fields; native
+    /// environments still use [`Self::decode`] and reject unknown keys themselves.
+    pub(crate) fn decode_reserved(
+        seed: Option<u64>,
+        info: &'a BTreeMap<String, InfoValue>,
+    ) -> Result<Self> {
+        Self::decode_inner(seed, info, false)
+    }
+
+    fn decode_inner(
+        seed: Option<u64>,
+        info: &'a BTreeMap<String, InfoValue>,
+        reject_unknown: bool,
+    ) -> Result<Self> {
+        if reject_unknown {
+            let unsupported: Vec<String> = info
+                .keys()
+                .filter(|key| !matches!(key.as_str(), PARAMS_KEY | INITIAL_STATE_KEY | TAG_KEY))
+                .cloned()
+                .collect();
+            if !unsupported.is_empty() {
+                return Err(GymnasiumError::UnsupportedResetOptions {
+                    seed_requested: seed.is_some(),
+                    info_keys: unsupported,
+                });
+            }
         }
 
         let params = match info.get(PARAMS_KEY) {
@@ -992,6 +1015,21 @@ pub trait ParameterizedEnv {
             }
         }
         Ok(())
+    }
+
+    /// Validate a complete parameter set and an optional one-shot initial state
+    /// without changing the environment.
+    ///
+    /// The default proves the parameter contract only. Native environments
+    /// override this to check the shape and bounds of their reset state before
+    /// a reset seed, parameter write, or provider reset is attempted. The
+    /// randomization wrappers use this seam to stage a selected episode level.
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        _initial_state: Option<&[f64]>,
+    ) -> Result<()> {
+        self.validate_params(params)
     }
 
     /// Install a full parameter set.

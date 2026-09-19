@@ -30,7 +30,7 @@ readonly crates=(
 for crate_name in "${crates[@]}"; do
     visible=0
     for ((attempt = 1; attempt <= attempts; attempt++)); do
-        if cargo info "${crate_name}@${crate_version}" --registry crates-io >/dev/null 2>&1; then
+        if cargo info "${crate_name}@${crate_version}" --registry crates-io --locked >/dev/null 2>&1; then
             echo "${crate_name} ${crate_version} is visible in the crates.io registry"
             visible=1
             break

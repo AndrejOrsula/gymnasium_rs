@@ -13,6 +13,8 @@
 #[cfg(feature = "numpy")]
 use super::limits::PythonConversionBudget;
 use super::transition::render_env_output;
+#[cfg(feature = "numpy")]
+use crate::TensorLike;
 use crate::{DynSpaceSampleUniform, GymnasiumError, RenderMode, RenderOutput, Result, Space};
 use pyo3::types::PyAnyMethods;
 
@@ -155,6 +157,20 @@ where
     A: numpy::Element,
 {
     action.bind(py).clone().into_any()
+}
+
+/// Copy a NumPy action into the owned tensor consumed by validation and the
+/// provider call. This keeps the object and NumPy action paths aligned: the
+/// provider sees exactly the values that were checked.
+#[cfg(feature = "numpy")]
+pub(crate) fn snapshot_action<T>(action: ObsTensor<T>) -> Result<ObsTensor<T>>
+where
+    T: numpy::Element + Clone + 'static,
+{
+    let shape = action.shape().into_owned();
+    PythonConversionBudget::default().validate_shape(&shape, "Python action")?;
+    let values = action.to_vec()?;
+    ObsTensor::from_shape_vec(&shape, values)
 }
 
 /// Wrap an action-validation error with `step` context (identity for numpy).
@@ -340,6 +356,17 @@ where
     A: crate::DType,
 {
     action.as_py_any(py).clone()
+}
+
+/// Consume the one owned action snapshot captured when a Python object was
+/// imported. Observations retain their existing live-object representation;
+/// action validation and forwarding share this snapshot.
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+pub(crate) fn snapshot_action<T>(action: ObsTensor<T>) -> Result<ObsTensor<T>>
+where
+    T: crate::DType + ObsElement,
+{
+    action.into_action_snapshot()
 }
 
 /// Wrap an action-validation error with `step` context.

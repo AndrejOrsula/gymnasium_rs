@@ -1,3 +1,6 @@
+#[cfg(feature = "arrow")]
+use std::{fmt::Write as _, path::Path};
+
 /// Escapes terminal control characters in text that crosses a human-output
 /// boundary.
 ///
@@ -28,6 +31,77 @@ fn escape_terminal_text_with_newline_policy(text: &str, preserve_newlines: bool)
         }
     }
     escaped
+}
+
+/// Formats the human-readable summary shared by Arrow dataset inspection and watch mode.
+#[cfg(feature = "arrow")]
+pub(super) fn format_arrow_summary(path: &Path, summary: &gymnasium::ArrowIpcSummary) -> String {
+    let metadata = summary.metadata();
+    let schema = metadata
+        .get("gymnasium_rs.arrow_schema")
+        .map_or("<missing>", String::as_str);
+    let env_id = metadata
+        .get("gymnasium_rs.env_id")
+        .map_or("<missing>", String::as_str);
+    let dataset_name = metadata
+        .get("gymnasium_rs.dataset_name")
+        .map_or("<missing>", String::as_str);
+
+    let mut rendered = String::new();
+    let _ = writeln!(
+        &mut rendered,
+        "dataset: {}",
+        escape_terminal_text(&path.display().to_string())
+    );
+    let _ = writeln!(&mut rendered, "format: arrow_ipc");
+    let _ = writeln!(&mut rendered, "schema: {}", escape_terminal_text(schema));
+    let _ = writeln!(&mut rendered, "env_id: {}", escape_terminal_text(env_id));
+    let _ = writeln!(
+        &mut rendered,
+        "dataset_name: {}",
+        escape_terminal_text(dataset_name)
+    );
+    // The recorded world is part of the dataset's identity: a run whose environment parameters
+    // were not the defaults is otherwise indistinguishable from one whose were, so the summary
+    // surfaces the recorder's `env_params` tag next to the environment ID.
+    if let Some(env_params) = recorded_env_params(metadata) {
+        let _ = writeln!(
+            &mut rendered,
+            "env_params: {}",
+            escape_terminal_text(&env_params)
+        );
+    }
+    let _ = writeln!(&mut rendered, "batches: {}", summary.num_batches());
+    let _ = writeln!(&mut rendered, "rows: {}", summary.num_rows());
+    let _ = writeln!(&mut rendered, "reset_rows: {}", summary.num_reset_rows());
+    let _ = writeln!(
+        &mut rendered,
+        "transition_rows: {}",
+        summary.num_transition_rows()
+    );
+    let _ = writeln!(&mut rendered, "columns: {}", summary.columns().len());
+    for column in summary.columns() {
+        let _ = writeln!(
+            &mut rendered,
+            "{}",
+            escape_terminal_text(&format!(
+                "column: {} type={:?} nullable={}",
+                column.name(),
+                column.data_type(),
+                column.nullable()
+            ))
+        );
+    }
+
+    rendered
+}
+
+/// Reads the recorder's `env_params` tag from the complete metadata record.
+#[cfg(feature = "arrow")]
+fn recorded_env_params(metadata: &std::collections::HashMap<String, String>) -> Option<String> {
+    let complete = metadata.get("gymnasium_rs.dataset_metadata")?;
+    let parsed: gymnasium::DatasetMetadata = serde_json::from_str(complete).ok()?;
+    parsed.tags().get("env_params").cloned()
 }
 
 #[cfg(any(feature = "envs", feature = "python"))]

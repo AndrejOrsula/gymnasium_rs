@@ -25,6 +25,8 @@ fn vector_return_validator_rejects_malformed_lengths_payloads_and_shapes() {
     let mut env = sync_env(10, VectorAutoResetMode::Disabled);
     let mut reset = env.reset(VectorResetOptions::new()).unwrap();
     reset.reset_mask = vec![false, false];
+    assert!(reset.validate_for(&env).is_ok());
+    reset.observations = Array::from_shape_vec(IxDyn(&[1, 2]), vec![0.0, 0.0]).unwrap();
     assert!(reset.validate_for(&env).is_err());
 
     let mut step = env.step(actions(&[0, 1])).unwrap();

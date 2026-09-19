@@ -94,7 +94,7 @@ pub use wrappers::{
     domain_randomization::DomainRandomization,
     normalize::{NormalizeObservation, NormalizeObservationState},
     normalize_reward::{NormalizeReward, NormalizeRewardState},
-    param_sampler::{ParamDistribution, ParamSampler},
+    param_sampler::{ParamDistribution, ParamSampler, SamplerRng},
     record_episode_statistics::{RecordEpisodeStatistics, RecordEpisodeStatisticsState},
     time_limit::TimeLimit,
     vector::{VectorWrapper, WrappedVectorEnv},

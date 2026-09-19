@@ -10,15 +10,15 @@ fn rust_ci_checks_gymnasium_tui_supported_profiles() {
 
     for required in [
         "TUI_LIB_PACKAGE_NAME: gymnasium_tui",
-        "cargo check -p ${{ env.TUI_LIB_PACKAGE_NAME }} --all-targets --verbose",
-        "cargo check -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --all-targets --verbose",
-        "cargo check -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features runner --all-targets --verbose",
-        "cargo check -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features graphics --all-targets --verbose",
-        "cargo test -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features dataset --lib jsonl_reader --verbose",
-        "cargo test -p gymnasium_cli --no-default-features --features ratatui,dataset watch --verbose",
-        "cargo test -p gymnasium_cli --no-default-features --features ratatui,dataset,arrow watch --verbose",
-        "cargo test -p gymnasium_cli --no-default-features --features dataset watch_requires_precise --verbose",
-        "cargo test -p gymnasium_cli --no-default-features --features ratatui watch_requires_precise --verbose",
+        "cargo check --locked -p ${{ env.TUI_LIB_PACKAGE_NAME }} --all-targets --verbose",
+        "cargo check --locked -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --all-targets --verbose",
+        "cargo check --locked -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features runner --all-targets --verbose",
+        "cargo check --locked -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features graphics --all-targets --verbose",
+        "cargo test --locked -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features dataset --lib jsonl_reader --verbose",
+        "cargo test --locked -p gymnasium_cli --no-default-features --features ratatui,dataset watch --verbose",
+        "cargo test --locked -p gymnasium_cli --no-default-features --features ratatui,dataset,arrow watch --verbose",
+        "cargo test --locked -p gymnasium_cli --no-default-features --features dataset watch_requires_precise --verbose",
+        "cargo test --locked -p gymnasium_cli --no-default-features --features ratatui watch_requires_precise --verbose",
     ] {
         assert!(
             workflow.contains(required),
@@ -92,8 +92,8 @@ fn publish_job_publishes_crates_in_dependency_order() {
     }
 
     for required in [
-        "cargo metadata --no-deps --format-version 1",
-        "cargo info \"${crate_name}@${crate_version}\" --registry crates-io",
+        "cargo metadata --locked --no-deps --format-version 1",
+        "cargo info \"${crate_name}@${crate_version}\" --registry crates-io --locked",
         "attempts=\"${2:-30}\"",
         "delay_seconds=\"${3:-10}\"",
         "did not propagate",
@@ -159,7 +159,7 @@ fn deny_ci_checks_locked_default_and_all_feature_graphs() {
         .0;
 
     assert_eq!(
-        deny.matches("EmbarkStudios/cargo-deny-action@v2.1.1")
+        deny.matches("EmbarkStudios/cargo-deny-action@3c6349835b2b7b196a839186cb8b78e02f7b5f25")
             .count(),
         2,
         "cargo-deny should run one pinned action for each feature graph"
@@ -198,15 +198,15 @@ fn rust_ci_runs_the_declared_gymnasium_py_feature_profiles() {
         .filter_map(|line| line.trim().strip_prefix("run: "))
         .collect();
     for required in [
-        "cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features python --all-targets --no-deps --verbose -- --deny warnings",
-        "cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features numpy --all-targets --no-deps --verbose -- --deny warnings",
-        "cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features ndarray --all-targets --no-deps --verbose -- --deny warnings",
-        "cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features envs --all-targets --no-deps --verbose -- --deny warnings",
-        "cargo clippy -p ${{ env.PYTHON_PACKAGE_NAME }} --all-features --all-targets --no-deps --verbose -- --deny warnings",
-        "cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --features python --all-targets",
-        "cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features envs --all-targets",
-        "cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features numpy --all-targets",
-        "cargo test -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features ndarray --all-targets",
+        "cargo clippy --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features python --all-targets --no-deps --verbose -- --deny warnings",
+        "cargo clippy --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features numpy --all-targets --no-deps --verbose -- --deny warnings",
+        "cargo clippy --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features ndarray --all-targets --no-deps --verbose -- --deny warnings",
+        "cargo clippy --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features envs --all-targets --no-deps --verbose -- --deny warnings",
+        "cargo clippy --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --all-features --all-targets --no-deps --verbose -- --deny warnings",
+        "cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --features python --lib --bins --tests --examples",
+        "cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features envs --lib --bins --tests --examples",
+        "cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features numpy --lib --bins --tests --examples",
+        "cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features ndarray --lib --bins --tests --examples",
     ] {
         assert!(
             run_commands.iter().any(|command| command.contains(required)),
@@ -306,7 +306,7 @@ fn docker_inputs_are_immutable_and_the_built_image_is_smoked_before_publish() {
 }
 
 #[test]
-fn hosted_wheel_smoke_can_run_manually_without_enabling_publication() {
+fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
     let root = workspace_root();
     let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
     const BUILD_CONDITION: &str =
@@ -397,16 +397,16 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
         "Install and smoke wheel (native macOS",
         "--target \"${{ matrix.smoke_target }}\"",
         "target: [x86_64]",
-        "runner: macos-15-intel",
-        "runner: macos-15",
+        "runner: [self-hosted, macos, x64]",
+        "runner: [self-hosted, macos, arm64]",
         "runner_arch: x86_64",
         "runner_arch: arm64",
         "smoke_target: macos-x86_64",
         "smoke_target: macos-aarch64",
         "Assert native macOS ${{ matrix.runner_arch }} runner",
         "test \"$(uname -m)\" = \"${{ matrix.runner_arch }}\"",
-        "macos-15-intel hosted label is the native macOS Intel image",
-        "macos-15 hosted label is a current native arm64 image",
+        "self-hosted macos/x64 label must be registered on a native Intel runner",
+        "self-hosted macos/arm64 label must be registered on a native arm64 runner",
         "maturin-version: v1.13.1",
         "--release --locked --compatibility pypi -i python3.10 --out dist",
         "--release --locked --compatibility pypi -i python --out dist",
@@ -675,7 +675,7 @@ fn claimed_non_wheel_platform_surfaces_are_explicitly_narrowed() {
     let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
     for required in [
         "Platform support policy: Rust, dataset, and PTY evidence is claimed on",
-        "Linux/Ubuntu only",
+        "Linux self-hosted only",
         "Windows/macOS release claims are limited to their",
         "Linux-only dataset and PTY release evidence",
         "--features dataset,ndarray --test dataset",
@@ -720,6 +720,188 @@ fn cli_feature_test_lanes_use_distinct_target_directories() {
         assert!(
             step.contains(target_dir),
             "CLI feature lane must use its isolated target directory: {name}"
+        );
+    }
+}
+
+#[test]
+fn ci_builds_are_locked_and_runtime_tests_exclude_benchmarks() {
+    let root = workspace_root();
+    let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let python_workflow =
+        std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+
+    for workflow in [&rust_workflow, &python_workflow] {
+        for line in workflow.lines() {
+            let command_line = line.trim_start().starts_with("run: ")
+                || line.trim_start().starts_with("cargo ")
+                || line
+                    .trim_start()
+                    .starts_with("GYMNASIUM_RS_CHECK_GENERATED_SYS=");
+            let cargo_command = command_line
+                && (line.contains("cargo check ")
+                    || line.contains("cargo test ")
+                    || line.contains("cargo run ")
+                    || line.contains("cargo clippy ")
+                    || line.contains("cargo doc ")
+                    || line.contains("cargo llvm-cov ")
+                    || line.contains("cargo publish "));
+            if cargo_command {
+                assert!(
+                    line.contains("--locked"),
+                    "Cargo workflow command must use the committed lockfile: {line}"
+                );
+            }
+            if line.contains("cargo test ") {
+                assert!(
+                    !line.contains("--all-targets"),
+                    "runtime Cargo tests must not execute benchmark harnesses: {line}"
+                );
+            }
+        }
+    }
+
+    assert!(
+        python_workflow.contains("python -m maturin build --release --locked --out dist")
+            && !python_workflow.contains("pip install '.[test]'")
+            && !python_workflow.contains("pip install \".[test]\""),
+        "Python CI must build the extension through an explicit locked Maturin command"
+    );
+}
+
+#[test]
+fn python_pytest_harness_build_uses_the_committed_lockfile() {
+    let root = workspace_root();
+    let harness = std::fs::read_to_string(root.join("crates/gymnasium_py/tests/pytest.rs"))
+        .expect("Python pytest harness should exist");
+    let cargo_invocation = harness
+        .split_once("Command::new(\"cargo\")")
+        .map(|(_, rest)| rest)
+        .expect("Python pytest harness should invoke Cargo explicitly");
+    let build_arguments = cargo_invocation
+        .split_once(".args([")
+        .map(|(_, rest)| rest)
+        .and_then(|rest| rest.split_once("])"))
+        .map(|(arguments, _)| arguments)
+        .expect("Python pytest harness should keep Cargo build arguments in an array");
+
+    assert!(
+        build_arguments.contains("\"build\"") && build_arguments.contains("\"--locked\""),
+        "Python pytest harness Cargo build must require the committed lockfile"
+    );
+}
+
+#[test]
+fn trusted_development_helpers_require_opt_in_and_preserve_argument_boundaries() {
+    let root = workspace_root();
+    for path in [
+        ".docker/build.bash",
+        ".docker/join.bash",
+        ".docker/run.bash",
+    ] {
+        let source = std::fs::read_to_string(root.join(path)).unwrap();
+        assert!(
+            source.contains("DOCKER_USE_SUDO"),
+            "{path} must expose explicit sudo opt-in"
+        );
+        assert!(
+            !source.contains("WITH_SUDO")
+                && !source.contains("exec ${")
+                && !source.contains("CMD=${*:")
+                && !source.contains("BUILD_ARGS=${*:")
+                && !source.contains("DOCKER_RUN_CMD[*]"),
+            "{path} must keep Docker command arguments in quoted arrays"
+        );
+    }
+
+    let devcontainer =
+        std::fs::read_to_string(root.join(".devcontainer/devcontainer.json")).unwrap();
+    for forbidden in [
+        "--network=host",
+        "--ipc=host",
+        "--gpus=all",
+        "--device=/dev/dri",
+        "/dev/input",
+        "/tmp/.X11-unix",
+        "initializeCommand",
+    ] {
+        assert!(
+            !devcontainer.contains(forbidden),
+            "devcontainer must not grant trusted-host access by default: {forbidden}"
+        );
+    }
+
+    let host_installer =
+        std::fs::read_to_string(root.join(".docker/host/install_docker.bash")).unwrap();
+    for required in [
+        "DOCKER_INSTALL_ALLOW_SUDO",
+        "DOCKER_INSTALL_COMMIT=\"2b32480025b223ebfddae9a3a8bef09027680f53\"",
+        "DOCKER_INSTALL_SHA256=\"fefa50ccd50efb42f438b506fc3a88574118f314aaf2a7cd5b6e1ffb1bffcf26\"",
+        "raw.githubusercontent.com/docker/docker-install/${DOCKER_INSTALL_COMMIT}/install.sh",
+        "sha256sum --check --status",
+        "\"${SUDO[@]}\" bash \"${INSTALLER_FILE}\"",
+        "NVIDIA_REPO_COMMIT=\"69f4ab797b0c6df3892f9136f7c734dac72d67fe\"",
+        "NVIDIA_GPG_SHA256=\"c880576d6cf75a48e5027a871bac70fd0421ab07d2b55f30877b21f1c87959c9\"",
+        "raw.githubusercontent.com/NVIDIA/libnvidia-container/${NVIDIA_REPO_COMMIT}/gpgkey",
+    ] {
+        assert!(
+            host_installer.contains(required),
+            "host Docker installer must use explicit privilege and immutable content checks: {required}"
+        );
+    }
+    assert!(
+        !host_installer.contains("https://get.docker.com | sh"),
+        "host Docker installer must not execute a moving remote shell pipeline"
+    );
+}
+
+#[test]
+fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests() {
+    let root = workspace_root();
+    let rust = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let python = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let docker = std::fs::read_to_string(root.join(".github/workflows/docker.yml")).unwrap();
+    let pre_commit =
+        std::fs::read_to_string(root.join(".github/workflows/pre-commit.yml")).unwrap();
+    let dependabot =
+        std::fs::read_to_string(root.join(".github/workflows/dependabot.yml")).unwrap();
+
+    for (name, workflow) in [
+        ("Rust", &rust),
+        ("Python", &python),
+        ("Docker", &docker),
+        ("pre-commit", &pre_commit),
+        ("Dependabot", &dependabot),
+    ] {
+        assert!(
+            !workflow.contains("runs-on: ubuntu-"),
+            "{name} workflow must select a self-hosted runner"
+        );
+        assert!(
+            workflow.contains("runs-on: [self-hosted, Linux, X64, ubuntu-latest]"),
+            "{name} workflow must retain an explicit self-hosted Linux selector"
+        );
+    }
+    for workflow in [&rust, &python, &docker, &pre_commit] {
+        assert!(
+            workflow.contains("github.event.pull_request.head.repo.full_name == github.repository"),
+            "self-hosted code execution must skip pull requests from another repository"
+        );
+    }
+    assert!(
+        dependabot.contains("github.actor == 'dependabot[bot]'")
+            && dependabot
+                .contains("github.event.pull_request.head.repo.full_name == github.repository"),
+        "credentialed Dependabot automation must require the internal bot pull request"
+    );
+    for required in [
+        "runs-on: [self-hosted, windows, x64]",
+        "runner: [self-hosted, macos, x64]",
+        "runner: [self-hosted, macos, arm64]",
+    ] {
+        assert!(
+            python.contains(required),
+            "Python release workflow must keep a native self-hosted platform gate: {required}"
         );
     }
 }

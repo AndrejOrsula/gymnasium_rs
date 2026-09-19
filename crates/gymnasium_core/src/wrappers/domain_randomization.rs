@@ -17,12 +17,11 @@
 //! Without that, every seeded comparison across a randomization boundary would differ for a
 //! reason unrelated to the parameters.
 
-use rand::rngs::StdRng;
-
-use super::param_sampler::{sampler_rng, ParamSampler};
+use super::param_sampler::{sampler_rng, ParamSampler, SamplerRng};
 use crate::{
     env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn},
-    EnvParams, ParameterizedEnv, Result,
+    utils::error::catch_provider_call,
+    EnvParams, EnvironmentOperation, GymnasiumError, MutationDisposition, ParameterizedEnv, Result,
 };
 
 /// An environment that draws a fresh parameter set at every reset.
@@ -33,7 +32,9 @@ where
     env: E,
     sampler: ParamSampler<E::Params>,
     base: E::Params,
-    rng: StdRng,
+    rng: SamplerRng,
+    disposition: MutationDisposition,
+    close_started: bool,
 }
 
 impl<E> DomainRandomization<E>
@@ -54,6 +55,8 @@ where
             sampler,
             base,
             rng: sampler_rng(None),
+            disposition: MutationDisposition::Unchanged,
+            close_started: false,
         }
     }
 
@@ -82,14 +85,85 @@ where
         &self.sampler
     }
 
-    /// Draw and install one level. Skipped entirely for an empty sampler, so an empty
-    /// randomization performs no write at all rather than writing the base back.
-    fn resample(&mut self) -> Result<()> {
-        if self.sampler.is_empty() {
-            return Ok(());
+    /// The last known provider disposition.
+    #[must_use]
+    pub const fn disposition(&self) -> MutationDisposition {
+        self.disposition
+    }
+
+    fn ensure_operable(&self, operation: EnvironmentOperation) -> Result<()> {
+        if matches!(self.disposition, MutationDisposition::Unchanged) {
+            Ok(())
+        } else {
+            Err(GymnasiumError::EnvironmentOperationError {
+                operation,
+                disposition: self.disposition,
+                source: Box::new(GymnasiumError::EnvLifecycleError(
+                    "domain-randomization provider state is not known healthy; reconstruct before reuse"
+                        .to_string(),
+                )),
+            })
         }
-        let params = self.sampler.sample(&self.base, &mut self.rng)?;
-        self.env.set_params(params)
+    }
+
+    fn fail_operation<T>(
+        &mut self,
+        operation: EnvironmentOperation,
+        source: GymnasiumError,
+    ) -> Result<T> {
+        self.disposition = if matches!(operation, EnvironmentOperation::Close) {
+            MutationDisposition::Closed
+        } else {
+            MutationDisposition::ProviderUnknown
+        };
+        Err(GymnasiumError::EnvironmentOperationError {
+            operation,
+            disposition: MutationDisposition::ProviderUnknown,
+            source: Box::new(source),
+        })
+    }
+
+    /// Stage one level and prove its reset request before crossing into the
+    /// provider. The sampler and candidate remain local until every check has
+    /// passed, so sampling and validation failures leave both unchanged.
+    fn prepare_reset(
+        &self,
+        options: &ResetOptions,
+        rng: &mut SamplerRng,
+    ) -> Result<(E::Params, bool)> {
+        catch_provider_call(EnvironmentOperation::Reset, || {
+            self.env.preflight_reset_with(options)
+        })?;
+        let request = if options.info().is_empty()
+            || options.info().keys().any(|key| {
+                matches!(
+                    key.as_str(),
+                    crate::PARAMS_KEY | crate::INITIAL_STATE_KEY | crate::TAG_KEY
+                )
+            }) {
+            Some(options.native_scalar_reset_reserved()?)
+        } else {
+            None
+        };
+        let mut params = if self.sampler.is_empty() {
+            self.env.params().clone()
+        } else {
+            catch_provider_call(EnvironmentOperation::SetParams, || {
+                self.sampler.sample(&self.base, rng)
+            })?
+        };
+        if let Some(map) = request.as_ref().and_then(|request| request.params) {
+            params.apply_map(map, true)?;
+        }
+        catch_provider_call(EnvironmentOperation::Reset, || {
+            self.env.validate_reset_candidate(
+                &params,
+                request
+                    .as_ref()
+                    .and_then(|request| request.initial_state.as_deref()),
+            )
+        })?;
+        Ok((params, !self.sampler.is_empty()))
     }
 }
 
@@ -126,7 +200,11 @@ where
     where
         Self: Sized,
     {
-        let step = self.env.step(action)?;
+        self.ensure_operable(EnvironmentOperation::Step)?;
+        let step = match catch_provider_call(EnvironmentOperation::Step, || self.env.step(action)) {
+            Ok(step) => step,
+            Err(source) => return self.fail_operation(EnvironmentOperation::Step, source),
+        };
         Ok(StepReturn {
             observation: step.observation,
             reward: step.reward,
@@ -140,40 +218,80 @@ where
     where
         Self: Sized,
     {
-        self.resample()?;
-        let reset = self.env.reset()?;
-        Ok(ResetReturn {
-            observation: reset.observation,
-            info: reset.info,
-        })
+        self.reset_with(ResetOptions::new())
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        // Reseed the sampler from a DERIVED stream before drawing, so a seeded reset is
-        // reproducible while the environment's own stream is left exactly where the caller's seed
-        // puts it. The environment then receives the caller's options untouched, which means an
-        // explicit `params` entry in those options wins: a caller pinning a level is replaying
-        // something, and a replay must not be overwritten by a fresh draw.
+        self.ensure_operable(EnvironmentOperation::Reset)?;
+        // Stage the sampler stream and candidate first. The provider sees
+        // reset options only after the candidate has passed parameter and
+        // initial-state preflight. Explicit params are consumed after the
+        // successful install, so replay wins without a second setter call.
+        let mut staged_rng = SamplerRng::deserialize_state(&self.rng.serialize_state());
         if let Some(seed) = options.seed() {
-            self.rng = sampler_rng(Some(seed));
+            staged_rng = sampler_rng(Some(seed));
         }
-        self.resample()?;
-        let reset = self.env.reset_with(options)?;
+        let (params, install) = self.prepare_reset(&options, &mut staged_rng)?;
+        self.rng = staged_rng;
+        if install {
+            if let Err(source) = catch_provider_call(EnvironmentOperation::SetParams, || {
+                self.env.set_params(params)
+            }) {
+                return self.fail_operation(EnvironmentOperation::SetParams, source);
+            }
+        }
+        let reset_options = if install {
+            options.without_reserved_params()
+        } else {
+            options
+        };
+        let reset = match catch_provider_call(EnvironmentOperation::Reset, || {
+            self.env.reset_with(reset_options)
+        }) {
+            Ok(reset) => reset,
+            Err(source) => return self.fail_operation(EnvironmentOperation::Reset, source),
+        };
+        self.disposition = MutationDisposition::Unchanged;
         Ok(ResetReturn {
             observation: reset.observation,
             info: reset.info,
         })
     }
 
+    fn preflight_reset_with(&self, options: &ResetOptions) -> Result<()> {
+        self.ensure_operable(EnvironmentOperation::Reset)?;
+        self.env.preflight_reset_with(options)
+    }
+
     fn render(&mut self) -> Result<RenderOutput> {
-        self.env.render()
+        self.ensure_operable(EnvironmentOperation::Render)?;
+        match catch_provider_call(EnvironmentOperation::Render, || self.env.render()) {
+            Ok(output) => Ok(output),
+            Err(source) => self.fail_operation(EnvironmentOperation::Render, source),
+        }
     }
 
     fn close(&mut self) -> Result<()> {
-        self.env.close()
+        if self.close_started {
+            return Err(GymnasiumError::EnvironmentOperationError {
+                operation: EnvironmentOperation::Close,
+                disposition: MutationDisposition::Closed,
+                source: Box::new(GymnasiumError::EnvLifecycleError(
+                    "domain-randomization close was already attempted".to_string(),
+                )),
+            });
+        }
+        self.close_started = true;
+        match catch_provider_call(EnvironmentOperation::Close, || self.env.close()) {
+            Ok(()) => {
+                self.disposition = MutationDisposition::Closed;
+                Ok(())
+            }
+            Err(source) => self.fail_operation(EnvironmentOperation::Close, source),
+        }
     }
 
     fn render_fps(&self) -> Option<u32> {
@@ -197,8 +315,22 @@ where
         self.env.validate_params(params)
     }
 
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        initial_state: Option<&[f64]>,
+    ) -> crate::Result<()> {
+        self.env.validate_reset_candidate(params, initial_state)
+    }
+
     fn set_params(&mut self, params: Self::Params) -> Result<()> {
-        self.env.set_params(params)
+        self.ensure_operable(EnvironmentOperation::SetParams)?;
+        match catch_provider_call(EnvironmentOperation::SetParams, || {
+            self.env.set_params(params)
+        }) {
+            Ok(()) => Ok(()),
+            Err(source) => self.fail_operation(EnvironmentOperation::SetParams, source),
+        }
     }
 
     fn params_schema() -> crate::ParamSchema

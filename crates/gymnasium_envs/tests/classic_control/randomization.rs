@@ -8,12 +8,20 @@
 //! actually accepts. The success flag must be off unless asked for, and must appear only on the
 //! step that terminates.
 
-use std::collections::BTreeMap;
+use std::{
+    collections::BTreeMap,
+    sync::{
+        atomic::{AtomicBool, AtomicUsize, Ordering},
+        Arc,
+    },
+};
 
 use gymnasium_core::{
-    DomainRandomization, Env, EnvParams, InfoValue, ParamDistribution, ParamSampler,
-    ParameterizedEnv, ResetOptions, SyncVectorEnv, VectorAutoResetMode, VectorDomainRandomization,
-    VectorEnv, VectorResetOptions,
+    DomainRandomization, Env, EnvParams, EnvironmentOperation, GymnasiumError, GymnasiumResult,
+    InfoValue, MutationDisposition, ParamDistribution, ParamSampler, ParameterizedEnv,
+    RenderOutput, ResetOptions, ResetReturn, SamplerRng, StepReturn, SyncVectorEnv, TimeLimit,
+    VectorAutoResetMode, VectorDomainRandomization, VectorEnv, VectorResetOptions, WrappedEnv,
+    Wrapper, PARAMS_KEY,
 };
 use gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
 use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
@@ -21,10 +29,202 @@ use gymnasium_envs::{
     AcrobotEnv, CartPoleEnv, MountainCarConfig, MountainCarContinuousConfig,
     MountainCarContinuousEnv, MountainCarEnv, PendulumConfig, PendulumEnv, PointMassEnv,
 };
-use rand::{make_rng, rngs::StdRng, SeedableRng};
+use rand::{make_rng, SeedableRng};
 
 fn pendulum() -> PendulumEnv {
     PendulumEnv::new(PendulumConfig::default().with_seed(9)).unwrap()
+}
+
+fn sequence_sampler(counter: &Arc<AtomicUsize>) -> ParamSampler<PendulumParams> {
+    let counter = Arc::clone(counter);
+    ParamSampler::new()
+        .with(
+            "gravity",
+            ParamDistribution::Custom(Arc::new(move |_| {
+                counter.fetch_add(1, Ordering::SeqCst) as f64 + 1.0
+            })),
+        )
+        .unwrap()
+}
+
+fn limited_pendulum(seed: u64, params: PendulumParams) -> WrappedEnv<PendulumEnv> {
+    limited_pendulum_with_limit(seed, params, 1)
+}
+
+fn limited_pendulum_with_limit(
+    seed: u64,
+    params: PendulumParams,
+    max_steps: u64,
+) -> WrappedEnv<PendulumEnv> {
+    WrappedEnv::new(
+        PendulumEnv::new(
+            PendulumConfig::default()
+                .with_seed(seed)
+                .with_params(params),
+        )
+        .unwrap(),
+    )
+    .with_wrapper(TimeLimit::new(max_steps))
+}
+
+fn two_pendulum_actions() -> ndarray::Array<f32, ndarray::IxDyn> {
+    gymnasium_core::batch_tensors(&[
+        PendulumEnv::action(0.0).unwrap(),
+        PendulumEnv::action(0.0).unwrap(),
+    ])
+    .unwrap()
+}
+
+struct FailingReset {
+    fail: Arc<AtomicBool>,
+}
+
+impl Wrapper<PendulumEnv> for FailingReset {
+    fn pre_reset(&mut self, _env: &PendulumEnv) -> GymnasiumResult<()> {
+        if self.fail.load(Ordering::SeqCst) {
+            return Err(GymnasiumError::ValueError(
+                "injected randomization reset failure".to_string(),
+            ));
+        }
+        Ok(())
+    }
+}
+
+struct CountingPendulum {
+    inner: PendulumEnv,
+    setter_calls: Arc<AtomicUsize>,
+    refuse_after_first: bool,
+}
+
+impl CountingPendulum {
+    fn new(seed: u64, setter_calls: Arc<AtomicUsize>, refuse_after_first: bool) -> Self {
+        Self {
+            inner: PendulumEnv::new(PendulumConfig::default().with_seed(seed)).unwrap(),
+            setter_calls,
+            refuse_after_first,
+        }
+    }
+}
+
+impl Env for CountingPendulum {
+    type DType = <PendulumEnv as Env>::DType;
+    type TensorLike = <PendulumEnv as Env>::TensorLike;
+    type ActionDType = <PendulumEnv as Env>::ActionDType;
+    type ActionTensorLike = <PendulumEnv as Env>::ActionTensorLike;
+    type Config = PendulumConfig;
+    type ActionSpace = <PendulumEnv as Env>::ActionSpace;
+    type ObservationSpace = <PendulumEnv as Env>::ObservationSpace;
+    type RewardType = <PendulumEnv as Env>::RewardType;
+    type InfoType = <PendulumEnv as Env>::InfoType;
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        self.inner.action_space()
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        self.inner.observation_space()
+    }
+
+    fn new(cfg: Self::Config) -> GymnasiumResult<Self>
+    where
+        Self: Sized,
+    {
+        Ok(Self {
+            inner: PendulumEnv::new(cfg)?,
+            setter_calls: Arc::new(AtomicUsize::new(0)),
+            refuse_after_first: false,
+        })
+    }
+
+    fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>>
+    where
+        Self: Sized,
+    {
+        let step = self.inner.step(action)?;
+        Ok(StepReturn {
+            observation: step.observation,
+            reward: step.reward,
+            terminated: step.terminated,
+            truncated: step.truncated,
+            info: step.info,
+        })
+    }
+
+    fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        let reset = self.inner.reset()?;
+        Ok(ResetReturn {
+            observation: reset.observation,
+            info: reset.info,
+        })
+    }
+
+    fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
+        self.inner.preflight_reset_with(options)
+    }
+
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        if options.info().contains_key(PARAMS_KEY) {
+            let request = options.native_scalar_reset()?;
+            if let Some(map) = request.params {
+                let mut params = *self.params();
+                params.apply_map(map, true)?;
+                self.set_params(params)?;
+            }
+        }
+        let reset = self.inner.reset_with(options)?;
+        Ok(ResetReturn {
+            observation: reset.observation,
+            info: reset.info,
+        })
+    }
+
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        self.inner.render()
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        self.inner.render_fps()
+    }
+
+    fn close(&mut self) -> GymnasiumResult<()> {
+        self.inner.close()
+    }
+}
+
+impl ParameterizedEnv for CountingPendulum {
+    type Params = PendulumParams;
+
+    fn params(&self) -> &Self::Params {
+        self.inner.params()
+    }
+
+    fn validate_params(&self, params: &Self::Params) -> GymnasiumResult<()> {
+        self.inner.validate_params(params)
+    }
+
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        initial_state: Option<&[f64]>,
+    ) -> GymnasiumResult<()> {
+        self.inner.validate_reset_candidate(params, initial_state)
+    }
+
+    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
+        let calls = self.setter_calls.fetch_add(1, Ordering::SeqCst) + 1;
+        if self.refuse_after_first && calls > 1 {
+            return Err(GymnasiumError::ValueError(
+                "setter called twice for one reset".to_string(),
+            ));
+        }
+        self.inner.set_params(params)
+    }
 }
 
 /// A seeded sampler replays: the same seed draws the same levels in the same order.
@@ -51,7 +251,7 @@ fn a_seeded_sampler_replays_exactly() {
         .unwrap();
 
     let draw = |seed: u64| -> Vec<Vec<f64>> {
-        let mut rng = StdRng::seed_from_u64(seed);
+        let mut rng = SamplerRng::seed_from_u64(seed);
         let base = PendulumParams::defaults();
         (0..8)
             .map(|_| sampler.sample(&base, &mut rng).unwrap().to_values())
@@ -71,7 +271,7 @@ fn a_draw_outside_the_domain_is_an_error_and_never_a_clamp() {
         .with("mass", ParamDistribution::Fixed(-1.0))
         .unwrap();
     let error = sampler
-        .sample(&PendulumParams::defaults(), &mut make_rng::<StdRng>())
+        .sample(&PendulumParams::defaults(), &mut make_rng::<SamplerRng>())
         .unwrap_err()
         .to_string();
     assert!(error.contains("domain"), "{error}");
@@ -87,7 +287,7 @@ fn a_draw_that_breaks_a_cross_field_rule_is_refused() {
     let error = sampler
         .sample(
             &MountainCarContinuousParams::defaults(),
-            &mut make_rng::<StdRng>(),
+            &mut make_rng::<SamplerRng>(),
         )
         .unwrap_err()
         .to_string();
@@ -122,7 +322,7 @@ fn the_default_sampler_covers_every_dynamic_field() {
     );
     for _ in 0..64 {
         sampler
-            .sample(&PendulumParams::defaults(), &mut make_rng::<StdRng>())
+            .sample(&PendulumParams::defaults(), &mut make_rng::<SamplerRng>())
             .expect("a draw from the declared default ranges must always be valid");
     }
 }
@@ -248,6 +448,96 @@ fn an_explicit_level_in_the_reset_options_wins_over_the_draw() {
     assert_eq!(env.params().gravity, 7.25);
 }
 
+#[test]
+fn scalar_provider_reset_failure_marks_randomizer_unknown() {
+    let fail = Arc::new(AtomicBool::new(false));
+    let base = WrappedEnv::new(pendulum()).with_wrapper(FailingReset { fail: fail.clone() });
+    let sampler = ParamSampler::<PendulumParams>::new()
+        .with("gravity", ParamDistribution::Fixed(5.0))
+        .unwrap();
+    let mut env = DomainRandomization::new(base, sampler);
+    env.reset().unwrap();
+
+    fail.store(true, Ordering::SeqCst);
+    let error = match env.reset() {
+        Ok(_) => panic!("provider reset failure must be reported"),
+        Err(error) => error,
+    };
+    assert!(matches!(
+        error,
+        GymnasiumError::EnvironmentOperationError {
+            operation: EnvironmentOperation::Reset,
+            disposition: MutationDisposition::ProviderUnknown,
+            ..
+        }
+    ));
+    assert_eq!(env.disposition(), MutationDisposition::ProviderUnknown);
+    assert!(matches!(
+        env.step(PendulumEnv::action(0.0).unwrap()),
+        Err(GymnasiumError::EnvironmentOperationError {
+            operation: EnvironmentOperation::Step,
+            disposition: MutationDisposition::ProviderUnknown,
+            ..
+        })
+    ));
+}
+
+#[test]
+fn scalar_randomization_consumes_reserved_params_after_one_setter_call() {
+    let setter_calls = Arc::new(AtomicUsize::new(0));
+    let base = CountingPendulum::new(9, setter_calls.clone(), true);
+    let sampler = ParamSampler::<PendulumParams>::new()
+        .with("gravity", ParamDistribution::Fixed(5.0))
+        .unwrap();
+    let mut env = DomainRandomization::new(base, sampler);
+    let options = ResetOptions::new().with_info(BTreeMap::from([(
+        PARAMS_KEY.to_string(),
+        InfoValue::Map(BTreeMap::from([(
+            "gravity".to_string(),
+            InfoValue::F64(7.25),
+        )])),
+    )]));
+
+    env.reset_with(options)
+        .expect("reserved params must be consumed after installation");
+    assert_eq!(setter_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(env.params().gravity, 7.25);
+}
+
+#[test]
+fn vector_randomization_consumes_reserved_params_after_one_setter_call_per_lane() {
+    let first_calls = Arc::new(AtomicUsize::new(0));
+    let second_calls = Arc::new(AtomicUsize::new(0));
+    let envs = SyncVectorEnv::from_envs(
+        vec![
+            CountingPendulum::new(1, first_calls.clone(), true),
+            CountingPendulum::new(2, second_calls.clone(), true),
+        ],
+        VectorAutoResetMode::Disabled,
+    )
+    .unwrap();
+    let sampler = ParamSampler::<PendulumParams>::new()
+        .with("gravity", ParamDistribution::Fixed(5.0))
+        .unwrap();
+    let mut env = VectorDomainRandomization::new(envs, sampler).unwrap();
+    let worker_options = [7.25, 8.5].map(|gravity| {
+        ResetOptions::new().with_info(BTreeMap::from([(
+            PARAMS_KEY.to_string(),
+            InfoValue::Map(BTreeMap::from([(
+                "gravity".to_string(),
+                InfoValue::F64(gravity),
+            )])),
+        )]))
+    });
+
+    env.reset(VectorResetOptions::new().with_worker_options(worker_options))
+        .expect("reserved params must be consumed after per-lane installation");
+    assert_eq!(first_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(second_calls.load(Ordering::SeqCst), 1);
+    assert_eq!(env.worker_params(0).unwrap().gravity, 7.25);
+    assert_eq!(env.worker_params(1).unwrap().gravity, 8.5);
+}
+
 /// The vector wrapper gives every lane its own level and redraws exactly the lanes that ended.
 #[test]
 fn the_vector_wrapper_redraws_only_the_lanes_that_ended() {
@@ -295,6 +585,168 @@ fn the_vector_wrapper_redraws_only_the_lanes_that_ended() {
         after_reset, after_step,
         "a lane that did not end must keep the level it is being scored under"
     );
+}
+
+fn limited_vector(
+    mode: VectorAutoResetMode,
+    counter: &Arc<AtomicUsize>,
+) -> VectorDomainRandomization<WrappedEnv<PendulumEnv>> {
+    let params = PendulumParams::default();
+    let envs = SyncVectorEnv::from_envs(
+        (0..2)
+            .map(|index| limited_pendulum(index as u64, params))
+            .collect::<Vec<_>>(),
+        mode,
+    )
+    .unwrap();
+    VectorDomainRandomization::new(envs, sequence_sampler(counter)).unwrap()
+}
+
+#[test]
+fn vector_randomization_prepares_next_step_only_at_the_next_reset() {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let mut env = limited_vector(VectorAutoResetMode::NextStep, &counter);
+    env.reset(VectorResetOptions::new().with_worker_seeds([Some(1), Some(2)]))
+        .unwrap();
+    assert_eq!(
+        (0..2)
+            .map(|lane| env.worker_params(lane).unwrap().gravity)
+            .collect::<Vec<_>>(),
+        vec![1.0, 2.0]
+    );
+
+    let first = env.step(two_pendulum_actions()).unwrap();
+    assert_eq!(first.truncations, vec![true, true]);
+    assert_eq!(first.auto_reset_mask, vec![false, false]);
+    assert_eq!(
+        (0..2)
+            .map(|lane| env.worker_params(lane).unwrap().gravity)
+            .collect::<Vec<_>>(),
+        vec![1.0, 2.0],
+        "a completed lane keeps its level until the reset boundary"
+    );
+
+    let second = env.step(two_pendulum_actions()).unwrap();
+    assert_eq!(second.auto_reset_mask, vec![true, true]);
+    assert_eq!(
+        (0..2)
+            .map(|lane| env.worker_params(lane).unwrap().gravity)
+            .collect::<Vec<_>>(),
+        vec![3.0, 4.0]
+    );
+}
+
+#[test]
+fn vector_randomization_prepares_only_the_ended_lane_in_a_mixed_batch() {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let params = PendulumParams::default();
+    let envs = SyncVectorEnv::from_envs(
+        vec![
+            limited_pendulum_with_limit(1, params, 1),
+            limited_pendulum_with_limit(2, params, 2),
+        ],
+        VectorAutoResetMode::NextStep,
+    )
+    .unwrap();
+    let mut env = VectorDomainRandomization::new(envs, sequence_sampler(&counter)).unwrap();
+    env.reset(VectorResetOptions::new()).unwrap();
+    assert_eq!(
+        (0..2)
+            .map(|lane| env.worker_params(lane).unwrap().gravity)
+            .collect::<Vec<_>>(),
+        vec![1.0, 2.0]
+    );
+
+    let first = env.step(two_pendulum_actions()).unwrap();
+    assert_eq!(first.truncations, vec![true, false]);
+    assert_eq!(first.auto_reset_mask, vec![false, false]);
+    assert_eq!(env.worker_params(0).unwrap().gravity, 1.0);
+    assert_eq!(env.worker_params(1).unwrap().gravity, 2.0);
+
+    let second = env.step(two_pendulum_actions()).unwrap();
+    assert_eq!(second.auto_reset_mask, vec![true, false]);
+    assert_eq!(second.truncations, vec![false, true]);
+    assert_eq!(env.worker_params(0).unwrap().gravity, 3.0);
+    assert_eq!(env.worker_params(1).unwrap().gravity, 2.0);
+
+    let third = env.step(two_pendulum_actions()).unwrap();
+    assert_eq!(third.auto_reset_mask, vec![false, true]);
+    assert_eq!(env.worker_params(0).unwrap().gravity, 3.0);
+    assert_eq!(env.worker_params(1).unwrap().gravity, 4.0);
+}
+
+#[test]
+fn vector_randomization_prepares_same_step_after_terminal_data_is_staged() {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let mut env = limited_vector(VectorAutoResetMode::SameStep, &counter);
+    env.reset(VectorResetOptions::new()).unwrap();
+
+    let step = env.step(two_pendulum_actions()).unwrap();
+    assert_eq!(step.truncations, vec![true, true]);
+    assert_eq!(step.auto_reset_mask, vec![true, true]);
+    assert_eq!(step.final_observation_mask, vec![true, true]);
+    assert_eq!(
+        (0..2)
+            .map(|lane| env.worker_params(lane).unwrap().gravity)
+            .collect::<Vec<_>>(),
+        vec![3.0, 4.0],
+        "same-step preparation follows each successful terminal step"
+    );
+}
+
+#[test]
+fn disabled_vector_randomization_waits_for_an_explicit_selected_reset() {
+    let counter = Arc::new(AtomicUsize::new(0));
+    let mut env = limited_vector(VectorAutoResetMode::Disabled, &counter);
+    env.reset(VectorResetOptions::new()).unwrap();
+    env.step(two_pendulum_actions()).unwrap();
+    assert_eq!(
+        (0..2)
+            .map(|lane| env.worker_params(lane).unwrap().gravity)
+            .collect::<Vec<_>>(),
+        vec![1.0, 2.0]
+    );
+
+    let reset = env
+        .reset(VectorResetOptions::new().with_reset_mask([true, false]))
+        .unwrap();
+    assert_eq!(reset.reset_mask, vec![true, false]);
+    assert_eq!(
+        (0..2)
+            .map(|lane| env.worker_params(lane).unwrap().gravity)
+            .collect::<Vec<_>>(),
+        vec![3.0, 2.0],
+        "an explicit mask retargets only its selected lane"
+    );
+}
+
+#[test]
+fn vector_randomization_keeps_each_lane_construction_base() {
+    let first = PendulumParams {
+        mass: 1.0,
+        ..PendulumParams::default()
+    };
+    let second = PendulumParams {
+        mass: 2.0,
+        ..PendulumParams::default()
+    };
+    let envs = SyncVectorEnv::from_envs(
+        vec![
+            PendulumEnv::new(PendulumConfig::default().with_params(first)).unwrap(),
+            PendulumEnv::new(PendulumConfig::default().with_params(second)).unwrap(),
+        ],
+        VectorAutoResetMode::NextStep,
+    )
+    .unwrap();
+    let sampler = ParamSampler::<PendulumParams>::new()
+        .with("gravity", ParamDistribution::Fixed(5.0))
+        .unwrap();
+    let mut env = VectorDomainRandomization::new(envs, sampler).unwrap();
+    env.reset(VectorResetOptions::new()).unwrap();
+    assert_eq!(env.worker_params(0).unwrap().mass, 1.0);
+    assert_eq!(env.worker_params(1).unwrap().mass, 2.0);
+    assert_eq!(env.worker_params(0).unwrap().gravity, 5.0);
+    assert_eq!(env.worker_params(1).unwrap().gravity, 5.0);
 }
 
 /// The physics surface and the design surface are different spaces, and each describes what its
@@ -503,8 +955,8 @@ fn invalid_distributions_return_errors_without_advancing_rng() {
         ParamDistribution::Choice(vec![f64::INFINITY]),
     ];
     for distribution in distributions {
-        let mut rng = StdRng::seed_from_u64(8);
-        let mut expected = StdRng::seed_from_u64(8);
+        let mut rng = SamplerRng::seed_from_u64(8);
+        let mut expected = SamplerRng::seed_from_u64(8);
         let sampler = ParamSampler::<PendulumParams>::new()
             .with("gravity", distribution)
             .unwrap();
@@ -528,9 +980,65 @@ fn invalid_custom_sample_is_rejected() {
             )
             .unwrap();
         assert!(sampler
-            .sample(&PendulumParams::defaults(), &mut StdRng::seed_from_u64(3))
+            .sample(
+                &PendulumParams::defaults(),
+                &mut SamplerRng::seed_from_u64(3)
+            )
             .is_err());
     }
+}
+
+#[test]
+fn rejected_custom_draws_and_panics_leave_the_sampler_stream_unchanged() {
+    use rand::RngExt;
+
+    let mut rng = SamplerRng::seed_from_u64(23);
+    let mut expected = SamplerRng::seed_from_u64(23);
+    let sampler = ParamSampler::<PendulumParams>::new()
+        .with(
+            "gravity",
+            ParamDistribution::Custom(Arc::new(|rng| {
+                let _ = rng.random::<u64>();
+                f64::NAN
+            })),
+        )
+        .unwrap();
+    assert!(sampler
+        .sample(&PendulumParams::defaults(), &mut rng)
+        .is_err());
+    assert_eq!(rng.random::<u64>(), expected.random::<u64>());
+
+    let mut rng = SamplerRng::seed_from_u64(25);
+    let mut expected = SamplerRng::seed_from_u64(25);
+    let sampler = ParamSampler::<MountainCarContinuousParams>::new()
+        .with(
+            "reset_low",
+            ParamDistribution::Custom(Arc::new(|rng| {
+                let _ = rng.random::<u64>();
+                0.0
+            })),
+        )
+        .unwrap();
+    assert!(sampler
+        .sample(&MountainCarContinuousParams::defaults(), &mut rng)
+        .is_err());
+    assert_eq!(rng.random::<u64>(), expected.random::<u64>());
+
+    let mut rng = SamplerRng::seed_from_u64(24);
+    let mut expected = SamplerRng::seed_from_u64(24);
+    let sampler = ParamSampler::<PendulumParams>::new()
+        .with(
+            "gravity",
+            ParamDistribution::Custom(Arc::new(|rng| {
+                let _ = rng.random::<u64>();
+                panic!("custom sampler panic")
+            })),
+        )
+        .unwrap();
+    assert!(sampler
+        .sample(&PendulumParams::defaults(), &mut rng)
+        .is_err());
+    assert_eq!(rng.random::<u64>(), expected.random::<u64>());
 }
 
 #[test]
@@ -547,8 +1055,8 @@ fn later_invalid_distribution_is_admitted_before_any_draw() {
         .unwrap()
         .with("mass", ParamDistribution::Choice(vec![]))
         .unwrap();
-    let mut rng = StdRng::seed_from_u64(4);
-    let mut expected = StdRng::seed_from_u64(4);
+    let mut rng = SamplerRng::seed_from_u64(4);
+    let mut expected = SamplerRng::seed_from_u64(4);
     assert!(sampler
         .sample(&PendulumParams::defaults(), &mut rng)
         .is_err());

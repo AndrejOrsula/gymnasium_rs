@@ -679,6 +679,75 @@ mod acrobot {
     }
 
     #[test]
+    fn a_pinned_state_with_nonfinite_angles_is_refused() {
+        let mut env = env();
+        env.reset().unwrap();
+        let previous = env.state();
+
+        for (theta1, theta2, field) in [(f64::NAN, 0.0, "theta1"), (0.0, f64::INFINITY, "theta2")] {
+            let outcome = env.reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+                "initial_state".to_string(),
+                InfoValue::List(vec![
+                    InfoValue::F64(theta1),
+                    InfoValue::F64(theta2),
+                    InfoValue::F64(0.0),
+                    InfoValue::F64(0.0),
+                ]),
+            )])));
+            let error = match outcome {
+                Ok(_) => panic!("a non-finite {field} must be refused"),
+                Err(error) => error.to_string(),
+            };
+            assert!(error.contains(field), "{error}");
+            assert_eq!(env.state(), previous, "a rejected pin changes no state");
+        }
+    }
+
+    #[test]
+    fn an_invalid_reset_candidate_does_not_commit_seed_or_parameters() {
+        let mut subject = env();
+        let mut reference = env();
+        subject
+            .reset_with(ResetOptions::new().with_seed(11))
+            .unwrap();
+        reference
+            .reset_with(ResetOptions::new().with_seed(11))
+            .unwrap();
+        let previous_state = subject.state();
+
+        let error =
+            match subject.reset_with(ResetOptions::new().with_seed(99).with_info(BTreeMap::from([
+                (
+                    "params".to_string(),
+                    InfoValue::Map(BTreeMap::from([(
+                        "torque_magnitude".to_string(),
+                        InfoValue::F64(5.0),
+                    )])),
+                ),
+                (
+                    "initial_state".to_string(),
+                    InfoValue::List(vec![
+                        InfoValue::F64(f64::NAN),
+                        InfoValue::F64(0.0),
+                        InfoValue::F64(0.0),
+                        InfoValue::F64(0.0),
+                    ]),
+                ),
+            ]))) {
+                Ok(_) => panic!("an invalid reset candidate must be refused"),
+                Err(error) => error.to_string(),
+            };
+        assert!(error.contains("theta1"), "{error}");
+        assert_eq!(subject.state(), previous_state);
+        assert_eq!(subject.params().torque_magnitude, 1.0);
+
+        let next = subject.reset().unwrap();
+        let expected = reference.reset().unwrap();
+        assert_eq!(next.observation, expected.observation);
+        assert_eq!(next.info, expected.info);
+    }
+
+    #[test]
     fn space_defining_parameters_are_refused_after_construction() {
         let mut env = env();
         let mut params = *env.params();
@@ -731,6 +800,7 @@ fn pendulum_custom_static_bounds_match_spaces_and_initial_state() {
         let params = PendulumParams {
             max_speed: speed,
             max_torque: torque_limit,
+            dt: 0.1,
             ..PendulumParams::defaults()
         };
         let mut env = PendulumEnv::new(
@@ -741,6 +811,7 @@ fn pendulum_custom_static_bounds_match_spaces_and_initial_state() {
         .unwrap();
         let reset = env.reset().unwrap();
         assert!(env.observation_space().contains(&reset.observation));
+        assert_eq!(env.render_fps(), Some(10));
         assert!(env
             .action_space()
             .contains(&torque(torque_limit as f32 * 0.9)));
@@ -754,6 +825,69 @@ fn pendulum_custom_static_bounds_match_spaces_and_initial_state() {
         )
         .is_err());
     }
+    assert_eq!(
+        PendulumEnv::spec().unwrap().decision_interval(),
+        Some(std::time::Duration::from_millis(50)),
+        "registered EnvSpec keeps the type-level default interval"
+    );
+}
+
+#[test]
+fn finite_out_of_space_actions_clip_dynamics_but_narrow_raw_penalties_to_negative_infinity() {
+    use gymnasium_core::Space;
+    use gymnasium_envs::{
+        MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarContinuousState,
+        PointMassConfig, PointMassEnv, PointMassState,
+    };
+
+    // Gymnasium clips the action before dynamics but computes MountainCarContinuous's penalty
+    // from the raw action. The native reward is f32, so a finite f32::MAX penalty is finite in
+    // the f64 calculation and narrows to -infinity at the public reward boundary.
+    let initial_car = MountainCarContinuousState::new(-0.5, 0.0);
+    let mut extreme_car = MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default().with_initial_state(initial_car),
+    )
+    .unwrap();
+    let mut clipped_car = MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default().with_initial_state(initial_car),
+    )
+    .unwrap();
+    extreme_car.reset().unwrap();
+    clipped_car.reset().unwrap();
+    let extreme = extreme_car
+        .step(MountainCarContinuousEnv::action(f32::MAX).unwrap())
+        .unwrap();
+    let clipped = clipped_car
+        .step(MountainCarContinuousEnv::action(1.0).unwrap())
+        .unwrap();
+    assert_eq!(extreme_car.state(), clipped_car.state());
+    assert_eq!(extreme.observation, clipped.observation);
+    assert!(extreme.reward.is_infinite() && extreme.reward.is_sign_negative());
+    assert!(extreme_car
+        .observation_space()
+        .contains(&extreme.observation));
+
+    // PointMass follows the same raw-penalty rule for both dimensions. Its per-dimension clip
+    // remains finite and agrees with the corresponding in-space action.
+    let initial_point = PointMassState::new(0.0, 0.0, 0.0, 0.0);
+    let mut extreme_point =
+        PointMassEnv::new(PointMassConfig::default().with_initial_state(initial_point)).unwrap();
+    let mut clipped_point =
+        PointMassEnv::new(PointMassConfig::default().with_initial_state(initial_point)).unwrap();
+    extreme_point.reset().unwrap();
+    clipped_point.reset().unwrap();
+    let extreme = extreme_point
+        .step(PointMassEnv::action(f32::MAX, f32::MIN).unwrap())
+        .unwrap();
+    let clipped = clipped_point
+        .step(PointMassEnv::action(1.0, -2.0).unwrap())
+        .unwrap();
+    assert_eq!(extreme_point.state(), clipped_point.state());
+    assert_eq!(extreme.observation, clipped.observation);
+    assert!(extreme.reward.is_infinite() && extreme.reward.is_sign_negative());
+    assert!(extreme_point
+        .observation_space()
+        .contains(&extreme.observation));
 }
 
 #[test]

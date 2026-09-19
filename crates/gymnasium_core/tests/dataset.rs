@@ -3,7 +3,6 @@
 #[cfg(feature = "arrow")]
 use gymnasium_core::dataset::ArrowIpcTrajectoryWriter;
 use gymnasium_core::dataset::{TrajectoryBatch, TrajectoryWriter};
-#[cfg(feature = "arrow")]
 use gymnasium_core::DATASET_SCHEMA_VERSION;
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
@@ -796,6 +795,114 @@ fn metadata_and_jsonl_writer_preserve_schema_and_episode_records() {
         .nth(1)
         .unwrap()
         .contains("\"type\":\"episode\""));
+}
+
+fn unsupported_metadata_batch() -> TrajectoryBatch<f32, usize, f32> {
+    let mut metadata = serde_json::to_value(DatasetMetadata::new("future", "rs/test")).unwrap();
+    metadata["schema_version"] = serde_json::json!(DATASET_SCHEMA_VERSION + 1);
+    TrajectoryBatch::new(serde_json::from_value(metadata).unwrap(), Vec::new())
+}
+
+#[test]
+fn dataset_writers_reject_unsupported_metadata_before_output() {
+    let batch = unsupported_metadata_batch();
+
+    let mut jsonl_bytes = Vec::new();
+    let error = {
+        let mut jsonl_writer = JsonlTrajectoryWriter::new(&mut jsonl_bytes);
+        jsonl_writer.write_batch(&batch).unwrap_err()
+    };
+    assert!(
+        error.to_string().contains(&format!(
+            "Unsupported dataset schema version {}; expected {DATASET_SCHEMA_VERSION}",
+            DATASET_SCHEMA_VERSION + 1
+        )),
+        "{error}"
+    );
+    assert!(
+        jsonl_bytes.is_empty(),
+        "unsupported metadata emitted JSONL bytes"
+    );
+
+    #[cfg(feature = "arrow")]
+    {
+        let mut arrow_bytes = Vec::new();
+        let error = match ArrowIpcTrajectoryWriter::new(&mut arrow_bytes, &batch) {
+            Ok(_) => panic!("unsupported metadata created an Arrow writer"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains(&format!(
+                "Unsupported dataset schema version {}; expected {DATASET_SCHEMA_VERSION}",
+                DATASET_SCHEMA_VERSION + 1
+            )),
+            "{error}"
+        );
+        assert!(
+            arrow_bytes.is_empty(),
+            "unsupported metadata emitted Arrow bytes"
+        );
+
+        let valid_batch: TrajectoryBatch<f32, usize, f32> =
+            TrajectoryBatch::new(DatasetMetadata::new("valid", "rs/test"), Vec::new());
+        let expected_header = {
+            let mut bytes = Vec::new();
+            let writer = ArrowIpcTrajectoryWriter::new(&mut bytes, &valid_batch).unwrap();
+            drop(writer);
+            bytes
+        };
+        let mut arrow_stream = Vec::new();
+        {
+            let mut arrow_writer =
+                ArrowIpcTrajectoryWriter::new(&mut arrow_stream, &valid_batch).unwrap();
+            let error = arrow_writer.write_batch(&batch).unwrap_err();
+            assert!(error
+                .to_string()
+                .contains("Unsupported dataset schema version"));
+        }
+        assert_eq!(arrow_stream, expected_header);
+
+        let error = batch.to_arrow_record_batch().unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Unsupported dataset schema version"));
+
+        let jsonl_path = temp_path("gymnasium_dataset_future_metadata", "jsonl");
+        let arrow_path = temp_path("gymnasium_dataset_future_metadata", "arrow");
+        let sentinel = b"existing-output";
+        std::fs::write(&jsonl_path, sentinel).unwrap();
+        std::fs::write(&arrow_path, sentinel).unwrap();
+
+        let error = batch
+            .write_jsonl_and_arrow(Some(&jsonl_path), Some(&arrow_path))
+            .unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Unsupported dataset schema version"));
+        assert_eq!(std::fs::read(&jsonl_path).unwrap(), sentinel);
+        assert_eq!(std::fs::read(&arrow_path).unwrap(), sentinel);
+
+        let error = batch.write_arrow_ipc(&arrow_path).unwrap_err();
+        assert!(error
+            .to_string()
+            .contains("Unsupported dataset schema version"));
+        assert_eq!(std::fs::read(&arrow_path).unwrap(), sentinel);
+
+        std::fs::remove_file(jsonl_path).unwrap();
+        std::fs::remove_file(arrow_path).unwrap();
+
+        let append_path = temp_path("gymnasium_dataset_future_metadata_append", "jsonl");
+        std::fs::write(&append_path, sentinel).unwrap();
+        let error = {
+            let mut writer = JsonlTrajectoryWriter::append(&append_path).unwrap();
+            writer.write_batch(&batch).unwrap_err()
+        };
+        assert!(error
+            .to_string()
+            .contains("Unsupported dataset schema version"));
+        assert_eq!(std::fs::read(&append_path).unwrap(), sentinel);
+        std::fs::remove_file(append_path).unwrap();
+    }
 }
 
 #[test]
@@ -2284,6 +2391,113 @@ mod arrow_ingress {
             DatasetLimits::default().with_max_total_bytes(0),
             DatasetLimit::TotalBytes,
         );
+    }
+
+    #[test]
+    fn arrow_summary_charges_one_aggregate_json_budget_per_row() {
+        let mut row = reset_row(0);
+        row.reset_info = Some(
+            r#"{"values":{"a":{"U64":1},"b":{"U64":2},"c":{"U64":3},"d":{"U64":4}}}"#.to_string(),
+        );
+
+        let exact_path = write_rows(&[row.clone()], canonical_schema());
+        summarize_arrow_ipc_with_limits(
+            &exact_path,
+            DatasetLimits::default().with_max_json_elements(11),
+        )
+        .unwrap();
+        std::fs::remove_file(exact_path).unwrap();
+
+        let over_path = write_rows(&[row], canonical_schema());
+        let error = summarize_arrow_ipc_with_limits(
+            &over_path,
+            DatasetLimits::default().with_max_json_elements(10),
+        )
+        .unwrap_err();
+        match error {
+            GymnasiumError::DatasetLimitExceeded {
+                resource: DatasetLimit::JsonElements,
+                location,
+                ..
+            } => {
+                assert_eq!(location.batch_index(), Some(0));
+                assert_eq!(location.row_index(), Some(0));
+            }
+            other => panic!("expected aggregate JSON element limit error, got {other}"),
+        }
+        std::fs::remove_file(over_path).unwrap();
+
+        let mut transition = transition_row(0, 0, true);
+        transition.final_observation_shape = Some("[1]".to_string());
+        transition.final_observation_values = Some("[0.5]".to_string());
+        transition.info = Some(r#"{"values":{"x":{"U64":1}}}"#.to_string());
+        let exact_path = write_rows(&[reset_row(0), transition.clone()], canonical_schema());
+        summarize_arrow_ipc_with_limits(
+            &exact_path,
+            DatasetLimits::default().with_max_json_elements(9),
+        )
+        .unwrap();
+        std::fs::remove_file(exact_path).unwrap();
+
+        let over_path = write_rows(&[reset_row(0), transition], canonical_schema());
+        let error = summarize_arrow_ipc_with_limits(
+            &over_path,
+            DatasetLimits::default().with_max_json_elements(8),
+        )
+        .unwrap_err();
+        match error {
+            GymnasiumError::DatasetLimitExceeded {
+                resource: DatasetLimit::JsonElements,
+                location,
+                ..
+            } => {
+                assert_eq!(location.batch_index(), Some(0));
+                assert_eq!(location.row_index(), Some(1));
+            }
+            other => panic!("expected transition aggregate JSON limit error, got {other}"),
+        }
+        std::fs::remove_file(over_path).unwrap();
+    }
+
+    #[test]
+    fn arrow_summary_charges_raw_utf8_record_bytes_at_boundary_across_columns() {
+        let mut transition = transition_row(0, 0, true);
+        transition.final_observation_shape = Some("[1]".to_string());
+        transition.final_observation_values = Some(r#"["é"]"#.to_string());
+        transition.info = Some(r#"{"values":{"text":{"String":"é"}}}"#.to_string());
+        let rows = [reset_row(0), transition];
+
+        // The transition row's non-null UTF-8 strings total 72 raw bytes:
+        // fixed row/column text (28), final observation (9), and info (35).
+        let exact_path = write_rows(&rows, canonical_schema());
+        summarize_arrow_ipc_with_limits(
+            &exact_path,
+            DatasetLimits::default().with_max_record_bytes(72),
+        )
+        .unwrap();
+        std::fs::remove_file(exact_path).unwrap();
+
+        let over_path = write_rows(&rows, canonical_schema());
+        let error = summarize_arrow_ipc_with_limits(
+            &over_path,
+            DatasetLimits::default().with_max_record_bytes(71),
+        )
+        .unwrap_err();
+        match error {
+            GymnasiumError::DatasetLimitExceeded {
+                resource: DatasetLimit::RecordBytes,
+                limit,
+                observed,
+                location,
+            } => {
+                assert_eq!(limit, 71);
+                assert_eq!(observed, 72);
+                assert_eq!(location.batch_index(), Some(0));
+                assert_eq!(location.row_index(), Some(1));
+            }
+            other => panic!("expected raw UTF-8 record-byte limit error, got {other}"),
+        }
+        std::fs::remove_file(over_path).unwrap();
     }
 
     #[test]

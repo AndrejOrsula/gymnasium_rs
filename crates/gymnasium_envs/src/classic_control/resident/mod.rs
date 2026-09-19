@@ -6,8 +6,9 @@
 //! A resident env holds its whole state as device tensors and exposes an on-device observation
 //! (a pixel render for `ResidentPixelEnv`, a packed state vector for `ResidentContinuousEnv`)
 //! plus device-driven transitions (action lease in → reward/terminated/truncated/first leases
-//! out). The checked `step_device` door keeps the action payload on-device but synchronously reads
-//! reusable validation flags before mutation; the additive unsafe `step_device_unchecked` doors
+//! out). The checked `step_device` door synchronously reads reusable validation flags;
+//! `step_device_async` awaits those flags without blocking the browser event loop. Both keep
+//! the action payload on-device and validate before mutation. The unsafe `step_device_unchecked` doors
 //! provide the no-validation/deferred-validation path for callers that can prove raw-handle and
 //! value invariants. Generic trainers are written once over a trait and monomorphized per env:
 //! pixel envs over `ResidentPixelEnv`
@@ -21,7 +22,7 @@
 //! The unchecked doors are inherent methods on these five concrete WGPU types on purpose: their
 //! exact action domain, shape, and raw-handle provenance preconditions differ by environment.
 //! The generic traits remain checked, so generic resident consumers cannot silently skip the
-//! synchronous validation readback and no unsafe precondition is hidden behind trait dispatch.
+//! validation readback and no unsafe precondition is hidden behind trait dispatch.
 //!
 //! # Private seam map
 //!
@@ -69,7 +70,8 @@ pub(super) use runtime::{runtime_client, validate_buffer_bytes};
 #[cfg(feature = "cubecl-wgpu")]
 pub(super) use lease::{
     resident_lease, validate_device_continuous_action_buffer,
-    validate_device_discrete_action_buffer, validate_host_discrete_action_row,
+    validate_device_continuous_action_buffer_async, validate_device_discrete_action_buffer,
+    validate_device_discrete_action_buffer_async, validate_host_discrete_action_row,
     validate_host_discrete_action_rows, ActionValidationSpec,
 };
 
@@ -408,9 +410,32 @@ pub trait ResidentPixelEnv {
     ///
     /// The action's shape, dtype, recorded device selector and exact discrete values are validated
     /// before the environment kernel launch, so an action-validation `Err` leaves resident state
-    /// unchanged. Value validation uses a provider-side kernel because CubeCL does not expose a
-    /// fallible host read of an arbitrary device action without synchronizing it.
+    /// unchanged. Value validation uses a provider-side kernel; only its validity flags
+    /// cross to the host. Browser callers must use [`Self::step_device_async`].
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep>;
+
+    /// One checked step with asynchronous action-value readback.
+    ///
+    /// The bundled WGPU implementations validate the same metadata and values as
+    /// [`Self::step_device`] before advancing state. The owned action lease is retained
+    /// throughout validation. Dropping the future before admission leaves simulation
+    /// state and RNG unchanged; already-submitted validation readbacks retain their
+    /// resources until completion. Once validation succeeds, stepping has no further
+    /// await point and follows the synchronous provider health/error contract.
+    ///
+    /// Existing third-party implementors default to a typed unsupported-capability
+    /// error. There is no synchronous fallback and no `Send` guarantee on the future.
+    /// CubeCL 0.10 can still abort WASM on provider mapping/device-loss failures;
+    /// this API does not claim to contain those upstream aborts.
+    fn step_device_async(
+        &mut self,
+        _action: CubeClWgpuBuffer,
+    ) -> impl core::future::Future<Output = GymnasiumResult<DeviceStep>> + '_ {
+        core::future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
+            environment_id: std::any::type_name::<Self>().to_string(),
+            capability: "asynchronous resident stepping",
+        }))
+    }
 }
 
 /// A resident environment that can draw one UI-agnostic [`Scene`] per lane on the host.
@@ -585,9 +610,32 @@ pub trait ResidentContinuousEnv {
     ///
     /// The action's shape, dtype, recorded device selector and exact per-dimension values are
     /// validated before the environment kernel launch, so an action-validation `Err` leaves
-    /// resident state unchanged. Value validation uses a provider-side kernel because CubeCL does
-    /// not expose a fallible host read of an arbitrary device action without synchronizing it.
+    /// resident state unchanged. Value validation uses a provider-side kernel; only its validity
+    /// flags cross to the host. Browser callers must use [`Self::step_device_async`].
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep>;
+
+    /// One checked step with asynchronous action-value readback.
+    ///
+    /// The bundled WGPU implementations validate the same metadata and values as
+    /// [`Self::step_device`] before advancing state. The owned action lease is retained
+    /// throughout validation. Dropping the future before admission leaves simulation
+    /// state and RNG unchanged; already-submitted validation readbacks retain their
+    /// resources until completion. Once validation succeeds, stepping has no further
+    /// await point and follows the synchronous provider health/error contract.
+    ///
+    /// Existing third-party implementors default to a typed unsupported-capability
+    /// error. There is no synchronous fallback and no `Send` guarantee on the future.
+    /// CubeCL 0.10 can still abort WASM on provider mapping/device-loss failures;
+    /// this API does not claim to contain those upstream aborts.
+    fn step_device_async(
+        &mut self,
+        _action: CubeClWgpuBuffer,
+    ) -> impl core::future::Future<Output = GymnasiumResult<DeviceStep>> + '_ {
+        core::future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
+            environment_id: std::any::type_name::<Self>().to_string(),
+            capability: "asynchronous resident stepping",
+        }))
+    }
 }
 
 /// Upload a host `[N]` discrete action row as a typed device lease on `device`.

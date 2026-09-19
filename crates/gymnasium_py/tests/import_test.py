@@ -73,6 +73,26 @@ def test_vector_envs_unavailable_does_not_coerce_auto_reset_mode():
     assert auto_reset_mode.calls == 0
 
 
+def test_envs_unavailable_refuses_before_parameter_merge_hooks():
+    if gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is enabled")
+
+    class HostileDict(dict):
+        def __iter__(self):
+            raise AssertionError("parameter mapping iterator was inspected")
+
+        def items(self):
+            raise AssertionError("parameter mapping items hook was inspected")
+
+    params = HostileDict({"gravity": 5.0})
+    with pytest.raises(RuntimeError, match="envs"):
+        gymnasium_rs.make("rs/classic_control/cart_pole", params=params)
+    with pytest.raises(RuntimeError, match="envs"):
+        gymnasium_rs.make_vec(
+            "rs/classic_control/cart_pole", num_envs=10**12, params=params
+        )
+
+
 def test_unknown_env_reports_useful_error_when_envs_enabled():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")

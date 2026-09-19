@@ -18,6 +18,13 @@ ndarray = { workspace = true, optional = true }
 rand = { workspace = true }
 tracing = { workspace = true }
 
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dev-dependencies]
+# Keep the browser harness aligned with the runtime versions in Cargo.lock.
+js-sys = "=0.3.98"
+wasm-bindgen = "=0.2.121"
+wasm-bindgen-futures = "=0.4.71"
+wasm-bindgen-test = "=0.3.71"
+
 [features]
 default = ["ndarray"]
 ndarray = ["dep:ndarray", "gymnasium_core/ndarray"]

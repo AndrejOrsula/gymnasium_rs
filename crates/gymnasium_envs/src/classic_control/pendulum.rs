@@ -144,6 +144,15 @@ impl PendulumEnv {
             .map(finish_spec)
     }
 
+    pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        let params = self.cfg.params;
+        let min_reward = -(PI * PI
+            + 0.1 * params.max_speed * params.max_speed
+            + 0.001 * params.max_torque * params.max_torque);
+        spec.with_decision_interval(Duration::from_secs_f64(params.dt))?
+            .with_reward_range(Some(min_reward), Some(0.0))
+    }
+
     fn sample_initial_state(&mut self) -> PendulumState {
         let theta_bound = self.cfg.params.reset_theta_bound;
         let thetadot_bound = self.cfg.params.reset_thetadot_bound;
@@ -328,27 +337,33 @@ impl Env for PendulumEnv {
         self.reset_core()
     }
 
+    fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
+        options.native_scalar_reset().map(|_| ())
+    }
+
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        // Order matters and is fixed by the contract: reseed, then apply and validate parameters,
-        // then install or draw the initial state. Applying parameters after the draw would make a
-        // level's reset distribution take effect one episode late.
+        // Decode and validate the whole candidate before reseeding or publishing parameters.
         let request = options.native_scalar_reset()?;
-        if let Some(seed) = request.seed {
-            self.rng = seeded_rng(Some(seed));
-        }
+        let mut params = self.cfg.params;
         if let Some(map) = request.params {
-            let mut params = self.cfg.params;
             params.apply_map(map, true)?;
-            self.set_params(params)?;
         }
 
         let pinned = match &request.initial_state {
             Some(values) => Some(pendulum_state_from_values(values)?),
             None => None,
         };
+        self.validate_reset_candidate(&params, request.initial_state.as_deref())?;
+
+        if let Some(seed) = request.seed {
+            self.rng = seeded_rng(Some(seed));
+        }
+        if request.params.is_some() {
+            self.set_params(params)?;
+        }
         self.reset_core_with(pinned, request.tag)
     }
 
@@ -383,6 +398,19 @@ impl ParameterizedEnv for PendulumEnv {
 
     fn params(&self) -> &Self::Params {
         &self.cfg.params
+    }
+
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        initial_state: Option<&[f64]>,
+    ) -> GymnasiumResult<()> {
+        self.validate_params(params)?;
+        let Some(values) = initial_state else {
+            return Ok(());
+        };
+        let state = pendulum_state_from_values(values)?;
+        validate_pendulum_state(&state, params.max_speed)
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {

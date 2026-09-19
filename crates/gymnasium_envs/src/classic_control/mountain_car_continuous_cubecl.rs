@@ -28,6 +28,7 @@ use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, EnvParams, GymnasiumResult};
 
+use super::mountain_car_continuous_params as param_layout;
 use super::mountain_car_continuous_params::{
     MountainCarContinuousParams, MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT,
 };
@@ -57,8 +58,9 @@ impl super::resident::ResidentSceneEnv for WgpuResidentMountainCarContinuous {
 use super::resident::ResidentFailureStage;
 use super::resident::{
     catch_provider_panic, check_resident_params, hash_draw, launch_dims, resident_lease,
-    validate_buffer_bytes, validate_device_continuous_action_buffer, validate_launch_elements,
-    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore,
+    validate_buffer_bytes, validate_device_continuous_action_buffer,
+    validate_device_continuous_action_buffer_async, validate_launch_elements, ActionValidationSpec,
+    DeviceStep, ResidentContinuousEnv, ResidentCore,
 };
 
 /// Units per cube (mirrors the resident Pendulum block); bounds the cubecl thread count.
@@ -98,14 +100,18 @@ fn mcc_autoreset_step(
         // Per-lane parameters, one flat row of MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT slots per
         // lane. The indices are the ones `mountain_car_continuous_params` publishes; the host
         // test pins them against the schema.
-        let p = idx * 11;
+        let p = idx * MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT;
         if in_done[idx] == 1u32 {
             // RESET PATH: draw a fresh init state on-device (position in the reset range,
             // velocity 0).
             let ep = counters[idx * 2];
             let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
-            let reset_low = params[p + 4];
-            out_state[idx * 2] = hash_draw(base ^ 1u32, reset_low, params[p + 5] - reset_low);
+            let reset_low = params[p + param_layout::IDX_RESET_LOW];
+            out_state[idx * 2] = hash_draw(
+                base ^ 1u32,
+                reset_low,
+                params[p + param_layout::IDX_RESET_HIGH] - reset_low,
+            );
             out_state[idx * 2 + 1] = 0.0f32;
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
@@ -113,15 +119,15 @@ fn mcc_autoreset_step(
             counters[idx * 2] = ep + 1u32;
             counters[idx * 2 + 1] = 0u32;
         } else {
-            let power = params[p];
-            let gravity = params[p + 1];
-            let goal_pos = params[p + 2];
-            let goal_velocity = params[p + 3];
-            let min_pos = params[p + 6];
-            let max_pos = params[p + 7];
-            let max_speed = params[p + 8];
-            let min_action = params[p + 9];
-            let max_action = params[p + 10];
+            let power = params[p + param_layout::IDX_POWER];
+            let gravity = params[p + param_layout::IDX_GRAVITY];
+            let goal_pos = params[p + param_layout::IDX_GOAL_POSITION];
+            let goal_velocity = params[p + param_layout::IDX_GOAL_VELOCITY];
+            let min_pos = params[p + param_layout::IDX_MIN_POSITION];
+            let max_pos = params[p + param_layout::IDX_MAX_POSITION];
+            let max_speed = params[p + param_layout::IDX_MAX_SPEED];
+            let min_action = params[p + param_layout::IDX_MIN_ACTION];
+            let max_action = params[p + param_layout::IDX_MAX_ACTION];
 
             let position = in_state[idx * 2];
             let velocity = in_state[idx * 2 + 1];
@@ -210,11 +216,19 @@ fn classify_mcc_boundary(
         // The goal test MUST read the same two slots the step kernel reads. A baked copy here
         // would disagree with the kernel's own `done` the moment a lane was retargeted, and the
         // environment would report a step-cap truncation for an episode that reached its goal.
-        let p = idx * 11;
+        let p = idx * MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT;
         let position = state[idx * 2];
         let velocity = state[idx * 2 + 1];
-        let velocity_ok = select(velocity >= params[p + 3], 1u32, 0u32);
-        let goal = select(position >= params[p + 2], velocity_ok, 0u32);
+        let velocity_ok = select(
+            velocity >= params[p + param_layout::IDX_GOAL_VELOCITY],
+            1u32,
+            0u32,
+        );
+        let goal = select(
+            position >= params[p + param_layout::IDX_GOAL_POSITION],
+            velocity_ok,
+            0u32,
+        );
         let ended_at_goal = select(done[idx] == 1u32, goal, 0u32);
         out_terminated[idx] = ended_at_goal;
         out_truncated[idx] = select(
@@ -339,6 +353,26 @@ impl WgpuResidentMountainCarContinuous {
             check_resident_params(&params)?;
             self.core.set_lane_params(lane, &params.to_f32_values())
         }
+    }
+
+    /// Change selected lanes with one replacement parameter upload.
+    ///
+    /// All candidates and lane indices are validated before installation. Duplicate indices
+    /// are rejected; an empty batch performs no upload. Previously retained leases remain valid.
+    pub fn set_lanes_params(
+        &mut self,
+        updates: &[(usize, MountainCarContinuousParams)],
+    ) -> GymnasiumResult<()> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::SetParams)?;
+        let rows = updates
+            .iter()
+            .map(|(lane, params)| {
+                check_resident_params(params)?;
+                Ok((*lane, params.to_f32_values()))
+            })
+            .collect::<GymnasiumResult<Vec<_>>>()?;
+        self.core.set_lanes_params(&rows)
     }
 
     /// Last known resident mutation disposition. Provider failures are terminally gated as
@@ -557,6 +591,23 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
             self.core.device(),
             self.core.action_validation(),
         )
+        .map_err(|source| {
+            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
+        })?;
+        // SAFETY: the checked validator above established all action metadata and values.
+        unsafe { self.step_device_unchecked(action) }
+    }
+
+    async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
+        validate_device_continuous_action_buffer_async(
+            &action,
+            &[self.core.num_envs, Self::ACT_DIM],
+            self.core.device(),
+            self.core.action_validation(),
+        )
+        .await
         .map_err(|source| {
             ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
         })?;

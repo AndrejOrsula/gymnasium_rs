@@ -259,8 +259,8 @@ impl NativeTextPreview {
     ) -> GymnasiumResult<Self> {
         cfg.validate()?;
 
-        let spec = catalog.spec(cfg.env_id())?.clone();
         let mut frames = Vec::with_capacity(cfg.count());
+        let mut spec = None;
 
         for index in 0..cfg.count() {
             let env_seed = cfg.seed().checked_add(index as u64).ok_or_else(|| {
@@ -274,6 +274,10 @@ impl NativeTextPreview {
                     .with_render_mode(RenderMode::Text)
                     .with_params_map(cfg.params().clone()),
             )?;
+            let instance_spec = env.spec().clone();
+            if spec.is_none() {
+                spec = Some(instance_spec.clone());
+            }
             let frame = run_with_cleanup(
                 env,
                 |env| {
@@ -286,7 +290,7 @@ impl NativeTextPreview {
                     }
 
                     Ok(NativeTextFrame {
-                        title: format!("{} #{index}", spec.id()),
+                        title: format!("{} #{index}", instance_spec.id()),
                         text,
                         focused: cfg.focus() == Some(index),
                     })
@@ -296,7 +300,10 @@ impl NativeTextPreview {
             frames.push(frame);
         }
 
-        Ok(Self { spec, frames })
+        Ok(Self {
+            spec: spec.expect("validated preview count constructs at least one environment"),
+            frames,
+        })
     }
 
     #[must_use]

@@ -328,19 +328,19 @@ impl Env for MountainCarEnv {
         self.reset_core()
     }
 
+    fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
+        options.native_scalar_reset().map(|_| ())
+    }
+
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        // Reseed, then apply and validate parameters, then install or draw the state.
+        // Decode and validate the whole candidate before reseeding or publishing parameters.
         let request = options.native_scalar_reset()?;
-        if let Some(seed) = request.seed {
-            self.rng = seeded_rng(Some(seed));
-        }
+        let mut params = self.cfg.params;
         if let Some(map) = request.params {
-            let mut params = self.cfg.params;
             params.apply_map(map, true)?;
-            self.set_params(params)?;
         }
 
         let pinned = match &request.initial_state {
@@ -356,6 +356,14 @@ impl Env for MountainCarEnv {
             }
             None => None,
         };
+        self.validate_reset_candidate(&params, request.initial_state.as_deref())?;
+
+        if let Some(seed) = request.seed {
+            self.rng = seeded_rng(Some(seed));
+        }
+        if request.params.is_some() {
+            self.set_params(params)?;
+        }
         self.reset_core_with(pinned, request.tag)
     }
 
@@ -386,6 +394,35 @@ impl ParameterizedEnv for MountainCarEnv {
 
     fn params(&self) -> &Self::Params {
         &self.cfg.params
+    }
+
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        initial_state: Option<&[f64]>,
+    ) -> GymnasiumResult<()> {
+        self.validate_params(params)?;
+        let Some(values) = initial_state else {
+            return Ok(());
+        };
+        let [position, velocity] = values else {
+            return Err(GymnasiumError::ValueError(format!(
+                "MountainCar initial_state needs exactly 2 values [position, velocity], got {}",
+                values.len()
+            )));
+        };
+        validate_state_field(
+            "MountainCar",
+            "position",
+            *position,
+            params.min_position..=params.max_position,
+        )?;
+        validate_state_field(
+            "MountainCar",
+            "velocity",
+            *velocity,
+            -params.max_speed..=params.max_speed,
+        )
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {

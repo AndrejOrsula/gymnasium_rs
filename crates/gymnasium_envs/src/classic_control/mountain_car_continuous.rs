@@ -139,6 +139,13 @@ impl MountainCarContinuousEnv {
             .map(finish_spec)
     }
 
+    pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        let params = self.cfg.params;
+        let max_abs_action = params.min_action.abs().max(params.max_action.abs());
+        let min_reward = -0.1 * max_abs_action * max_abs_action;
+        spec.with_reward_range(Some(min_reward), Some(100.0))
+    }
+
     fn sample_initial_state(&mut self) -> MountainCarContinuousState {
         MountainCarContinuousState::new(
             self.rng
@@ -360,19 +367,19 @@ impl Env for MountainCarContinuousEnv {
         self.reset_core()
     }
 
+    fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
+        options.native_scalar_reset().map(|_| ())
+    }
+
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        // Reseed, then apply and validate parameters, then install or draw the state.
+        // Decode and validate the whole candidate before reseeding or publishing parameters.
         let request = options.native_scalar_reset()?;
-        if let Some(seed) = request.seed {
-            self.rng = seeded_rng(Some(seed));
-        }
+        let mut params = self.cfg.params;
         if let Some(map) = request.params {
-            let mut params = self.cfg.params;
             params.apply_map(map, true)?;
-            self.set_params(params)?;
         }
 
         let pinned = match &request.initial_state {
@@ -388,6 +395,14 @@ impl Env for MountainCarContinuousEnv {
             }
             None => None,
         };
+        self.validate_reset_candidate(&params, request.initial_state.as_deref())?;
+
+        if let Some(seed) = request.seed {
+            self.rng = seeded_rng(Some(seed));
+        }
+        if request.params.is_some() {
+            self.set_params(params)?;
+        }
         self.reset_core_with(pinned, request.tag)
     }
 
@@ -422,6 +437,35 @@ impl ParameterizedEnv for MountainCarContinuousEnv {
 
     fn params(&self) -> &Self::Params {
         &self.cfg.params
+    }
+
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        initial_state: Option<&[f64]>,
+    ) -> GymnasiumResult<()> {
+        self.validate_params(params)?;
+        let Some(values) = initial_state else {
+            return Ok(());
+        };
+        let [position, velocity] = values else {
+            return Err(GymnasiumError::ValueError(format!(
+                "MountainCarContinuous initial_state needs exactly 2 values [position, velocity], got {}",
+                values.len()
+            )));
+        };
+        validate_state_field(
+            "MountainCarContinuous",
+            "position",
+            *position,
+            params.min_position..=params.max_position,
+        )?;
+        validate_state_field(
+            "MountainCarContinuous",
+            "velocity",
+            *velocity,
+            -params.max_speed..=params.max_speed,
+        )
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {

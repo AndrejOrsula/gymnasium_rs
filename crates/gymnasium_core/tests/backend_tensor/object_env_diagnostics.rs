@@ -1,6 +1,94 @@
 //! Python env adapters over the object backend: space-translation and conversion rejection diagnostics with context-rich errors.
 
 #[cfg(all(feature = "python", not(feature = "numpy")))]
+use gymnasium_core::IntoInfo;
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+struct InfoPythonEnv(gymnasium_core::PythonEnv<f32>);
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+impl gymnasium_core::Env for InfoPythonEnv {
+    type DType = f32;
+    type TensorLike = gymnasium_core::PyTensor<f32>;
+    type ActionDType = f32;
+    type ActionTensorLike = gymnasium_core::PyTensor<f32>;
+    type Config = gymnasium_core::PythonEnvConfig;
+    type ActionSpace = gymnasium_core::DynSpaceSampleUniform<f32, Self::ActionTensorLike>;
+    type ObservationSpace = gymnasium_core::DynSpaceSampleUniform<f32, Self::TensorLike>;
+    type RewardType = f32;
+    type InfoType = gymnasium_core::Info;
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        self.0.action_space()
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        self.0.observation_space()
+    }
+
+    fn new(cfg: Self::Config) -> gymnasium_core::GymnasiumResult<Self>
+    where
+        Self: Sized,
+    {
+        gymnasium_core::PythonEnv::new(cfg).map(Self)
+    }
+
+    fn step(
+        &mut self,
+        action: Self::ActionTensorLike,
+    ) -> gymnasium_core::GymnasiumResult<gymnasium_core::StepReturn<Self>>
+    where
+        Self: Sized,
+    {
+        let step = self.0.step(action)?;
+        Ok(gymnasium_core::StepReturn {
+            observation: step.observation,
+            reward: step.reward,
+            terminated: step.terminated,
+            truncated: step.truncated,
+            info: step.info.into_info()?,
+        })
+    }
+
+    fn reset(&mut self) -> gymnasium_core::GymnasiumResult<gymnasium_core::ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        let reset = self.0.reset()?;
+        Ok(gymnasium_core::ResetReturn {
+            observation: reset.observation,
+            info: reset.info.into_info()?,
+        })
+    }
+
+    fn reset_with(
+        &mut self,
+        options: gymnasium_core::ResetOptions,
+    ) -> gymnasium_core::GymnasiumResult<gymnasium_core::ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        let reset = self.0.reset_with(options)?;
+        Ok(gymnasium_core::ResetReturn {
+            observation: reset.observation,
+            info: reset.info.into_info()?,
+        })
+    }
+
+    fn render(&mut self) -> gymnasium_core::GymnasiumResult<gymnasium_core::RenderOutput> {
+        self.0.render()
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        self.0.render_fps()
+    }
+
+    fn close(&mut self) -> gymnasium_core::GymnasiumResult<()> {
+        self.0.close()
+    }
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
 #[test]
 fn python_object_env_reports_observation_tensor_conversion_context() {
     use gymnasium_core::{Env, PyTensor, PythonEnv, PythonEnvConfig, RenderMode, TensorLike};
@@ -120,11 +208,13 @@ bad_step_env = BadStepEnv()
 
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 #[test]
-fn python_object_discrete_action_env_reports_action_tensor_conversion_context() {
-    use gymnasium_core::{Env, PyTensor, PythonDiscreteActionEnv, PythonEnvConfig, RenderMode};
+fn python_object_discrete_action_env_consumes_one_owned_action_snapshot() {
+    use gymnasium_core::{
+        Env, PyTensor, PythonDiscreteActionEnv, PythonEnvConfig, RenderMode, TensorLike,
+    };
     use pyo3::{
         ffi::c_str,
-        types::{PyDict, PyDictMethods},
+        types::{PyAnyMethods, PyDict, PyDictMethods},
     };
 
     pyo3::Python::initialize();
@@ -137,7 +227,7 @@ fn python_object_discrete_action_env_reports_action_tensor_conversion_context() 
 Discrete = type("Discrete", (), {})
 Box = type("Box", (), {})
 
-class FailsOnSecondToList:
+class ChangesOnSecondToList:
     shape = (1,)
 
     def __init__(self):
@@ -146,8 +236,8 @@ class FailsOnSecondToList:
     def tolist(self):
         self.calls += 1
         if self.calls == 1:
-            return [2]
-        raise ValueError("broken discrete action tolist")
+            return [0]
+        return [99]
 
 class Env:
     def __init__(self):
@@ -166,7 +256,7 @@ class Env:
         return [float(action)], 0.0, False, False, {}
 
 env = Env()
-broken_action = FailsOnSecondToList()
+changing_action = ChangesOnSecondToList()
 "#
             ),
             Some(&locals),
@@ -185,20 +275,385 @@ broken_action = FailsOnSecondToList()
         )
         .unwrap();
 
-        let broken_action = locals.get_item("broken_action").unwrap().unwrap();
-        let action = PyTensor::<usize>::from_py_any(&broken_action).unwrap();
-        let err = match env.step(action) {
-            Ok(_) => panic!("broken discrete action tensor conversion should be rejected"),
-            Err(err) => err,
-        };
-        let message = err.to_string();
-        assert!(
-            message.contains("PythonDiscreteActionEnv step action"),
-            "unexpected error: {message}"
+        let changing_action = locals.get_item("changing_action").unwrap().unwrap();
+        let action = PyTensor::<usize>::from_py_any(&changing_action).unwrap();
+        let step = env
+            .step(action)
+            .expect("the validated action snapshot must be forwarded");
+        assert_eq!(step.observation.to_vec().unwrap(), vec![0.0]);
+        assert_eq!(
+            changing_action
+                .getattr("calls")
+                .unwrap()
+                .extract::<usize>()
+                .unwrap(),
+            1,
+            "action import must invoke tolist exactly once"
         );
-        assert!(
-            message.contains("broken discrete action tolist"),
-            "unexpected error: {message}"
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_action_adapters_consume_one_snapshot_per_family() {
+    use gymnasium_core::{
+        Env, PyTensor, PythonDiscreteActionEnv, PythonEnv, PythonEnvConfig,
+        PythonMultiBinaryActionEnv, PythonMultiDiscreteActionEnv, RenderMode, TensorLike,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAny, PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+Box = type("Box", (), {})
+Discrete = type("Discrete", (), {})
+MultiBinary = type("MultiBinary", (), {})
+MultiDiscrete = type("MultiDiscrete", (), {})
+
+class ChangingAction:
+    def __init__(self, first, later, shape):
+        self.first = first
+        self.later = later
+        self.shape = shape
+        self.calls = 0
+
+    def tolist(self):
+        self.calls += 1
+        return self.first if self.calls == 1 else self.later
+
+def box(shape=(1,)):
+    space = Box()
+    space.shape = shape
+    space.low = [-100.0] * shape[0]
+    space.high = [100.0] * shape[0]
+    return space
+
+class ContinuousEnv:
+    def __init__(self):
+        self.action_space = box((1,))
+        self.action_space.low = [-1.0]
+        self.action_space.high = [1.0]
+        self.observation_space = box()
+
+    def reset(self, seed=None):
+        return [0.0], {"seed": seed}
+
+    def step(self, action):
+        return [float(action[0])], 0.0, False, False, {}
+
+class DiscreteEnv:
+    def __init__(self):
+        self.action_space = Discrete()
+        self.action_space.n = 3
+        self.action_space.start = 0
+        self.observation_space = box()
+
+    def reset(self, seed=None):
+        return [0.0], {"seed": seed}
+
+    def step(self, action):
+        return [float(action)], 0.0, False, False, {}
+
+class MultiBinaryEnv:
+    def __init__(self):
+        self.action_space = MultiBinary()
+        self.action_space.n = (2, 2)
+        self.action_space.shape = (2, 2)
+        self.observation_space = box()
+
+    def reset(self, seed=None):
+        return [0.0], {"seed": seed}
+
+    def step(self, action):
+        return [float(action[0][0])], 0.0, False, False, {}
+
+class MultiDiscreteEnv:
+    def __init__(self):
+        self.action_space = MultiDiscrete()
+        self.action_space.nvec = [3, 3]
+        self.action_space.start = [0, 0]
+        self.action_space.shape = (2,)
+        self.observation_space = box()
+
+    def reset(self, seed=None):
+        return [0.0], {"seed": seed}
+
+    def step(self, action):
+        return [float(action[0])], 0.0, False, False, {}
+
+continuous_env = ContinuousEnv()
+discrete_env = DiscreteEnv()
+multibinary_env = MultiBinaryEnv()
+multidiscrete_env = MultiDiscreteEnv()
+continuous_action = ChangingAction([0.0], [99.0], (1,))
+discrete_action = ChangingAction([0], [99], (1,))
+multibinary_action = ChangingAction([[0, 1], [1, 0]], [[9, 9], [9, 9]], (2, 2))
+multidiscrete_action = ChangingAction([0, 1], [99, 99], (2,))
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let config = |env_id: &str| PythonEnvConfig {
+            env_id: env_id.to_owned(),
+            seed: None,
+            render_mode: RenderMode::None,
+        };
+        let calls = |action: &pyo3::Bound<'_, PyAny>| {
+            action.getattr("calls").unwrap().extract::<usize>().unwrap()
+        };
+
+        let continuous_object = locals.get_item("continuous_env").unwrap().unwrap().unbind();
+        let mut continuous_env =
+            PythonEnv::<f32>::from_py_env(config("snapshot-continuous"), continuous_object)
+                .unwrap();
+        let continuous_action = locals.get_item("continuous_action").unwrap().unwrap();
+        let step = continuous_env
+            .step(PyTensor::<f32>::from_py_any(&continuous_action).unwrap())
+            .unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![0.0]);
+        assert_eq!(calls(&continuous_action), 1);
+
+        let discrete_object = locals.get_item("discrete_env").unwrap().unwrap().unbind();
+        let mut discrete_env = PythonDiscreteActionEnv::<f32>::from_py_env(
+            config("snapshot-discrete"),
+            discrete_object,
+        )
+        .unwrap();
+        let discrete_action = locals.get_item("discrete_action").unwrap().unwrap();
+        let step = discrete_env
+            .step(PyTensor::<usize>::from_py_any(&discrete_action).unwrap())
+            .unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![0.0]);
+        assert_eq!(calls(&discrete_action), 1);
+
+        let multibinary_object = locals
+            .get_item("multibinary_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let mut multibinary_env = PythonMultiBinaryActionEnv::<f32>::from_py_env(
+            config("snapshot-multibinary"),
+            multibinary_object,
+        )
+        .unwrap();
+        let multibinary_action = locals.get_item("multibinary_action").unwrap().unwrap();
+        let step = multibinary_env
+            .step(PyTensor::<u8>::from_py_any(&multibinary_action).unwrap())
+            .unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![0.0]);
+        assert_eq!(calls(&multibinary_action), 1);
+
+        let multidiscrete_object = locals
+            .get_item("multidiscrete_env")
+            .unwrap()
+            .unwrap()
+            .unbind();
+        let mut multidiscrete_env = PythonMultiDiscreteActionEnv::<f32>::from_py_env(
+            config("snapshot-multidiscrete"),
+            multidiscrete_object,
+        )
+        .unwrap();
+        let multidiscrete_action = locals.get_item("multidiscrete_action").unwrap().unwrap();
+        let step = multidiscrete_env
+            .step(PyTensor::<usize>::from_py_any(&multidiscrete_action).unwrap())
+            .unwrap();
+        assert_eq!(step.observation.to_vec().unwrap(), vec![0.0]);
+        assert_eq!(calls(&multidiscrete_action), 1);
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_snapshot_survives_wrapper_and_sync_vector_ingress() {
+    use gymnasium_core::{
+        ActionClipping, PyTensor, PythonEnv, PythonEnvConfig, RenderMode, SyncVectorEnv,
+        TensorLike, VectorAutoResetMode, VectorEnv, VectorResetOptions, WrappedEnv,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAny, PyAnyMethods, PyDict, PyDictMethods, PyListMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+Box = type("Box", (), {})
+
+class ChangingAction:
+    def __init__(self, first, later, shape):
+        self.first = first
+        self.later = later
+        self.shape = shape
+        self.calls = 0
+
+    def tolist(self):
+        self.calls += 1
+        return self.first if self.calls == 1 else self.later
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = [-1.0]
+        self.action_space.high = [1.0]
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = [-100.0]
+        self.observation_space.high = [100.0]
+
+    def reset(self, seed=None):
+        return [0.0], {"seed": seed}
+
+    def step(self, action):
+        return [float(action[0])], 0.0, False, False, {}
+
+wrapped_env = Env()
+vector_envs = [Env(), Env()]
+wrapped_action = ChangingAction([0.0], [99.0], (1,))
+vector_action = ChangingAction([[0.0], [0.0]], [[99.0], [99.0]], (2, 1))
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let config = |env_id: &str| PythonEnvConfig {
+            env_id: env_id.to_owned(),
+            seed: None,
+            render_mode: RenderMode::None,
+        };
+        let calls = |action: &pyo3::Bound<'_, PyAny>| {
+            action.getattr("calls").unwrap().extract::<usize>().unwrap()
+        };
+
+        let wrapped_object = locals.get_item("wrapped_env").unwrap().unwrap().unbind();
+        let env =
+            PythonEnv::<f32>::from_py_env(config("snapshot-wrapper"), wrapped_object).unwrap();
+        let mut wrapped = WrappedEnv::new(env).with_wrapper(ActionClipping::new(-1.0, 1.0));
+        wrapped.reset().unwrap();
+        let wrapped_action = locals.get_item("wrapped_action").unwrap().unwrap();
+        let wrapped_step = wrapped
+            .step(PyTensor::<f32>::from_py_any(&wrapped_action).unwrap())
+            .expect("wrapper validation and provider forwarding must consume one snapshot");
+        assert_eq!(wrapped_step.observation.to_vec().unwrap(), vec![0.0]);
+        assert_eq!(calls(&wrapped_action), 1);
+
+        let vector_objects = locals.get_item("vector_envs").unwrap().unwrap();
+        let vector_objects = vector_objects.cast::<pyo3::types::PyList>().unwrap();
+        let vector_envs = vector_objects
+            .iter()
+            .enumerate()
+            .map(|(index, env)| {
+                PythonEnv::<f32>::from_py_env(
+                    config(&format!("snapshot-vector-{index}")),
+                    env.unbind(),
+                )
+                .map(InfoPythonEnv)
+            })
+            .collect::<gymnasium_core::GymnasiumResult<Vec<_>>>()
+            .unwrap();
+        let mut vector =
+            SyncVectorEnv::from_envs(vector_envs, VectorAutoResetMode::Disabled).unwrap();
+        vector.reset(VectorResetOptions::new()).unwrap();
+        let vector_action = locals.get_item("vector_action").unwrap().unwrap();
+        let vector_step = vector
+            .step(PyTensor::<f32>::from_py_any(&vector_action).unwrap())
+            .expect("vector admission, splitting, and workers must consume one snapshot");
+        assert_eq!(vector_step.observations.to_vec().unwrap(), vec![0.0, 0.0]);
+        assert_eq!(calls(&vector_action), 1);
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_observations_keep_live_reads() {
+    use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+Box = type("Box", (), {})
+
+class ChangingObservation:
+    shape = (1,)
+
+    def __init__(self):
+        self.calls = 0
+
+    def tolist(self):
+        self.calls += 1
+        return [float(self.calls - 1)]
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = [-1.0]
+        self.action_space.high = [1.0]
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = [-100.0]
+        self.observation_space.high = [100.0]
+        self.observation = ChangingObservation()
+
+    def reset(self, seed=None):
+        return self.observation, {"seed": seed}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-live-observation-reads".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+        let reset = env.reset().unwrap();
+        assert_eq!(reset.observation.to_vec().unwrap(), vec![2.0]);
+        let calls = env
+            .env
+            .bind(py)
+            .getattr("observation")
+            .unwrap()
+            .getattr("calls")
+            .unwrap()
+            .extract::<usize>()
+            .unwrap();
+        assert_eq!(
+            calls, 3,
+            "observation import, validation, and read stay live"
         );
     });
 }

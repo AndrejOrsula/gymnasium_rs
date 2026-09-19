@@ -129,6 +129,16 @@ impl PointMassEnv {
             .map(finish_spec)
     }
 
+    pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        let params = self.cfg.params;
+        let max_action_x = params.action_low_x.abs().max(params.action_high_x.abs());
+        let max_action_y = params.action_low_y.abs().max(params.action_high_y.abs());
+        let min_reward = -((2.0 * params.arena_bound * params.arena_bound).sqrt()
+            + params.action_cost * (max_action_x * max_action_x + max_action_y * max_action_y));
+        spec.with_decision_interval(Duration::from_secs_f64(params.dt))?
+            .with_reward_range(Some(min_reward), Some(0.0))
+    }
+
     fn sample_initial_state(&mut self) -> PointMassState {
         // Draw order is part of the seeded contract: radius first, then angle.
         let radius = self
@@ -350,19 +360,19 @@ impl Env for PointMassEnv {
         self.reset_core()
     }
 
+    fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
+        options.native_scalar_reset().map(|_| ())
+    }
+
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        // Reseed, then apply and validate parameters, then install or draw the state.
+        // Decode and validate the whole candidate before reseeding or publishing parameters.
         let request = options.native_scalar_reset()?;
-        if let Some(seed) = request.seed {
-            self.rng = seeded_rng(Some(seed));
-        }
+        let mut params = self.cfg.params;
         if let Some(map) = request.params {
-            let mut params = self.cfg.params;
             params.apply_map(map, true)?;
-            self.set_params(params)?;
         }
 
         let pinned = match &request.initial_state {
@@ -377,6 +387,14 @@ impl Env for PointMassEnv {
             }
             None => None,
         };
+        self.validate_reset_candidate(&params, request.initial_state.as_deref())?;
+
+        if let Some(seed) = request.seed {
+            self.rng = seeded_rng(Some(seed));
+        }
+        if request.params.is_some() {
+            self.set_params(params)?;
+        }
         self.reset_core_with(pinned, request.tag)
     }
 
@@ -432,6 +450,40 @@ impl ParameterizedEnv for PointMassEnv {
 
     fn params(&self) -> &Self::Params {
         &self.cfg.params
+    }
+
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        initial_state: Option<&[f64]>,
+    ) -> GymnasiumResult<()> {
+        self.validate_params(params)?;
+        let Some(values) = initial_state else {
+            return Ok(());
+        };
+        let [x, y, vx, vy] = values else {
+            return Err(GymnasiumError::ValueError(format!(
+                "PointMass initial_state needs exactly 4 values [x, y, vx, vy], got {}",
+                values.len()
+            )));
+        };
+        for (field, value) in [("x", *x), ("y", *y)] {
+            validate_state_field(
+                "PointMass",
+                field,
+                value,
+                -params.arena_bound..=params.arena_bound,
+            )?;
+        }
+        for (field, value) in [("vx", *vx), ("vy", *vy)] {
+            validate_state_field(
+                "PointMass",
+                field,
+                value,
+                -params.max_speed..=params.max_speed,
+            )?;
+        }
+        Ok(())
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {

@@ -32,13 +32,11 @@ fn vector_reset_options_resolve_masks_seeds_and_invalid_combinations() {
         .to_string()
         .contains("Vector worker reset options must have length 2"));
 
-    let error = VectorResetOptions::new()
+    let plan = VectorResetOptions::new()
         .with_reset_mask([false, false])
         .resolve(2)
-        .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("Reset mask must reset at least one worker"));
+        .expect("an all-false mask is a valid post-reset no-op");
+    assert_eq!(plan.reset_mask(), &[false, false]);
 
     let error = VectorResetOptions::new()
         .with_reset_mask([false, true])

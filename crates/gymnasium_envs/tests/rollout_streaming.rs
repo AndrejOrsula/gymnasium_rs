@@ -3,13 +3,103 @@
 #![cfg(all(feature = "ndarray", feature = "dataset"))]
 
 use gymnasium_core::{
-    EnvironmentOperation, Episode, GymnasiumError, GymnasiumResult, MutationDisposition,
-    RenderMode, TrajectoryBatch, TrajectoryWriter, VectorAutoResetMode,
+    Env, EnvironmentOperation, Episode, GymnasiumError, GymnasiumResult, MutationDisposition,
+    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn, TrajectoryBatch,
+    TrajectoryWriter, VectorAutoResetMode,
 };
+use gymnasium_envs::rollout::RecordableScalarEnv;
 use gymnasium_envs::{
-    NativeEnvCatalog, NativeRolloutChunking, NativeRolloutConfig, NativeRolloutRecorder,
-    NativeVectorRolloutConfig, CART_POLE_ID,
+    AnyNativeEnv, DiscreteAction, NativeEnvCatalog, NativeEnvConfig, NativeRolloutChunking,
+    NativeRolloutConfig, NativeRolloutRecorder, NativeVectorRolloutConfig, Observation,
+    CART_POLE_ID,
 };
+
+// Downstream crates may implement the public recording seam without knowing the catalog's
+// private instance-metadata helper. Keep this fixture's implementation at the pre-metadata API.
+struct DownstreamRecordableScalar(AnyNativeEnv);
+
+impl Env for DownstreamRecordableScalar {
+    type DType = f32;
+    type TensorLike = Observation;
+    type ActionDType = usize;
+    type ActionTensorLike = DiscreteAction;
+    type Config = NativeEnvConfig;
+    type ActionSpace = <AnyNativeEnv as Env>::ActionSpace;
+    type ObservationSpace = <AnyNativeEnv as Env>::ObservationSpace;
+    type RewardType = f32;
+    type InfoType = gymnasium_core::Info;
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        Env::action_space(&self.0)
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        Env::observation_space(&self.0)
+    }
+
+    fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
+        Ok(Self(AnyNativeEnv::new(cfg)?))
+    }
+
+    fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
+        let result = Env::step(&mut self.0, action)?;
+        Ok(StepReturn {
+            observation: result.observation,
+            reward: result.reward,
+            terminated: result.terminated,
+            truncated: result.truncated,
+            info: result.info,
+        })
+    }
+
+    fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+        let result = Env::reset(&mut self.0)?;
+        Ok(ResetReturn {
+            observation: result.observation,
+            info: result.info,
+        })
+    }
+
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
+        let result = Env::reset_with(&mut self.0, options)?;
+        Ok(ResetReturn {
+            observation: result.observation,
+            info: result.info,
+        })
+    }
+
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        Env::render(&mut self.0)
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        Env::render_fps(&self.0)
+    }
+
+    fn close(&mut self) -> GymnasiumResult<()> {
+        Env::close(&mut self.0)
+    }
+}
+
+impl RecordableScalarEnv for DownstreamRecordableScalar {
+    fn make_from_catalog(
+        catalog: &NativeEnvCatalog,
+        cfg: NativeEnvConfig,
+    ) -> GymnasiumResult<Self> {
+        Ok(Self(catalog.make_discrete(cfg)?))
+    }
+
+    fn render_text_frame(&mut self) -> GymnasiumResult<String> {
+        self.0.render_text()
+    }
+}
+
+#[test]
+fn downstream_recordable_impl_needs_no_instance_metadata_method() {
+    fn assert_original_recordable_shape<E: RecordableScalarEnv>() {}
+
+    assert_original_recordable_shape::<DownstreamRecordableScalar>();
+}
 
 /// Test seam capturing every chunk handed to the writer, with optional
 /// injected failure. Chunk counts and per-chunk episode counts are the

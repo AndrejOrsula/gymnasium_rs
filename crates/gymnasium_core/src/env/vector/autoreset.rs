@@ -9,7 +9,7 @@ use num_traits::Zero;
 use super::validation::vector_operation_error;
 use super::{
     batch_tensors, split_batched_tensor, BatchSpace, VectorAutoResetMode, VectorEnv, VectorInfo,
-    VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    VectorResetOptions, VectorResetPlan, VectorResetReturn, VectorStepReturn,
 };
 use crate::env::{Env, RenderOutput};
 use crate::{
@@ -23,6 +23,15 @@ enum WorkerState {
     Ready,
     Done,
     Closed,
+}
+
+/// Point at which a wrapper prepares the parameters for an automatic reset.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub(crate) enum VectorResetPreparationPhase {
+    /// A worker ended on an earlier step and is reset at the start of this step.
+    NextStep,
+    /// A worker ended during this step and is reset immediately afterward.
+    SameStep,
 }
 
 /// Owns environments while [`SyncVectorEnv`] is being assembled.
@@ -535,56 +544,23 @@ where
         }
         Ok(())
     }
-}
 
-impl<E> VectorEnv for SyncVectorEnv<E>
-where
-    E: Env<InfoType = Info>,
-    E::ActionSpace: Clone,
-    E::ObservationSpace: Clone,
-{
-    type DType = E::DType;
-    type TensorLike = E::TensorLike;
-    type BatchedTensorLike = E::TensorLike;
-    type ActionDType = E::ActionDType;
-    type ActionTensorLike = E::ActionTensorLike;
-    type BatchedActionTensorLike = E::ActionTensorLike;
-    type ActionSpace = E::ActionSpace;
-    type ObservationSpace = E::ObservationSpace;
-    type BatchedActionSpace = BatchSpace<E::ActionSpace>;
-    type BatchedObservationSpace = BatchSpace<E::ObservationSpace>;
-    type RewardType = E::RewardType;
-
-    fn num_envs(&self) -> usize {
-        self.envs.len()
-    }
-
-    fn auto_reset_mode(&self) -> VectorAutoResetMode {
-        self.auto_reset_mode
-    }
-
-    fn action_space(&self) -> &Self::ActionSpace {
-        &self.action_space
-    }
-
-    fn observation_space(&self) -> &Self::ObservationSpace {
-        &self.observation_space
-    }
-
-    fn batched_action_space(&self) -> &Self::BatchedActionSpace {
-        &self.batched_action_space
-    }
-
-    fn batched_observation_space(&self) -> &Self::BatchedObservationSpace {
-        &self.batched_observation_space
-    }
-
-    fn reset(&mut self, options: VectorResetOptions) -> Result<VectorResetReturn<Self>>
+    /// Run a reset after a read-only plan check and an optional staged
+    /// parameter preparation. The ordinary vector path supplies no-op
+    /// callbacks; randomization wrappers use the same seam so all candidates
+    /// are sampled and validated before the first provider reset is attempted.
+    pub(crate) fn reset_with_preparation<P, F, C>(
+        &mut self,
+        options: VectorResetOptions,
+        prepare: F,
+        mut commit: C,
+    ) -> Result<VectorResetReturn<Self>>
     where
-        Self: Sized,
+        E: Env<InfoType = Info>,
+        F: FnOnce(&[E], &VectorResetPlan) -> Result<Vec<Option<P>>>,
+        C: FnMut(usize, &mut E, &P) -> Result<bool>,
     {
-        let num_envs = self.num_envs();
-        let plan = options.resolve(num_envs).map_err(|source| {
+        let plan = options.resolve(self.num_envs()).map_err(|source| {
             vector_operation_error(
                 VectorOperation::Reset,
                 None,
@@ -593,9 +569,8 @@ where
                 source,
             )
         })?;
-        let (reset_mask, worker_options) = plan.into_parts();
+        let reset_mask = plan.reset_mask().to_vec();
         self.ensure_reset_allowed(&reset_mask)?;
-
         for (worker_index, should_reset) in reset_mask.iter().copied().enumerate() {
             if !should_reset && self.last_observations[worker_index].is_none() {
                 return Err(vector_operation_error(
@@ -610,17 +585,94 @@ where
             }
         }
 
+        let prepared = catch_provider_call(EnvironmentOperation::SetParams, || {
+            prepare(&self.envs, &plan)
+        })
+        .map_err(|source| {
+            vector_operation_error(
+                VectorOperation::Reset,
+                None,
+                Vec::new(),
+                MutationDisposition::Unchanged,
+                source,
+            )
+        })?;
+        if prepared.len() != self.num_envs() {
+            return Err(vector_operation_error(
+                VectorOperation::Reset,
+                None,
+                Vec::new(),
+                MutationDisposition::Unchanged,
+                GymnasiumError::ValueError(format!(
+                    "reset preparation returned {} workers, expected {}",
+                    prepared.len(),
+                    self.num_envs()
+                )),
+            ));
+        }
+
+        let mut committed_workers = Vec::with_capacity(self.num_envs());
+        let mut params_committed = vec![false; self.num_envs()];
+        for (worker_index, selected) in reset_mask.iter().copied().enumerate() {
+            if !selected {
+                continue;
+            }
+            let Some(candidate) = prepared[worker_index].as_ref() else {
+                continue;
+            };
+            match catch_provider_call(EnvironmentOperation::SetParams, || {
+                commit(worker_index, &mut self.envs[worker_index], candidate)
+            }) {
+                Ok(committed) => {
+                    params_committed[worker_index] = committed;
+                    if committed {
+                        committed_workers.push(worker_index);
+                    }
+                }
+                Err(source) => {
+                    self.poisoned = true;
+                    return Err(vector_operation_error(
+                        VectorOperation::Reset,
+                        Some(worker_index),
+                        committed_workers,
+                        MutationDisposition::ProviderUnknown,
+                        source,
+                    ));
+                }
+            }
+        }
+
+        // The already validated plan now enters the provider reset owner.
+        // Parameter writes above are already part of the operation's committed prefix.
+        self.reset_after_preparation(plan, committed_workers, params_committed)
+    }
+
+    fn reset_after_preparation(
+        &mut self,
+        plan: VectorResetPlan,
+        mut committed_workers: Vec<usize>,
+        params_committed: Vec<bool>,
+    ) -> Result<VectorResetReturn<Self>>
+    where
+        E: Env<InfoType = Info>,
+    {
+        let num_envs = self.num_envs();
+        let (reset_mask, worker_options) = plan.into_parts();
         let mut reset_infos = (0..num_envs).map(|_| None).collect::<Vec<_>>();
         let mut reset_observations = (0..num_envs).map(|_| None).collect::<Vec<_>>();
-        // At most one entry per worker, matching the sizing already used by `step`.
-        let mut committed_workers = Vec::with_capacity(num_envs);
+        // Parameter commits performed by the preparation seam already occupy this prefix.
 
         for (worker_index, (should_reset, worker_options)) in
             reset_mask.iter().copied().zip(worker_options).enumerate()
         {
             if should_reset {
+                let reset_options = if params_committed[worker_index] {
+                    worker_options.without_reserved_params()
+                } else {
+                    worker_options
+                };
                 let reset = match catch_provider_call(EnvironmentOperation::Reset, || {
-                    self.envs[worker_index].reset_with(worker_options)
+                    self.envs[worker_index].reset_with(reset_options)
                 }) {
                     Ok(reset) => reset,
                     Err(source) => {
@@ -636,7 +688,9 @@ where
                 };
                 reset_infos[worker_index] = Some(reset.info);
                 reset_observations[worker_index] = Some(reset.observation);
-                committed_workers.push(worker_index);
+                if !committed_workers.contains(&worker_index) {
+                    committed_workers.push(worker_index);
+                }
             }
         }
 
@@ -708,9 +762,20 @@ where
         Ok(reset_return)
     }
 
-    fn step(&mut self, actions: Self::BatchedActionTensorLike) -> Result<VectorStepReturn<Self>>
+    /// Step with an injected reset preparation seam. The ordinary vector path
+    /// supplies no-op callbacks; randomization uses the same method so
+    /// NextStep candidates are staged before their resets and SameStep
+    /// candidates are prepared only after a real terminal step.
+    pub(crate) fn step_with_preparation<P, F, C>(
+        &mut self,
+        actions: E::ActionTensorLike,
+        mut prepare: F,
+        mut commit: C,
+    ) -> Result<VectorStepReturn<Self>>
     where
-        Self: Sized,
+        E: Env<InfoType = Info>,
+        F: FnMut(&[E], &[usize], VectorResetPreparationPhase) -> Result<Vec<P>>,
+        C: FnMut(usize, &mut E, &P) -> Result<bool>,
     {
         self.ensure_step_allowed()?;
         if let Some(issue) = self.batched_action_space.check(&actions).issue() {
@@ -792,6 +857,51 @@ where
                 source,
             )
         })?;
+
+        let next_indices = if self.auto_reset_mode == VectorAutoResetMode::NextStep {
+            self.states
+                .iter()
+                .enumerate()
+                .filter_map(|(index, state)| matches!(state, WorkerState::Done).then_some(index))
+                .collect::<Vec<_>>()
+        } else {
+            Vec::new()
+        };
+        let next_prepared = if next_indices.is_empty() {
+            Vec::new()
+        } else {
+            let prepared = catch_provider_call(EnvironmentOperation::SetParams, || {
+                prepare(
+                    &self.envs,
+                    &next_indices,
+                    VectorResetPreparationPhase::NextStep,
+                )
+            })
+            .map_err(|source| {
+                vector_operation_error(
+                    VectorOperation::Step,
+                    None,
+                    Vec::new(),
+                    MutationDisposition::Unchanged,
+                    source,
+                )
+            })?;
+            if prepared.len() != next_indices.len() {
+                return Err(vector_operation_error(
+                    VectorOperation::Step,
+                    None,
+                    Vec::new(),
+                    MutationDisposition::Unchanged,
+                    GymnasiumError::ValueError(format!(
+                        "next-step reset preparation returned {} workers, expected {}",
+                        prepared.len(),
+                        next_indices.len()
+                    )),
+                ));
+            }
+            prepared
+        };
+
         let num_envs = self.num_envs();
         let mut observations = Vec::with_capacity(num_envs);
         let mut infos = (0..num_envs).map(|_| None).collect::<Vec<_>>();
@@ -801,13 +911,10 @@ where
         let mut truncations = Vec::with_capacity(num_envs);
         let mut auto_reset_mask = vec![false; num_envs];
         let mut final_observation_mask = vec![false; num_envs];
-        // Tracks the same fact as the mask so the batch below does not rescan it.
         let mut any_final_observation = false;
-        // A final-observation staging row is needed only when SameStep replaces the primary
-        // observation with a reset row. NextStep and Disabled already publish the terminal row
-        // as `observations`, so their final batch can borrow that row directly.
         let mut final_observation_values = None;
         let mut committed_workers = Vec::with_capacity(num_envs);
+        let mut next_cursor = 0_usize;
 
         for (worker_index, action) in actions.into_iter().enumerate() {
             match self.states[worker_index] {
@@ -823,6 +930,27 @@ where
                 }
                 WorkerState::Done => match self.auto_reset_mode {
                     VectorAutoResetMode::NextStep => {
+                        let candidate = &next_prepared[next_cursor];
+                        next_cursor += 1;
+                        let committed =
+                            match catch_provider_call(EnvironmentOperation::SetParams, || {
+                                commit(worker_index, &mut self.envs[worker_index], candidate)
+                            }) {
+                                Ok(committed) => committed,
+                                Err(source) => {
+                                    self.poisoned = true;
+                                    return Err(vector_operation_error(
+                                        VectorOperation::Step,
+                                        Some(worker_index),
+                                        committed_workers,
+                                        MutationDisposition::ProviderUnknown,
+                                        source,
+                                    ));
+                                }
+                            };
+                        if committed {
+                            committed_workers.push(worker_index);
+                        }
                         let reset = match catch_provider_call(EnvironmentOperation::Reset, || {
                             self.envs[worker_index].reset()
                         }) {
@@ -838,7 +966,9 @@ where
                                 ));
                             }
                         };
-                        committed_workers.push(worker_index);
+                        if !committed_workers.contains(&worker_index) {
+                            committed_workers.push(worker_index);
+                        }
                         rewards.push(E::RewardType::zero());
                         terminations.push(false);
                         truncations.push(false);
@@ -887,25 +1017,72 @@ where
 
                         match self.auto_reset_mode {
                             VectorAutoResetMode::NextStep | VectorAutoResetMode::Disabled => {
-                                // Both the terminal and the primary row own this info here,
-                                // so one copy is unavoidable.
                                 final_infos[worker_index] = Some(step.info.clone());
                                 infos[worker_index] = Some(step.info);
-                                // The terminal row is also the public primary row for these
-                                // modes. The final-observation batch below reuses it without a
-                                // second owner.
                                 observations.push(step.observation);
                                 self.states[worker_index] = WorkerState::Done;
                             }
                             VectorAutoResetMode::SameStep => {
-                                // The primary row is filled from the reset below, so the
-                                // terminal info is this value's only owner and can move.
                                 final_infos[worker_index] = Some(step.info);
                                 let final_observations = final_observation_values
                                     .get_or_insert_with(|| {
                                         (0..num_envs).map(|_| None).collect::<Vec<_>>()
                                     });
                                 final_observations[worker_index] = Some(step.observation);
+
+                                let prepared = match catch_provider_call(
+                                    EnvironmentOperation::SetParams,
+                                    || {
+                                        prepare(
+                                            &self.envs,
+                                            &[worker_index],
+                                            VectorResetPreparationPhase::SameStep,
+                                        )
+                                    },
+                                ) {
+                                    Ok(prepared) => prepared,
+                                    Err(source) => {
+                                        self.poisoned = true;
+                                        return Err(vector_operation_error(
+                                            VectorOperation::Step,
+                                            Some(worker_index),
+                                            committed_workers,
+                                            MutationDisposition::ProviderUnknown,
+                                            source,
+                                        ));
+                                    }
+                                };
+                                if prepared.len() != 1 {
+                                    self.poisoned = true;
+                                    return Err(vector_operation_error(
+                                        VectorOperation::Step,
+                                        Some(worker_index),
+                                        committed_workers,
+                                        MutationDisposition::ProviderUnknown,
+                                        GymnasiumError::ValueError(
+                                            "same-step reset preparation must return one worker"
+                                                .to_string(),
+                                        ),
+                                    ));
+                                }
+                                if let Err(source) =
+                                    catch_provider_call(EnvironmentOperation::SetParams, || {
+                                        commit(
+                                            worker_index,
+                                            &mut self.envs[worker_index],
+                                            &prepared[0],
+                                        )
+                                    })
+                                {
+                                    self.poisoned = true;
+                                    return Err(vector_operation_error(
+                                        VectorOperation::Step,
+                                        Some(worker_index),
+                                        committed_workers,
+                                        MutationDisposition::ProviderUnknown,
+                                        source,
+                                    ));
+                                }
                                 let reset =
                                     match catch_provider_call(EnvironmentOperation::Reset, || {
                                         self.envs[worker_index].reset()
@@ -1022,15 +1199,77 @@ where
                 source,
             ));
         }
-        // Publish the cache only after the complete return has passed validation. A failed
-        // provider/batching/validation path poisons the aggregate and requires a full reset, so
-        // no partially staged observation becomes visible to a caller or partial reset.
         for (worker_index, observation) in observations.into_iter().enumerate() {
             self.last_observations[worker_index] = Some(observation);
         }
         self.autoreset_last_step
             .copy_from_slice(&step_return.auto_reset_mask);
         Ok(step_return)
+    }
+}
+
+impl<E> VectorEnv for SyncVectorEnv<E>
+where
+    E: Env<InfoType = Info>,
+    E::ActionSpace: Clone,
+    E::ObservationSpace: Clone,
+{
+    type DType = E::DType;
+    type TensorLike = E::TensorLike;
+    type BatchedTensorLike = E::TensorLike;
+    type ActionDType = E::ActionDType;
+    type ActionTensorLike = E::ActionTensorLike;
+    type BatchedActionTensorLike = E::ActionTensorLike;
+    type ActionSpace = E::ActionSpace;
+    type ObservationSpace = E::ObservationSpace;
+    type BatchedActionSpace = BatchSpace<E::ActionSpace>;
+    type BatchedObservationSpace = BatchSpace<E::ObservationSpace>;
+    type RewardType = E::RewardType;
+
+    fn num_envs(&self) -> usize {
+        self.envs.len()
+    }
+
+    fn auto_reset_mode(&self) -> VectorAutoResetMode {
+        self.auto_reset_mode
+    }
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        &self.action_space
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        &self.observation_space
+    }
+
+    fn batched_action_space(&self) -> &Self::BatchedActionSpace {
+        &self.batched_action_space
+    }
+
+    fn batched_observation_space(&self) -> &Self::BatchedObservationSpace {
+        &self.batched_observation_space
+    }
+
+    fn reset(&mut self, options: VectorResetOptions) -> Result<VectorResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        self.reset_with_preparation::<(), _, _>(
+            options,
+            |envs, _plan| Ok((0..envs.len()).map(|_| None).collect()),
+            |_worker_index, _env, _candidate| Ok(false),
+        )
+    }
+
+    fn step(&mut self, actions: Self::BatchedActionTensorLike) -> Result<VectorStepReturn<Self>>
+    where
+        Self: Sized,
+    {
+        self.step_with_preparation::<(), _, _>(
+            actions,
+            |_envs, indices, _phase| Ok((0..indices.len()).map(|_| ()).collect()),
+            |_worker_index, _env, _candidate| Ok(false),
+        )
     }
 
     fn render(&mut self) -> Result<Vec<RenderOutput>> {

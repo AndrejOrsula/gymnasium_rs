@@ -3,7 +3,7 @@
 //! type-erased scalar/vector construction, text frames, and text previews.
 
 use gymnasium_core::{
-    Env, GymnasiumError, Registry, RenderMode, RenderOutput, TensorLike, VectorEnv,
+    Env, GymnasiumError, InfoValue, Registry, RenderMode, RenderOutput, TensorLike, VectorEnv,
     VectorResetOptions,
 };
 use gymnasium_envs::{
@@ -12,6 +12,7 @@ use gymnasium_envs::{
     MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
 };
 use rand::SeedableRng;
+use std::{collections::BTreeMap, time::Duration};
 
 #[test]
 fn pendulum_catalog_descriptor_and_typed_factories_are_truthful() {
@@ -308,6 +309,33 @@ fn native_text_preview_builds_titled_focused_frames_without_cli_assembly() {
     assert!(frames
         .iter()
         .all(|frame| frame.text().contains("MountainCar position=")),);
+}
+
+#[test]
+fn native_text_preview_reports_constructed_static_metadata() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let preview = NativeTextPreview::render(
+        &catalog,
+        NativeTextPreviewConfig::new(PENDULUM_ID).with_params_map(BTreeMap::from([
+            ("dt".to_string(), InfoValue::F64(0.1)),
+            ("max_speed".to_string(), InfoValue::F64(16.0)),
+            ("max_torque".to_string(), InfoValue::F64(4.0)),
+        ])),
+    )
+    .unwrap();
+
+    assert_eq!(
+        preview.spec().decision_interval(),
+        Some(Duration::from_millis(100))
+    );
+    let reward_range = preview.spec().reward_range().unwrap();
+    assert_eq!(
+        reward_range.min,
+        Some(
+            -(std::f64::consts::PI * std::f64::consts::PI + 0.1 * 16.0 * 16.0 + 0.001 * 4.0 * 4.0)
+        )
+    );
+    assert_eq!(reward_range.max, Some(0.0));
 }
 
 #[test]

@@ -954,6 +954,34 @@ impl RecordableVectorEnv for AnyNativeContinuousVectorEnv {
     }
 }
 
+trait RecordableInstanceMetadata {
+    fn instance_spec(&self) -> &EnvSpec;
+}
+
+impl RecordableInstanceMetadata for AnyNativeEnv {
+    fn instance_spec(&self) -> &EnvSpec {
+        AnyNativeEnv::spec(self)
+    }
+}
+
+impl RecordableInstanceMetadata for AnyNativeContinuousEnv {
+    fn instance_spec(&self) -> &EnvSpec {
+        AnyNativeContinuousEnv::spec(self)
+    }
+}
+
+impl RecordableInstanceMetadata for AnyNativeVectorEnv {
+    fn instance_spec(&self) -> &EnvSpec {
+        AnyNativeVectorEnv::spec(self)
+    }
+}
+
+impl RecordableInstanceMetadata for AnyNativeContinuousVectorEnv {
+    fn instance_spec(&self) -> &EnvSpec {
+        AnyNativeContinuousVectorEnv::spec(self)
+    }
+}
+
 /// Captures scalar and vector rollouts for Rust-native environments.
 pub struct NativeRolloutRecorder<'catalog> {
     catalog: &'catalog NativeEnvCatalog,
@@ -1001,7 +1029,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         cfg: NativeRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedRollout<E::ActionDType>>
     where
-        E: RecordableScalarEnv,
+        E: RecordableScalarEnv + RecordableInstanceMetadata,
         E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
         E::ActionTensorLike: Clone,
     {
@@ -1017,7 +1045,6 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             telemetry_schema = TELEMETRY_SCHEMA_VERSION,
         );
         let _entered = span.enter();
-        let spec = self.catalog.spec(cfg.env_id())?.clone();
         // Summaries capture text frames only when the requested render mode
         // produces them; other modes record empty frames instead of coercing
         // typed output (or no output) into text.
@@ -1029,6 +1056,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 .with_render_mode(cfg.render_mode().clone())
                 .with_params_map(cfg.params().clone()),
         )?;
+        let spec = env.instance_spec().clone();
         let (reset_observation, reset_render_text, steps, batch) = run_with_cleanup(
             env,
             |env| {
@@ -1132,7 +1160,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         cfg: NativeVectorRolloutConfig,
     ) -> GymnasiumResult<NativeRecordedVectorRollout<E::ActionDType>>
     where
-        E: RecordableVectorEnv,
+        E: RecordableVectorEnv + RecordableInstanceMetadata,
         E::BatchedActionSpace: SpaceSampleUniform<E::ActionDType, E::BatchedActionTensorLike>,
         E::BatchedActionTensorLike: Clone,
     {
@@ -1148,7 +1176,6 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             telemetry_schema = TELEMETRY_SCHEMA_VERSION,
         );
         let _entered = span.enter();
-        let spec = self.catalog.spec(cfg.env_id())?.clone();
         // Summaries capture text frames only when the requested render mode
         // produces them; other modes record empty per-worker frames instead of
         // coercing typed output (or no output) into text.
@@ -1161,6 +1188,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 .with_auto_reset_mode(cfg.auto_reset_mode())
                 .with_params_map(cfg.params().clone()),
         )?;
+        let spec = env.instance_spec().clone();
         let (reset_observations, reset_render_texts, steps, batch) = run_with_cleanup(
             env,
             |env| {
@@ -1347,7 +1375,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         observer_mode: StreamObserverMode,
     ) -> GymnasiumResult<NativeStreamedRolloutReport>
     where
-        E: RecordableScalarEnv,
+        E: RecordableScalarEnv + RecordableInstanceMetadata,
         E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
         E::ActionTensorLike: Clone,
         W: TrajectoryWriter<f32, E::ActionDType, f32>,
@@ -1375,13 +1403,13 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             .catalog
             .descriptor(cfg.env_id())
             .map_err(|error| progress.abort_error(error))?;
-        let spec = descriptor.spec().clone();
+        let registered_spec = descriptor.spec().clone();
         match descriptor.capabilities().streaming_recording_scalar() {
             NativeCapability::Supported => {}
             NativeCapability::Unsupported { reason } => {
                 return Err(progress.abort_error(
                     GymnasiumError::UnsupportedEnvironmentCapability {
-                        environment_id: spec.id().to_string(),
+                        environment_id: registered_spec.id().to_string(),
                         capability: reason,
                     },
                 ));
@@ -1392,7 +1420,6 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 ))));
             }
         }
-        let metadata = metadata_from_spec(&cfg, &spec);
         let env = E::make_from_catalog(
             self.catalog,
             NativeEnvConfig::new(cfg.env_id())
@@ -1401,6 +1428,8 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 .with_params_map(cfg.params().clone()),
         )
         .map_err(|error| progress.abort_error(error))?;
+        let spec = env.instance_spec().clone();
+        let metadata = metadata_from_spec(&cfg, &spec);
         let result = run_with_cleanup(
             env,
             |env| {
@@ -1649,7 +1678,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         observer_mode: StreamObserverMode,
     ) -> GymnasiumResult<NativeStreamedRolloutReport>
     where
-        E: RecordableVectorEnv,
+        E: RecordableVectorEnv + RecordableInstanceMetadata,
         E::BatchedActionSpace: SpaceSampleUniform<E::ActionDType, E::BatchedActionTensorLike>,
         E::BatchedActionTensorLike: Clone,
         W: TrajectoryWriter<f32, E::ActionDType, f32>,
@@ -1680,13 +1709,13 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             .catalog
             .descriptor(cfg.env_id())
             .map_err(|error| progress.abort_error(error))?;
-        let spec = descriptor.spec().clone();
+        let registered_spec = descriptor.spec().clone();
         match descriptor.capabilities().streaming_recording_vector() {
             NativeCapability::Supported => {}
             NativeCapability::Unsupported { reason } => {
                 return Err(progress.abort_error(
                     GymnasiumError::UnsupportedEnvironmentCapability {
-                        environment_id: spec.id().to_string(),
+                        environment_id: registered_spec.id().to_string(),
                         capability: reason,
                     },
                 ));
@@ -1697,9 +1726,6 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 ))));
             }
         }
-        let metadata = metadata_from_spec(&cfg, &spec)
-            .with_tag("num_envs", cfg.num_envs().to_string())
-            .with_tag("auto_reset_mode", cfg.auto_reset_mode().as_str());
         let env = E::make_from_catalog(
             self.catalog,
             NativeVectorEnvConfig::new(cfg.env_id(), cfg.num_envs())
@@ -1709,6 +1735,10 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 .with_params_map(cfg.params().clone()),
         )
         .map_err(|error| progress.abort_error(error))?;
+        let spec = env.instance_spec().clone();
+        let metadata = metadata_from_spec(&cfg, &spec)
+            .with_tag("num_envs", cfg.num_envs().to_string())
+            .with_tag("auto_reset_mode", cfg.auto_reset_mode().as_str());
         let result = run_with_cleanup(
             env,
             |env| {

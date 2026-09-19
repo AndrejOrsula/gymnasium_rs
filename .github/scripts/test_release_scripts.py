@@ -52,6 +52,7 @@ def _copy_workspace_metadata(source_root: Path, destination: Path) -> Path:
     root = destination / "repo"
     (root / "crates").mkdir(parents=True)
     shutil.copy2(source_root / "Cargo.toml", root / "Cargo.toml")
+    shutil.copy2(source_root / "Cargo.lock", root / "Cargo.lock")
     shutil.copy2(source_root / "pyproject.toml", root / "pyproject.toml")
     for crate_name in WORKSPACE_CRATES:
         crate = root / "crates" / crate_name

@@ -30,6 +30,12 @@ arrow-schema = { workspace = true, optional = true }
 burn = { workspace = true, optional = true }
 cubecl = { workspace = true, optional = true }
 
+[target.'cfg(all(target_arch = "wasm32", target_os = "unknown"))'.dependencies]
+# Browser entropy is explicit; WASI and native targets keep their own backends.
+getrandom = { workspace = true, features = ["wasm_js"] }
+# CubeCL 0.10 omits this feature from its browser runtime dependency graph.
+cubecl-common = { workspace = true, optional = true, features = ["serde"] }
+
 [target.'cfg(windows)'.dependencies]
 windows-sys = { workspace = true, features = [
     "Win32_Globalization",
@@ -51,7 +57,7 @@ dataset = ["serde", "dep:serde_json"]
 arrow = ["dataset", "dep:arrow-array", "dep:arrow-ipc", "dep:arrow-schema"]
 burn = ["dep:burn"]
 # Opt-in CubeCL wgpu (GPU) runtime — the f32 on-device env path.
-cubecl-wgpu = ["dep:cubecl", "cubecl/wgpu"]
+cubecl-wgpu = ["dep:cubecl", "cubecl/wgpu", "dep:cubecl-common", "dep:serde_json"]
 serde = ["dep:serde"]
 
 [package.metadata.docs.rs]

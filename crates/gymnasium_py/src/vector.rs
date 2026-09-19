@@ -461,8 +461,6 @@ pub(crate) fn make_native_vector_env(
     PythonConversionBudget::default().charge_elements(num_envs, "vector environment")?;
 
     let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
-    let spec = catalog.spec(env_id).map_err(gymnasium_error_to_py)?.clone();
-
     // Render-mode support is validated by the catalog's construction owner
     // against the registered spec; unsupported modes fail before construction
     // and surface as Python ValueError.
@@ -497,6 +495,10 @@ pub(crate) fn make_native_vector_env(
                 descriptor.action_kind().as_str()
             )));
         }
+    };
+    let spec = match &env {
+        NativeVecEnv::Discrete(env) => env.spec().clone(),
+        NativeVecEnv::Continuous(env) => env.spec().clone(),
     };
     Ok((env, spec))
 }

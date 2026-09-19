@@ -6,13 +6,14 @@
 #![cfg(feature = "dataset")]
 
 use gymnasium_core::{
-    GymnasiumError, GymnasiumResult, RenderMode, TrajectoryBatch, TrajectoryWriter,
+    GymnasiumError, GymnasiumResult, InfoValue, RenderMode, TrajectoryBatch, TrajectoryWriter,
     VectorWorkerStepKind,
 };
 use gymnasium_envs::{
     NativeCapability, NativeEnvCatalog, NativeRolloutChunking, NativeRolloutConfig,
-    NativeRolloutRecorder, NativeVectorRolloutConfig, CART_POLE_ID,
+    NativeRolloutRecorder, NativeVectorRolloutConfig, CART_POLE_ID, PENDULUM_ID,
 };
+use std::{collections::BTreeMap, time::Duration};
 
 #[derive(Default)]
 struct StreamingCapabilityWriter {
@@ -371,6 +372,84 @@ fn native_catalog_records_vector_rollouts_without_callers_matching_env_ids() {
         .episodes()
         .iter()
         .all(|episode| episode.transitions().len() == 3),);
+}
+
+#[test]
+#[cfg(feature = "dataset")]
+fn rollout_reports_publish_constructed_static_metadata() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let params = BTreeMap::from([
+        ("dt".to_string(), InfoValue::F64(0.1)),
+        ("max_speed".to_string(), InfoValue::F64(16.0)),
+        ("max_torque".to_string(), InfoValue::F64(4.0)),
+    ]);
+    let expected_min_reward =
+        -(std::f64::consts::PI * std::f64::consts::PI + 0.1 * 16.0 * 16.0 + 0.001 * 4.0 * 4.0);
+
+    let scalar_cfg = NativeRolloutConfig::new(PENDULUM_ID, 1).with_params_map(params.clone());
+    let scalar = recorder
+        .record_continuous_rollout(scalar_cfg.clone())
+        .unwrap();
+    assert_eq!(
+        scalar.spec().decision_interval(),
+        Some(Duration::from_millis(100))
+    );
+    assert_eq!(
+        scalar.spec().reward_range().unwrap().min,
+        Some(expected_min_reward)
+    );
+
+    let vector_cfg = NativeVectorRolloutConfig::new(PENDULUM_ID, 2, 1).with_params_map(params);
+    let vector = recorder
+        .record_continuous_vector_rollout(vector_cfg.clone())
+        .unwrap();
+    assert_eq!(
+        vector.spec().decision_interval(),
+        Some(Duration::from_millis(100))
+    );
+    assert_eq!(
+        vector.spec().reward_range().unwrap().min,
+        Some(expected_min_reward)
+    );
+
+    let mut scalar_writer = StreamingCapabilityWriter::default();
+    let streamed_scalar = recorder
+        .record_continuous_rollout_to_with_observer(
+            scalar_cfg,
+            NativeRolloutChunking::new(1).unwrap(),
+            &mut scalar_writer,
+            |_observation, _text| Ok(()),
+            |_step| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(
+        streamed_scalar.spec().decision_interval(),
+        Some(Duration::from_millis(100))
+    );
+    assert_eq!(
+        streamed_scalar.spec().reward_range().unwrap().min,
+        Some(expected_min_reward)
+    );
+
+    let mut vector_writer = StreamingCapabilityWriter::default();
+    let streamed_vector = recorder
+        .record_continuous_vector_rollout_to_with_observer(
+            vector_cfg,
+            NativeRolloutChunking::new(1).unwrap(),
+            &mut vector_writer,
+            |_observations, _texts| Ok(()),
+            |_step| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(
+        streamed_vector.spec().decision_interval(),
+        Some(Duration::from_millis(100))
+    );
+    assert_eq!(
+        streamed_vector.spec().reward_range().unwrap().min,
+        Some(expected_min_reward)
+    );
 }
 
 #[test]

@@ -309,6 +309,11 @@ impl<E: Env> Env for CheckedEnv<E> {
         })
     }
 
+    fn preflight_reset_with(&self, options: &ResetOptions) -> Result<()> {
+        self.ensure_not_closed("reset")?;
+        self.env.preflight_reset_with(options)
+    }
+
     fn render(&mut self) -> Result<RenderOutput> {
         self.ensure_not_closed("render")?;
         if !matches!(self.disposition, MutationDisposition::Unchanged) {
@@ -398,6 +403,14 @@ impl<E: Env + crate::ParameterizedEnv> crate::ParameterizedEnv for CheckedEnv<E>
 
     fn validate_params(&self, params: &Self::Params) -> crate::Result<()> {
         self.env.validate_params(params)
+    }
+
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        initial_state: Option<&[f64]>,
+    ) -> crate::Result<()> {
+        self.env.validate_reset_candidate(params, initial_state)
     }
 
     fn set_params(&mut self, params: Self::Params) -> Result<()> {

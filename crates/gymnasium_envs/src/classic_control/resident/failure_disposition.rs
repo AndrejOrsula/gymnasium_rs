@@ -6,7 +6,9 @@
 //! semantics.
 
 use super::ResidentFailureStage;
-use crate::classic_control::resident::{DeviceStep, ResidentContinuousEnv, ResidentPixelEnv};
+use crate::classic_control::resident::{
+    DeviceStep, ResidentContinuousEnv, ResidentPixelEnv, ResidentSceneEnv,
+};
 use crate::classic_control::{
     cart_pole_cubecl::WgpuResidentCartPole, flappy_cubecl::WgpuResidentFlappy,
     mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous,
@@ -100,6 +102,20 @@ fn assert_caught_panic(
     );
 }
 
+fn assert_scene_error(env: &impl ResidentSceneEnv, disposition: MutationDisposition) {
+    match env
+        .lane_scenes()
+        .expect_err("failed resident must reject scenes")
+    {
+        GymnasiumError::EnvironmentOperationError {
+            operation: EnvironmentOperation::Render,
+            disposition: actual,
+            ..
+        } => assert_eq!(actual, disposition),
+        other => panic!("expected typed resident scene error, got {other:?}"),
+    }
+}
+
 fn assert_reset_error(result: GymnasiumResult<()>, disposition: MutationDisposition) {
     let error = result.expect_err("resident reset must return a typed error");
     match error {
@@ -165,6 +181,7 @@ macro_rules! resident_failure_matrix {
             MutationDisposition::ProviderUnknown,
         );
         assert_reset_error(env.try_reset_device(), MutationDisposition::ProviderUnknown);
+        assert_scene_error(&env, MutationDisposition::ProviderUnknown);
 
         // A real Rust panic from the provider boundary is caught at the same synchronous seam and
         // has the same unknown-progress disposition as an ordinary provider error.
@@ -183,6 +200,7 @@ macro_rules! resident_failure_matrix {
             MutationDisposition::ProviderUnknown,
         );
         assert_reset_error(env.try_reset_device(), MutationDisposition::ProviderUnknown);
+        assert_scene_error(&env, MutationDisposition::ProviderUnknown);
 
         // Post-commit boundary: state handles have been replaced before transition assembly
         // failed, so the owner reports Poisoned and remains terminal.
@@ -201,6 +219,7 @@ macro_rules! resident_failure_matrix {
             MutationDisposition::Poisoned,
         );
         assert_reset_error(env.try_reset_device(), MutationDisposition::Poisoned);
+        assert_scene_error(&env, MutationDisposition::Poisoned);
 
         // A real panic after state-handle commit is caught by the post-commit seam and poisons the
         // owner deterministically; neither a later step nor reset can reuse those handles.
@@ -219,6 +238,7 @@ macro_rules! resident_failure_matrix {
             MutationDisposition::Poisoned,
         );
         assert_reset_error(env.try_reset_device(), MutationDisposition::Poisoned);
+        assert_scene_error(&env, MutationDisposition::Poisoned);
 
         // Each family adds an output/classification boundary after the shared core returns. A
         // real panic there is caught at that family call site and is poisoned after commit.
@@ -237,6 +257,7 @@ macro_rules! resident_failure_matrix {
             MutationDisposition::Poisoned,
         );
         assert_reset_error(env.try_reset_device(), MutationDisposition::Poisoned);
+        assert_scene_error(&env, MutationDisposition::Poisoned);
     }};
 }
 
@@ -287,6 +308,7 @@ fn cart_pole_reset_provider_failures_are_contained_and_terminal() {
             MutationDisposition::ProviderUnknown,
         );
         assert_reset_error(env.try_reset_device(), MutationDisposition::ProviderUnknown);
+        assert_scene_error(&env, MutationDisposition::ProviderUnknown);
     }
 }
 
@@ -364,6 +386,7 @@ fn mountain_car_classification_panic_is_caught_after_state_commit() {
         MutationDisposition::Poisoned,
     );
     assert_reset_error(env.try_reset_device(), MutationDisposition::Poisoned);
+    assert_scene_error(&env, MutationDisposition::Poisoned);
 }
 
 fn point_mass_action() -> CubeClWgpuBuffer {

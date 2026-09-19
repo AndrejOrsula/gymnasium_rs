@@ -209,3 +209,179 @@ fn the_lease_conversion_is_a_published_host_function() {
     assert_eq!(frames.len(), 2);
     assert_eq!(frame_size(&frames[0]).0, 3);
 }
+
+fn read_cart_pixels(env: &WgpuResidentCartPole) -> (gymnasium_core::CubeClWgpuBuffer, Vec<f32>) {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+    let lease = env.render_packed_buffer().expect("pixel lease");
+    assert_eq!(lease.shape(), &[2, 2, 16, 16]);
+    assert_eq!(lease.dtype(), gymnasium_core::DeviceDType::F32);
+    assert_eq!(lease.device(), env.device());
+    let client = WgpuRuntime::client(&WgpuDevice::default());
+    let pixels = f32::from_bytes(&client.read_one_unchecked(lease.clone().into_handle())).to_vec();
+    (lease, pixels)
+}
+
+/// Independent host raster: a finite rod and cart share a camera centred on the pivot.
+/// The legacy projection is linear in angle; longer rods fit by reducing the camera scale.
+fn cart_pixel_oracle(state: &[f32], half_length: f32) -> Vec<f32> {
+    let zoom = (0.5 / half_length).min(1.0);
+    let pole_height = if half_length > 0.5 {
+        13.0
+    } else {
+        26.0 * half_length
+    };
+    let mut pixels = Vec::new();
+    for channel in 0..2 {
+        let (x, theta) = if channel == 0 {
+            (state[0], state[2])
+        } else {
+            (state[0] + state[1] * 0.15, state[2] + state[3] * 0.15)
+        };
+        let pivot_x = (x * zoom / 4.8 + 0.5) * 16.0;
+        for row in 0..16 {
+            for col in 0..16 {
+                let (x, y) = (col as f32, row as f32);
+                let cart = y >= 13.0 && y <= 13.0 + 3.0 * zoom && (x - pivot_x).abs() < 2.0 * zoom;
+                let pole = y <= 13.0
+                    && y >= 13.0 - pole_height
+                    && (x - (pivot_x + (13.0 - y) * theta * 4.0)).abs() < 1.3 * zoom;
+                pixels.push(if cart || pole { 1.0 } else { 0.0 });
+            }
+        }
+    }
+    pixels
+}
+
+#[test]
+fn cart_pixels_follow_lane_lengths_and_preserve_old_leases() {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+    use gymnasium_core::EnvParams;
+    use gymnasium_envs::classic_control::cart_pole_params::CartPoleParams;
+    let params = CartPoleParams {
+        reset_low: 0.0,
+        reset_high: 1.0e-20,
+        ..CartPoleParams::defaults()
+    };
+    let mut env =
+        WgpuResidentCartPole::try_new_with_params_on(2, 17, params, WgpuDevice::default())
+            .expect("fixed-state CartPole");
+    let states = env.try_reset().expect("reset");
+    assert!(states
+        .iter()
+        .flatten()
+        .all(|value| (0.0..=1.0e-20).contains(value)));
+    let (old_lease, before) = read_cart_pixels(&env);
+    let expected_default = cart_pixel_oracle(&states[0], 0.5);
+    // Existing default raster: vertical pole at columns 7..=9 in every row, both channels.
+    let legacy: Vec<f32> = (0..512)
+        .map(|p| {
+            if (7..=9).contains(&(p % 16)) {
+                1.0
+            } else {
+                0.0
+            }
+        })
+        .collect();
+    assert_eq!(expected_default, legacy);
+    assert_eq!(&before[..512], legacy);
+    assert_eq!(&before[512..], legacy);
+
+    env.set_lane_params(
+        1,
+        CartPoleParams {
+            length: 0.9,
+            ..params
+        },
+    )
+    .expect("longer lane");
+    let (_, after) = read_cart_pixels(&env);
+    assert_eq!(&after[..512], &before[..512], "excluded lane unchanged");
+    assert!(
+        after[512..] != before[512..],
+        "long pole must change its framing"
+    );
+    assert_eq!(&after[512..], cart_pixel_oracle(&states[1], 0.9));
+    assert_eq!(env.lane_scenes().expect("scenes").len(), 2);
+
+    if let Ok(path) = std::env::var("GYMNASIUM_RS_PIXEL_CAPTURE") {
+        // PGM stores exact channel-0 pixels; no active display or image dependency needed.
+        let mut image = b"P5\n32 16\n255\n".to_vec();
+        for row in 0..16 {
+            for lane in 0..2 {
+                image.extend(
+                    after[lane * 512 + row * 16..lane * 512 + row * 16 + 16]
+                        .iter()
+                        .map(|v| (v * 255.0) as u8),
+                );
+            }
+        }
+        std::fs::write(path, image).expect("write requested headless capture");
+    }
+
+    env.set_lane_params(
+        1,
+        CartPoleParams {
+            length: 0.25,
+            ..params
+        },
+    )
+    .expect("shorter lane");
+    let (_, short) = read_cart_pixels(&env);
+    assert_eq!(&short[512..], cart_pixel_oracle(&states[1], 0.25));
+    env.step_k(&[vec![0, 1]]).expect("step after rendering");
+    let _ = read_cart_pixels(&env);
+    let client = WgpuRuntime::client(&WgpuDevice::default());
+    eprintln!("resident pixel backend: {:?}", client.info());
+    let retained = f32::from_bytes(&client.read_one_unchecked(old_lease.into_handle())).to_vec();
+    assert_eq!(retained, before, "old pixel lease must remain immutable");
+}
+
+#[test]
+fn cart_pixel_projection_preserves_defaults_and_lookahead_at_nonzero_states() {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+    use gymnasium_core::EnvParams;
+    use gymnasium_envs::classic_control::cart_pole_params::CartPoleParams;
+    let client = WgpuRuntime::client(&WgpuDevice::default());
+    for seed in [0, 7, 42] {
+        let mut env = WgpuResidentCartPole::try_new(2, seed).expect("CartPole");
+        env.try_reset().expect("reset");
+        for _ in 0..8 {
+            let states =
+                f32::from_bytes(&client.read_one_unchecked(
+                    env.obs_packed_buffer().expect("state lease").into_handle(),
+                ))
+                .to_vec();
+            let (_, actual) = read_cart_pixels(&env);
+            let expected: Vec<_> = states
+                .chunks_exact(4)
+                .flat_map(|state| cart_pixel_oracle(state, 0.5))
+                .collect();
+            assert_eq!(actual, expected, "default raster, seed {seed}");
+            env.step_k(&[vec![0, 1]]).expect("step");
+        }
+        let states = f32::from_bytes(
+            &client.read_one_unchecked(env.obs_packed_buffer().expect("state lease").into_handle()),
+        )
+        .to_vec();
+        for (lane, length) in [(0, 0.25), (1, 0.9)] {
+            env.set_lane_params(
+                lane,
+                CartPoleParams {
+                    length,
+                    ..CartPoleParams::defaults()
+                },
+            )
+            .expect("lane geometry update");
+        }
+        let (_, actual) = read_cart_pixels(&env);
+        let expected: Vec<_> = states
+            .chunks_exact(4)
+            .zip([0.25, 0.9])
+            .flat_map(|(state, length)| cart_pixel_oracle(state, length))
+            .collect();
+        assert_eq!(actual, expected, "short/long nonzero raster, seed {seed}");
+    }
+}

@@ -154,6 +154,10 @@ impl CartPoleEnv {
             .map(finish_spec)
     }
 
+    pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        spec.with_decision_interval(Duration::from_secs_f64(self.cfg.params.tau))
+    }
+
     fn sample_initial_state(&mut self) -> CartPoleState {
         let low = self.cfg.params.reset_low;
         let high = self.cfg.params.reset_high;
@@ -361,19 +365,19 @@ impl Env for CartPoleEnv {
         self.reset_core()
     }
 
+    fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
+        options.native_scalar_reset().map(|_| ())
+    }
+
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        // Reseed, then apply and validate parameters, then install or draw the state.
+        // Decode and validate the whole candidate before reseeding or publishing parameters.
         let request = options.native_scalar_reset()?;
-        if let Some(seed) = request.seed {
-            self.rng = seeded_rng(Some(seed));
-        }
+        let mut params = self.cfg.params;
         if let Some(map) = request.params {
-            let mut params = self.cfg.params;
             params.apply_map(map, true)?;
-            self.set_params(params)?;
         }
 
         let pinned = match &request.initial_state {
@@ -389,6 +393,14 @@ impl Env for CartPoleEnv {
             }
             None => None,
         };
+        self.validate_reset_candidate(&params, request.initial_state.as_deref())?;
+
+        if let Some(seed) = request.seed {
+            self.rng = seeded_rng(Some(seed));
+        }
+        if request.params.is_some() {
+            self.set_params(params)?;
+        }
         self.reset_core_with(pinned, request.tag)
     }
 
@@ -419,6 +431,30 @@ impl ParameterizedEnv for CartPoleEnv {
 
     fn params(&self) -> &Self::Params {
         &self.cfg.params
+    }
+
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        initial_state: Option<&[f64]>,
+    ) -> GymnasiumResult<()> {
+        self.validate_params(params)?;
+        let Some(values) = initial_state else {
+            return Ok(());
+        };
+        let [x, x_dot, theta, theta_dot] = values else {
+            return Err(GymnasiumError::ValueError(format!(
+                "CartPole initial_state needs exactly 4 values [x, x_dot, theta, theta_dot], got {}",
+                values.len()
+            )));
+        };
+        let x_domain = -(params.x_threshold * 2.0)..=(params.x_threshold * 2.0);
+        let theta_domain =
+            -(params.theta_threshold_radians * 2.0)..=(params.theta_threshold_radians * 2.0);
+        validate_state_field("CartPole", "x", *x, x_domain)?;
+        validate_finite_config("CartPole", "initial_state x_dot", *x_dot)?;
+        validate_state_field("CartPole", "theta", *theta, theta_domain)?;
+        validate_finite_config("CartPole", "initial_state theta_dot", *theta_dot)
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {

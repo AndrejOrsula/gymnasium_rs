@@ -12,9 +12,16 @@
 
 use std::sync::Arc;
 
-use rand::{rngs::StdRng, RngExt, SeedableRng};
+use rand::{rngs::ChaCha12Rng, RngExt, SeedableRng};
 
 use crate::{EnvParams, GymnasiumError, ParamKind, ParamSchema, Result, Scale};
+
+/// Reproducible generator owned by parameter samplers.
+///
+/// This is deliberately separate from native environment RNGs. ChaCha12
+/// exposes a serialized state, so a candidate and its stream position can be
+/// staged before a reset or parameter write crosses into provider code.
+pub type SamplerRng = ChaCha12Rng;
 
 /// The distribution one parameter is drawn from.
 #[derive(Clone)]
@@ -41,8 +48,9 @@ pub enum ParamDistribution {
     /// invent.
     Choice(Vec<f64>),
     /// A caller-supplied draw, given the sampler's own generator so it stays inside the same
-    /// reproducible stream.
-    Custom(Arc<dyn Fn(&mut StdRng) -> f64 + Send + Sync>),
+    /// reproducible stream. Callbacks should be pure and deterministic with respect to that
+    /// generator; external side effects and state changes cannot be rolled back on rejection.
+    Custom(Arc<dyn Fn(&mut SamplerRng) -> f64 + Send + Sync>),
 }
 
 impl std::fmt::Debug for ParamDistribution {
@@ -107,7 +115,7 @@ impl ParamDistribution {
         Ok(())
     }
 
-    fn draw(&self, rng: &mut StdRng) -> Result<f64> {
+    fn draw(&self, rng: &mut SamplerRng) -> Result<f64> {
         let value = match self {
             Self::Fixed(value) => *value,
             Self::Uniform { low, high } => rng.random_range(*low..*high),
@@ -226,19 +234,35 @@ impl<P: EnvParams> ParamSampler<P> {
     /// Draw one parameter set, starting from `base`.
     ///
     /// Draw order is schema order, so the same generator state yields the same level regardless
-    /// of the order the distributions were declared in.
-    pub fn sample(&self, base: &P, rng: &mut StdRng) -> Result<P> {
+    /// of the order the distributions were declared in. The generator state is staged and is
+    /// published only after the complete candidate passes validation. A rejected draw therefore
+    /// leaves the caller's [`SamplerRng`] unchanged. A custom callback's external side effects
+    /// cannot be rolled back.
+    pub fn sample(&self, base: &P, rng: &mut SamplerRng) -> Result<P> {
         // Admit every distribution before any field consumes randomness.
         for (_, distribution) in &self.entries {
             distribution.validate_distribution()?;
         }
-        let mut values = base.to_values();
-        for (index, distribution) in &self.entries {
-            values[*index] = distribution.draw(rng)?;
+        let mut staged = SamplerRng::deserialize_state(&rng.serialize_state());
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            let mut values = base.to_values();
+            for (index, distribution) in &self.entries {
+                values[*index] = distribution.draw(&mut staged)?;
+            }
+            // Per-field domains, then the owner's cross-field rule. A rejection is an error: a
+            // sampler that repaired the draw would hand back a level nobody asked for.
+            P::from_values_checked(&values)
+        }));
+        match result {
+            Ok(Ok(params)) => {
+                *rng = staged;
+                Ok(params)
+            }
+            Ok(Err(error)) => Err(error),
+            Err(_) => Err(GymnasiumError::ValueError(
+                "parameter distribution callback panicked".to_string(),
+            )),
         }
-        // Per-field domains, then the owner's cross-field rule. A rejection is an error: a
-        // sampler that repaired the draw would hand back a level nobody asked for.
-        P::from_values_checked(&values)
     }
 }
 
@@ -255,8 +279,8 @@ pub fn derived_sampler_seed(seed: u64) -> u64 {
 
 /// A generator for a sampler, from an optional reset seed.
 #[must_use]
-pub fn sampler_rng(seed: Option<u64>) -> StdRng {
-    seed.map_or_else(rand::make_rng::<StdRng>, |seed| {
-        StdRng::seed_from_u64(derived_sampler_seed(seed))
+pub fn sampler_rng(seed: Option<u64>) -> SamplerRng {
+    seed.map_or_else(rand::make_rng::<SamplerRng>, |seed| {
+        SamplerRng::seed_from_u64(derived_sampler_seed(seed))
     })
 }

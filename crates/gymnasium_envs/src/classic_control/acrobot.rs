@@ -113,6 +113,10 @@ impl AcrobotEnv {
             .map(finish_spec)
     }
 
+    pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        spec.with_decision_interval(Duration::from_secs_f64(self.cfg.params.dt))
+    }
+
     fn sample_initial_state(&mut self) -> AcrobotState {
         let bound = self.cfg.params.reset_bound;
         AcrobotState::new(
@@ -141,6 +145,8 @@ impl AcrobotEnv {
         let state = match pinned {
             Some(state) => {
                 let params = self.cfg.params;
+                validate_finite_config("Acrobot", "initial_state theta1", state.theta1)?;
+                validate_finite_config("Acrobot", "initial_state theta2", state.theta2)?;
                 validate_state_field(
                     "Acrobot",
                     "dtheta1",
@@ -299,19 +305,19 @@ impl Env for AcrobotEnv {
         self.reset_core()
     }
 
+    fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
+        options.native_scalar_reset().map(|_| ())
+    }
+
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>>
     where
         Self: Sized,
     {
-        // Reseed, then apply and validate parameters, then install or draw the state.
+        // Decode and validate the whole candidate before reseeding or publishing parameters.
         let request = options.native_scalar_reset()?;
-        if let Some(seed) = request.seed {
-            self.rng = seeded_rng(Some(seed));
-        }
+        let mut params = self.cfg.params;
         if let Some(map) = request.params {
-            let mut params = self.cfg.params;
             params.apply_map(map, true)?;
-            self.set_params(params)?;
         }
 
         let pinned = match &request.initial_state {
@@ -327,6 +333,14 @@ impl Env for AcrobotEnv {
             }
             None => None,
         };
+        self.validate_reset_candidate(&params, request.initial_state.as_deref())?;
+
+        if let Some(seed) = request.seed {
+            self.rng = seeded_rng(Some(seed));
+        }
+        if request.params.is_some() {
+            self.set_params(params)?;
+        }
         self.reset_core_with(pinned, request.tag)
     }
 
@@ -357,6 +371,37 @@ impl ParameterizedEnv for AcrobotEnv {
 
     fn params(&self) -> &Self::Params {
         &self.cfg.params
+    }
+
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        initial_state: Option<&[f64]>,
+    ) -> GymnasiumResult<()> {
+        self.validate_params(params)?;
+        let Some(values) = initial_state else {
+            return Ok(());
+        };
+        let [theta1, theta2, dtheta1, dtheta2] = values else {
+            return Err(GymnasiumError::ValueError(format!(
+                "Acrobot initial_state needs exactly 4 values [theta1, theta2, dtheta1, dtheta2], got {}",
+                values.len()
+            )));
+        };
+        validate_finite_config("Acrobot", "initial_state theta1", *theta1)?;
+        validate_finite_config("Acrobot", "initial_state theta2", *theta2)?;
+        validate_state_field(
+            "Acrobot",
+            "dtheta1",
+            *dtheta1,
+            -params.max_vel_1..=params.max_vel_1,
+        )?;
+        validate_state_field(
+            "Acrobot",
+            "dtheta2",
+            *dtheta2,
+            -params.max_vel_2..=params.max_vel_2,
+        )
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
@@ -488,5 +533,17 @@ mod tests {
 
         // Values already inside are returned unchanged.
         assert_eq!(wrap(0.25, -PI, PI), 0.25);
+    }
+
+    #[test]
+    fn wrap_reduces_extreme_finite_angles_to_the_closed_interval() {
+        for angle in [f64::MAX, -f64::MAX, 1.0e20, -1.0e20] {
+            let reduced = wrap(angle, -PI, PI);
+            assert!(reduced.is_finite(), "{angle} reduced to {reduced}");
+            assert!(
+                (-PI..=PI).contains(&reduced),
+                "{angle} reduced to {reduced}"
+            );
+        }
     }
 }

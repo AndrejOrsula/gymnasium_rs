@@ -22,6 +22,7 @@ SHELL ["/bin/bash", "-c"]
 
 ### Copy the pinned Python runtime and packages without mutable apt inputs
 COPY --from=python_runtime /usr/local/ /usr/local/
+RUN ldconfig
 
 ### Configure the workspace
 ARG WORKSPACE="/root/ws"

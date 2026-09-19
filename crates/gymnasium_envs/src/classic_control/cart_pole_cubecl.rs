@@ -48,6 +48,7 @@ use gymnasium_core::{
 use rand::{rngs::StdRng, RngExt};
 
 use super::cart_pole::{validate_cart_pole_config, CartPoleConfig, CartPoleState};
+use super::cart_pole_params as param_layout;
 use super::cart_pole_params::{CartPoleParams, CART_POLE_PARAM_COUNT};
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 use super::resident::catch_provider_panic;
@@ -58,6 +59,7 @@ use super::resident::catch_provider_panic;
 #[cfg(feature = "cubecl-wgpu")]
 impl super::resident::ResidentSceneEnv for WgpuResidentCartPole {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
+        self.core.ensure_ready(EnvironmentOperation::Render)?;
         let num_envs = self.core.num_envs;
         let values = read_device_values::<f32>(
             &self.core.client(),
@@ -88,8 +90,8 @@ use super::resident::ResidentFailureStage;
 use super::resident::{
     check_resident_params, hash_draw, read_device_values, resident_lease, runtime_client,
     validate_buffer_bytes, validate_device_discrete_action_buffer,
-    validate_host_discrete_action_row, validate_host_discrete_action_rows, ActionValidationSpec,
-    ResidentCore,
+    validate_device_discrete_action_buffer_async, validate_host_discrete_action_row,
+    validate_host_discrete_action_rows, ActionValidationSpec, ResidentCore,
 };
 use super::resident::{launch_dims, validate_launch_elements};
 use super::{observation, seeded_rng, DiscreteAction, Observation};
@@ -133,14 +135,14 @@ fn cartpole_step_kernel(
 
         // Per-lane parameters, one flat row of CART_POLE_PARAM_COUNT slots per lane. The indices
         // are the ones `cart_pole_params` publishes; the host test pins them against the schema.
-        let p = idx * 11;
-        let gravity = params[p];
-        let masspole = params[p + 2];
-        let total_mass = params[p + 1] + masspole;
-        let length = params[p + 3];
+        let p = idx * CART_POLE_PARAM_COUNT;
+        let gravity = params[p + param_layout::IDX_GRAVITY];
+        let masspole = params[p + param_layout::IDX_MASS_POLE];
+        let total_mass = params[p + param_layout::IDX_MASS_CART] + masspole;
+        let length = params[p + param_layout::IDX_LENGTH];
         let polemass_length = masspole * length;
-        let force_mag = params[p + 4];
-        let tau = params[p + 8];
+        let force_mag = params[p + param_layout::IDX_FORCE_MAG];
+        let tau = params[p + param_layout::IDX_TAU];
 
         let x = in_x[idx];
         let x_dot = in_x_dot[idx];
@@ -185,14 +187,14 @@ fn cartpole_step_kernel_f32(
     if ABSOLUTE_POS < in_x.len() {
         let idx = ABSOLUTE_POS;
         // Same index table as the f64 kernel above, in the precision WGSL supports.
-        let p = idx * 11;
-        let gravity = params[p];
-        let masspole = params[p + 2];
-        let total_mass = params[p + 1] + masspole;
-        let length = params[p + 3];
+        let p = idx * CART_POLE_PARAM_COUNT;
+        let gravity = params[p + param_layout::IDX_GRAVITY];
+        let masspole = params[p + param_layout::IDX_MASS_POLE];
+        let total_mass = params[p + param_layout::IDX_MASS_CART] + masspole;
+        let length = params[p + param_layout::IDX_LENGTH];
         let polemass_length = masspole * length;
-        let force_mag = params[p + 4];
-        let tau = params[p + 8];
+        let force_mag = params[p + param_layout::IDX_FORCE_MAG];
+        let tau = params[p + param_layout::IDX_TAU];
         let x = in_x[idx];
         let x_dot = in_x_dot[idx];
         let theta = in_theta[idx];
@@ -241,12 +243,12 @@ fn cartpole_autoreset_step(
         let lane = u32::cast_from(ABSOLUTE_POS);
         // Per-lane parameters, one flat row of CART_POLE_PARAM_COUNT slots per lane. The indices
         // are the ones `cart_pole_params` publishes; the host test pins them against the schema.
-        let p = idx * 11;
+        let p = idx * CART_POLE_PARAM_COUNT;
         if in_done[idx] == 1u32 {
             let ep = counters[idx];
             let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
-            let reset_low = params[p + 5];
-            let reset_span = params[p + 6] - reset_low;
+            let reset_low = params[p + param_layout::IDX_RESET_LOW];
+            let reset_span = params[p + param_layout::IDX_RESET_HIGH] - reset_low;
             out_state[idx * 4] = hash_draw(base ^ 1u32, reset_low, reset_span);
             out_state[idx * 4 + 1] = hash_draw(base ^ 2u32, reset_low, reset_span);
             out_state[idx * 4 + 2] = hash_draw(base ^ 3u32, reset_low, reset_span);
@@ -256,13 +258,13 @@ fn cartpole_autoreset_step(
             out_first[idx] = 1u32;
             counters[idx] = ep + 1u32;
         } else {
-            let gravity = params[p];
-            let masspole = params[p + 2];
-            let total_mass = params[p + 1] + masspole;
-            let length = params[p + 3];
+            let gravity = params[p + param_layout::IDX_GRAVITY];
+            let masspole = params[p + param_layout::IDX_MASS_POLE];
+            let total_mass = params[p + param_layout::IDX_MASS_CART] + masspole;
+            let length = params[p + param_layout::IDX_LENGTH];
             let polemass_length = masspole * length;
-            let tau = params[p + 8];
-            let force_mag = params[p + 4];
+            let tau = params[p + param_layout::IDX_TAU];
+            let force_mag = params[p + param_layout::IDX_FORCE_MAG];
             let x = in_state[idx * 4];
             let x_dot = in_state[idx * 4 + 1];
             let theta = in_state[idx * 4 + 2];
@@ -280,8 +282,8 @@ fn cartpole_autoreset_step(
             out_state[idx * 4 + 1] = x_dot + tau * xacc;
             out_state[idx * 4 + 2] = nth;
             out_state[idx * 4 + 3] = theta_dot + tau * thetaacc;
-            let x_thresh = params[p + 9];
-            let theta_thresh = params[p + 10];
+            let x_thresh = params[p + param_layout::IDX_X_THRESHOLD];
+            let theta_thresh = params[p + param_layout::IDX_THETA_THRESHOLD_RADIANS];
             let flags = select(nx < 0.0f32 - x_thresh, 1u32, 0u32)
                 + select(nx > x_thresh, 1u32, 0u32)
                 + select(nth < 0.0f32 - theta_thresh, 1u32, 0u32)
@@ -291,7 +293,11 @@ fn cartpole_autoreset_step(
             // The Sutton and Barto variant pays 0 while balancing and -1 on the terminating step.
             // Autoreset means a terminated lane resets next step, so the scalar env's
             // `steps_beyond_terminated` case (stepping past a terminal state) is unreachable here.
-            let sutton_barto_reward = select(params[p + 7] > 0.5f32, 1u32, 0u32);
+            let sutton_barto_reward = select(
+                params[p + param_layout::IDX_SUTTON_BARTO_REWARD] > 0.5f32,
+                1u32,
+                0u32,
+            );
             let terminal_reward = select(terminated == 1u32, 0.0f32 - 1.0f32, 0.0f32);
             out_reward[idx] = select(sutton_barto_reward == 1u32, terminal_reward, 1.0f32);
             out_first[idx] = 0u32;
@@ -323,7 +329,7 @@ fn pack_obs(in_state: &Array<f32>, out: &mut Array<f32>) {
 /// regime, with no host render.
 #[cfg(feature = "cubecl-wgpu")]
 #[cube(launch)]
-fn render_pixels(in_state: &Array<f32>, out: &mut Array<f32>) {
+fn render_pixels(in_state: &Array<f32>, params: &Array<f32>, out: &mut Array<f32>) {
     if ABSOLUTE_POS < out.len() {
         let idx = ABSOLUTE_POS;
         let w = 16usize;
@@ -342,6 +348,14 @@ fn render_pixels(in_state: &Array<f32>, out: &mut Array<f32>) {
         let sx_dot = in_state[i * 4 + 1];
         let stheta = in_state[i * 4 + 2];
         let stheta_dot = in_state[i * 4 + 3];
+        let half_length = params[i * CART_POLE_PARAM_COUNT + param_layout::IDX_LENGTH];
+
+        // The legacy camera fits a half-length of .5. Shorter poles end inside that frame;
+        // longer poles pull the camera back about the pivot, scaling the cart and stroke too.
+        // Scaling the whole drawing preserves angle rather than inventing a length-dependent
+        // slant. At the default, every factor below is exactly one and the raster is unchanged.
+        let zoom = select(half_length > 0.5f32, 0.5f32 / half_length, 1.0f32);
+        let pole_height = select(half_length > 0.5f32, 13.0f32, 26.0f32 * half_length);
 
         // Channel 1 renders a short step ahead, so the two frames encode velocity.
         let ahead = ch == 1usize;
@@ -353,7 +367,7 @@ fn render_pixels(in_state: &Array<f32>, out: &mut Array<f32>) {
         let hf = 16.0f32;
         let rf = f32::cast_from(u32::cast_from(r));
         let cf = f32::cast_from(u32::cast_from(col));
-        let cart_col = (xv / 4.8f32 + 0.5f32) * wf; // x in [-2.4, 2.4] -> [0, W)
+        let cart_col = (xv * zoom / 4.8f32 + 0.5f32) * wf;
         let pivot_row = hf - 3.0f32;
 
         // Cart: a bar in the bottom rows near `cart_col`.
@@ -361,7 +375,11 @@ fn render_pixels(in_state: &Array<f32>, out: &mut Array<f32>) {
         let adc = select(dc < 0.0f32, 0.0f32 - dc, dc);
         let is_cart = select(
             rf >= hf - 3.0f32,
-            select(adc < 2.0f32, 1.0f32, 0.0f32),
+            select(
+                rf <= pivot_row + 3.0f32 * zoom,
+                select(adc < 2.0f32 * zoom, 1.0f32, 0.0f32),
+                0.0f32,
+            ),
             0.0f32,
         );
 
@@ -371,7 +389,11 @@ fn render_pixels(in_state: &Array<f32>, out: &mut Array<f32>) {
         let adp = select(dp < 0.0f32, 0.0f32 - dp, dp);
         let is_pole = select(
             rf <= pivot_row,
-            select(adp < 1.3f32, 1.0f32, 0.0f32),
+            select(
+                rf >= pivot_row - pole_height,
+                select(adp < 1.3f32 * zoom, 1.0f32, 0.0f32),
+                0.0f32,
+            ),
             0.0f32,
         );
 
@@ -1556,6 +1578,23 @@ impl WgpuResidentCartPole {
         }
     }
 
+    /// Change selected lanes with one replacement parameter upload.
+    ///
+    /// All candidates and lane indices are validated before installation. Duplicate indices
+    /// are rejected; an empty batch performs no upload. Previously retained leases remain valid.
+    pub fn set_lanes_params(&mut self, updates: &[(usize, CartPoleParams)]) -> GymnasiumResult<()> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::SetParams)?;
+        let rows = updates
+            .iter()
+            .map(|(lane, params)| {
+                check_resident_params(params)?;
+                Ok((*lane, params.to_f32_values()))
+            })
+            .collect::<GymnasiumResult<Vec<_>>>()?;
+        self.core.set_lanes_params(&rows)
+    }
+
     /// Number of parallel lanes.
     pub fn num_envs(&self) -> usize {
         self.core.num_envs
@@ -1654,6 +1693,7 @@ impl WgpuResidentCartPole {
                     cubes,
                     dim,
                     ArrayArg::from_raw_parts(self.core.state.clone(), n * Self::OBS_DIM),
+                    ArrayArg::from_raw_parts(self.core.params.clone(), n * CART_POLE_PARAM_COUNT),
                     ArrayArg::from_raw_parts(out.clone(), elems),
                 );
             }
@@ -1920,6 +1960,23 @@ impl super::resident::ResidentPixelEnv for WgpuResidentCartPole {
             self.device(),
             self.core.action_validation(),
         )
+        .map_err(|source| {
+            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
+        })?;
+        // SAFETY: the checked validator above established all action metadata and values.
+        unsafe { self.step_device_unchecked(action) }
+    }
+
+    async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
+        validate_device_discrete_action_buffer_async(
+            &action,
+            &[self.core.num_envs],
+            self.device(),
+            self.core.action_validation(),
+        )
+        .await
         .map_err(|source| {
             ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
         })?;

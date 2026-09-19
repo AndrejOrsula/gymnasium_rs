@@ -128,6 +128,50 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
 }
 
 #[test]
+fn pre_commit_dependency_hooks_require_the_committed_lockfile() {
+    let root = workspace_root();
+    let pre_commit = std::fs::read_to_string(root.join(".pre-commit-config.yaml"))
+        .expect("pre-commit config should exist");
+
+    for hook in [
+        "cargo-clippy",
+        "cargo-check",
+        "cargo-test",
+        "cargo-test-doc",
+        "cargo-doc",
+        "cargo-miri-test",
+        "cargo-miri-run",
+    ] {
+        let marker = format!("      - id: {hook}");
+        let hook_block = pre_commit
+            .split_once(&marker)
+            .map(|(_, rest)| rest)
+            .and_then(|rest| rest.split_once("\n      - id:"))
+            .map_or_else(
+                || panic!("pre-commit config should define the {hook} hook"),
+                |(block, _)| block,
+            );
+        assert!(
+            hook_block.contains("\"--locked\"")
+                || (hook == "cargo-test"
+                    && hook_block.contains("cargo_test_hook.py")
+                    && hook_block.contains("\"--locked\"")),
+            "pre-commit {hook} hook must require the committed Cargo.lock"
+        );
+    }
+
+    let cargo_update = pre_commit
+        .split_once("      - id: cargo-update")
+        .and_then(|(_, rest)| rest.split_once("\n      - id:"))
+        .map(|(block, _)| block)
+        .expect("pre-commit config should retain the intentional cargo-update hook");
+    assert!(
+        !cargo_update.contains("--locked"),
+        "cargo-update must remain the intentional lockfile-updating exception"
+    );
+}
+
+#[test]
 fn deny_graph_targets_cover_documented_release_wheels() {
     let root = workspace_root();
     let deny_toml =

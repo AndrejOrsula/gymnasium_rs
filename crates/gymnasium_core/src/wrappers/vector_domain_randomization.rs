@@ -1,25 +1,29 @@
-//! Draw a fresh level per lane, and redraw a lane when its episode ends.
+//! Draw a fresh level per lane at each reset boundary.
 //!
 //! The scalar wrapper resamples at every reset, which is the whole story when there is one
 //! episode at a time. A batched environment autoresets lanes independently, so "every reset" has
-//! to mean "every lane that just ended", and that is what this type adds: after each step it
-//! reads the autoreset mask and redraws exactly the lanes it names.
+//! to mean "every lane selected for reset". Automatic reset preparation is scheduled by the
+//! inner vector lifecycle: `NextStep` prepares a lane at the start of the following step, while
+//! `SameStep` prepares it after its terminal step and before its immediate reset.
 //!
-//! Redrawing on the step that ENDS an episode, rather than before the next one, is deliberate.
-//! Under the next-step autoreset contract a lane's fresh initial state is drawn at the START of
-//! the following step, so a level written now is the level that lane's next episode is drawn
-//! from. Waiting would be one episode late.
+//! The terminal observation and info remain attached to the episode that ended. A level is written
+//! only at the reset boundary that starts the next episode, so a live episode is never changed by
+//! preparation for a future reset.
 
-use rand::rngs::StdRng;
-
-use super::param_sampler::{sampler_rng, ParamSampler};
+use super::param_sampler::{sampler_rng, ParamSampler, SamplerRng};
+use crate::env::VectorResetPlan;
 use crate::{
-    env::{Env, Info, RenderOutput, ResetOptions},
+    env::{Env, EnvParams, Info, RenderOutput},
     BatchSpace, ParameterizedEnv, Result, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
     VectorResetOptions, VectorResetReturn, VectorStepReturn,
 };
 
 /// A batched environment whose lanes each carry their own randomized level.
+///
+/// Sampling uses one ChaCha12 stream in ascending selected-lane order. A reset
+/// seed reseeds that stream only when its lane is selected; when several
+/// selected lanes provide seeds, the lowest lane wins. Each lane otherwise
+/// samples from the parameters captured for that lane at construction.
 pub struct VectorDomainRandomization<E>
 where
     E: Env<InfoType = Info> + ParameterizedEnv,
@@ -28,8 +32,8 @@ where
 {
     envs: SyncVectorEnv<E>,
     sampler: ParamSampler<E::Params>,
-    base: E::Params,
-    rng: StdRng,
+    bases: Vec<E::Params>,
+    rng: SamplerRng,
 }
 
 impl<E> VectorDomainRandomization<E>
@@ -38,16 +42,19 @@ where
     E::ActionSpace: Clone,
     E::ObservationSpace: Clone,
 {
-    /// Wrap `envs`, drawing the fields `sampler` declares from lane 0's current parameters.
+    /// Wrap `envs`, drawing the fields `sampler` declares from each lane's
+    /// construction parameters.
     ///
-    /// Lane 0 is the base for every lane because a `SyncVectorEnv` is homogeneous by
-    /// construction: its lanes are the same environment built the same way.
+    /// Bases are retained per lane. A homogeneous vector has compatible
+    /// spaces, but parameter values may intentionally differ.
     pub fn new(envs: SyncVectorEnv<E>, sampler: ParamSampler<E::Params>) -> Result<Self> {
-        let base = envs.worker_params(0)?.clone();
+        let bases = (0..envs.num_envs())
+            .map(|worker_index| envs.worker_params(worker_index).cloned())
+            .collect::<Result<Vec<_>>>()?;
         Ok(Self {
             envs,
             sampler,
-            base,
+            bases,
             rng: sampler_rng(None),
         })
     }
@@ -72,28 +79,99 @@ where
         self.envs.worker_params(worker_index)
     }
 
-    /// Draw a level into one lane, leaving the others alone.
-    fn resample_worker(&mut self, worker_index: usize) -> Result<()> {
-        if self.sampler.is_empty() {
-            return Ok(());
+    /// Stage candidates in ascending lane order. The caller has already
+    /// validated the vector reset plan, so an all-false mask does no sampling
+    /// and cannot reseed the sampler.
+    fn prepare_candidates(
+        sampler: &ParamSampler<E::Params>,
+        bases: &[E::Params],
+        rng: &mut SamplerRng,
+        envs: &[E],
+        plan: &VectorResetPlan,
+    ) -> Result<Vec<Option<E::Params>>> {
+        let indices = plan
+            .reset_mask()
+            .iter()
+            .enumerate()
+            .filter_map(|(index, selected)| selected.then_some(index))
+            .collect::<Vec<_>>();
+        if indices.is_empty() {
+            return Ok((0..envs.len()).map(|_| None).collect());
         }
-        let params = self.sampler.sample(&self.base, &mut self.rng)?;
-        self.envs.set_worker_params(worker_index, params)
+
+        // Admit every selected provider option before any callback draw. The
+        // staged sampler protects its own stream on later candidate failure;
+        // this first pass also keeps malformed native option payloads from
+        // reaching an earlier selected lane's callback.
+        let mut requests = (0..envs.len()).map(|_| None).collect::<Vec<_>>();
+        for &worker_index in &indices {
+            let options = &plan.worker_options()[worker_index];
+            envs[worker_index].preflight_reset_with(options)?;
+            if options.info().is_empty()
+                || options.info().keys().any(|key| {
+                    matches!(
+                        key.as_str(),
+                        crate::PARAMS_KEY | crate::INITIAL_STATE_KEY | crate::TAG_KEY
+                    )
+                })
+            {
+                requests[worker_index] = Some(options.native_scalar_reset_reserved()?);
+            }
+        }
+
+        let mut staged_rng = SamplerRng::deserialize_state(&rng.serialize_state());
+        if let Some(seed) = indices
+            .iter()
+            .find_map(|index| plan.worker_options()[*index].seed())
+        {
+            staged_rng = sampler_rng(Some(seed));
+        }
+
+        let mut prepared = (0..envs.len()).map(|_| None).collect::<Vec<_>>();
+        for worker_index in indices {
+            let request = requests[worker_index].as_ref();
+            let mut candidate = if sampler.is_empty() {
+                envs[worker_index].params().clone()
+            } else {
+                sampler.sample(&bases[worker_index], &mut staged_rng)?
+            };
+            if let Some(map) = request.as_ref().and_then(|request| request.params) {
+                candidate.apply_map(map, true)?;
+            }
+            envs[worker_index].validate_reset_candidate(
+                &candidate,
+                request
+                    .as_ref()
+                    .and_then(|request| request.initial_state.as_deref()),
+            )?;
+            if !sampler.is_empty() {
+                prepared[worker_index] = Some(candidate);
+            }
+        }
+        *rng = staged_rng;
+        Ok(prepared)
     }
 
-    /// Draw an independent level into every lane.
-    ///
-    /// Lanes are drawn in index order from one generator, so a seeded batch is reproducible and
-    /// lane `k` always gets the `k`-th draw.
-    fn resample_all(&mut self) -> Result<()> {
-        if self.sampler.is_empty() {
-            return Ok(());
+    fn prepare_auto_candidates(
+        sampler: &ParamSampler<E::Params>,
+        bases: &[E::Params],
+        rng: &mut SamplerRng,
+        envs: &[E],
+        indices: &[usize],
+    ) -> Result<Vec<Option<E::Params>>> {
+        let mut staged_rng = SamplerRng::deserialize_state(&rng.serialize_state());
+        let mut prepared = Vec::with_capacity(indices.len());
+        for &worker_index in indices {
+            if sampler.is_empty() {
+                prepared.push(None);
+                continue;
+            }
+            let candidate = sampler.sample(&bases[worker_index], &mut staged_rng)?;
+            envs[worker_index].validate_reset_candidate(&candidate, None)?;
+            prepared.push(Some(candidate));
         }
-        for worker_index in 0..self.envs.num_envs() {
-            let params = self.sampler.sample(&self.base, &mut self.rng)?;
-            self.envs.set_worker_params(worker_index, params)?;
-        }
-        Ok(())
+        *rng = staged_rng;
+        Ok(prepared)
     }
 }
 
@@ -143,20 +221,14 @@ where
     where
         Self: Sized,
     {
-        // A vector reset carries one option value per lane, not one seed. Lane 0's seed is the
-        // sampler's stream seed: the batch is homogeneous and its lanes are seeded from one base,
-        // so lane 0 identifies the batch as a whole. With no seeds given the sampler keeps the
-        // stream it already has, which is what makes an unseeded batch continue rather than
-        // restart its level sequence.
-        if let Some(seed) = options
-            .worker_options()
-            .and_then(|worker| worker.first())
-            .and_then(ResetOptions::seed)
-        {
-            self.rng = sampler_rng(Some(seed));
-        }
-        self.resample_all()?;
-        let reset = self.envs.reset(options)?;
+        let (envs, sampler, bases, rng) =
+            (&mut self.envs, &self.sampler, &self.bases, &mut self.rng);
+        let prepared = envs.reset_with_preparation(
+            options,
+            |inner, plan| Self::prepare_candidates(sampler, bases, rng, inner, plan),
+            |_worker_index, env, candidate| env.set_params(candidate.clone()).map(|()| true),
+        )?;
+        let reset = prepared;
         Ok(VectorResetReturn {
             observations: reset.observations,
             infos: reset.infos,
@@ -168,18 +240,21 @@ where
     where
         Self: Sized,
     {
-        let step = self.envs.step(actions)?;
-        // Redraw exactly the lanes that just ended. The mask is this step's own, so a lane that
-        // ran on is untouched and keeps the level it is being scored under.
-        let ended: Vec<usize> = step
-            .auto_reset_mask
-            .iter()
-            .enumerate()
-            .filter_map(|(index, ended)| ended.then_some(index))
-            .collect();
-        for worker_index in ended {
-            self.resample_worker(worker_index)?;
-        }
+        let (envs, sampler, bases, rng) =
+            (&mut self.envs, &self.sampler, &self.bases, &mut self.rng);
+        let step = envs.step_with_preparation(
+            actions,
+            |inner, indices, _phase| {
+                Self::prepare_auto_candidates(sampler, bases, rng, inner, indices)
+            },
+            |_worker_index, env, candidate| {
+                if let Some(params) = candidate {
+                    env.set_params(params.clone()).map(|()| true)
+                } else {
+                    Ok(false)
+                }
+            },
+        )?;
         Ok(VectorStepReturn {
             observations: step.observations,
             rewards: step.rewards,

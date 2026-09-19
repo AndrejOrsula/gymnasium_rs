@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-set -e
+set -euo pipefail
 
 SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" &>/dev/null && pwd)"
 REPOSITORY_DIR="$(dirname "${SCRIPT_DIR}")"
@@ -8,16 +8,21 @@ REPOSITORY_DIR="$(dirname "${SCRIPT_DIR}")"
 # Default Docker Hub user and repository name (used if inferred image is not available)
 DEFAULT_DOCKERHUB_USER="andrejorsula"
 DEFAULT_REPOSITORY_NAME="gymnasium_rs"
-# Flags for running the container
-DOCKER_RUN_OPTS="${DOCKER_RUN_OPTS:-
-    --interactive
-    --tty
-    --rm
-    --network host
-    --ipc host
-}"
-# Flags for enabling GPU and GUI (X11) inside the container
-ENABLE_GPU="${ENABLE_GPU:-true}"
+# Flags for running the container. Host network/IPC are opt-in because this is
+# a trusted-development helper, not a release runner.
+if [[ -v DOCKER_RUN_OPTS ]]; then
+    read -r -a DOCKER_RUN_OPTIONS <<< "${DOCKER_RUN_OPTS}"
+else
+    DOCKER_RUN_OPTIONS=(--interactive --tty --rm)
+fi
+if [[ "${ENABLE_HOST_NETWORK:-false}" == true ]]; then
+    DOCKER_RUN_OPTIONS+=(--network host)
+fi
+if [[ "${ENABLE_HOST_IPC:-false}" == true ]]; then
+    DOCKER_RUN_OPTIONS+=(--ipc host)
+fi
+# Flags for enabling GPU and GUI (X11) inside the container. Both are opt-in.
+ENABLE_GPU="${ENABLE_GPU:-false}"
 ENABLE_GUI="${ENABLE_GUI:-false}"
 # List of volumes to mount (can be updated by passing -v HOST_DIR:DOCKER_DIR:OPTIONS)
 CUSTOM_VOLUMES=(
@@ -27,16 +32,20 @@ CUSTOM_VOLUMES=(
 CUSTOM_ENVS=(
 )
 
-## If the current user is not in the docker group, all docker commands will be run as root
-WITH_SUDO=""
-if ! grep -qi /etc/group -e "docker.*${USER}"; then
-    echo "INFO: The current user ${USER} is not detected in the docker group. All docker commands will be run as root."
-    WITH_SUDO="sudo"
-fi
+## Docker runs as the invoking user by default. Root access is an explicit opt-in.
+DOCKER_USE_SUDO="${DOCKER_USE_SUDO:-false}"
+case "${DOCKER_USE_SUDO,,}" in
+    true) DOCKER_COMMAND=(sudo docker) ;;
+    false) DOCKER_COMMAND=(docker) ;;
+    *)
+        echo >&2 "ERROR: DOCKER_USE_SUDO must be true or false"
+        exit 2
+        ;;
+esac
 
 ## Determine the name of the image to run (automatically inferred from the current user and repository, or using the default if not available)
 # Get the current Docker Hub user or use the default
-DOCKERHUB_USER="$(${WITH_SUDO} docker info 2>/dev/null | sed '/Username:/!d;s/.* //')"
+DOCKERHUB_USER="$("${DOCKER_COMMAND[@]}" info 2>/dev/null | sed '/Username:/!d;s/.* //')"
 DOCKERHUB_USER="${DOCKERHUB_USER:-${DEFAULT_DOCKERHUB_USER}}"
 # Get the name of the repository (directory) or use the default
 if [[ -f "${REPOSITORY_DIR}/Dockerfile" ]]; then
@@ -52,7 +61,7 @@ IMAGE_NAME="${IMAGE_NAME:-"${DOCKERHUB_USER}/${REPOSITORY_NAME}"}"
 # shellcheck source=image_resolution.bash
 source "${SCRIPT_DIR}/image_resolution.bash"
 LOCAL_IMAGE_EXISTS="false"
-if [[ -n "$(${WITH_SUDO} docker images -q "${IMAGE_NAME}" 2>/dev/null)" ]]; then
+if [[ -n $("${DOCKER_COMMAND[@]}" images -q "${IMAGE_NAME}" 2>/dev/null) ]]; then
     LOCAL_IMAGE_EXISTS="true"
 fi
 REMOTE_IMAGE_EXISTS="false"
@@ -62,18 +71,18 @@ fi
 IMAGE_NAME="$(resolve_image_name "${IMAGE_NAME}" "${DOCKERHUB_USER}/${DEFAULT_REPOSITORY_NAME}" "${LOCAL_IMAGE_EXISTS}" "${REMOTE_IMAGE_EXISTS}")"
 
 ## Use the provided container name or generate a unique one
-if [ -z "${CONTAINER_NAME}" ]; then
+if [[ -z "${CONTAINER_NAME:-}" ]]; then
     # Select the container name based on the image name
     CONTAINER_NAME="${IMAGE_NAME##*/}"
     # If the container name is already in use, append a unique (incremental) numerical suffix
-    if ${WITH_SUDO} docker container list --all --format "{{.Names}}" | grep -qi "${CONTAINER_NAME}"; then
+    if "${DOCKER_COMMAND[@]}" container list --all --format '{{.Names}}' | grep -Fqi -- "${CONTAINER_NAME}"; then
         CONTAINER_NAME="${CONTAINER_NAME}1"
-        while ${WITH_SUDO} docker container list --all --format "{{.Names}}" | grep -qi "${CONTAINER_NAME}"; do
+        while "${DOCKER_COMMAND[@]}" container list --all --format '{{.Names}}' | grep -Fqi -- "${CONTAINER_NAME}"; do
             CONTAINER_NAME="${CONTAINER_NAME%?}$((${CONTAINER_NAME: -1} + 1))"
         done
     fi
 fi
-DOCKER_RUN_OPTS="--name ${CONTAINER_NAME} ${DOCKER_RUN_OPTS}"
+DOCKER_RUN_OPTIONS=(--name "${CONTAINER_NAME}" "${DOCKER_RUN_OPTIONS[@]}")
 
 ## Parse volumes and environment variables
 while getopts ":v:e:" opt; do
@@ -89,20 +98,23 @@ done
 shift "$((OPTIND - 1))"
 
 ## Parse TAG and CMD positional arguments
-if [ "${#}" -gt "0" ]; then
-    if [[ $(${WITH_SUDO} docker images --format "{{.Tag}}" "${IMAGE_NAME}") =~ (^|[[:space:]])${1}($|[[:space:]]) || $(curl -fsSL "https://registry.hub.docker.com/v2/repositories/${IMAGE_NAME}/tags" 2>/dev/null | grep -Poe '(?<=(\"name\":\")).*?(?=\")') =~ (^|[[:space:]])${1}($|[[:space:]]) ]]; then
+CMD=()
+if (( $# > 0 )); then
+    if [[ $("${DOCKER_COMMAND[@]}" images --format '{{.Tag}}' "${IMAGE_NAME}") =~ (^|[[:space:]])${1}($|[[:space:]]) || $(curl -fsSL "https://registry.hub.docker.com/v2/repositories/${IMAGE_NAME}/tags" 2>/dev/null | grep -Poe '(?<=(\"name\":\")).*?(?=\")') =~ (^|[[:space:]])${1}($|[[:space:]]) ]]; then
         # Use the first argument as a tag is such tag exists either locally or on the remote registry
         IMAGE_NAME="${IMAGE_NAME}:${1}"
-        CMD=${*:2}
+        CMD=("${@:2}")
     else
-        CMD=${*:1}
+        CMD=("$@")
     fi
 fi
 
 ## GPU
+GPU_ARGS=()
+GPU_ENVS=()
 if [[ "${ENABLE_GPU,,}" = true ]]; then
     check_nvidia_gpu() {
-        if [[ -n "${ENABLE_GPU_FORCE_NVIDIA}" ]]; then
+        if [[ -n "${ENABLE_GPU_FORCE_NVIDIA:-}" ]]; then
             if [[ "${ENABLE_GPU_FORCE_NVIDIA,,}" = true ]]; then
                 echo "INFO: NVIDIA GPU is force-enabled via \`ENABLE_GPU_FORCE_NVIDIA=true\`."
                 return 0 # NVIDIA GPU is force-enabled
@@ -124,31 +136,33 @@ if [[ "${ENABLE_GPU,,}" = true ]]; then
     }
     if check_nvidia_gpu; then
         # Enable GPU either via NVIDIA Container Toolkit or NVIDIA Docker (depending on Docker version)
-        DOCKER_VERSION="$(${WITH_SUDO} docker version --format '{{.Server.Version}}')"
+        DOCKER_VERSION="$("${DOCKER_COMMAND[@]}" version --format '{{.Server.Version}}')"
         MIN_VERSION_FOR_TOOLKIT="19.3"
         if [ "$(printf '%s\n' "${MIN_VERSION_FOR_TOOLKIT}" "${DOCKER_VERSION}" | sort -V | head -n1)" = "$MIN_VERSION_FOR_TOOLKIT" ]; then
-            GPU_OPT="--gpus all"
+            GPU_ARGS=(--gpus all)
         else
-            GPU_OPT="--runtime nvidia"
+            GPU_ARGS=(--runtime nvidia)
         fi
         GPU_ENVS=(
             NVIDIA_VISIBLE_DEVICES="all"
             NVIDIA_DRIVER_CAPABILITIES="all"
         )
     elif [[ $(getent group video) ]]; then
-        GPU_OPT="--device=/dev/dri:/dev/dri --group-add video"
+        GPU_ARGS=(--device=/dev/dri:/dev/dri --group-add video)
     else
-        GPU_OPT="--device=/dev/dri:/dev/dri"
+        GPU_ARGS=(--device=/dev/dri:/dev/dri)
     fi
 fi
 
 ## GUI
+GUI_VOLUMES=()
+GUI_ENVS=()
 if [[ "${ENABLE_GUI,,}" = true ]]; then
     # To enable GUI, make sure processes in the container can connect to the x server
     XAUTH="${TMPDIR:-"/tmp"}/xauth_docker_${REPOSITORY_NAME}"
     touch "${XAUTH}"
     chmod a+r "${XAUTH}"
-    XAUTH_LIST=$(xauth nlist "${DISPLAY}")
+    XAUTH_LIST=$(xauth nlist "${DISPLAY:?DISPLAY is required when ENABLE_GUI=true}")
     if [ -n "${XAUTH_LIST}" ]; then
         echo "${XAUTH_LIST}" | sed -e 's/^..../ffff/' | xauth -f "${XAUTH}" nmerge -
     fi
@@ -166,19 +180,22 @@ if [[ "${ENABLE_GUI,,}" = true ]]; then
 fi
 
 ## Run the container
-# shellcheck disable=SC2206
 DOCKER_RUN_CMD=(
-    ${WITH_SUDO} docker run
-    "${DOCKER_RUN_OPTS}"
-    "${GPU_OPT}"
-    "${GPU_ENVS[@]/#/"--env "}"
-    "${GUI_VOLUMES[@]/#/"--volume "}"
-    "${GUI_ENVS[@]/#/"--env "}"
-    "${CUSTOM_VOLUMES[@]/#/"--volume "}"
-    "${CUSTOM_ENVS[@]/#/"--env "}"
-    "${IMAGE_NAME}"
-    "${CMD}"
+    "${DOCKER_COMMAND[@]}" run
+    "${DOCKER_RUN_OPTIONS[@]}"
+    "${GPU_ARGS[@]}"
 )
-echo -e "\033[1;90m${DOCKER_RUN_CMD[*]}\033[0m" | xargs
-# shellcheck disable=SC2048
-exec ${DOCKER_RUN_CMD[*]}
+for env_value in "${GPU_ENVS[@]}" "${GUI_ENVS[@]}" "${CUSTOM_ENVS[@]}"; do
+    DOCKER_RUN_CMD+=(--env "${env_value}")
+done
+for volume in "${GUI_VOLUMES[@]}" "${CUSTOM_VOLUMES[@]}"; do
+    DOCKER_RUN_CMD+=(--volume "${volume}")
+done
+DOCKER_RUN_CMD+=(
+    "${IMAGE_NAME}"
+    "${CMD[@]}"
+)
+printf '\033[1;90m'
+printf '%q ' "${DOCKER_RUN_CMD[@]}"
+printf '\033[0m\n'
+exec "${DOCKER_RUN_CMD[@]}"

@@ -20,7 +20,10 @@ use crate::{
 /// [`StepReturn`] is composed as:
 ///
 /// - `observation`, `terminated`, `truncated`: taken from the LAST executed sub-step.
-/// - `reward`: the [`num_traits::Float`] SUM of every executed sub-step's reward.
+/// - `reward`: the [`num_traits::Float`] SUM of every executed sub-step's reward. The sum keeps
+///   the underlying floating-point semantics: finite `f32`/`f64` rewards may produce infinity on
+///   overflow, and NaN/infinity inputs propagate. There is no adapter-specific reward threshold
+///   or saturation, matching Gymnasium's `RepeatAction` wrapper.
 /// - `info`: the last executed sub-step's info, with [`ELAPSED_STEPS_KEY`] set (OVERWRITING any
 ///   inner value, never adding to it in place) to the TOTAL executed sub-step count. Each inner
 ///   sub-step contributes ITS OWN elapsed count: the value of [`ELAPSED_STEPS_KEY`] in that
@@ -34,8 +37,11 @@ use crate::{
 /// `repeat = 0` is unrepresentable ([`NonZeroU64`]); [`ActionRepeat::try_new`] rejects it at
 /// construction time.
 ///
-/// A failed inner step/reset or a post-step aggregation error records a mutation disposition and
-/// blocks further steps until a reset completes successfully. Close is attempted at most once;
+/// The elapsed total uses checked `u64` addition. An elapsed-total overflow is a typed value error
+/// with a poisoned disposition: an inner sub-step may already have committed, but no truthful
+/// aggregate can be published, so a reset is required. There is no arbitrary elapsed cap.
+/// A failed inner step/reset or another post-step aggregation error records a mutation disposition
+/// and blocks further steps until a reset completes successfully. Close is attempted at most once;
 /// a failed close is terminal. Recoverable Rust unwinds from synchronous provider calls are
 /// converted to typed operation errors. This does not contain process aborts, foreign faults, or
 /// asynchronous failures.
@@ -271,6 +277,9 @@ where
                 }
             };
             step = next_step;
+            // Preserve Float/IEEE behavior: Gymnasium sums Python floats without a finite-value
+            // guard, so overflow remains representable as infinity instead of being saturated or
+            // turned into a wrapper-specific failure.
             total_reward = total_reward + step.reward;
             executed += 1;
         }
@@ -410,6 +419,7 @@ mod tests {
         terminal_at: Option<u64>,
         truncate_at: Option<u64>,
         raw_elapsed: Option<u64>,
+        raw_reward: Option<f32>,
         signed_elapsed: bool,
     }
 
@@ -468,7 +478,7 @@ mod tests {
             }
             Ok(StepReturn {
                 observation: obs(self.state),
-                reward: self.state as f32,
+                reward: self.cfg.raw_reward.unwrap_or(self.state as f32),
                 terminated: self.cfg.terminal_at == Some(self.state),
                 truncated: self.cfg.truncate_at == Some(self.state),
                 info,
@@ -635,5 +645,53 @@ mod tests {
             Err(error) => error,
         };
         assert!(error.to_string().contains("at least 1"));
+    }
+
+    #[test]
+    fn finite_reward_overflow_keeps_float_semantics_and_elapsed_metadata() {
+        let mut env = repeat_over(
+            StepCounterConfig {
+                raw_reward: Some(f32::MAX),
+                ..StepCounterConfig::default()
+            },
+            2,
+        );
+        env.reset().expect("reset succeeds");
+
+        let step = env
+            .step(action())
+            .expect("Gymnasium-compatible float overflow stays representable");
+        assert_eq!(step.reward, f32::INFINITY);
+        assert_eq!(elapsed(&step.info), Some(&InfoValue::U64(2)));
+    }
+
+    #[test]
+    fn elapsed_overflow_is_explicit_and_requires_reset() {
+        let mut env = repeat_over(
+            StepCounterConfig {
+                raw_elapsed: Some(u64::MAX),
+                ..StepCounterConfig::default()
+            },
+            2,
+        );
+        env.reset().expect("reset succeeds");
+
+        let error = match env.step(action()) {
+            Ok(_) => panic!("elapsed overflow must not be silently wrapped or saturated"),
+            Err(error) => error,
+        };
+        assert!(error.to_string().contains("elapsed-step count overflow"));
+        assert_eq!(env.disposition(), MutationDisposition::Poisoned);
+        assert!(
+            env.step(action()).is_err(),
+            "poisoned repeat must reject stepping"
+        );
+
+        env.reset().expect("reset recovers the poisoned repeat");
+        assert_eq!(env.disposition(), MutationDisposition::Unchanged);
+        assert!(
+            env.step(action()).is_err(),
+            "overflow remains reproducible after reset"
+        );
     }
 }

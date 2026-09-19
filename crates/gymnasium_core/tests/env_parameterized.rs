@@ -488,3 +488,41 @@ fn provider_parameter_failure_reports_progress_and_blocks_reuse() {
         ));
     }
 }
+
+#[test]
+fn scalar_typed_map_text_and_erased_parameter_doors_agree() {
+    let mut typed = DropEnv::new(DropConfig).unwrap();
+    let mut target = DropParams::defaults();
+    target.gravity = 4.0;
+    target.spawn_height = 2.0;
+    typed.set_params(target.clone()).unwrap();
+    assert_eq!(typed.params(), &target);
+
+    typed
+        .set_params_map(&BTreeMap::from([("g".to_string(), InfoValue::F64(5.0))]))
+        .unwrap();
+    assert_eq!(typed.params().gravity, 5.0);
+    typed.set_params_text("spawn_height=3.0").unwrap();
+    assert_eq!(typed.params().spawn_height, 3.0);
+
+    let mut erased: Box<dyn ParameterizedEnv<Params = DropParams>> =
+        Box::new(DropEnv::new(DropConfig).unwrap());
+    erased.set_params(target).unwrap();
+    erased
+        .set_params_map(&BTreeMap::from([(
+            "gravity".to_string(),
+            InfoValue::F64(5.0),
+        )]))
+        .unwrap();
+    erased.set_params_text("spawn_height=3.0").unwrap();
+    assert_eq!(erased.params().gravity, 5.0);
+    assert_eq!(erased.params().spawn_height, 3.0);
+
+    let before = erased.params().clone();
+    assert!(erased
+        .set_params_map(&BTreeMap::from([("lanes".to_string(), InfoValue::I64(2),)]))
+        .is_err());
+    assert_eq!(erased.params(), &before);
+    assert!(erased.set_params_text("lanes=2").is_err());
+    assert_eq!(erased.params(), &before);
+}

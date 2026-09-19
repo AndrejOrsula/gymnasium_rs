@@ -22,8 +22,9 @@
 
 use super::writer::{preflight_output_paths, AtomicFilePublisher, TrajectoryWriter};
 use super::{
-    validate_final_observation_rule, validate_tensor_element_count, AutoResetMode, DatasetLimits,
-    DatasetMetadata, EpisodeContinuity, TrajectoryBatch, DATASET_SCHEMA_VERSION,
+    validate_dataset_metadata_version, validate_final_observation_rule,
+    validate_tensor_element_count, AutoResetMode, DatasetLimits, DatasetMetadata,
+    EpisodeContinuity, TrajectoryBatch, DATASET_SCHEMA_VERSION,
 };
 use crate::backend::DType;
 use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult, Info};
@@ -1422,6 +1423,7 @@ where
     where
         R: serde::Serialize,
     {
+        validate_dataset_metadata_version(self.metadata(), None)?;
         let requested_paths = jsonl_path.into_iter().chain(arrow_path).collect::<Vec<_>>();
         let pinned_paths = super::pin_output_paths(&requested_paths)
             .map_err(|source| aggregate_dataset_publication_error(Vec::new(), None, source))?;
@@ -1512,6 +1514,7 @@ fn aggregate_dataset_publication_error(
 }
 
 fn arrow_schema<O, A, R>(batch: &TrajectoryBatch<O, A, R>) -> GymnasiumResult<Schema> {
+    validate_dataset_metadata_version(batch.metadata(), None)?;
     Ok(Schema::new_with_metadata(
         required_arrow_fields()
             .into_iter()
@@ -1858,7 +1861,16 @@ where
         };
         let value_bytes = value.len();
         if key == "gymnasium_rs.dataset_metadata" {
-            scan_json_payload(value, limits, batch_index, None, "dataset_metadata", false)?;
+            let mut json_budget = JsonBudget::default();
+            scan_json_payload(
+                value,
+                limits,
+                batch_index,
+                None,
+                "dataset_metadata",
+                false,
+                &mut json_budget,
+            )?;
         } else if value_bytes > limits.max_string_bytes() {
             return Err(arrow_limit_error(
                 DatasetLimit::StringBytes,
@@ -1920,6 +1932,7 @@ fn validate_arrow_metadata_consistency(
                 "Missing gymnasium_rs.dataset_metadata metadata",
             )
         })?;
+    let mut json_budget = JsonBudget::default();
     scan_json_payload(
         complete,
         limits,
@@ -1927,6 +1940,7 @@ fn validate_arrow_metadata_consistency(
         None,
         "dataset_metadata",
         false,
+        &mut json_budget,
     )?;
     let complete: DatasetMetadata = serde_json::from_str(complete).map_err(|err| {
         arrow_schema_error(
@@ -2009,11 +2023,20 @@ fn parse_json_column<T>(
     row_index: Option<usize>,
     limits: &DatasetLimits,
     tensor_values: bool,
+    json_budget: &mut JsonBudget,
 ) -> GymnasiumResult<T>
 where
     T: serde::de::DeserializeOwned,
 {
-    scan_json_payload(payload, limits, batch_index, row_index, name, tensor_values)?;
+    scan_json_payload(
+        payload,
+        limits,
+        batch_index,
+        row_index,
+        name,
+        tensor_values,
+        json_budget,
+    )?;
     serde_json::from_str(payload).map_err(|err| {
         let location = match (batch_index, row_index) {
             (Some(batch_index), Some(row_index)) => {
@@ -2042,6 +2065,7 @@ fn parse_tensor_columns(
     shape_name: &str,
     values_name: &str,
     context: ArrowRowContext<'_>,
+    json_budget: &mut JsonBudget,
 ) -> GymnasiumResult<Vec<usize>> {
     let shape: Vec<usize> = parse_json_column(
         require_utf8(
@@ -2056,6 +2080,7 @@ fn parse_tensor_columns(
         Some(context.row_index),
         context.limits,
         false,
+        json_budget,
     )?;
     let values: Vec<serde_json::Value> = parse_json_column(
         require_utf8(
@@ -2070,6 +2095,7 @@ fn parse_tensor_columns(
         Some(context.row_index),
         context.limits,
         true,
+        json_budget,
     )?;
     validate_tensor_element_count(&shape, values.len()).map_err(|error| {
         GymnasiumError::ValueError(format!(
@@ -2221,6 +2247,7 @@ fn count_rows(
     let mut current: Option<EpisodeRowScan> = None;
 
     for row_index in 0..batch.num_rows() {
+        let mut json_budget = JsonBudget::default();
         if row_types.is_null(row_index) {
             return Err(GymnasiumError::ValueError(format!(
                 "Arrow batch {batch_index} row {row_index}: column `row_type` must not be null"
@@ -2299,6 +2326,7 @@ fn count_rows(
                         row_type: "reset",
                         limits,
                     },
+                    &mut json_budget,
                 )?;
                 parse_json_column::<Info>(
                     require_utf8(reset_infos, "reset_info", batch_index, row_index, "reset")?,
@@ -2307,6 +2335,7 @@ fn count_rows(
                     Some(row_index),
                     limits,
                     false,
+                    &mut json_budget,
                 )?;
 
                 current = Some(EpisodeRowScan {
@@ -2418,6 +2447,7 @@ fn count_rows(
                         row_type: "transition",
                         limits,
                     },
+                    &mut json_budget,
                 )?;
                 let action_shape = parse_tensor_columns(
                     action_shapes,
@@ -2430,6 +2460,7 @@ fn count_rows(
                         row_type: "transition",
                         limits,
                     },
+                    &mut json_budget,
                 )?;
                 let final_observation_shape = match (
                     final_observation_shapes.is_null(row_index),
@@ -2447,6 +2478,7 @@ fn count_rows(
                             row_type: "transition",
                             limits,
                         },
+                        &mut json_budget,
                     )?),
                     _ => {
                         return Err(GymnasiumError::ValueError(format!(
@@ -2483,6 +2515,7 @@ fn count_rows(
                     Some(row_index),
                     limits,
                     false,
+                    &mut json_budget,
                 )?;
                 scan.next_step_index = scan.next_step_index.checked_add(1).ok_or_else(|| {
                     GymnasiumError::ValueError(format!(
@@ -2537,6 +2570,7 @@ fn required_arrow_fields() -> Vec<(&'static str, DataType, bool)> {
 fn arrow_metadata<O, A, R>(
     batch: &TrajectoryBatch<O, A, R>,
 ) -> GymnasiumResult<HashMap<String, String>> {
+    validate_dataset_metadata_version(batch.metadata(), None)?;
     let complete_metadata = serde_json::to_string(batch.metadata()).map_err(|err| {
         GymnasiumError::ValueError(format!("Failed to serialize Arrow metadata: {err}"))
     })?;
@@ -2585,6 +2619,14 @@ where
     })
 }
 
+/// Shared JSON budget for one Arrow row. Each payload is scanned separately so
+/// no combined JSON value is materialized, while element admission covers the
+/// complete row payload set.
+#[derive(Default)]
+struct JsonBudget {
+    elements: usize,
+}
+
 /// Performs a non-materializing JSON syntax and budget scan for one Arrow
 /// string payload. The subsequent serde conversion is intentionally retained
 /// for the existing opaque wire schema, but only after this scan admits the
@@ -2596,6 +2638,7 @@ fn scan_json_payload(
     row_index: Option<usize>,
     column: &str,
     tensor_values: bool,
+    json_budget: &mut JsonBudget,
 ) -> GymnasiumResult<()> {
     let mut scanner = JsonScanner {
         bytes: payload.as_bytes(),
@@ -2604,7 +2647,7 @@ fn scan_json_payload(
         batch_index,
         row_index,
         column,
-        elements: 0,
+        elements: json_budget.elements,
     };
     scanner.skip_whitespace();
     let root_array_elements = scanner.parse_value(0, tensor_values)?;
@@ -2625,6 +2668,7 @@ fn scan_json_payload(
             }
         }
     }
+    json_budget.elements = scanner.elements;
     Ok(())
 }
 

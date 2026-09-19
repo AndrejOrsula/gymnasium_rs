@@ -5,8 +5,8 @@
 #![allow(private_bounds)]
 
 use super::env_backend::{
-    action_to_py, extract_box_bounds, extract_obs, render_output, validate_obs, wrap_action_err,
-    ObsElement, ObsTensor,
+    action_to_py, extract_box_bounds, extract_obs, render_output, snapshot_action, validate_obs,
+    wrap_action_err, ObsElement, ObsTensor,
 };
 use super::space_extract::{
     extract_box_space, extract_discrete_space, extract_multibinary_space,
@@ -315,6 +315,13 @@ where
     where
         Self: Sized,
     {
+        let action = snapshot_action(action).map_err(|err| {
+            operation_error(
+                EnvironmentOperation::Step,
+                MutationDisposition::Unchanged,
+                wrap_action_err(err, "PythonEnv step action"),
+            )
+        })?;
         validate_python_action(&self.action_space, &action, "PythonEnv").map_err(|err| {
             operation_error(
                 EnvironmentOperation::Step,
@@ -422,6 +429,13 @@ where
     where
         Self: Sized,
     {
+        let action = snapshot_action(action).map_err(|err| {
+            operation_error(
+                EnvironmentOperation::Step,
+                MutationDisposition::Unchanged,
+                wrap_action_err(err, "PythonMultiBinaryActionEnv step action"),
+            )
+        })?;
         validate_python_action(&self.action_space, &action, "PythonMultiBinaryActionEnv").map_err(
             |err| {
                 operation_error(
@@ -540,6 +554,13 @@ where
         Self: Sized,
     {
         let action_context = "PythonDiscreteActionEnv step action";
+        let action = snapshot_action(action).map_err(|err| {
+            operation_error(
+                EnvironmentOperation::Step,
+                MutationDisposition::Unchanged,
+                wrap_action_err(err, action_context),
+            )
+        })?;
         validate_python_action(&self.action_space, &action, "PythonDiscreteActionEnv").map_err(
             |err| {
                 operation_error(
@@ -668,6 +689,13 @@ where
     where
         Self: Sized,
     {
+        let action = snapshot_action(action).map_err(|err| {
+            operation_error(
+                EnvironmentOperation::Step,
+                MutationDisposition::Unchanged,
+                wrap_action_err(err, "PythonMultiDiscreteActionEnv step action"),
+            )
+        })?;
         validate_python_action(&self.action_space, &action, "PythonMultiDiscreteActionEnv")
             .map_err(|err| {
                 operation_error(

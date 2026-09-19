@@ -2,7 +2,9 @@ use super::writer::{
     fail_transactional_writer, finish_buffered_writer, validate_direct_output_path,
     AtomicFilePublisher, TrajectoryWriter,
 };
-use super::{DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch, DATASET_SCHEMA_VERSION};
+use super::{
+    validate_dataset_metadata_version, DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch,
+};
 use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult};
 use std::{
     fs::{File, OpenOptions},
@@ -123,13 +125,7 @@ where
         })?;
         Ok(match record {
             JsonlRecord::Metadata(metadata) => {
-                if metadata.schema_version() != DATASET_SCHEMA_VERSION {
-                    return Err(GymnasiumError::ValueError(format!(
-                        "Unsupported dataset schema version {}; expected {}",
-                        metadata.schema_version(),
-                        DATASET_SCHEMA_VERSION
-                    )));
-                }
+                validate_dataset_metadata_version(&metadata, None)?;
                 Self::Metadata(metadata)
             }
             JsonlRecord::Episode(episode) => Self::Episode(episode),
@@ -188,6 +184,7 @@ where
         R: serde::Serialize,
     {
         let result = (|| {
+            validate_dataset_metadata_version(batch.metadata(), None)?;
             let writer = self.writer.as_mut().ok_or_else(|| {
                 GymnasiumError::ValueError(
                     "Cannot write a trajectory batch after the writer finished".to_string(),
@@ -662,14 +659,7 @@ fn log_batch_read<O, A, R>(batch: &TrajectoryBatch<O, A, R>) {
 }
 
 fn validate_jsonl_metadata(metadata: &DatasetMetadata, line_number: usize) -> GymnasiumResult<()> {
-    if metadata.schema_version() != DATASET_SCHEMA_VERSION {
-        return Err(GymnasiumError::ValueError(format!(
-            "Unsupported dataset schema version {} at line {line_number}; expected {}",
-            metadata.schema_version(),
-            DATASET_SCHEMA_VERSION
-        )));
-    }
-    Ok(())
+    validate_dataset_metadata_version(metadata, Some(line_number))
 }
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

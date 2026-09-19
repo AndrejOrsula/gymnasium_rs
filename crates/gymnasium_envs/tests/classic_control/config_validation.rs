@@ -4,6 +4,8 @@
 //! rejected without mutating state.
 
 use gymnasium_core::{Env, Space};
+use gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
+use gymnasium_envs::classic_control::mountain_car_params::MountainCarParams;
 use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig, CartPoleEnv, CartPoleState,
     MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv,
@@ -147,6 +149,37 @@ fn native_config_validation_rejects_invalid_values_before_construction() {
         PointMassConfig::default().with_initial_state(PointMassState::new(f64::NAN, 0.0, 0.0, 0.0))
     )
     .is_err());
+}
+
+#[test]
+fn custom_track_rejects_a_goal_above_its_right_wall() {
+    let discrete = MountainCarParams {
+        max_position: 0.4,
+        ..MountainCarParams::default()
+    };
+    let error = match MountainCarEnv::new(MountainCarConfig::default().with_params(discrete)) {
+        Ok(_) => panic!("a goal above the custom track must be refused"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("goal_position") && error.contains("unreachable"),
+        "{error}"
+    );
+
+    let continuous = MountainCarContinuousParams {
+        max_position: 0.4,
+        ..MountainCarContinuousParams::default()
+    };
+    let error = match MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default().with_params(continuous),
+    ) {
+        Ok(_) => panic!("a goal above the custom track must be refused"),
+        Err(error) => error.to_string(),
+    };
+    assert!(
+        error.contains("goal_position") && error.contains("unreachable"),
+        "{error}"
+    );
 }
 
 #[test]

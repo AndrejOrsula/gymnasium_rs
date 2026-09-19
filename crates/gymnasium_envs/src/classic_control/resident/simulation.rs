@@ -9,6 +9,7 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition};
+use std::collections::HashSet;
 
 use super::lease::{ActionValidationCache, ActionValidationSpec};
 use super::runtime::{
@@ -82,6 +83,10 @@ pub(crate) enum ResidentFailureStage {
     Provider,
     /// A provider panic after launch, contained by the synchronous provider boundary.
     ProviderPanic,
+    /// A provider failure while replacing the resident parameter buffer, before the swap.
+    ParameterProvider,
+    /// A provider panic while replacing the resident parameter buffer, before the swap.
+    ParameterProviderPanic,
     /// A recoverable provider failure while replacing the shared reset flags.
     ResetProvider,
     /// A provider panic while replacing the shared reset flags.
@@ -246,6 +251,14 @@ pub(crate) struct ResidentCore {
     health: ResidentHealth,
     #[cfg(test)]
     failure_stage: Option<ResidentFailureStage>,
+    /// Test-only evidence for the parameter replacement boundary. The batch contract is one
+    /// replacement allocation/upload regardless of how many lane rows it carries.
+    #[cfg(test)]
+    param_upload_calls: usize,
+    #[cfg(test)]
+    param_upload_bytes: usize,
+    #[cfg(test)]
+    param_mirror_clones: usize,
 }
 
 impl ResidentCore {
@@ -346,6 +359,12 @@ impl ResidentCore {
                     health: ResidentHealth::new(),
                     #[cfg(test)]
                     failure_stage: None,
+                    #[cfg(test)]
+                    param_upload_calls: 0,
+                    #[cfg(test)]
+                    param_upload_bytes: 0,
+                    #[cfg(test)]
+                    param_mirror_clones: 0,
                 })
             },
         )
@@ -551,6 +570,7 @@ impl ResidentCore {
     /// launch draws from the new bounds with no host synchronisation. That is the whole point of
     /// keeping the parameters on the device.
     pub fn set_all_params(&mut self, lane_params: &[f32]) -> GymnasiumResult<()> {
+        self.ensure_ready(EnvironmentOperation::SetParams)?;
         self.check_row(lane_params)?;
         let mut tiled = Vec::with_capacity(self.host_params.len());
         for _ in 0..self.num_envs {
@@ -561,6 +581,7 @@ impl ResidentCore {
 
     /// Give one lane its own parameter row, leaving every other lane untouched.
     pub fn set_lane_params(&mut self, lane: usize, lane_params: &[f32]) -> GymnasiumResult<()> {
+        self.ensure_ready(EnvironmentOperation::SetParams)?;
         self.check_row(lane_params)?;
         if lane >= self.num_envs {
             return Err(GymnasiumError::ValueError(format!(
@@ -569,8 +590,63 @@ impl ResidentCore {
             )));
         }
         let width = lane_params.len();
+        #[cfg(test)]
+        {
+            self.param_mirror_clones += 1;
+        }
         let mut next = self.host_params.clone();
         next[lane * width..(lane + 1) * width].copy_from_slice(lane_params);
+        self.upload_params(next)
+    }
+
+    /// Give several lanes their own parameter rows with one replacement upload.
+    ///
+    /// Every row is checked for width, finite values, and an in-range, unique lane index before
+    /// the host mirror is cloned or the provider is touched. On success the replacement handle is
+    /// swapped in only after its upload completes, so handles retained by an earlier step/render
+    /// remain valid and keep their old contents. An empty update is a gated no-op and performs no
+    /// provider work.
+    pub fn set_lanes_params(&mut self, updates: &[(usize, Vec<f32>)]) -> GymnasiumResult<()> {
+        self.ensure_ready(EnvironmentOperation::SetParams)?;
+        if updates.is_empty() {
+            return Ok(());
+        }
+        let width = self.param_width();
+        let mut seen = HashSet::with_capacity(updates.len());
+
+        for (position, (lane, lane_params)) in updates.iter().enumerate() {
+            if *lane >= self.num_envs {
+                return Err(GymnasiumError::ValueError(format!(
+                    "lane {lane} at batch position {position} is out of range for {} lanes",
+                    self.num_envs
+                )));
+            }
+            if !seen.insert(*lane) {
+                return Err(GymnasiumError::ValueError(format!(
+                    "resident parameter batch contains duplicate lane index {lane}"
+                )));
+            }
+            if lane_params.len() != width {
+                return Err(GymnasiumError::ValueError(format!(
+                    "a resident parameter row at batch position {position} must hold {width} values, got {}",
+                    lane_params.len()
+                )));
+            }
+            if let Some(value) = lane_params.iter().find(|value| !value.is_finite()) {
+                return Err(GymnasiumError::ValueError(format!(
+                    "a resident parameter row at batch position {position} must be finite, got {value}"
+                )));
+            }
+        }
+
+        #[cfg(test)]
+        {
+            self.param_mirror_clones += 1;
+        }
+        let mut next = self.host_params.clone();
+        for (lane, lane_params) in updates {
+            next[*lane * width..(*lane + 1) * width].copy_from_slice(lane_params);
+        }
         self.upload_params(next)
     }
 
@@ -615,10 +691,26 @@ impl ResidentCore {
 
     /// Replace the device buffer and its mirror together, so a failed upload changes neither.
     fn upload_params(&mut self, values: Vec<f32>) -> GymnasiumResult<()> {
-        self.ensure_ready(EnvironmentOperation::Step)?;
+        self.ensure_ready(EnvironmentOperation::SetParams)?;
+        #[cfg(test)]
+        {
+            self.param_upload_calls += 1;
+            self.param_upload_bytes += values.len() * core::mem::size_of::<f32>();
+        }
+        #[cfg(test)]
+        let failure = self.take_failure();
         let uploaded = catch_provider_panic("resident parameter upload", || {
             let client = self.client();
-            Ok(client.create_from_slice(f32::as_bytes(&values)))
+            let handle = client.create_from_slice(f32::as_bytes(&values));
+            #[cfg(test)]
+            if matches!(failure, Some(ResidentFailureStage::ParameterProvider)) {
+                return Err(injected_failure(ResidentFailureStage::ParameterProvider));
+            }
+            #[cfg(test)]
+            if matches!(failure, Some(ResidentFailureStage::ParameterProviderPanic)) {
+                panic!("resident parameter provider failure injection");
+            }
+            Ok(handle)
         });
         match uploaded {
             Ok(handle) => {
@@ -626,8 +718,18 @@ impl ResidentCore {
                 self.host_params = values;
                 Ok(())
             }
-            Err(source) => Err(self.provider_failure(EnvironmentOperation::Step, source)),
+            Err(source) => Err(self.provider_failure(EnvironmentOperation::SetParams, source)),
         }
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn param_upload_stats(&self) -> (usize, usize) {
+        (self.param_upload_calls, self.param_upload_bytes)
+    }
+
+    #[cfg(test)]
+    pub(crate) const fn param_mirror_clone_count(&self) -> usize {
+        self.param_mirror_clones
     }
 
     /// Clone the immutable `[N]` all-zero transition signal.
@@ -724,5 +826,176 @@ impl ResidentCore {
         }
         #[cfg(not(test))]
         Ok(step)
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ActionValidationSpec, ResidentCore};
+    use cubecl::prelude::*;
+    use cubecl::server::Handle;
+    use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+
+    fn core() -> ResidentCore {
+        ResidentCore::try_new_on(
+            4,
+            2,
+            1,
+            &[1.0, 2.0],
+            17,
+            WgpuDevice::default(),
+            ActionValidationSpec::Discrete { n_actions: 2 },
+        )
+        .expect("resident test core")
+    }
+
+    fn read_params(handle: Handle) -> Vec<f32> {
+        let client = WgpuRuntime::client(&WgpuDevice::default());
+        f32::from_bytes(&client.read_one_unchecked(handle)).to_vec()
+    }
+
+    #[test]
+    fn batched_lane_replacement_uploads_once_and_retains_old_lease() {
+        let mut core = core();
+        let old_params = core.params.clone();
+        let before = core.param_upload_stats();
+        let updates = vec![(1, vec![3.0, 4.0]), (3, vec![5.0, 6.0])];
+
+        core.set_lanes_params(&updates)
+            .expect("valid batched resident parameter update");
+
+        let after = core.param_upload_stats();
+        assert_eq!(after.0 - before.0, 1, "batch must upload one replacement");
+        assert_eq!(
+            core.param_mirror_clone_count(),
+            1,
+            "batch must clone the host mirror once"
+        );
+        assert_eq!(
+            after.1 - before.1,
+            4 * 2 * core::mem::size_of::<f32>(),
+            "batch upload must contain the full lane-major parameter buffer"
+        );
+        assert_eq!(
+            read_params(old_params),
+            vec![1.0, 2.0, 1.0, 2.0, 1.0, 2.0, 1.0, 2.0],
+            "old parameter lease must retain its original contents"
+        );
+        assert_eq!(
+            read_params(core.params.clone()),
+            vec![1.0, 2.0, 3.0, 4.0, 1.0, 2.0, 5.0, 6.0],
+            "new resident parameters must contain every requested lane row"
+        );
+
+        let before_empty = core.param_upload_stats();
+        core.set_lanes_params(&[])
+            .expect("empty batch is a gated no-op");
+        assert_eq!(core.param_upload_stats(), before_empty);
+    }
+
+    #[test]
+    fn parameter_upload_failure_preserves_buffers_and_gates_future_writes() {
+        use gymnasium_core::{EnvironmentOperation, GymnasiumError, MutationDisposition};
+
+        for stage in [
+            super::ResidentFailureStage::ParameterProvider,
+            super::ResidentFailureStage::ParameterProviderPanic,
+        ] {
+            let mut core = core();
+            let old_params = core.params.clone();
+            let original = read_params(old_params.clone());
+            let before = core.param_upload_stats();
+            core.inject_failure(stage);
+
+            let error = core
+                .set_lanes_params(&[(0, vec![3.0, 4.0])])
+                .expect_err("injected parameter upload failure");
+            assert!(matches!(
+                &error,
+                GymnasiumError::EnvironmentOperationError {
+                    operation: EnvironmentOperation::SetParams,
+                    disposition: MutationDisposition::ProviderUnknown,
+                    ..
+                }
+            ));
+            if stage == super::ResidentFailureStage::ParameterProviderPanic {
+                assert!(
+                    error.to_string().contains("panicked"),
+                    "parameter provider panic must be contained: {error}"
+                );
+            }
+            let after = core.param_upload_stats();
+            assert_eq!(after.0 - before.0, 1);
+            assert_eq!(
+                core.param_mirror_clone_count(),
+                1,
+                "the replacement is cloned once before the provider boundary"
+            );
+            assert_eq!(
+                read_params(old_params),
+                original,
+                "failed upload must preserve retained old leases"
+            );
+            assert_eq!(
+                read_params(core.params.clone()),
+                original,
+                "failed upload must not swap the current handle"
+            );
+            assert_eq!(
+                core.lane_params_f64(0).expect("host parameter mirror"),
+                vec![1.0, 2.0],
+                "failed upload must preserve the host mirror"
+            );
+
+            let gated = core
+                .set_lanes_params(&[])
+                .expect_err("empty parameter batch must respect terminal health");
+            assert!(matches!(
+                &gated,
+                GymnasiumError::EnvironmentOperationError {
+                    operation: EnvironmentOperation::SetParams,
+                    disposition: MutationDisposition::ProviderUnknown,
+                    ..
+                }
+            ));
+        }
+    }
+
+    #[test]
+    fn batched_lane_validation_rejects_before_clone_or_upload() {
+        let mut core = core();
+        let original = read_params(core.params.clone());
+        let cases = [
+            (vec![(4, vec![3.0, 4.0])], "out of range"),
+            (vec![(1, vec![3.0]), (2, vec![4.0])], "must hold 2 values"),
+            (vec![(1, vec![3.0, f32::NAN])], "must be finite"),
+            (
+                vec![(1, vec![3.0, 4.0]), (1, vec![5.0, 6.0])],
+                "duplicate lane",
+            ),
+        ];
+
+        for (updates, label) in cases {
+            let before = core.param_upload_stats();
+            let error = core
+                .set_lanes_params(&updates)
+                .expect_err("invalid batch must be rejected");
+            assert!(error.to_string().contains(label), "{label}: {error}");
+            assert_eq!(
+                core.param_upload_stats(),
+                before,
+                "{label} validation must not reach the upload boundary"
+            );
+            assert_eq!(
+                core.param_mirror_clone_count(),
+                0,
+                "{label} validation must not clone the host mirror"
+            );
+            assert_eq!(
+                read_params(core.params.clone()),
+                original,
+                "{label} validation must preserve current parameters"
+            );
+        }
     }
 }

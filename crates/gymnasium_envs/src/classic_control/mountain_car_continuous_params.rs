@@ -286,6 +286,13 @@ impl EnvParams for MountainCarContinuousParams {
                 self.reset_low, self.reset_high, self.min_position, self.max_position
             )));
         }
+        // Position is clamped to `max_position` before the terminal predicate is evaluated.
+        if self.goal_position > self.max_position {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "MountainCarContinuous goal_position ({}) is unreachable above the track maximum ({})",
+                self.goal_position, self.max_position
+            )));
+        }
         if self.goal_velocity.abs() > self.max_speed {
             return Err(GymnasiumError::InvalidConfigError(format!(
                 "MountainCarContinuous goal_velocity ({}) is unreachable: it exceeds max_speed ({})",
@@ -403,6 +410,22 @@ mod tests {
         assert!(
             widened.validate().is_err(),
             "validate must catch it even when the clamp was widened"
+        );
+    }
+
+    #[test]
+    fn a_goal_above_a_custom_track_is_rejected() {
+        let mut params = MountainCarContinuousParams {
+            max_position: 0.4,
+            goal_position: 0.4,
+            ..MountainCarContinuousParams::default()
+        };
+        assert!(params.validate().is_ok(), "the right wall is reachable");
+        params.goal_position = 0.45;
+        let error = params.validate().unwrap_err().to_string();
+        assert!(
+            error.contains("goal_position") && error.contains("unreachable"),
+            "{error}"
         );
     }
 

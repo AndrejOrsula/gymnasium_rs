@@ -380,14 +380,14 @@ impl NativeEnvCatalog {
             execution = "scalar",
         );
         let _entered = span.enter();
-        let spec = self.spec(cfg.env_id())?.clone();
-        let adapter = adapter_for_id(spec.id()).ok_or_else(|| {
-            unsupported_capability(spec.id(), "discrete-action scalar construction")
+        let registered_spec = self.spec(cfg.env_id())?.clone();
+        let adapter = adapter_for_id(registered_spec.id()).ok_or_else(|| {
+            unsupported_capability(registered_spec.id(), "discrete-action scalar construction")
         })?;
-        validate_render_support(&spec, cfg.render_mode())?;
+        validate_render_support(&registered_spec, cfg.render_mode())?;
         let kind = adapter.kind();
         let inner = adapter.make(&self.registry, &cfg)?;
-        Ok(AnyNativeEnv { spec, kind, inner })
+        AnyNativeEnv::from_parts(registered_spec, kind, inner)
     }
 
     pub fn make_continuous(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeContinuousEnv> {
@@ -399,13 +399,16 @@ impl NativeEnvCatalog {
             execution = "scalar",
         );
         let _entered = span.enter();
-        let spec = self.spec(cfg.env_id())?.clone();
-        let adapter = continuous_adapter_for_id(spec.id()).ok_or_else(|| {
-            unsupported_capability(spec.id(), "continuous-action scalar construction")
+        let registered_spec = self.spec(cfg.env_id())?.clone();
+        let adapter = continuous_adapter_for_id(registered_spec.id()).ok_or_else(|| {
+            unsupported_capability(
+                registered_spec.id(),
+                "continuous-action scalar construction",
+            )
         })?;
-        validate_render_support(&spec, cfg.render_mode())?;
+        validate_render_support(&registered_spec, cfg.render_mode())?;
         let inner = adapter.make(&self.registry, &cfg)?;
-        Ok(AnyNativeContinuousEnv { spec, inner })
+        AnyNativeContinuousEnv::from_parts(registered_spec, inner)
     }
 
     /// Compatibility alias for [`Self::make_discrete_vector`].
@@ -428,15 +431,15 @@ impl NativeEnvCatalog {
         );
         let _entered = span.enter();
         validate_vector_config(&cfg)?;
-        let spec = self.spec(cfg.env_id())?.clone();
+        let registered_spec = self.spec(cfg.env_id())?.clone();
         let seeds = cfg.seeds()?;
-        let adapter = adapter_for_id(spec.id()).ok_or_else(|| {
-            unsupported_capability(spec.id(), "discrete-action vector construction")
+        let adapter = adapter_for_id(registered_spec.id()).ok_or_else(|| {
+            unsupported_capability(registered_spec.id(), "discrete-action vector construction")
         })?;
-        validate_render_support(&spec, cfg.render_mode())?;
+        validate_render_support(&registered_spec, cfg.render_mode())?;
         let kind = adapter.kind();
         let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
-        Ok(AnyNativeVectorEnv { spec, kind, inner })
+        AnyNativeVectorEnv::from_parts(registered_spec, kind, inner)
     }
 
     pub fn make_continuous_vector(
@@ -454,14 +457,17 @@ impl NativeEnvCatalog {
         );
         let _entered = span.enter();
         validate_vector_config(&cfg)?;
-        let spec = self.spec(cfg.env_id())?.clone();
+        let registered_spec = self.spec(cfg.env_id())?.clone();
         let seeds = cfg.seeds()?;
-        let adapter = continuous_adapter_for_id(spec.id()).ok_or_else(|| {
-            unsupported_capability(spec.id(), "continuous-action vector construction")
+        let adapter = continuous_adapter_for_id(registered_spec.id()).ok_or_else(|| {
+            unsupported_capability(
+                registered_spec.id(),
+                "continuous-action vector construction",
+            )
         })?;
-        validate_render_support(&spec, cfg.render_mode())?;
+        validate_render_support(&registered_spec, cfg.render_mode())?;
         let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
-        Ok(AnyNativeContinuousVectorEnv { spec, inner })
+        AnyNativeContinuousVectorEnv::from_parts(registered_spec, inner)
     }
 }
 

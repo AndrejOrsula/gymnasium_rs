@@ -71,19 +71,20 @@ repos:
       - id: cargo-fmt
       - id: cargo-update
       - id: cargo-clippy
-        args: ["--workspace", "--all-targets", "--", "--deny=warnings"]
+        args: ["--locked", "--workspace", "--all-targets", "--", "--deny=warnings"]
       - id: cargo-check
-        args: ["--workspace", "--all-targets"]
+        args: ["--locked", "--workspace", "--all-targets"]
       # Match the CI runtime gate: all-targets executes harness=false benchmarks.
       # Clippy/check still compile those targets; runtime tests exclude benchmarks.
       - id: cargo-test
         entry: python3 .github/scripts/cargo_test_hook.py
         args: ["--workspace", "--locked", "--lib", "--bins", "--tests", "--examples"]
       - id: cargo-test-doc
-        args: ["--workspace", "--exclude", "gymnasium_sys"]
+        args: ["--locked", "--workspace", "--exclude", "gymnasium_sys"]
       - id: cargo-doc
         args:
           [
+            "--locked",
             "--workspace",
             "--exclude",
             "gymnasium_sys",
@@ -96,7 +97,7 @@ repos:
       # Scoped to what Miri can actually interpret, they pass and guard real code:
       # the pure core logic (62 tests) and one end-to-end CLI execution.
       - id: cargo-miri-test
-        args: ["-p", "gymnasium_core", "--lib"]
+        args: ["--locked", "-p", "gymnasium_core", "--lib"]
       - id: cargo-miri-run
-        args: ["-p", "gymnasium_cli", "--", "list"]
+        args: ["--locked", "-p", "gymnasium_cli", "--", "list"]
       - id: cargo-deny-check

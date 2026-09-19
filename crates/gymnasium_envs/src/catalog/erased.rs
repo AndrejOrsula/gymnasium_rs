@@ -11,9 +11,9 @@ use std::collections::BTreeMap;
 
 use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace},
-    Env, EnvParams, EnvSpec, GymnasiumResult, Info, InfoValue, ParamSchema, ParameterizedEnv,
-    RenderOutput, ResetOptions, ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv,
-    VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, InfoValue, ParamSchema,
+    ParameterizedEnv, RenderOutput, ResetOptions, ResetReturn, StepReturn, VectorAutoResetMode,
+    VectorEnv, VectorResetOptions, VectorResetReturn, VectorStepReturn,
 };
 
 use super::adapters::{
@@ -33,7 +33,91 @@ pub struct AnyNativeEnv {
     pub(super) inner: AnyNativeEnvInner,
 }
 
+impl AnyNativeEnvInner {
+    fn instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        match self {
+            Self::CartPole(env) => env.inner().instance_spec_from(spec),
+            Self::MountainCar(_) => Ok(spec),
+            Self::Acrobot(env) => env.inner().instance_spec_from(spec),
+        }
+    }
+}
+
+impl AnyNativeVectorEnvInner {
+    fn instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        match self {
+            Self::CartPole(envs) => envs
+                .envs()
+                .first()
+                .ok_or_else(vector_spec_error)?
+                .inner()
+                .instance_spec_from(spec),
+            Self::MountainCar(envs) => {
+                envs.envs().first().ok_or_else(vector_spec_error)?;
+                Ok(spec)
+            }
+            Self::Acrobot(envs) => envs
+                .envs()
+                .first()
+                .ok_or_else(vector_spec_error)?
+                .inner()
+                .instance_spec_from(spec),
+        }
+    }
+}
+
+impl AnyNativeContinuousEnvInner {
+    fn instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        match self {
+            Self::Pendulum(env) => env.inner().instance_spec_from(spec),
+            Self::MountainCarContinuous(env) => env.inner().instance_spec_from(spec),
+            Self::PointMass(env) => env.inner().instance_spec_from(spec),
+        }
+    }
+}
+
+impl AnyNativeContinuousVectorEnvInner {
+    fn instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        match self {
+            Self::Pendulum(envs) => envs
+                .envs()
+                .first()
+                .ok_or_else(vector_spec_error)?
+                .inner()
+                .instance_spec_from(spec),
+            Self::MountainCarContinuous(envs) => envs
+                .envs()
+                .first()
+                .ok_or_else(vector_spec_error)?
+                .inner()
+                .instance_spec_from(spec),
+            Self::PointMass(envs) => envs
+                .envs()
+                .first()
+                .ok_or_else(vector_spec_error)?
+                .inner()
+                .instance_spec_from(spec),
+        }
+    }
+}
+
+fn vector_spec_error() -> GymnasiumError {
+    GymnasiumError::InvalidConfigError(
+        "Native vector environment has no workers from which to derive instance metadata"
+            .to_string(),
+    )
+}
+
 impl AnyNativeEnv {
+    pub(super) fn from_parts(
+        template: EnvSpec,
+        kind: NativeEnvKind,
+        inner: AnyNativeEnvInner,
+    ) -> GymnasiumResult<Self> {
+        let spec = inner.instance_spec(template)?;
+        Ok(Self { spec, kind, inner })
+    }
+
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec
@@ -216,6 +300,14 @@ pub struct AnyNativeContinuousEnv {
 }
 
 impl AnyNativeContinuousEnv {
+    pub(super) fn from_parts(
+        template: EnvSpec,
+        inner: AnyNativeContinuousEnvInner,
+    ) -> GymnasiumResult<Self> {
+        let spec = inner.instance_spec(template)?;
+        Ok(Self { spec, inner })
+    }
+
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec
@@ -420,6 +512,15 @@ pub struct AnyNativeVectorEnv {
 }
 
 impl AnyNativeVectorEnv {
+    pub(super) fn from_parts(
+        template: EnvSpec,
+        kind: NativeEnvKind,
+        inner: AnyNativeVectorEnvInner,
+    ) -> GymnasiumResult<Self> {
+        let spec = inner.instance_spec(template)?;
+        Ok(Self { spec, kind, inner })
+    }
+
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec
@@ -697,6 +798,14 @@ pub struct AnyNativeContinuousVectorEnv {
 }
 
 impl AnyNativeContinuousVectorEnv {
+    pub(super) fn from_parts(
+        template: EnvSpec,
+        inner: AnyNativeContinuousVectorEnvInner,
+    ) -> GymnasiumResult<Self> {
+        let spec = inner.instance_spec(template)?;
+        Ok(Self { spec, inner })
+    }
+
     #[must_use]
     pub fn spec(&self) -> &EnvSpec {
         &self.spec

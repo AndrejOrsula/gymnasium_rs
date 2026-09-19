@@ -17,14 +17,14 @@ PYTHON_CONVERSION_MAX_STRING_BYTES = _sys.PYTHON_CONVERSION_MAX_STRING_BYTES
 
 def _validate_reset_options(
     options: dict, *, allow_reset_mask: bool
-) -> tuple[object | None, object | None]:
+) -> tuple[object | None, object | None, object | None, str | None]:
     """Validate reset-option keys without copies or dictionary/string hooks.
 
-    Returns the ``reset_mask`` and ``params`` values, each ``None`` when the
-    option was not supplied. ``params`` is the reserved key of the parameter
-    contract: for a scalar env it is a mapping of parameter name to value, and
-    for a vector env it is either one such mapping applied to every lane or one
-    entry per lane.
+    Returns the ``reset_mask``, ``params``, ``initial_state`` and ``tag`` values,
+    each ``None`` when the option was not supplied. ``params`` is the reserved
+    key of the parameter contract: for a scalar env it is a mapping of
+    parameter name to value, and for a vector env it is either one such mapping
+    applied to every lane or one entry per lane.
     """
 
     if not isinstance(options, dict):
@@ -40,6 +40,8 @@ def _validate_reset_options(
     unsupported = None
     reset_mask = None
     params = None
+    initial_state = None
+    tag = None
     for key, value in dict.items(options):
         if not isinstance(key, str):
             raise TypeError("reset option keys must be strings")
@@ -61,10 +63,38 @@ def _validate_reset_options(
             )
         is_reset_mask = str.__eq__(key, "reset_mask") is True
         is_params = str.__eq__(key, "params") is True
+        is_initial_state = str.__eq__(key, "initial_state") is True
+        is_tag = str.__eq__(key, "tag") is True
         if is_reset_mask and allow_reset_mask:
             reset_mask = value
         elif is_params:
             params = value
+        elif is_initial_state:
+            initial_state = value
+        elif is_tag:
+            if not isinstance(value, str):
+                raise TypeError("reset option `tag` must be a string")
+            tag_length = str.__len__(value)
+            if tag_length > PYTHON_CONVERSION_MAX_STRING_BYTES:
+                raise ValueError(
+                    "Python reset tag string byte budget exceeded: "
+                    f"observed at least {tag_length}, "
+                    f"limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+                )
+            tag_bytes = len(str.encode(value, "utf-8"))
+            if tag_bytes > PYTHON_CONVERSION_MAX_STRING_BYTES:
+                raise ValueError(
+                    "Python reset tag string byte budget exceeded: "
+                    f"observed {tag_bytes}, limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+                )
+            if string_bytes + tag_bytes > PYTHON_CONVERSION_MAX_STRING_BYTES:
+                raise ValueError(
+                    "Python reset options string byte budget exceeded: "
+                    f"observed at least {string_bytes + tag_bytes}, "
+                    f"limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+                )
+            string_bytes += tag_bytes
+            tag = str.__str__(value)
         elif unsupported is None:
             unsupported = str.__str__(key)
 
@@ -73,7 +103,7 @@ def _validate_reset_options(
             f"Rust{'Vector' if allow_reset_mask else ''}Env reset options are not supported yet: "
             f"{unsupported}"
         )
-    return reset_mask, params
+    return reset_mask, params, initial_state, tag
 
 
 # Gymnasium's registry is process-global.  This lock serializes calls made by
@@ -102,6 +132,7 @@ class RustEnv(gym.Env):
         params: dict | None = None,
         **param_kwargs,
     ) -> None:
+        _require_envs()
         params = _merge_params(params, param_kwargs)
         self._inner = NativeEnv(
             env_id, seed=seed, render_mode=render_mode, params=params
@@ -134,9 +165,15 @@ class RustEnv(gym.Env):
 
     def reset(self, *, seed: int | None = None, options: dict | None = None):
         params = None
+        initial_state = None
+        tag = None
         if options is not None:
-            _, params = _validate_reset_options(options, allow_reset_mask=False)
-        return self._inner.reset(seed=seed, params=params)
+            _, params, initial_state, tag = _validate_reset_options(
+                options, allow_reset_mask=False
+            )
+        return self._inner.reset(
+            seed=seed, params=params, initial_state=initial_state, tag=tag
+        )
 
     def step(self, action):
         return self._inner.step(action)
@@ -167,12 +204,8 @@ class RustVectorEnv(gym.vector.VectorEnv):
         params: dict | None = None,
         **param_kwargs,
     ) -> None:
+        _require_envs()
         params = _merge_params(params, param_kwargs)
-        if not HAS_ENVS:
-            raise RuntimeError(
-                "Rust-native environments are unavailable because gymnasium_rs was built "
-                "without the 'envs' feature"
-            )
         super().__init__()
         self._inner = NativeVectorEnv(
             env_id,
@@ -206,8 +239,16 @@ class RustVectorEnv(gym.vector.VectorEnv):
     ):
         reset_mask = None
         params = None
+        initial_state = None
+        tag = None
         if options is not None:
-            reset_mask, params = _validate_reset_options(options, allow_reset_mask=True)
+            reset_mask, params, initial_state, tag = _validate_reset_options(
+                options, allow_reset_mask=True
+            )
+        if initial_state is not None or tag is not None:
+            raise NotImplementedError(
+                "RustVectorEnv reset options initial_state and tag are not supported yet"
+            )
         return self._inner.reset(seed=seed, reset_mask=reset_mask, params=params)
 
     @property
@@ -254,19 +295,85 @@ def _merge_params(params: dict | None, param_kwargs: dict) -> dict:
     disagree about which value the environment received.
     """
 
-    if params is None:
-        return dict(param_kwargs)
-    if not isinstance(params, dict):
-        raise TypeError("params must be a dict of parameter name to value")
-    duplicates = sorted(set(params) & set(param_kwargs))
+    explicit_count = 0 if params is None else _parameter_mapping_count(params)
+    keyword_count = _parameter_mapping_count(param_kwargs)
+    # Match the Rust conversion budget: one mapping entry charges its key and
+    # scalar value, before item traversal or any result allocation.
+    total_count = 2 * (explicit_count + keyword_count)
+    if total_count > PYTHON_CONVERSION_MAX_ELEMENTS:
+        raise ValueError(
+            "Python parameter map element budget exceeded: "
+            f"observed {total_count}, limit {PYTHON_CONVERSION_MAX_ELEMENTS}"
+        )
+
+    explicit_items, string_bytes = (
+        ([], 0) if params is None else _validated_parameter_items(params, 0)
+    )
+    keyword_items, _ = _validated_parameter_items(param_kwargs, string_bytes)
+
+    explicit_names = {name for name, _ in explicit_items}
+    keyword_names = {name for name, _ in keyword_items}
+    duplicates = sorted(explicit_names & keyword_names)
     if duplicates:
         raise ValueError(
             "parameter(s) given both in params and as keyword arguments: "
             + ", ".join(duplicates)
         )
-    merged = dict(params)
-    merged.update(param_kwargs)
+    merged = dict(explicit_items)
+    merged.update(keyword_items)
     return merged
+
+
+def _parameter_mapping_count(mapping: dict) -> int:
+    if not isinstance(mapping, dict):
+        raise TypeError("params must be a dict of parameter name to value")
+    count = dict.__len__(mapping)
+    return count
+
+
+def _validated_parameter_items(
+    mapping: dict, string_bytes: int
+) -> tuple[list[tuple[str, object]], int]:
+    """Inspect one dict-family parameter mapping without invoking its hooks."""
+
+    items: list[tuple[str, object]] = []
+    for key, value in dict.items(mapping):
+        if not isinstance(key, str):
+            raise TypeError("parameter names must be strings")
+        # Base descriptors avoid ``str`` subclass hooks and return an exact
+        # built-in string before duplicate checks, sorting, and dict writes.
+        character_count = str.__len__(key)
+        if character_count > PYTHON_CONVERSION_MAX_STRING_BYTES:
+            raise ValueError(
+                "Python parameter map string byte budget exceeded: "
+                f"observed at least {character_count}, "
+                f"limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+            )
+        if string_bytes + character_count > PYTHON_CONVERSION_MAX_STRING_BYTES:
+            raise ValueError(
+                "Python parameter map string byte budget exceeded: "
+                f"observed at least {string_bytes + character_count}, "
+                f"limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+            )
+        string_bytes += len(str.encode(key, "utf-8"))
+        if string_bytes > PYTHON_CONVERSION_MAX_STRING_BYTES:
+            raise ValueError(
+                "Python parameter map string byte budget exceeded: "
+                f"observed {string_bytes}, limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+            )
+        name = key if type(key) is str else str.__str__(key)
+        if not isinstance(value, (bool, int, float)):
+            raise TypeError(f"parameter '{name}' must be a bool, int, or float")
+        items.append((name, value))
+    return items, string_bytes
+
+
+def _require_envs() -> None:
+    if not HAS_ENVS:
+        raise RuntimeError(
+            "Rust-native environments are unavailable because gymnasium_rs was built "
+            "without the 'envs' feature"
+        )
 
 
 def make(

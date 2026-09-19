@@ -28,6 +28,7 @@ use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, EnvParams, GymnasiumResult};
 
+use super::point_mass_params as param_layout;
 use super::point_mass_params::{PointMassParams, POINT_MASS_PARAM_COUNT};
 
 /// PointMass's per-lane scene: the arena and the mass, sized by the lane's own arena bound.
@@ -56,8 +57,9 @@ impl super::resident::ResidentSceneEnv for WgpuResidentPointMass {
 use super::resident::ResidentFailureStage;
 use super::resident::{
     catch_provider_panic, check_resident_params, hash_draw, launch_dims, resident_lease,
-    validate_buffer_bytes, validate_device_continuous_action_buffer, validate_launch_elements,
-    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore,
+    validate_buffer_bytes, validate_device_continuous_action_buffer,
+    validate_device_continuous_action_buffer_async, validate_launch_elements, ActionValidationSpec,
+    DeviceStep, ResidentContinuousEnv, ResidentCore,
 };
 
 /// Units per cube (mirrors the resident Pendulum block); bounds the cubecl thread count.
@@ -109,14 +111,18 @@ fn point_mass_autoreset_step(
         // Per-lane parameters, one flat row of POINT_MASS_PARAM_COUNT slots per lane. The
         // indices are the ones `point_mass_params` publishes; the host test pins them against
         // the schema.
-        let p = idx * 11;
+        let p = idx * POINT_MASS_PARAM_COUNT;
         if in_done[idx] == 1u32 {
             // RESET PATH: draw a fresh init state on-device — radius in the outer ring, angle in
             // [-π, π), zero velocity.
             let ep = counters[idx * 2];
             let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
-            let radius_low = params[p + 2];
-            let radius = hash_draw(base ^ 1u32, radius_low, params[p + 3] - radius_low);
+            let radius_low = params[p + param_layout::IDX_RESET_RADIUS_LOW];
+            let radius = hash_draw(
+                base ^ 1u32,
+                radius_low,
+                params[p + param_layout::IDX_RESET_RADIUS_HIGH] - radius_low,
+            );
             let angle = hash_draw(base ^ 2u32, -3.14159265f32, 6.2831853f32);
             out_state[idx * 4] = radius * angle.cos();
             out_state[idx * 4 + 1] = radius * angle.sin();
@@ -128,16 +134,16 @@ fn point_mass_autoreset_step(
             counters[idx * 2] = ep + 1u32;
             counters[idx * 2 + 1] = 0u32;
         } else {
-            let drag = params[p];
-            let action_cost = params[p + 1];
-            let arena = params[p + 4];
-            let max_speed = params[p + 5];
-            let dt = params[p + 6];
+            let drag = params[p + param_layout::IDX_DRAG];
+            let action_cost = params[p + param_layout::IDX_ACTION_COST];
+            let arena = params[p + param_layout::IDX_ARENA_BOUND];
+            let max_speed = params[p + param_layout::IDX_MAX_SPEED];
+            let dt = params[p + param_layout::IDX_DT];
             // Per-dimension action bounds — DIFFERENT per dimension (the point of this env).
-            let ax_low = params[p + 7];
-            let ay_low = params[p + 8];
-            let ax_high = params[p + 9];
-            let ay_high = params[p + 10];
+            let ax_low = params[p + param_layout::IDX_ACTION_LOW_X];
+            let ay_low = params[p + param_layout::IDX_ACTION_LOW_Y];
+            let ax_high = params[p + param_layout::IDX_ACTION_HIGH_X];
+            let ay_high = params[p + param_layout::IDX_ACTION_HIGH_Y];
 
             let x = in_state[idx * 4];
             let y = in_state[idx * 4 + 1];
@@ -336,6 +342,26 @@ impl WgpuResidentPointMass {
         }
     }
 
+    /// Change selected lanes with one replacement parameter upload.
+    ///
+    /// All candidates and lane indices are validated before installation. Duplicate indices
+    /// are rejected; an empty batch performs no upload. Previously retained leases remain valid.
+    pub fn set_lanes_params(
+        &mut self,
+        updates: &[(usize, PointMassParams)],
+    ) -> GymnasiumResult<()> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::SetParams)?;
+        let rows = updates
+            .iter()
+            .map(|(lane, params)| {
+                check_resident_params(params)?;
+                Ok((*lane, params.to_f32_values()))
+            })
+            .collect::<GymnasiumResult<Vec<_>>>()?;
+        self.core.set_lanes_params(&rows)
+    }
+
     /// Last known resident mutation disposition. Provider failures are terminally gated as
     /// `ProviderUnknown` or `Poisoned`; checked action-validation errors leave this unchanged.
     pub const fn disposition(&self) -> gymnasium_core::MutationDisposition {
@@ -514,6 +540,23 @@ impl ResidentContinuousEnv for WgpuResidentPointMass {
             self.core.device(),
             self.core.action_validation(),
         )
+        .map_err(|source| {
+            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
+        })?;
+        // SAFETY: the checked validator above established all action metadata and values.
+        unsafe { self.step_device_unchecked(action) }
+    }
+
+    async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        self.core
+            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
+        validate_device_continuous_action_buffer_async(
+            &action,
+            &[self.core.num_envs, Self::ACT_DIM],
+            self.core.device(),
+            self.core.action_validation(),
+        )
+        .await
         .map_err(|source| {
             ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
         })?;

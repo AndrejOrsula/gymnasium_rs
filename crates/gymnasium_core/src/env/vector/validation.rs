@@ -18,6 +18,9 @@ use super::{
 
 impl VectorResetOptions {
     /// Validate worker counts, mask semantics, and inactive-worker options.
+    ///
+    /// An all-false mask is a valid post-reset no-op. The vector owner still
+    /// requires cached observations before it can return that no-op result.
     pub fn resolve(self, num_envs: usize) -> Result<VectorResetPlan> {
         let reset_mask = normalize_reset_mask(num_envs, self.reset_mask.as_deref())?;
         let worker_options = match self.worker_options {
@@ -86,11 +89,6 @@ where
     pub fn validate_structure(&self, expected: usize) -> Result<()> {
         validate_vector_step_len("reset_mask", self.reset_mask.len(), expected)?;
         validate_vector_step_len("infos", self.infos.num_envs(), expected)?;
-        if !self.reset_mask.iter().any(|reset| *reset) {
-            return Err(GymnasiumError::ValueError(
-                "vector reset result must reset at least one worker".to_string(),
-            ));
-        }
         Ok(())
     }
 
@@ -336,11 +334,6 @@ fn normalize_reset_mask(num_envs: usize, mask: Option<&[bool]>) -> Result<Vec<bo
                     "Reset mask must have length {num_envs}, got {}",
                     mask.len()
                 )));
-            }
-            if !mask.iter().any(|value| *value) {
-                return Err(GymnasiumError::ValueError(
-                    "Reset mask must reset at least one worker".to_string(),
-                ));
             }
             mask.to_vec()
         }

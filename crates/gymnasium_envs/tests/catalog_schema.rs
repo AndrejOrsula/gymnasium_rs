@@ -2,9 +2,11 @@
 
 //! Catalog-derived schema and capability conformance for all native registrations.
 
+use std::{collections::BTreeMap, time::Duration};
+
 use gymnasium_core::{
     space::{BoxBounds, BoxSpace, DiscreteSpace},
-    Env, RenderMode, RenderOutput, Space, TensorLike, VectorEnv, VectorResetOptions,
+    Env, InfoValue, RenderMode, RenderOutput, Space, TensorLike, VectorEnv, VectorResetOptions,
 };
 use gymnasium_envs::{
     NativeActionKind, NativeBoxBounds, NativeCapability, NativeEnvCatalog, NativeEnvConfig,
@@ -56,6 +58,22 @@ fn assert_box_schema(schema: NativeSpaceSchema, space: &BoxSpace<f32>, context: 
             assert_eq!(bounds, actual.as_slice(), "{context} bounds");
         }
         (expected, actual) => panic!("{context} bound layout mismatch: {expected:?} vs {actual:?}"),
+    }
+}
+
+fn assert_independent_bounds(space: &BoxSpace<f32>, expected: &[(f32, f32)], context: &str) {
+    match space.bounds() {
+        BoxBounds::Independent(actual) => {
+            assert_eq!(actual.as_slice(), expected, "{context} bounds");
+        }
+        other => panic!("{context} expected independent bounds, got {other:?}"),
+    }
+}
+
+fn assert_identical_bounds(space: &BoxSpace<f32>, expected: (f32, f32), context: &str) {
+    match space.bounds() {
+        BoxBounds::Identical(actual) => assert_eq!(*actual, expected, "{context} bounds"),
+        other => panic!("{context} expected identical bounds, got {other:?}"),
     }
 }
 
@@ -442,6 +460,317 @@ fn every_catalog_descriptor_matches_live_scalar_and_vector_spaces() {
         assert_scalar_render_conformance(&catalog, &descriptor);
         assert_vector_render_conformance(&catalog, &descriptor);
     }
+}
+
+#[test]
+fn custom_catalog_instances_publish_instance_spec_metadata() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    // Static fields are construction-only because they define spaces or timing. The catalog
+    // forwards them into the typed constructor for every action family, and the erased handle
+    // publishes metadata derived from that same instance. Descriptor metadata remains the
+    // registration default used for discovery and render preflight.
+    let mut cart_pole = catalog
+        .make_discrete(
+            NativeEnvConfig::new("rs/classic_control/cart_pole").with_params_map(BTreeMap::from([
+                ("tau".to_string(), InfoValue::F64(0.04)),
+                ("x_threshold".to_string(), InfoValue::F64(3.0)),
+                ("theta_threshold_radians".to_string(), InfoValue::F64(0.5)),
+                ("reset_low".to_string(), InfoValue::F64(-0.08)),
+                ("reset_high".to_string(), InfoValue::F64(0.08)),
+            ])),
+        )
+        .unwrap();
+    assert_eq!(cart_pole.render_fps(), Some(25));
+    let expected_cart_pole_spec = catalog
+        .descriptor("rs/classic_control/cart_pole")
+        .unwrap()
+        .spec()
+        .clone()
+        .with_decision_interval(Duration::from_millis(40))
+        .unwrap();
+    assert_eq!(cart_pole.spec(), &expected_cart_pole_spec);
+    assert_independent_bounds(
+        cart_pole.observation_space(),
+        &[
+            (-6.0, 6.0),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (-1.0, 1.0),
+            (f32::NEG_INFINITY, f32::INFINITY),
+        ],
+        "custom CartPole observation",
+    );
+    let reset = cart_pole.reset().unwrap();
+    assert!(
+        cart_pole.observation_space().contains(&reset.observation),
+        "custom CartPole reset must stay inside its live observation space"
+    );
+    cart_pole.close().unwrap();
+
+    let mut mountain_car = catalog
+        .make_discrete(
+            NativeEnvConfig::new("rs/classic_control/mountain_car").with_params_map(
+                BTreeMap::from([
+                    ("min_position".to_string(), InfoValue::F64(-2.0)),
+                    ("max_position".to_string(), InfoValue::F64(1.0)),
+                    ("max_speed".to_string(), InfoValue::F64(0.1)),
+                    ("reset_low".to_string(), InfoValue::F64(-0.8)),
+                    ("reset_high".to_string(), InfoValue::F64(-0.6)),
+                ]),
+            ),
+        )
+        .unwrap();
+    assert_eq!(mountain_car.render_fps(), Some(30));
+    assert_eq!(mountain_car.spec().decision_interval(), None);
+    assert_eq!(
+        mountain_car.spec(),
+        catalog
+            .descriptor("rs/classic_control/mountain_car")
+            .unwrap()
+            .spec()
+    );
+    assert_independent_bounds(
+        mountain_car.observation_space(),
+        &[(-2.0, 1.0), (-0.1, 0.1)],
+        "custom MountainCar observation",
+    );
+    let reset = mountain_car.reset().unwrap();
+    assert!(
+        mountain_car
+            .observation_space()
+            .contains(&reset.observation),
+        "custom MountainCar reset must stay inside its live observation space"
+    );
+    mountain_car.close().unwrap();
+
+    let mut acrobot = catalog
+        .make_discrete(
+            NativeEnvConfig::new("rs/classic_control/acrobot").with_params_map(BTreeMap::from([
+                ("dt".to_string(), InfoValue::F64(0.1)),
+                (
+                    "max_vel_1".to_string(),
+                    InfoValue::F64(2.0 * std::f64::consts::PI),
+                ),
+                (
+                    "max_vel_2".to_string(),
+                    InfoValue::F64(4.0 * std::f64::consts::PI),
+                ),
+                ("reset_bound".to_string(), InfoValue::F64(0.2)),
+            ])),
+        )
+        .unwrap();
+    assert_eq!(acrobot.render_fps(), Some(10));
+    let expected_acrobot_spec = catalog
+        .descriptor("rs/classic_control/acrobot")
+        .unwrap()
+        .spec()
+        .clone()
+        .with_decision_interval(Duration::from_millis(100))
+        .unwrap();
+    assert_eq!(acrobot.spec(), &expected_acrobot_spec);
+    assert_independent_bounds(
+        acrobot.observation_space(),
+        &[
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (
+                -(2.0 * std::f64::consts::PI) as f32,
+                (2.0 * std::f64::consts::PI) as f32,
+            ),
+            (
+                -(4.0 * std::f64::consts::PI) as f32,
+                (4.0 * std::f64::consts::PI) as f32,
+            ),
+        ],
+        "custom Acrobot observation",
+    );
+    let reset = acrobot.reset().unwrap();
+    assert!(
+        acrobot.observation_space().contains(&reset.observation),
+        "custom Acrobot reset must stay inside its live observation space"
+    );
+    acrobot.close().unwrap();
+
+    let mut pendulum = catalog
+        .make_continuous(
+            NativeEnvConfig::new("rs/classic_control/pendulum").with_params_map(BTreeMap::from([
+                ("dt".to_string(), InfoValue::F64(0.1)),
+                ("max_speed".to_string(), InfoValue::F64(16.0)),
+                ("max_torque".to_string(), InfoValue::F64(4.0)),
+                ("reset_thetadot_bound".to_string(), InfoValue::F64(2.0)),
+            ])),
+        )
+        .unwrap();
+    assert_eq!(pendulum.render_fps(), Some(10));
+    let expected_pendulum_min_reward =
+        -(std::f64::consts::PI * std::f64::consts::PI + 0.1 * 16.0 * 16.0 + 0.001 * 4.0 * 4.0);
+    let expected_pendulum_spec = catalog
+        .descriptor("rs/classic_control/pendulum")
+        .unwrap()
+        .spec()
+        .clone()
+        .with_decision_interval(Duration::from_millis(100))
+        .unwrap()
+        .with_reward_range(Some(expected_pendulum_min_reward), Some(0.0))
+        .unwrap();
+    assert_eq!(pendulum.spec(), &expected_pendulum_spec);
+    assert_identical_bounds(
+        pendulum.action_space(),
+        (-4.0, 4.0),
+        "custom Pendulum action",
+    );
+    assert_independent_bounds(
+        pendulum.observation_space(),
+        &[(-1.0, 1.0), (-1.0, 1.0), (-16.0, 16.0)],
+        "custom Pendulum observation",
+    );
+    let reset = pendulum.reset().unwrap();
+    assert!(
+        pendulum.observation_space().contains(&reset.observation),
+        "custom Pendulum reset must stay inside its live observation space"
+    );
+    let pendulum_spec_before_dynamic_write = pendulum.spec().clone();
+    pendulum
+        .set_params_map(&BTreeMap::from([(
+            "gravity".to_string(),
+            InfoValue::F64(12.0),
+        )]))
+        .unwrap();
+    assert_eq!(
+        pendulum.spec(),
+        &pendulum_spec_before_dynamic_write,
+        "dynamic parameter writes do not change static instance metadata"
+    );
+    pendulum.close().unwrap();
+
+    let mut mountain_car_continuous = catalog
+        .make_continuous(
+            NativeEnvConfig::new("rs/classic_control/mountain_car_continuous").with_params_map(
+                BTreeMap::from([
+                    ("min_position".to_string(), InfoValue::F64(-2.0)),
+                    ("max_position".to_string(), InfoValue::F64(1.0)),
+                    ("max_speed".to_string(), InfoValue::F64(0.1)),
+                    ("min_action".to_string(), InfoValue::F64(-2.0)),
+                    ("max_action".to_string(), InfoValue::F64(2.0)),
+                    ("reset_low".to_string(), InfoValue::F64(-0.8)),
+                    ("reset_high".to_string(), InfoValue::F64(-0.6)),
+                ]),
+            ),
+        )
+        .unwrap();
+    assert_eq!(mountain_car_continuous.render_fps(), Some(30));
+    assert_eq!(mountain_car_continuous.spec().decision_interval(), None);
+    let expected_mountain_car_continuous_spec = catalog
+        .descriptor("rs/classic_control/mountain_car_continuous")
+        .unwrap()
+        .spec()
+        .clone()
+        .with_reward_range(Some(-0.4), Some(100.0))
+        .unwrap();
+    assert_eq!(
+        mountain_car_continuous.spec(),
+        &expected_mountain_car_continuous_spec
+    );
+    assert_identical_bounds(
+        mountain_car_continuous.action_space(),
+        (-2.0, 2.0),
+        "custom MountainCarContinuous action",
+    );
+    assert_independent_bounds(
+        mountain_car_continuous.observation_space(),
+        &[(-2.0, 1.0), (-0.1, 0.1)],
+        "custom MountainCarContinuous observation",
+    );
+    let reset = mountain_car_continuous.reset().unwrap();
+    assert!(
+        mountain_car_continuous
+            .observation_space()
+            .contains(&reset.observation),
+        "custom MountainCarContinuous reset must stay inside its live observation space"
+    );
+    mountain_car_continuous.close().unwrap();
+
+    let mut point_mass = catalog
+        .make_continuous(
+            NativeEnvConfig::new("rs/classic_control/point_mass").with_params_map(BTreeMap::from(
+                [
+                    ("arena_bound".to_string(), InfoValue::F64(4.0)),
+                    ("max_speed".to_string(), InfoValue::F64(10.0)),
+                    ("dt".to_string(), InfoValue::F64(0.1)),
+                    ("action_low_x".to_string(), InfoValue::F64(-2.0)),
+                    ("action_high_x".to_string(), InfoValue::F64(2.0)),
+                    ("action_low_y".to_string(), InfoValue::F64(-3.0)),
+                    ("action_high_y".to_string(), InfoValue::F64(3.0)),
+                    ("reset_radius_low".to_string(), InfoValue::F64(2.0)),
+                    ("reset_radius_high".to_string(), InfoValue::F64(3.0)),
+                ],
+            )),
+        )
+        .unwrap();
+    assert_eq!(point_mass.render_fps(), Some(10));
+    let expected_point_mass_min_reward =
+        -((2.0_f64 * 4.0 * 4.0).sqrt() + 0.05 * (2.0 * 2.0 + 3.0 * 3.0));
+    let expected_point_mass_spec = catalog
+        .descriptor("rs/classic_control/point_mass")
+        .unwrap()
+        .spec()
+        .clone()
+        .with_decision_interval(Duration::from_millis(100))
+        .unwrap()
+        .with_reward_range(Some(expected_point_mass_min_reward), Some(0.0))
+        .unwrap();
+    assert_eq!(point_mass.spec(), &expected_point_mass_spec);
+    assert_independent_bounds(
+        point_mass.action_space(),
+        &[(-2.0, 2.0), (-3.0, 3.0)],
+        "custom PointMass action",
+    );
+    assert_independent_bounds(
+        point_mass.observation_space(),
+        &[(-4.0, 4.0), (-4.0, 4.0), (-10.0, 10.0), (-10.0, 10.0)],
+        "custom PointMass observation",
+    );
+    let reset = point_mass.reset().unwrap();
+    assert!(
+        point_mass.observation_space().contains(&reset.observation),
+        "custom PointMass reset must stay inside its live observation space"
+    );
+    point_mass.close().unwrap();
+
+    let mut cart_pole_vector = catalog
+        .make_discrete_vector(
+            NativeVectorEnvConfig::new("rs/classic_control/cart_pole", 2)
+                .with_params_map(BTreeMap::from([("tau".to_string(), InfoValue::F64(0.04))])),
+        )
+        .unwrap();
+    assert_eq!(
+        cart_pole_vector.spec().decision_interval(),
+        Some(Duration::from_millis(40))
+    );
+    cart_pole_vector.close().unwrap();
+
+    let mut pendulum_vector = catalog
+        .make_continuous_vector(
+            NativeVectorEnvConfig::new("rs/classic_control/pendulum", 2).with_params_map(
+                BTreeMap::from([
+                    ("dt".to_string(), InfoValue::F64(0.1)),
+                    ("max_speed".to_string(), InfoValue::F64(16.0)),
+                    ("max_torque".to_string(), InfoValue::F64(4.0)),
+                ]),
+            ),
+        )
+        .unwrap();
+    assert_eq!(
+        pendulum_vector.spec().decision_interval(),
+        Some(Duration::from_millis(100))
+    );
+    assert_eq!(
+        pendulum_vector.spec().reward_range().unwrap().min,
+        Some(expected_pendulum_min_reward)
+    );
+    pendulum_vector.close().unwrap();
 }
 
 #[test]

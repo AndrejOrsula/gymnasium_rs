@@ -17,7 +17,10 @@ use std::collections::BTreeMap;
 use gymnasium::{InfoValue, ParamSchema};
 use pyo3::exceptions::PyTypeError;
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyBool, PyDict, PyDictMethods, PyFloat, PyInt, PyString};
+use pyo3::types::{
+    PyAny, PyBool, PyDict, PyDictMethods, PyFloat, PyInt, PyList, PyString, PyStringMethods,
+    PyTuple,
+};
 
 use gymnasium::backend::python::{
     PYTHON_CONVERSION_MAX_ELEMENTS, PYTHON_CONVERSION_MAX_STRING_BYTES,
@@ -34,9 +37,12 @@ pub(crate) fn params_from_py(mapping: &Bound<'_, PyAny>) -> PyResult<BTreeMap<St
         PyTypeError::new_err("environment parameters must be a dict of name -> number")
     })?;
     let len = dict.len();
-    if len > PYTHON_CONVERSION_MAX_ELEMENTS {
+    // A mapping entry contributes its key and scalar value to the shared
+    // conversion budget, matching the Rust-owned InfoValue map accounting.
+    let element_count = len.saturating_mul(2);
+    if element_count > PYTHON_CONVERSION_MAX_ELEMENTS {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "Python parameter map element budget exceeded: observed {len}, limit \
+            "Python parameter map element budget exceeded: observed {element_count}, limit \
              {PYTHON_CONVERSION_MAX_ELEMENTS}"
         )));
     }
@@ -72,6 +78,82 @@ pub(crate) fn params_from_py(mapping: &Bound<'_, PyAny>) -> PyResult<BTreeMap<St
     Ok(map)
 }
 
+/// Convert a scalar reset `initial_state` sequence into the native info value.
+///
+/// Lists and tuples are the supported Python sequence forms. The bounded
+/// admission happens before any values are copied, and booleans stay excluded
+/// from the numeric state contract even though Python treats them as integers.
+pub(crate) fn initial_state_from_py(value: &Bound<'_, PyAny>) -> PyResult<Vec<InfoValue>> {
+    if let Ok(list) = value.cast::<PyList>() {
+        return decode_initial_state(list.len(), |index| list.get_item(index));
+    }
+    if let Ok(tuple) = value.cast::<PyTuple>() {
+        return decode_initial_state(tuple.len(), |index| tuple.get_item(index));
+    }
+    Err(PyTypeError::new_err(
+        "reset option `initial_state` must be a list or tuple of numbers",
+    ))
+}
+
+/// Convert a direct-extension reset tag after bounded UTF-8 admission.
+///
+/// The code-point check rejects oversized resident strings before `to_str()` can
+/// ask CPython for a cached UTF-8 representation. The exact byte check then
+/// runs before copying the borrowed text into Rust ownership.
+pub(crate) fn tag_from_py(value: &Bound<'_, PyAny>) -> PyResult<String> {
+    let tag = value.cast::<PyString>()?;
+    // `PyAnyMethods::len()` dispatches the Python `__len__` hook, so use the
+    // CPython Unicode length primitive for a string-subclass-safe bound.
+    let code_points = unsafe { pyo3::ffi::PyUnicode_GET_LENGTH(tag.as_ptr()) as usize };
+    if code_points > PYTHON_CONVERSION_MAX_STRING_BYTES {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "Python reset tag string byte budget exceeded: observed at least {code_points}, \
+             limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+        )));
+    }
+    let tag = tag.to_str()?;
+    let byte_count = tag.len();
+    if byte_count > PYTHON_CONVERSION_MAX_STRING_BYTES {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "Python reset tag string byte budget exceeded: observed {byte_count}, limit \
+             {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+        )));
+    }
+    Ok(tag.to_owned())
+}
+
+fn decode_initial_state<'py>(
+    len: usize,
+    mut get_item: impl FnMut(usize) -> PyResult<Bound<'py, PyAny>>,
+) -> PyResult<Vec<InfoValue>> {
+    if len > PYTHON_CONVERSION_MAX_ELEMENTS {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "Python reset initial_state element budget exceeded: observed {len}, limit \
+             {PYTHON_CONVERSION_MAX_ELEMENTS}"
+        )));
+    }
+
+    (0..len)
+        .map(|index| {
+            let item = get_item(index)?;
+            if item.is_instance_of::<PyBool>() {
+                return Err(PyTypeError::new_err(
+                    "reset option `initial_state` must contain only numbers",
+                ));
+            }
+            if item.is_instance_of::<PyInt>() {
+                return Ok(InfoValue::I64(item.extract::<i64>()?));
+            }
+            if item.is_instance_of::<PyFloat>() {
+                return Ok(InfoValue::F64(item.extract::<f64>()?));
+            }
+            Err(PyTypeError::new_err(
+                "reset option `initial_state` must contain only numbers",
+            ))
+        })
+        .collect()
+}
+
 /// Convert a parameter map into a Python dict of plain numbers and bools.
 pub(crate) fn params_to_py(
     py: Python<'_>,
@@ -87,7 +169,7 @@ pub(crate) fn params_to_py(
             other => {
                 return Err(PyTypeError::new_err(format!(
                     "parameter '{name}' carries a value this extension cannot present: {other:?}"
-                )))
+                )));
             }
         }
     }

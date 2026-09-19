@@ -8,7 +8,7 @@ use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult};
 
-use super::host::read_device_values;
+use super::host::{read_device_values, read_device_values_async};
 use super::runtime::{catch_provider_panic, launch_dims, runtime_client, validate_buffer_bytes};
 
 #[cfg(test)]
@@ -429,12 +429,12 @@ fn checked_action_elements(expected_shape: &[usize], label: &str) -> GymnasiumRe
 /// Validate discrete values in a device-resident action without copying the action itself to the
 /// host. A provider validation kernel writes per-element validity flags; only those flags are read
 /// back, and the environment kernel is launched only after every flag is clear.
-pub(crate) fn validate_device_discrete_action_buffer(
+fn discrete_validation_inputs(
     action: &CubeClWgpuBuffer,
     expected_shape: &[usize],
     expected_device: &WgpuDevice,
     cache: &ActionValidationCache,
-) -> GymnasiumResult<()> {
+) -> GymnasiumResult<(Handle, Handle, usize, u32)> {
     validate_action_buffer(action, expected_shape, DeviceDType::U32, expected_device)?;
     let n_actions = cache.discrete_count().ok_or_else(|| {
         GymnasiumError::InvalidConfigError(
@@ -448,8 +448,21 @@ pub(crate) fn validate_device_discrete_action_buffer(
                 .to_string(),
         ));
     }
-    let action_handle = action.clone_handle();
-    let invalid_handle = cache.invalid_handle();
+    Ok((
+        action.clone_handle(),
+        cache.invalid_handle(),
+        elements,
+        n_actions,
+    ))
+}
+
+fn launch_discrete_validation(
+    action_handle: Handle,
+    invalid_handle: Handle,
+    elements: usize,
+    n_actions: u32,
+    expected_device: &WgpuDevice,
+) -> GymnasiumResult<ComputeClient<WgpuRuntime>> {
     catch_provider_panic("discrete action validation", || {
         let client = runtime_client(expected_device);
         let (cubes, dim) = launch_dims(elements as u32, 64);
@@ -463,30 +476,86 @@ pub(crate) fn validate_device_discrete_action_buffer(
                 n_actions,
             );
         }
-        let invalid = read_device_values::<u32>(
-            &client,
-            invalid_handle,
-            elements,
-            "discrete action validation",
-        )?;
-        if let Some(flat_index) = invalid.iter().position(|&flag| flag != 0) {
-            return Err(GymnasiumError::SpaceError(format!(
-                "resident device discrete action at flat index {flat_index} is outside [0, {n_actions})"
-            )));
-        }
-        Ok(())
+        Ok(client)
     })
 }
 
-/// Validate continuous values in a device-resident action without copying the action itself to
-/// the host. Exact f32 comparisons, including NaN/infinity rejection, run in the provider kernel;
-/// only per-element validity flags are read back.
-pub(crate) fn validate_device_continuous_action_buffer(
+fn interpret_discrete_validation(invalid: &[u32], n_actions: u32) -> GymnasiumResult<()> {
+    if let Some(flat_index) = invalid.iter().position(|&flag| flag != 0) {
+        return Err(GymnasiumError::SpaceError(format!(
+            "resident device discrete action at flat index {flat_index} is outside [0, {n_actions})"
+        )));
+    }
+    Ok(())
+}
+
+pub(crate) fn validate_device_discrete_action_buffer(
     action: &CubeClWgpuBuffer,
     expected_shape: &[usize],
     expected_device: &WgpuDevice,
     cache: &ActionValidationCache,
 ) -> GymnasiumResult<()> {
+    let (action_handle, invalid_handle, elements, n_actions) =
+        discrete_validation_inputs(action, expected_shape, expected_device, cache)?;
+    let client = launch_discrete_validation(
+        action_handle,
+        invalid_handle.clone(),
+        elements,
+        n_actions,
+        expected_device,
+    )?;
+    let invalid = read_device_values::<u32>(
+        &client,
+        invalid_handle,
+        elements,
+        "discrete action validation",
+    )?;
+    interpret_discrete_validation(&invalid, n_actions)
+}
+
+/// Async counterpart to [`validate_device_discrete_action_buffer`]. Metadata and launch checks
+/// are shared with the synchronous door; only the reusable flag readback is awaited.
+pub(crate) async fn validate_device_discrete_action_buffer_async(
+    action: &CubeClWgpuBuffer,
+    expected_shape: &[usize],
+    expected_device: &WgpuDevice,
+    cache: &ActionValidationCache,
+) -> GymnasiumResult<()> {
+    let (action_handle, invalid_handle, elements, n_actions) =
+        discrete_validation_inputs(action, expected_shape, expected_device, cache)?;
+    let client = launch_discrete_validation(
+        action_handle,
+        invalid_handle.clone(),
+        elements,
+        n_actions,
+        expected_device,
+    )?;
+    let invalid = read_device_values_async::<u32>(
+        &client,
+        invalid_handle,
+        elements,
+        "discrete action validation",
+    )
+    .await?;
+    interpret_discrete_validation(&invalid, n_actions)
+}
+
+type ContinuousValidationInputs = (
+    Handle,
+    Handle,
+    Handle,
+    Handle,
+    usize,
+    &'static [f32],
+    &'static [f32],
+);
+
+fn continuous_validation_inputs(
+    action: &CubeClWgpuBuffer,
+    expected_shape: &[usize],
+    expected_device: &WgpuDevice,
+    cache: &ActionValidationCache,
+) -> GymnasiumResult<ContinuousValidationInputs> {
     validate_action_buffer(action, expected_shape, DeviceDType::F32, expected_device)?;
     let (low, high) = cache.continuous_bounds().ok_or_else(|| {
         GymnasiumError::InvalidConfigError(
@@ -506,13 +575,31 @@ pub(crate) fn validate_device_continuous_action_buffer(
                 .to_string(),
         ));
     }
-    let action_handle = action.clone_handle();
-    let invalid_handle = cache.invalid_handle();
     let (low_handle, high_handle) = cache.continuous_handles().ok_or_else(|| {
         GymnasiumError::InvalidConfigError(
             "resident continuous action validator is missing bound handles".to_string(),
         )
     })?;
+    Ok((
+        action.clone_handle(),
+        cache.invalid_handle(),
+        low_handle,
+        high_handle,
+        elements,
+        low,
+        high,
+    ))
+}
+
+fn launch_continuous_validation(
+    action_handle: Handle,
+    invalid_handle: Handle,
+    low_handle: Handle,
+    high_handle: Handle,
+    elements: usize,
+    low_len: usize,
+    expected_device: &WgpuDevice,
+) -> GymnasiumResult<ComputeClient<WgpuRuntime>> {
     catch_provider_panic("continuous action validation", || {
         let client = runtime_client(expected_device);
         let (cubes, dim) = launch_dims(elements as u32, 64);
@@ -522,26 +609,86 @@ pub(crate) fn validate_device_continuous_action_buffer(
                 cubes,
                 dim,
                 ArrayArg::from_raw_parts(action_handle, elements),
-                ArrayArg::from_raw_parts(low_handle, low.len()),
-                ArrayArg::from_raw_parts(high_handle, high.len()),
+                ArrayArg::from_raw_parts(low_handle, low_len),
+                ArrayArg::from_raw_parts(high_handle, low_len),
                 ArrayArg::from_raw_parts(invalid_handle.clone(), elements),
             );
         }
-        let invalid = read_device_values::<u32>(
-            &client,
-            invalid_handle,
-            elements,
-            "continuous action validation",
-        )?;
-        if let Some(flat_index) = invalid.iter().position(|&flag| flag != 0) {
-            let dimension = flat_index % low.len();
-            return Err(GymnasiumError::SpaceError(format!(
-                "resident device continuous action at flat index {flat_index} is not finite or is outside [{}, {}] for dimension {dimension}",
-                low[dimension], high[dimension]
-            )));
-        }
-        Ok(())
+        Ok(client)
     })
+}
+
+fn interpret_continuous_validation(
+    invalid: &[u32],
+    low: &[f32],
+    high: &[f32],
+) -> GymnasiumResult<()> {
+    if let Some(flat_index) = invalid.iter().position(|&flag| flag != 0) {
+        let dimension = flat_index % low.len();
+        return Err(GymnasiumError::SpaceError(format!(
+            "resident device continuous action at flat index {flat_index} is not finite or is outside [{}, {}] for dimension {dimension}",
+            low[dimension], high[dimension]
+        )));
+    }
+    Ok(())
+}
+
+/// Validate continuous values in a device-resident action without copying the action itself to
+/// the host. Exact f32 comparisons, including NaN/infinity rejection, run in the provider kernel;
+/// only per-element validity flags are read back.
+pub(crate) fn validate_device_continuous_action_buffer(
+    action: &CubeClWgpuBuffer,
+    expected_shape: &[usize],
+    expected_device: &WgpuDevice,
+    cache: &ActionValidationCache,
+) -> GymnasiumResult<()> {
+    let (action_handle, invalid_handle, low_handle, high_handle, elements, low, high) =
+        continuous_validation_inputs(action, expected_shape, expected_device, cache)?;
+    let client = launch_continuous_validation(
+        action_handle,
+        invalid_handle.clone(),
+        low_handle,
+        high_handle,
+        elements,
+        low.len(),
+        expected_device,
+    )?;
+    let invalid = read_device_values::<u32>(
+        &client,
+        invalid_handle,
+        elements,
+        "continuous action validation",
+    )?;
+    interpret_continuous_validation(&invalid, low, high)
+}
+
+/// Async counterpart to [`validate_device_continuous_action_buffer`]. Metadata, bounds, launch,
+/// and flag interpretation all use the same private seams as the synchronous validator.
+pub(crate) async fn validate_device_continuous_action_buffer_async(
+    action: &CubeClWgpuBuffer,
+    expected_shape: &[usize],
+    expected_device: &WgpuDevice,
+    cache: &ActionValidationCache,
+) -> GymnasiumResult<()> {
+    let (action_handle, invalid_handle, low_handle, high_handle, elements, low, high) =
+        continuous_validation_inputs(action, expected_shape, expected_device, cache)?;
+    let client = launch_continuous_validation(
+        action_handle,
+        invalid_handle.clone(),
+        low_handle,
+        high_handle,
+        elements,
+        low.len(),
+        expected_device,
+    )?;
+    let invalid = read_device_values_async::<u32>(
+        &client,
+        invalid_handle,
+        elements,
+        "continuous action validation",
+    )
+    .await?;
+    interpret_continuous_validation(&invalid, low, high)
 }
 
 #[cfg(test)]

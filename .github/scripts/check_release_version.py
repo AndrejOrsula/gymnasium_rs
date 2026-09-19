@@ -51,6 +51,7 @@ def _cargo_metadata(root: Path) -> dict[str, object]:
                 "--manifest-path",
                 str(root / "Cargo.toml"),
                 "--no-deps",
+                "--locked",
                 "--offline",
                 "--format-version",
                 "1",

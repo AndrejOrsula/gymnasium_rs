@@ -1298,58 +1298,16 @@ fn watch_arrow_summary(path: &Path, limits: WatchLimits) -> CliResult<()> {
         },
     )?;
     println!("watch mode: Arrow summary-only");
-    print_arrow_summary(path, &summary);
+    print!(
+        "{}",
+        crate::formatting::format_arrow_summary(path, &summary)
+    );
     Ok(())
 }
 
 #[cfg(not(feature = "arrow"))]
 fn watch_arrow_summary(path: &Path, _limits: WatchLimits) -> CliResult<()> {
     crate::dataset::inspect_dataset(path)
-}
-
-#[cfg(feature = "arrow")]
-fn print_arrow_summary(path: &Path, summary: &gymnasium::ArrowIpcSummary) {
-    let metadata = summary.metadata();
-    let schema = metadata
-        .get("gymnasium_rs.arrow_schema")
-        .map_or("<missing>", String::as_str);
-    let env_id = metadata
-        .get("gymnasium_rs.env_id")
-        .map_or("<missing>", String::as_str);
-    let dataset_name = metadata
-        .get("gymnasium_rs.dataset_name")
-        .map_or("<missing>", String::as_str);
-
-    println!(
-        "dataset: {}",
-        escape_terminal_text(&path.display().to_string())
-    );
-    println!("format: arrow_ipc");
-    println!("schema: {}", escape_terminal_text(schema));
-    println!("env_id: {}", escape_terminal_text(env_id));
-    println!("dataset_name: {}", escape_terminal_text(dataset_name));
-    // Same reason as `dataset inspect`: the recorded parameter overrides are part of what the
-    // reader is looking at, so they are printed with the identity fields rather than left in the
-    // complete metadata record.
-    if let Some(env_params) = crate::dataset::recorded_env_params(metadata) {
-        println!("env_params: {}", escape_terminal_text(&env_params));
-    }
-    println!("batches: {}", summary.num_batches());
-    println!("rows: {}", summary.num_rows());
-    println!("reset_rows: {}", summary.num_reset_rows());
-    println!("transition_rows: {}", summary.num_transition_rows());
-    println!("columns: {}", summary.columns().len());
-    for column in summary.columns() {
-        println!(
-            "{}",
-            escape_terminal_text(&format!(
-                "column: {} type={:?} nullable={}",
-                column.name(),
-                column.data_type(),
-                column.nullable()
-            ))
-        );
-    }
 }
 
 #[cfg(test)]
