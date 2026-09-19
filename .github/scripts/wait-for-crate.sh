@@ -14,10 +14,11 @@ if ! [[ "${delay_seconds}" =~ ^[0-9]+$ ]]; then
     exit 2
 fi
 
-readonly crate_version="$(
+crate_version="$(
     cargo metadata --no-deps --format-version 1 |
     jq -er --arg name "${crate_name}" '.packages[] | select(.name == $name) | .version'
 )"
+readonly crate_version
 
 for ((attempt = 1; attempt <= attempts; attempt++)); do
     if cargo info "${crate_name}@${crate_version}" --registry crates-io >/dev/null 2>&1; then

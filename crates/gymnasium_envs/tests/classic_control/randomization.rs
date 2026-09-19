@@ -465,3 +465,92 @@ fn the_continuous_mountain_car_reports_success_the_same_way() {
         "the terminating step must carry the flag"
     );
 }
+
+#[test]
+fn invalid_distributions_return_errors_without_advancing_rng() {
+    use rand::RngExt;
+    let distributions = vec![
+        ParamDistribution::Uniform {
+            low: f64::NAN,
+            high: 1.0,
+        },
+        ParamDistribution::Uniform {
+            low: 0.0,
+            high: f64::INFINITY,
+        },
+        ParamDistribution::Uniform {
+            low: 1.0,
+            high: 1.0,
+        },
+        ParamDistribution::Uniform {
+            low: 2.0,
+            high: 1.0,
+        },
+        ParamDistribution::Uniform {
+            low: -f64::MAX,
+            high: f64::MAX,
+        },
+        ParamDistribution::LogUniform {
+            low: 0.0,
+            high: 1.0,
+        },
+        ParamDistribution::LogUniform {
+            low: 1.0,
+            high: f64::INFINITY,
+        },
+        ParamDistribution::Fixed(f64::NAN),
+        ParamDistribution::Choice(vec![]),
+        ParamDistribution::Choice(vec![f64::INFINITY]),
+    ];
+    for distribution in distributions {
+        let mut rng = StdRng::seed_from_u64(8);
+        let mut expected = StdRng::seed_from_u64(8);
+        let sampler = ParamSampler::<PendulumParams>::new()
+            .with("gravity", distribution)
+            .unwrap();
+        let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            sampler.sample(&PendulumParams::defaults(), &mut rng)
+        }));
+        assert!(result.is_ok(), "invalid distribution must not panic");
+        assert!(result.unwrap().is_err());
+        assert_eq!(rng.random::<u64>(), expected.random::<u64>());
+    }
+}
+
+#[test]
+fn invalid_custom_sample_is_rejected() {
+    use std::sync::Arc;
+    for value in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let sampler = ParamSampler::<PendulumParams>::new()
+            .with(
+                "gravity",
+                ParamDistribution::Custom(Arc::new(move |_| value)),
+            )
+            .unwrap();
+        assert!(sampler
+            .sample(&PendulumParams::defaults(), &mut StdRng::seed_from_u64(3))
+            .is_err());
+    }
+}
+
+#[test]
+fn later_invalid_distribution_is_admitted_before_any_draw() {
+    use rand::RngExt;
+    let sampler = ParamSampler::<PendulumParams>::new()
+        .with(
+            "gravity",
+            ParamDistribution::Uniform {
+                low: 5.0,
+                high: 10.0,
+            },
+        )
+        .unwrap()
+        .with("mass", ParamDistribution::Choice(vec![]))
+        .unwrap();
+    let mut rng = StdRng::seed_from_u64(4);
+    let mut expected = StdRng::seed_from_u64(4);
+    assert!(sampler
+        .sample(&PendulumParams::defaults(), &mut rng)
+        .is_err());
+    assert_eq!(rng.random::<u64>(), expected.random::<u64>());
+}

@@ -244,28 +244,24 @@ impl Env for PendulumEnv {
         PENDULUM_PARAM_SCHEMA.check_values(&cfg.params.to_values())?;
         cfg.params.validate()?;
         if let Some(state) = cfg.initial_state {
-            // The angle deliberately stays unbounded (it accumulates across
-            // steps and the observation trig-encodes it); only the angular
-            // velocity has a declared observation-space domain.
-            validate_finite_config("Pendulum", "initial_state theta", state.theta)?;
-            validate_state_field(
-                "Pendulum",
-                "thetadot",
-                state.thetadot,
-                -MAX_SPEED..=MAX_SPEED,
-            )?;
+            validate_pendulum_state(&state, cfg.params.max_speed)?;
         }
+        let params = cfg.params;
 
         Ok(Self {
             rng: seeded_rng(cfg.seed),
             cfg,
-            action_space: BoxSpace::new_identical_bounds(vec![1], -MAX_TORQUE, MAX_TORQUE)?,
+            action_space: BoxSpace::new_identical_bounds(
+                vec![1],
+                -params.max_torque_f32(),
+                params.max_torque_f32(),
+            )?,
             observation_space: BoxSpace::new_independent_bounds(
                 vec![3],
                 vec![
                     (-1.0, 1.0),
                     (-1.0, 1.0),
-                    (-(MAX_SPEED as f32), MAX_SPEED as f32),
+                    (-(params.max_speed as f32), params.max_speed as f32),
                 ],
             )?,
             state: None,
@@ -390,21 +386,7 @@ impl ParameterizedEnv for PendulumEnv {
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        // Validate before storing, so a rejected write leaves the previous parameters in place
-        // rather than half-applying a level.
-        PENDULUM_PARAM_SCHEMA.check_values(&params.to_values())?;
-        params.validate()?;
-        if params.max_torque != self.cfg.params.max_torque
-            || params.max_speed != self.cfg.params.max_speed
-            || params.dt != self.cfg.params.dt
-        {
-            return Err(GymnasiumError::ValueError(
-                "Pendulum max_torque, max_speed, and dt are static: they define the action space, \
-                 the observation space, and the published decision interval, which must not change \
-                 for a constructed environment"
-                    .to_string(),
-            ));
-        }
+        self.validate_params(&params)?;
         self.cfg.params = params;
         Ok(())
     }

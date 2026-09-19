@@ -410,7 +410,9 @@ impl NativeEnv {
         #[cfg(not(feature = "envs"))]
         {
             let _ = py;
-            return Err(envs_unavailable_error());
+            match self {
+                Self::Unavailable => Err(envs_unavailable_error()),
+            }
         }
         #[cfg(feature = "envs")]
         crate::params::params_to_py(py, &self.params_map_raw())
@@ -434,7 +436,9 @@ impl NativeEnv {
         #[cfg(not(feature = "envs"))]
         {
             let _ = params;
-            return Err(envs_unavailable_error());
+            match self {
+                Self::Unavailable => Err(envs_unavailable_error()),
+            }
         }
         #[cfg(feature = "envs")]
         {
@@ -978,7 +982,7 @@ mod replacement_tests {
         Python::attach(|py| {
             let action = py.None();
             let errors = [
-                env.reset(py, None)
+                env.reset(py, None, None)
                     .expect_err("unknown state must block reset"),
                 env.action_space(py)
                     .expect_err("unknown state must block action-space access"),
@@ -1015,10 +1019,13 @@ mod replacement_tests {
                     None,
                 )
                 .unwrap();
-            let error = match PyNativeEnv::new(&hostile, Some(&hostile), Some(&hostile)) {
-                Ok(_) => panic!("the unavailable constructor must fail before argument parsing"),
-                Err(error) => error,
-            };
+            let error =
+                match PyNativeEnv::new(&hostile, Some(&hostile), Some(&hostile), Some(&hostile)) {
+                    Ok(_) => {
+                        panic!("the unavailable constructor must fail before argument parsing")
+                    }
+                    Err(error) => error,
+                };
             assert!(error.is_instance_of::<PyRuntimeError>(py));
         });
     }

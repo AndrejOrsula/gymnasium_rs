@@ -248,3 +248,13 @@ fn reserved_reset_keys_reject_wrongly_typed_payloads() {
     let error = options.native_scalar_reset().unwrap_err().to_string();
     assert!(error.contains("only numbers"), "{error}");
 }
+
+#[test]
+fn text_codec_rejects_wrong_length_before_assignment() {
+    for length in [0, 1, FIELDS.len() - 1, FIELDS.len() + 1] {
+        let mut values = vec![0.0; length];
+        assert!(SCHEMA.apply_text(&mut values, "power=0.1", false).is_err());
+        assert_eq!(values, vec![0.0; length]);
+        assert!(SCHEMA.apply_text(&mut values, "", false).is_err());
+    }
+}

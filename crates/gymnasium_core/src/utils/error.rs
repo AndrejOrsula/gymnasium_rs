@@ -46,6 +46,7 @@ pub enum MutationDisposition {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum EnvironmentOperation {
+    SetParams,
     Reset,
     Step,
     Render,
@@ -57,6 +58,7 @@ pub enum EnvironmentOperation {
 impl std::fmt::Display for EnvironmentOperation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
+            Self::SetParams => "set_params",
             Self::Reset => "reset",
             Self::Step => "step",
             Self::Render => "render",
@@ -82,6 +84,7 @@ impl std::fmt::Display for MutationDisposition {
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum VectorOperation {
+    SetParams,
     Reset,
     Step,
     Render,
@@ -91,6 +94,7 @@ pub enum VectorOperation {
 impl std::fmt::Display for VectorOperation {
     fn fmt(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
         formatter.write_str(match self {
+            Self::SetParams => "set_params",
             Self::Reset => "reset",
             Self::Step => "step",
             Self::Render => "render",

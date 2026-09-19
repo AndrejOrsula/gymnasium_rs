@@ -4,12 +4,15 @@
 from __future__ import annotations
 
 import io
+import os
 import shutil
+import subprocess
 import tarfile
 import tempfile
 import unittest
 from pathlib import Path
 
+from cargo_test_hook import test_environment
 from check_release_artifacts import _target_for_platform, validate_sdist
 from check_release_version import WORKSPACE_CRATES, validate_release_version
 
@@ -69,6 +72,46 @@ def _copy_workspace_metadata(source_root: Path, destination: Path) -> Path:
 
 
 class ReleaseScriptTests(unittest.TestCase):
+    def test_cargo_hook_removes_only_repository_local_git_environment(self) -> None:
+        original = {
+            "GIT_DIR": "/parent/repo/.git",
+            "GIT_WORK_TREE": "/parent/repo",
+            "GIT_INDEX_FILE": "/parent/repo/index",
+            "CARGO_TARGET_DIR": "/isolated/target",
+            "GIT_SSH_COMMAND": "ssh",
+        }
+        self.assertEqual(
+            test_environment(original),
+            {"CARGO_TARGET_DIR": "/isolated/target", "GIT_SSH_COMMAND": "ssh"},
+        )
+        self.assertIn("GIT_DIR", original)
+
+    def test_wait_for_crate_stops_on_metadata_failure(self) -> None:
+        script = Path(__file__).with_name("wait-for-crate.sh").resolve()
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            cargo = root / "cargo"
+            cargo.write_text(
+                '#!/bin/sh\nif [ "$1" = metadata ]; then exit 9; fi\n'
+                "echo unexpected-registry-call >&2\nexit 0\n",
+                encoding="utf-8",
+            )
+            jq = root / "jq"
+            jq.write_text("#!/bin/sh\ncat >/dev/null\nexit 0\n", encoding="utf-8")
+            cargo.chmod(0o755)
+            jq.chmod(0o755)
+            result = subprocess.run(
+                ["bash", str(script), "gymnasium", "1", "0"],
+                env={**os.environ, "PATH": f"{root}:{os.environ['PATH']}"},
+                capture_output=True,
+                text=True,
+                check=False,
+                timeout=5,
+            )
+            self.assertEqual(result.returncode, 9, result.stdout + result.stderr)
+            self.assertNotIn("unexpected-registry-call", result.stderr)
+            self.assertNotIn("visible", result.stdout)
+
     def test_linux_wheel_platform_is_exactly_manylinux_2_28_x86_64(self) -> None:
         self.assertEqual(
             _target_for_platform("manylinux_2_28_x86_64"),

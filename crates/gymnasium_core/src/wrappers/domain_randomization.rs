@@ -193,6 +193,10 @@ where
         self.env.params()
     }
 
+    fn validate_params(&self, params: &Self::Params) -> crate::Result<()> {
+        self.env.validate_params(params)
+    }
+
     fn set_params(&mut self, params: Self::Params) -> Result<()> {
         self.env.set_params(params)
     }

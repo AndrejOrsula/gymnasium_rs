@@ -389,19 +389,7 @@ impl ParameterizedEnv for MountainCarEnv {
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        MOUNTAIN_CAR_PARAM_SCHEMA.check_values(&params.to_values())?;
-        params.validate()?;
-        let current = self.cfg.params;
-        if params.min_position != current.min_position
-            || params.max_position != current.max_position
-            || params.max_speed != current.max_speed
-        {
-            return Err(GymnasiumError::ValueError(
-                "MountainCar position limits and max_speed are static: they define the published \
-                 observation space, which must not change for a constructed environment"
-                    .to_string(),
-            ));
-        }
+        self.validate_params(&params)?;
         self.cfg.params = params;
         Ok(())
     }

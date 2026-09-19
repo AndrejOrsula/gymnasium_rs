@@ -12,6 +12,10 @@ import pytest
 
 import gymnasium_rs
 
+pytestmark = pytest.mark.skipif(
+    not gymnasium_rs.HAS_ENVS, reason="native parameter tests require the envs feature"
+)
+
 CART_POLE = "rs/classic_control/cart_pole"
 PENDULUM = "rs/classic_control/pendulum"
 

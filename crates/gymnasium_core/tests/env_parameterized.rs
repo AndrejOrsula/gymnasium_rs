@@ -94,6 +94,8 @@ enum Fault {
     /// Advances hidden state on every parameter write, standing in for a `set_params` that
     /// consumes a draw from the environment's random number generator.
     DisturbsRngOnWrite,
+    RefusesWrite,
+    PanicsOnWrite,
 }
 
 impl DropEnv {
@@ -199,6 +201,13 @@ impl ParameterizedEnv for DropEnv {
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
+        if self.fault == Fault::RefusesWrite {
+            self.params.gravity = 7.0;
+            return Err(GymnasiumError::ValueError(
+                "provider refused after mutation".to_string(),
+            ));
+        }
+        assert!(self.fault != Fault::PanicsOnWrite, "provider panicked");
         let mut params = params;
         match self.fault {
             Fault::ClampsDomain => {
@@ -367,8 +376,8 @@ fn a_rejected_lane_leaves_every_lane_unchanged() {
     assert!(
         matches!(
             error,
-            GymnasiumError::VectorWorkerError {
-                worker_index: 2,
+            GymnasiumError::VectorOperationError {
+                failed_worker: Some(2),
                 ..
             }
         ),
@@ -413,4 +422,69 @@ fn parameters_reach_through_wrapper_and_checker_stacks() {
         )]))
         .unwrap();
     assert_eq!(wrapped.params().gravity, 6.0);
+}
+
+#[test]
+fn later_static_rejection_preserves_all_workers() {
+    let mut second = DropEnv::new(DropConfig).unwrap();
+    second.params.lanes = 2;
+    let mut vector = SyncVectorEnv::from_envs(
+        vec![DropEnv::new(DropConfig).unwrap(), second],
+        VectorAutoResetMode::NextStep,
+    )
+    .unwrap();
+    let mut first = DropParams::defaults();
+    first.gravity = 4.0;
+    assert!(vector
+        .set_all_params(&[first.clone(), first.clone()])
+        .is_err());
+    assert_eq!(vector.worker_params(0).unwrap().gravity, 9.8);
+    let mut second = first.clone();
+    second.lanes = 2;
+    vector.set_all_params(&[first, second]).unwrap();
+    assert_eq!(vector.worker_params(0).unwrap().gravity, 4.0);
+    assert_eq!(vector.worker_params(1).unwrap().lanes, 2);
+}
+
+#[test]
+fn provider_parameter_failure_reports_progress_and_blocks_reuse() {
+    use gymnasium_core::{MutationDisposition, VectorOperation};
+    for fault in [Fault::RefusesWrite, Fault::PanicsOnWrite] {
+        let mut vector = SyncVectorEnv::from_envs(
+            vec![
+                DropEnv::new(DropConfig).unwrap(),
+                DropEnv::with_fault(fault),
+            ],
+            VectorAutoResetMode::NextStep,
+        )
+        .unwrap();
+        let mut params = DropParams::defaults();
+        params.gravity = 4.0;
+        let error = vector
+            .set_all_params(&[params.clone(), params.clone()])
+            .unwrap_err();
+        let GymnasiumError::VectorOperationError {
+            operation,
+            failed_worker,
+            committed_workers,
+            disposition,
+            ..
+        } = error
+        else {
+            panic!("unclassified error: {error:?}")
+        };
+        assert_eq!(operation, VectorOperation::SetParams);
+        assert_eq!(failed_worker, Some(1));
+        assert_eq!(committed_workers, vec![0]);
+        assert_eq!(disposition, MutationDisposition::ProviderUnknown);
+        assert_eq!(vector.worker_params(0).unwrap().gravity, 4.0);
+        assert_eq!(vector.disposition(), MutationDisposition::Poisoned);
+        assert!(matches!(
+            vector.set_worker_params(0, params),
+            Err(GymnasiumError::VectorOperationError {
+                disposition: MutationDisposition::Poisoned,
+                ..
+            })
+        ));
+    }
 }

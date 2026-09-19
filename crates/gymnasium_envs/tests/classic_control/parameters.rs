@@ -722,3 +722,135 @@ mod acrobot {
         );
     }
 }
+
+#[test]
+fn pendulum_custom_static_bounds_match_spaces_and_initial_state() {
+    use gymnasium_core::Space;
+    use gymnasium_envs::PendulumState;
+    for (speed, torque_limit, velocity) in [(16.0, 4.0, 12.0), (2.0, 1.0, 1.5)] {
+        let params = PendulumParams {
+            max_speed: speed,
+            max_torque: torque_limit,
+            ..PendulumParams::defaults()
+        };
+        let mut env = PendulumEnv::new(
+            PendulumConfig::default()
+                .with_params(params)
+                .with_initial_state(PendulumState::new(0.0, velocity)),
+        )
+        .unwrap();
+        let reset = env.reset().unwrap();
+        assert!(env.observation_space().contains(&reset.observation));
+        assert!(env
+            .action_space()
+            .contains(&torque(torque_limit as f32 * 0.9)));
+        assert!(!env
+            .action_space()
+            .contains(&torque(torque_limit as f32 * 1.1)));
+        assert!(PendulumEnv::new(
+            PendulumConfig::default()
+                .with_params(params)
+                .with_initial_state(PendulumState::new(0.0, speed + 0.1))
+        )
+        .is_err());
+    }
+}
+
+#[test]
+fn mountain_car_continuous_initial_state_obeys_instance_bounds() {
+    use gymnasium_core::Space;
+    use gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
+    use gymnasium_envs::{
+        MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarContinuousState,
+    };
+    for speed in [0.05, 0.1] {
+        let params = MountainCarContinuousParams {
+            max_speed: speed,
+            ..MountainCarContinuousParams::defaults()
+        };
+        assert!(MountainCarContinuousEnv::new(
+            MountainCarContinuousConfig::default()
+                .with_params(params)
+                .with_initial_state(MountainCarContinuousState::new(-0.5, speed + 0.01))
+        )
+        .is_err());
+        let mut env = MountainCarContinuousEnv::new(
+            MountainCarContinuousConfig::default()
+                .with_params(params)
+                .with_initial_state(MountainCarContinuousState::new(-0.5, speed)),
+        )
+        .unwrap();
+        let reset = env.reset().unwrap();
+        assert!(env.observation_space().contains(&reset.observation));
+    }
+}
+
+#[test]
+fn acrobot_extreme_finite_angles_finish_in_bounded_time() {
+    use std::{
+        process::Command,
+        thread,
+        time::{Duration, Instant},
+    };
+    const CHILD: &str = "GYMNASIUM_ACROBOT_EXTREME_CHILD";
+    if std::env::var_os(CHILD).is_some() {
+        use gymnasium_envs::{AcrobotConfig, AcrobotEnv, AcrobotState};
+        for angle in [f64::MAX, -f64::MAX, 1e20, -1e20] {
+            let mut env = AcrobotEnv::new(
+                AcrobotConfig::default()
+                    .with_initial_state(AcrobotState::new(angle, -angle, 0.0, 0.0)),
+            )
+            .unwrap();
+            env.reset().unwrap();
+            let step = env.step(AcrobotEnv::action(1).unwrap()).unwrap();
+            assert!(step.observation.iter().all(|value| value.is_finite()));
+        }
+        return;
+    }
+    let mut child = Command::new(std::env::current_exe().unwrap())
+        .args([
+            "--exact",
+            "parameters::acrobot_extreme_finite_angles_finish_in_bounded_time",
+        ])
+        .env(CHILD, "1")
+        .spawn()
+        .unwrap();
+    let deadline = Instant::now() + Duration::from_secs(5);
+    loop {
+        if let Some(status) = child.try_wait().unwrap() {
+            assert!(status.success());
+            break;
+        }
+        if Instant::now() >= deadline {
+            child.kill().unwrap();
+            child.wait().unwrap();
+            panic!("Acrobot step exceeded five seconds for finite angles");
+        }
+        thread::sleep(Duration::from_millis(10));
+    }
+}
+
+#[test]
+fn cart_pole_batch_static_rejection_preserves_previous_lanes() {
+    use gymnasium_core::{MutationDisposition, SyncVectorEnv, VectorAutoResetMode};
+    use gymnasium_envs::{CartPoleConfig, CartPoleEnv};
+    let mut vector = SyncVectorEnv::from_envs(
+        (0..2)
+            .map(|_| CartPoleEnv::new(CartPoleConfig::default()).unwrap())
+            .collect(),
+        VectorAutoResetMode::SameStep,
+    )
+    .unwrap();
+    let mut first = *vector.worker_params(0).unwrap();
+    first.gravity = 4.0;
+    let mut second = *vector.worker_params(1).unwrap();
+    second.tau = 0.03;
+    let error = vector.set_all_params(&[first, second]).unwrap_err();
+    assert!(
+        matches!(error, gymnasium_core::GymnasiumError::VectorOperationError {
+        failed_worker: Some(1), disposition: MutationDisposition::Unchanged, ref committed_workers, ..
+    } if committed_workers.is_empty())
+    );
+    assert_eq!(vector.worker_params(0).unwrap().gravity, 9.8);
+    assert_eq!(vector.worker_params(1).unwrap().tau, 0.02);
+}

@@ -1143,58 +1143,106 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
         Ok(env.params())
     }
 
-    /// Retarget one lane, leaving every other lane untouched.
-    pub fn set_worker_params(&mut self, worker_index: usize, params: E::Params) -> Result<()> {
-        self.ensure_mutable_access_allowed()?;
-        let num_envs = self.envs.len();
-        let env = self.envs.get_mut(worker_index).ok_or_else(|| {
-            GymnasiumError::ValueError(format!(
-                "worker index {worker_index} is out of range for {num_envs} workers"
-            ))
+    fn ensure_params_allowed(&self) -> Result<()> {
+        if self.close_started || self.poisoned {
+            return Err(vector_operation_error(
+                VectorOperation::SetParams,
+                None,
+                Vec::new(),
+                self.disposition(),
+                GymnasiumError::EnvLifecycleError(
+                    "parameter write requires a healthy vector environment".to_string(),
+                ),
+            ));
+        }
+        Ok(())
+    }
+
+    fn preflight_params(&self, worker_index: usize, candidate: &E::Params) -> Result<()> {
+        let env = self.envs.get(worker_index).ok_or_else(|| {
+            vector_operation_error(
+                VectorOperation::SetParams,
+                Some(worker_index),
+                Vec::new(),
+                MutationDisposition::Unchanged,
+                GymnasiumError::ValueError(format!(
+                    "worker index {worker_index} is out of range for {} workers",
+                    self.envs.len()
+                )),
+            )
         })?;
-        env.set_params(params)
-            .map_err(|source| GymnasiumError::VectorWorkerError {
-                worker_index,
-                operation: "set_params",
-                source: Box::new(source),
-            })
+        catch_provider_call(EnvironmentOperation::SetParams, || {
+            env.validate_params(candidate)
+        })
+        .map_err(|source| {
+            vector_operation_error(
+                VectorOperation::SetParams,
+                Some(worker_index),
+                Vec::new(),
+                MutationDisposition::Unchanged,
+                source,
+            )
+        })
+    }
+
+    fn commit_params(
+        &mut self,
+        worker_index: usize,
+        params: E::Params,
+        committed_workers: &mut Vec<usize>,
+    ) -> Result<()> {
+        match catch_provider_call(EnvironmentOperation::SetParams, || {
+            self.envs[worker_index].set_params(params)
+        }) {
+            Ok(()) => {
+                committed_workers.push(worker_index);
+                Ok(())
+            }
+            Err(source) => {
+                self.poisoned = true;
+                Err(vector_operation_error(
+                    VectorOperation::SetParams,
+                    Some(worker_index),
+                    std::mem::take(committed_workers),
+                    MutationDisposition::ProviderUnknown,
+                    source,
+                ))
+            }
+        }
+    }
+
+    /// Retarget one lane after non-mutating per-instance preflight.
+    pub fn set_worker_params(&mut self, worker_index: usize, params: E::Params) -> Result<()> {
+        self.ensure_params_allowed()?;
+        self.preflight_params(worker_index, &params)?;
+        self.commit_params(worker_index, params, &mut Vec::new())
     }
 
     /// Retarget every lane from one parameter set per lane.
     ///
-    /// The whole batch is validated before any lane is written, so a rejected value in the last
-    /// lane leaves no lane changed and the batch never runs a partially applied level set.
+    /// Preflight rejection leaves every lane unchanged. A provider failure during
+    /// commit reports completed workers and poisons the aggregate; no rollback is attempted.
     pub fn set_all_params(&mut self, params: &[E::Params]) -> Result<()> {
-        self.ensure_mutable_access_allowed()?;
+        self.ensure_params_allowed()?;
         if params.len() != self.envs.len() {
-            return Err(GymnasiumError::ValueError(format!(
-                "expected one parameter set per worker ({}), got {}",
-                self.envs.len(),
-                params.len()
-            )));
-        }
-        // Validate the whole batch before writing any lane. A batch that fails halfway would
-        // leave the aggregate running a level set nobody asked for, which is exactly the state an
-        // outer design loop cannot recover from.
-        let schema = E::Params::schema();
-        for (worker_index, candidate) in params.iter().enumerate() {
-            schema
-                .check_values(&candidate.to_values())
-                .and_then(|()| candidate.validate())
-                .map_err(|source| GymnasiumError::VectorWorkerError {
-                    worker_index,
-                    operation: "set_params",
-                    source: Box::new(source),
-                })?;
+            return Err(vector_operation_error(
+                VectorOperation::SetParams,
+                None,
+                Vec::new(),
+                MutationDisposition::Unchanged,
+                GymnasiumError::ValueError(format!(
+                    "expected one parameter set per worker ({}), got {}",
+                    self.envs.len(),
+                    params.len()
+                )),
+            ));
         }
         for (worker_index, candidate) in params.iter().enumerate() {
-            self.envs[worker_index]
-                .set_params(candidate.clone())
-                .map_err(|source| GymnasiumError::VectorWorkerError {
-                    worker_index,
-                    operation: "set_params",
-                    source: Box::new(source),
-                })?;
+            self.preflight_params(worker_index, candidate)?;
+        }
+        let mut committed_workers = Vec::with_capacity(params.len());
+        for (worker_index, candidate) in params.iter().enumerate() {
+            self.commit_params(worker_index, candidate.clone(), &mut committed_workers)?;
         }
         Ok(())
     }
@@ -1204,11 +1252,19 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
         &mut self,
         map: &std::collections::BTreeMap<String, crate::InfoValue>,
     ) -> Result<()> {
-        self.ensure_mutable_access_allowed()?;
+        self.ensure_params_allowed()?;
         let mut updated = Vec::with_capacity(self.envs.len());
-        for env in &self.envs {
+        for (worker_index, env) in self.envs.iter().enumerate() {
             let mut params = env.params().clone();
-            params.apply_map(map, true)?;
+            params.apply_map(map, true).map_err(|source| {
+                vector_operation_error(
+                    VectorOperation::SetParams,
+                    Some(worker_index),
+                    Vec::new(),
+                    MutationDisposition::Unchanged,
+                    source,
+                )
+            })?;
             updated.push(params);
         }
         self.set_all_params(&updated)
@@ -1223,9 +1279,29 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
         worker_index: usize,
         map: &std::collections::BTreeMap<String, crate::InfoValue>,
     ) -> Result<()> {
-        self.ensure_mutable_access_allowed()?;
-        let mut params = self.worker_params(worker_index)?.clone();
-        params.apply_map(map, true)?;
+        self.ensure_params_allowed()?;
+        let current = self.envs.get(worker_index).ok_or_else(|| {
+            vector_operation_error(
+                VectorOperation::SetParams,
+                Some(worker_index),
+                Vec::new(),
+                MutationDisposition::Unchanged,
+                GymnasiumError::ValueError(format!(
+                    "worker index {worker_index} is out of range for {} workers",
+                    self.envs.len()
+                )),
+            )
+        })?;
+        let mut params = current.params().clone();
+        params.apply_map(map, true).map_err(|source| {
+            vector_operation_error(
+                VectorOperation::SetParams,
+                Some(worker_index),
+                Vec::new(),
+                MutationDisposition::Unchanged,
+                source,
+            )
+        })?;
         self.set_worker_params(worker_index, params)
     }
 }

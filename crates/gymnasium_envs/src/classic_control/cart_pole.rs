@@ -422,20 +422,7 @@ impl ParameterizedEnv for CartPoleEnv {
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        CART_POLE_PARAM_SCHEMA.check_values(&params.to_values())?;
-        params.validate()?;
-        let current = self.cfg.params;
-        if params.tau != current.tau
-            || params.x_threshold != current.x_threshold
-            || params.theta_threshold_radians != current.theta_threshold_radians
-        {
-            return Err(GymnasiumError::ValueError(
-                "CartPole tau and the two failure thresholds are static: they define the \
-                 published decision interval and observation space, which must not change for a \
-                 constructed environment"
-                    .to_string(),
-            ));
-        }
+        self.validate_params(&params)?;
         self.cfg.params = params;
         Ok(())
     }

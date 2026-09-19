@@ -360,20 +360,7 @@ impl ParameterizedEnv for AcrobotEnv {
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        ACROBOT_PARAM_SCHEMA.check_values(&params.to_values())?;
-        params.validate()?;
-        let current = self.cfg.params;
-        if params.dt != current.dt
-            || params.max_vel_1 != current.max_vel_1
-            || params.max_vel_2 != current.max_vel_2
-        {
-            return Err(GymnasiumError::ValueError(
-                "Acrobot dt and the two velocity limits are static: they define the published \
-                 decision interval and observation space, which must not change for a \
-                 constructed environment"
-                    .to_string(),
-            ));
-        }
+        self.validate_params(&params)?;
         self.cfg.params = params;
         Ok(())
     }
@@ -387,13 +374,24 @@ pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
 /// identify the same point, so both endpoints are reachable).
 ///
 /// Mirrors Gymnasium's `wrap`: repeated additive shifts by `hi - lo`, not a
-/// modulo, so it reproduces the reference bit-for-bit.
+/// modulo, for ordinary angles so it reproduces the reference bit-for-bit.
+/// Large angles use remainder reduction after at most 16 shifts. This bounds
+/// work even where subtracting one period cannot change a finite f64.
 fn wrap(mut x: f64, lo: f64, hi: f64) -> f64 {
     let diff = hi - lo;
-    while x > hi {
-        x -= diff;
+    for _ in 0..16 {
+        if x > hi {
+            x -= diff;
+        } else if x < lo {
+            x += diff;
+        } else {
+            return x;
+        }
     }
-    while x < lo {
+    x %= diff;
+    if x > hi {
+        x -= diff;
+    } else if x < lo {
         x += diff;
     }
     x

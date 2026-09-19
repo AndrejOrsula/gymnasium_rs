@@ -307,7 +307,9 @@ impl NativeVecEnv {
         #[cfg(not(feature = "envs"))]
         {
             let _ = (py, num_envs);
-            return Err(envs_unavailable_error());
+            match self {
+                Self::Unavailable => Err(envs_unavailable_error()),
+            }
         }
         #[cfg(feature = "envs")]
         {
@@ -342,7 +344,9 @@ impl NativeVecEnv {
         #[cfg(not(feature = "envs"))]
         {
             let _ = (params, index);
-            return Err(envs_unavailable_error());
+            match self {
+                Self::Unavailable => Err(envs_unavailable_error()),
+            }
         }
         #[cfg(feature = "envs")]
         {
@@ -628,6 +632,9 @@ fn parse_seed_sequence_bounded<'py>(
 }
 
 #[cfg(feature = "envs")]
+type WorkerParams = Vec<Option<std::collections::BTreeMap<String, gymnasium::InfoValue>>>;
+
+#[cfg(feature = "envs")]
 /// Parse the `params` argument of a vector reset into one optional map per lane.
 ///
 /// Two shapes are accepted, because both are natural for different callers: a
@@ -638,7 +645,7 @@ fn parse_seed_sequence_bounded<'py>(
 fn parse_worker_params(
     params: Option<&Bound<'_, PyAny>>,
     num_envs: usize,
-) -> PyResult<Option<Vec<Option<std::collections::BTreeMap<String, gymnasium::InfoValue>>>>> {
+) -> PyResult<Option<WorkerParams>> {
     let Some(params) = params else {
         return Ok(None);
     };
@@ -791,7 +798,7 @@ mod tests {
                 )
                 .unwrap();
             let error = env
-                .reset(py, Some(&object), Some(&object))
+                .reset(py, Some(&object), Some(&object), Some(&object))
                 .expect_err("unavailable vector reset must fail before parsing inputs");
             assert!(error.is_instance_of::<PyRuntimeError>(py));
             assert_eq!(

@@ -8,7 +8,7 @@
 //! recover via `atan2`).
 //!
 //! This module owns the NAME door and the observation decoding, and nothing else. Every drawing
-//! decision belongs to [`super::visual`], the one visual owner, which takes a state and that
+//! decision belongs to [`crate::classic_control::visual`], the one visual owner, which takes a state and that
 //! environment's parameters. Because this door is handed a name and an observation and has no
 //! environment to ask, it passes the SCHEMA DEFAULTS. An environment's own `render()` passes its
 //! own parameters instead, so a retargeted environment draws the world it simulates while this

@@ -80,36 +80,47 @@ impl ParamDistribution {
         }
     }
 
-    fn draw(&self, rng: &mut StdRng) -> Result<f64> {
-        match self {
-            Self::Fixed(value) => Ok(*value),
+    fn validate_distribution(&self) -> Result<()> {
+        let valid = match self {
+            Self::Fixed(value) => value.is_finite(),
             Self::Uniform { low, high } => {
-                if high <= low {
-                    return Err(GymnasiumError::ValueError(format!(
-                        "a uniform distribution needs low < high, got [{low}, {high})"
-                    )));
-                }
-                Ok(rng.random_range(*low..*high))
+                low.is_finite() && high.is_finite() && low < high && (high - low).is_finite()
             }
             Self::LogUniform { low, high } => {
-                if *low <= 0.0 || high <= low {
-                    return Err(GymnasiumError::ValueError(format!(
-                        "a log-uniform distribution needs 0 < low < high, got [{low}, {high})"
-                    )));
-                }
-                let exponent = rng.random_range(low.ln()..high.ln());
-                Ok(exponent.exp())
+                low.is_finite()
+                    && high.is_finite()
+                    && *low > 0.0
+                    && low < high
+                    && low.ln() < high.ln()
             }
             Self::Choice(values) => {
-                if values.is_empty() {
-                    return Err(GymnasiumError::ValueError(
-                        "a choice distribution needs at least one value".to_string(),
-                    ));
-                }
-                Ok(values[rng.random_range(0..values.len())])
+                !values.is_empty() && values.iter().all(|value| value.is_finite())
             }
-            Self::Custom(draw) => Ok(draw(rng)),
+            Self::Custom(_) => true,
+        };
+        if !valid {
+            return Err(GymnasiumError::ValueError(
+                "parameter distribution needs finite values and a nonempty representable range"
+                    .to_string(),
+            ));
         }
+        Ok(())
+    }
+
+    fn draw(&self, rng: &mut StdRng) -> Result<f64> {
+        let value = match self {
+            Self::Fixed(value) => *value,
+            Self::Uniform { low, high } => rng.random_range(*low..*high),
+            Self::LogUniform { low, high } => rng.random_range(low.ln()..high.ln()).exp(),
+            Self::Choice(values) => values[rng.random_range(0..values.len())],
+            Self::Custom(draw) => draw(rng),
+        };
+        if !value.is_finite() {
+            return Err(GymnasiumError::ValueError(
+                "parameter distribution produced a non-finite value".to_string(),
+            ));
+        }
+        Ok(value)
     }
 }
 
@@ -217,6 +228,10 @@ impl<P: EnvParams> ParamSampler<P> {
     /// Draw order is schema order, so the same generator state yields the same level regardless
     /// of the order the distributions were declared in.
     pub fn sample(&self, base: &P, rng: &mut StdRng) -> Result<P> {
+        // Admit every distribution before any field consumes randomness.
+        for (_, distribution) in &self.entries {
+            distribution.validate_distribution()?;
+        }
         let mut values = base.to_values();
         for (index, distribution) in &self.entries {
             values[*index] = distribution.draw(rng)?;

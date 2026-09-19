@@ -74,8 +74,11 @@ repos:
         args: ["--workspace", "--all-targets", "--", "--deny=warnings"]
       - id: cargo-check
         args: ["--workspace", "--all-targets"]
+      # Match the CI runtime gate: all-targets executes harness=false benchmarks.
+      # Clippy/check still compile those targets; runtime tests exclude benchmarks.
       - id: cargo-test
-        args: ["--workspace", "--all-targets"]
+        entry: python3 .github/scripts/cargo_test_hook.py
+        args: ["--workspace", "--locked", "--lib", "--bins", "--tests", "--examples"]
       - id: cargo-test-doc
         args: ["--workspace", "--exclude", "gymnasium_sys"]
       - id: cargo-doc

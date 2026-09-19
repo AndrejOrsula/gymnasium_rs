@@ -435,25 +435,7 @@ impl ParameterizedEnv for PointMassEnv {
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        POINT_MASS_PARAM_SCHEMA.check_values(&params.to_values())?;
-        params.validate()?;
-        let current = self.cfg.params;
-        if params.arena_bound != current.arena_bound
-            || params.action_cost != current.action_cost
-            || params.max_speed != current.max_speed
-            || params.dt != current.dt
-            || params.action_low_x != current.action_low_x
-            || params.action_low_y != current.action_low_y
-            || params.action_high_x != current.action_high_x
-            || params.action_high_y != current.action_high_y
-        {
-            return Err(GymnasiumError::ValueError(
-                "PointMass arena_bound, action_cost, max_speed, dt, and the per-dimension \
-                 action bounds are static: they define the published spaces, reward range, and \
-                 decision interval, which must not change for a constructed environment"
-                    .to_string(),
-            ));
-        }
+        self.validate_params(&params)?;
         self.cfg.params = params;
         Ok(())
     }

@@ -710,6 +710,13 @@ impl ParamSchema {
 
     /// Parse `name=value` pairs, separated by `,` or whitespace, onto a flat vector in place.
     pub fn apply_text(&self, values: &mut [f64], text: &str, require_dynamic: bool) -> Result<()> {
+        if values.len() != self.fields.len() {
+            return Err(GymnasiumError::ValueError(format!(
+                "parameter vector has {} values but schema declares {} fields",
+                values.len(),
+                self.fields.len()
+            )));
+        }
         for item in text
             .split([',', ' ', '\t', '\n'])
             .map(str::trim)
@@ -965,6 +972,27 @@ pub trait ParameterizedEnv {
 
     /// The environment's current parameters.
     fn params(&self) -> &Self::Params;
+
+    /// Validate without changing parameters, state, spaces, or randomness.
+    /// Override for additional instance constraints. Preflight cannot guarantee a
+    /// third-party provider's later commit succeeds.
+    fn validate_params(&self, params: &Self::Params) -> Result<()> {
+        let schema = Self::Params::schema();
+        let values = params.to_values();
+        schema.check_values(&values)?;
+        params.validate()?;
+        let current = self.params().to_values();
+        schema.check_values(&current)?;
+        for ((field, value), previous) in schema.fields().iter().zip(values).zip(current) {
+            if !field.mutability.is_dynamic() && value != previous {
+                return Err(GymnasiumError::ValueError(format!(
+                    "parameter `{}` is static and is fixed at construction",
+                    field.name
+                )));
+            }
+        }
+        Ok(())
+    }
 
     /// Install a full parameter set.
     ///

@@ -4,7 +4,6 @@ use gymnasium_core::{
 };
 use rand::{rngs::StdRng, RngExt};
 
-use super::mountain_car_continuous_params as params_owner;
 use super::mountain_car_continuous_params::{
     MountainCarContinuousParams, MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA,
 };
@@ -16,15 +15,6 @@ use super::{
 
 pub const MOUNTAIN_CAR_CONTINUOUS_ID: &str = "rs/classic_control/mountain_car_continuous";
 pub const MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS: u64 = 999;
-
-// Physics constants, matching Gymnasium's `Continuous_MountainCarEnv`. Shared with
-// the discrete `mountain_car` except the goal (0.45 here vs 0.5) and the continuous
-// force/power.
-// Physics lives in `mountain_car_continuous_params`, the single owner shared by this
-// environment, the resident kernel, and the scene renderer.
-const MIN_POSITION: f64 = params_owner::DEFAULT_MIN_POSITION;
-const MAX_POSITION: f64 = params_owner::DEFAULT_MAX_POSITION;
-const MAX_SPEED: f64 = params_owner::DEFAULT_MAX_SPEED;
 
 /// Internal state: the car's position along the track and its velocity. The
 /// observation IS the state (2-dim `[position, velocity]`), unlike Pendulum.
@@ -275,13 +265,13 @@ impl Env for MountainCarContinuousEnv {
                 "MountainCarContinuous",
                 "position",
                 state.position,
-                MIN_POSITION..=MAX_POSITION,
+                cfg.params.min_position..=cfg.params.max_position,
             )?;
             validate_state_field(
                 "MountainCarContinuous",
                 "velocity",
                 state.velocity,
-                -MAX_SPEED..=MAX_SPEED,
+                -cfg.params.max_speed..=cfg.params.max_speed,
             )?;
         }
 
@@ -435,22 +425,7 @@ impl ParameterizedEnv for MountainCarContinuousEnv {
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
-        MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA.check_values(&params.to_values())?;
-        params.validate()?;
-        let current = self.cfg.params;
-        if params.min_position != current.min_position
-            || params.max_position != current.max_position
-            || params.max_speed != current.max_speed
-            || params.min_action != current.min_action
-            || params.max_action != current.max_action
-        {
-            return Err(GymnasiumError::ValueError(
-                "MountainCarContinuous position limits, max_speed, and action bounds are static: \
-                 they define the published observation and action spaces, which must not change \
-                 for a constructed environment"
-                    .to_string(),
-            ));
-        }
+        self.validate_params(&params)?;
         self.cfg.params = params;
         Ok(())
     }
