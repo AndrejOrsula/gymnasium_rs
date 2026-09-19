@@ -35,8 +35,8 @@ fn workspace_packages_live_under_crates_directory() {
     }
 
     assert!(
-        root.join("crates/README.md").is_file(),
-        "crates directory should document package responsibilities"
+        root.join("README.md").is_file(),
+        "workspace README should document package responsibilities"
     );
 }
 

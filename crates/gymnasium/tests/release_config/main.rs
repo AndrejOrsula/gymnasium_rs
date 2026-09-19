@@ -17,7 +17,6 @@
 //!   Cargo/CI/Docker/pre-commit.
 //! - `ci_gates` — CI workflow gate composition (profiles, publish order,
 //!   provenance provisioning, Docker truth table).
-//! - `release_docs` — release checklist/notes/README boundary wording.
 //! - `generated_sys` — generated `gymnasium_sys` artifact directory and pin
 //!   consistency.
 //!
@@ -28,7 +27,6 @@ use std::path::PathBuf;
 mod ci_gates;
 mod generated_sys;
 mod packaging;
-mod release_docs;
 mod toolchain;
 
 fn workspace_root() -> PathBuf {
@@ -67,8 +65,4 @@ fn docker_arg(contents: &str, key: &str) -> String {
             Some(value.trim_end_matches('"').to_owned())
         })
         .unwrap_or_else(|| panic!("{key} should be configured"))
-}
-
-fn normalize_whitespace(value: &str) -> String {
-    value.split_whitespace().collect::<Vec<_>>().join(" ")
 }

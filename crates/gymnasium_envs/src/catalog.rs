@@ -10,15 +10,12 @@
 //! which cover both families behind [`AnyNativeFamilyEnv`] and
 //! [`AnyNativeFamilyVectorEnv`].
 //!
-//! Resident CubeCL device families (the `CartPoleCubeVectorEnv` backends and
-//! the `WgpuResident*` environments in `classic_control`) are deliberately
-//! **not** registered in this catalog: their device/lease lifecycle and typed
-//! `DeviceStep` surfaces are constructed directly on the concrete types, and
-//! forcing them through the catalog's erased host scalar/vector families would
-//! discard exactly that surface. Keeping the two construction paths separate
-//! is a deliberate current-roadmap capability decision, not an omission; a
-//! catalog request for a resident family therefore fails as an unknown ID
-//! rather than silently degrading to a host implementation.
+//! Resident execution is discoverable through descriptors and `all_ids`; `ids`
+//! remains host-constructible only. Resident-only Flappy stays outside the host
+//! registry and Python export list. Host-erased construction returns a typed
+//! capability error for it; device-aware construction uses concrete types or
+//! `make_resident_flappy`. Discovery never substitutes a host implementation for
+//! a resident request.
 //!
 //! # Private seam map
 //!

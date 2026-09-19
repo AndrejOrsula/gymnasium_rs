@@ -1,7 +1,7 @@
 //! The one owner of resident Flappy's physics, level distribution, and world geometry.
 //!
 //! Flappy is resident-only: it has no host scalar environment, so this module's only consumers
-//! are the kernel wrapper in [`super::flappy_cubecl`] and the parity test that pins the kernel's
+//! are the kernel wrapper in `super::flappy_cubecl` and the parity test that pins the kernel's
 //! baked literals against these defaults. It exists for the same reason every other params owner
 //! does: the numbers were previously `f32` literals repeated across the step kernel, the render
 //! kernel, and the host-side draw oracle in the tests, with nothing forcing them to agree.
