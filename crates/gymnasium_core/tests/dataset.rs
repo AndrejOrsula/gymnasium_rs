@@ -149,14 +149,18 @@ fn batched_actions(values: &[usize]) -> UsizeTensor {
 
 #[cfg(feature = "arrow")]
 fn temp_path(prefix: &str, extension: &str) -> std::path::PathBuf {
+    use std::sync::atomic::{AtomicU64, Ordering};
     use std::time::{SystemTime, UNIX_EPOCH};
 
+    // Wall-clock timestamps may repeat across concurrent fixture writers.
+    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let nanos = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     std::env::temp_dir().join(format!(
-        "{prefix}-{}-{nanos}.{extension}",
+        "{prefix}-{}-{nanos}-{sequence}.{extension}",
         std::process::id()
     ))
 }
