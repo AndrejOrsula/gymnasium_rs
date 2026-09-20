@@ -224,6 +224,26 @@ jobs:
           files: lcov.info
           fail_ci_if_error: false
 
+  # Compile the physical-browser regression surface on the declared MSRV.
+  # Running them needs a browser with a physical WebGPU adapter.
+  wasm:
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
+        with:
+          toolchain: ${{ env.MSRV }}
+          targets: wasm32-unknown-unknown
+      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
+        with:
+          save-if: ${{ github.event_name == 'push'}}
+      - name: Compile async browser regressions
+        run: >-
+          cargo check --locked -p gymnasium_envs --no-default-features
+          --features cubecl-wgpu --target wasm32-unknown-unknown
+          --test resident_async_wasm
+
   ## Generated gymnasium_sys provenance gate (see crates/gymnasium_sys/README.md).
   ## CI provisions a checkout of the exact pinned pyo3_bindgen revision; a missing pin,
   ## inaccessible generator repository, or absent Gymnasium fails these steps rather than
@@ -380,6 +400,7 @@ jobs:
     if: ${{ github.event_name == 'release' }}
     needs:
       - cargo
+      - wasm
       - deny
       - release_credentials
       # Provenance moved out of the `cargo` matrix; keep it blocking a release, or
@@ -391,7 +412,7 @@ jobs:
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - name: Check release version against workspace manifests
-        run: python3 .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
+        run: python3 .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}" --publication
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
 
       ## Publish to crates.io

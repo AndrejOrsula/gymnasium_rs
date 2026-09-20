@@ -253,14 +253,24 @@ def validate_release_version(root: Path, expected_version: str) -> None:
     print(f"release version metadata passed: {expected_version}")
 
 
+def validate_publication(root: Path) -> None:
+    """Published crates must resolve without root `[patch]` overrides."""
+    manifest = (root / "Cargo.toml").read_text(encoding="utf-8")
+    if re.search(r"(?m)^\s*\[patch(?:\.|\])", manifest):
+        _fail("publication is disabled while the root manifest has [patch] sections")
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument(
         "--root", type=Path, default=Path(__file__).resolve().parents[2]
     )
     parser.add_argument("--version", required=True)
+    parser.add_argument("--publication", action="store_true")
     args = parser.parse_args(argv)
     try:
+        if args.publication:
+            validate_publication(args.root.resolve())
         validate_release_version(args.root.resolve(), args.version)
     except (OSError, ValueError) as error:
         print(f"release version check failed: {error}", file=sys.stderr)

@@ -237,9 +237,9 @@ Container startup/PointMass/provider-boundary smoke is not positive physical-GPU
 proof. CubeCL CPU needs an equipped MLIR runner; ignored parity tests are not passes.
 
 The configured wheel matrix is manylinux_2_28_x86_64, Windows x86_64, macOS x86_64
-and macOS arm64. CI selects self-hosted OS/architecture runner labels; runner
-availability and Windows/macOS evidence remain pending. Cross-built Linux
-arm64 is not claimed. Rust/dataset/PTY evidence is Linux-only.
+and macOS arm64. CI selects self-hosted OS/architecture runner labels;
+Windows/macOS validation is deferred from the current Linux milestone. Cross-built
+Linux arm64 is not claimed. Rust/dataset/PTY evidence is Linux-only.
 
 ## License
 

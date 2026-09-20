@@ -14,8 +14,15 @@ from pathlib import Path
 from unittest.mock import patch
 
 from cargo_test_hook import isolated_environment
-from check_release_artifacts import _target_for_platform, validate_sdist
-from check_release_version import WORKSPACE_CRATES, validate_release_version
+from check_release_artifacts import (
+    _target_for_platform,
+    validate_sdist,
+)
+from check_release_version import (
+    WORKSPACE_CRATES,
+    validate_publication,
+    validate_release_version,
+)
 from sdist_smoke import run_sdist_smoke
 
 VERSION = "0.1.0"
@@ -40,7 +47,10 @@ def _directory(name: str) -> tuple[tarfile.TarInfo, bytes]:
     return info, b""
 
 
-def _write_sdist(path: Path, *extra: tuple[tarfile.TarInfo, bytes]) -> None:
+def _write_sdist(
+    path: Path,
+    *extra: tuple[tarfile.TarInfo, bytes],
+) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     entries = [_directory(ROOT_NAME)]
     entries.extend(_regular(name) for name in REQUIRED_SDIST_MEMBERS)
@@ -75,6 +85,20 @@ def _copy_workspace_metadata(source_root: Path, destination: Path) -> Path:
 
 
 class ReleaseScriptTests(unittest.TestCase):
+    def test_publication_rejects_workspace_patches(self) -> None:
+        with tempfile.TemporaryDirectory() as temp:
+            root = Path(temp)
+            manifest = root / "Cargo.toml"
+            manifest.write_text("[workspace]\nmembers = []\n", encoding="utf-8")
+            validate_publication(root)
+            manifest.write_text(
+                "[workspace]\nmembers = []\n[patch.crates-io]\n"
+                'serde = { path = "../serde" }\n',
+                encoding="utf-8",
+            )
+            with self.assertRaisesRegex(ValueError, "publication is disabled"):
+                validate_publication(root)
+
     def test_cargo_hook_removes_only_repository_local_git_environment(self) -> None:
         original = {
             "GIT_DIR": "/parent/repo/.git",
@@ -214,10 +238,11 @@ class ReleaseScriptTests(unittest.TestCase):
                 17,
                 ["python", "-m", "maturin", "build", "--locked"],
             )
-            with patch("sdist_smoke._run", side_effect=failure):
+            with patch("sdist_smoke._run", side_effect=[failure]) as run:
                 with self.assertRaises(subprocess.CalledProcessError) as raised:
                     run_sdist_smoke(path, VERSION)
             self.assertEqual(raised.exception.returncode, 17)
+            self.assertEqual(run.call_count, 1)
 
     def test_release_version_matches_current_workspace(self) -> None:
         root = Path(__file__).resolve().parents[2]

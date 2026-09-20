@@ -3,6 +3,22 @@
 
 use crate::workspace_root;
 
+fn job_block(workflow: &str, name: &str) -> String {
+    let marker = format!("  {name}:\n");
+    let (_, rest) = workflow
+        .split_once(&marker)
+        .unwrap_or_else(|| panic!("workflow should define the {name} job"));
+    let mut block = String::new();
+    for line in rest.lines() {
+        if line.starts_with("  ") && !line.starts_with("    ") {
+            break;
+        }
+        block.push_str(line);
+        block.push('\n');
+    }
+    block
+}
+
 #[test]
 fn rust_ci_checks_gymnasium_tui_supported_profiles() {
     let root = workspace_root();
@@ -347,22 +363,6 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
     let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
     const TOOLCHAIN: &str = "dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87";
 
-    fn job_block(workflow: &str, name: &str) -> String {
-        let marker = format!("  {name}:\n");
-        let (_, rest) = workflow
-            .split_once(&marker)
-            .unwrap_or_else(|| panic!("Python workflow should define the {name} job"));
-        let mut block = String::new();
-        for line in rest.lines() {
-            if line.starts_with("  ") && !line.starts_with("    ") {
-                break;
-            }
-            block.push_str(line);
-            block.push('\n');
-        }
-        block
-    }
-
     for (job, cargo_marker) in [
         (
             "pytest",
@@ -412,6 +412,19 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
         std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
     let docker_workflow =
         std::fs::read_to_string(root.join(".github/workflows/docker.yml")).unwrap();
+
+    for job in [
+        job_block(&rust_workflow, "publish"),
+        job_block(&python_workflow, "pypi_release"),
+        job_block(&docker_workflow, "docker"),
+    ] {
+        assert!(
+            job.lines()
+                .any(|line| line.contains("check_release_version.py")
+                    && line.contains("--publication")),
+            "publication must reject workspace patch overrides"
+        );
+    }
 
     for required in [
         "release_credentials:",
