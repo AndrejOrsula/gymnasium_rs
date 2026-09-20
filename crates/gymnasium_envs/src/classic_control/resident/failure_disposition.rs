@@ -14,6 +14,7 @@ use crate::classic_control::{
     mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous,
     pendulum_cubecl::WgpuResidentPendulum, point_mass_cubecl::WgpuResidentPointMass,
 };
+use cubecl::future::block_on;
 use cubecl::prelude::*;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{
@@ -147,6 +148,35 @@ fn assert_caught_reset_panic(result: GymnasiumResult<()>, disposition: MutationD
     );
 }
 
+fn assert_validation_provider_error(result: GymnasiumResult<DeviceStep>, panic: bool) {
+    let error = result.expect_err("validation provider failure must return an error");
+    match &error {
+        GymnasiumError::EnvironmentOperationError {
+            operation: EnvironmentOperation::Step,
+            disposition: MutationDisposition::ProviderUnknown,
+            ..
+        } => {}
+        other => panic!("expected unknown Step validation provider error, got {other:?}"),
+    }
+    if panic {
+        assert!(
+            error.to_string().contains("panicked"),
+            "validation provider panic must be converted by catch_provider_panic: {error}"
+        );
+    }
+}
+
+fn assert_set_params_error(result: GymnasiumResult<()>, disposition: MutationDisposition) {
+    match result.expect_err("resident parameter mutation must be gated") {
+        GymnasiumError::EnvironmentOperationError {
+            operation: EnvironmentOperation::SetParams,
+            disposition: actual,
+            ..
+        } => assert_eq!(actual, disposition),
+        other => panic!("expected typed resident parameter error, got {other:?}"),
+    }
+}
+
 macro_rules! resident_failure_matrix {
     ($type:ty, $seed:expr, $reset:ident, $action:expr, $obs:ident) => {{
         // First boundary: pure preflight failure. State remains readable and the next valid
@@ -261,12 +291,106 @@ macro_rules! resident_failure_matrix {
     }};
 }
 
+macro_rules! validation_provider_failure_matrix {
+    ($type:ty, $seed:expr, $reset:ident, $action:expr, $obs_lease:ident) => {{
+        for (is_panic, stage) in [
+            (false, ResidentFailureStage::ValidationProvider),
+            (true, ResidentFailureStage::ValidationProviderPanic),
+        ] {
+            // The synchronous checked door must classify a readback failure as unknown even
+            // though simulation admission has not happened. A lease retained before the failed
+            // validation remains readable, while every stateful door is gated afterwards.
+            let mut sync: $type = <$type>::new(2, $seed);
+            sync.$reset();
+            let retained = $obs_lease(&sync).expect("retained resident observation lease");
+            let retained_values = read_f32(Ok(retained.clone()));
+            sync.inject_failure(stage);
+            assert_validation_provider_error(sync.step_device($action()), is_panic);
+            assert_eq!(
+                sync.disposition(),
+                MutationDisposition::ProviderUnknown,
+                "sync validation provider failure must update resident health"
+            );
+            assert_eq!(
+                read_f32(Ok(retained)),
+                retained_values,
+                "sync validation provider failure must preserve retained observation lease"
+            );
+            assert_error(
+                sync.step_device($action()),
+                EnvironmentOperation::Step,
+                MutationDisposition::ProviderUnknown,
+            );
+            assert_error(
+                block_on(sync.step_device_async($action())),
+                EnvironmentOperation::Step,
+                MutationDisposition::ProviderUnknown,
+            );
+            assert_reset_error(
+                sync.try_reset_device(),
+                MutationDisposition::ProviderUnknown,
+            );
+            assert_scene_error(&sync, MutationDisposition::ProviderUnknown);
+            assert_set_params_error(
+                sync.set_lanes_params(&[]),
+                MutationDisposition::ProviderUnknown,
+            );
+
+            // The asynchronous checked door must classify the same read boundary and retain the
+            // same terminal health. Its subsequent synchronous and asynchronous doors fail closed.
+            let mut asynchronous: $type = <$type>::new(2, $seed + 1);
+            asynchronous.$reset();
+            let retained = $obs_lease(&asynchronous)
+                .expect("retained asynchronous resident observation lease");
+            let retained_values = read_f32(Ok(retained.clone()));
+            asynchronous.inject_failure(stage);
+            assert_validation_provider_error(
+                block_on(asynchronous.step_device_async($action())),
+                is_panic,
+            );
+            assert_eq!(
+                asynchronous.disposition(),
+                MutationDisposition::ProviderUnknown,
+                "async validation provider failure must update resident health"
+            );
+            assert_eq!(
+                read_f32(Ok(retained)),
+                retained_values,
+                "async validation provider failure must preserve retained observation lease"
+            );
+            assert_error(
+                asynchronous.step_device($action()),
+                EnvironmentOperation::Step,
+                MutationDisposition::ProviderUnknown,
+            );
+            assert_error(
+                block_on(asynchronous.step_device_async($action())),
+                EnvironmentOperation::Step,
+                MutationDisposition::ProviderUnknown,
+            );
+            assert_reset_error(
+                asynchronous.try_reset_device(),
+                MutationDisposition::ProviderUnknown,
+            );
+            assert_scene_error(&asynchronous, MutationDisposition::ProviderUnknown);
+            assert_set_params_error(
+                asynchronous.set_lanes_params(&[]),
+                MutationDisposition::ProviderUnknown,
+            );
+        }
+    }};
+}
+
 fn cart_action() -> CubeClWgpuBuffer {
     action_u32(&[0, 1], vec![2])
 }
 
 fn cart_obs(env: &WgpuResidentCartPole) -> Vec<f32> {
     read_f32(env.obs_packed_buffer())
+}
+
+fn cart_obs_lease(env: &WgpuResidentCartPole) -> GymnasiumResult<CubeClWgpuBuffer> {
+    env.obs_packed_buffer()
 }
 
 #[test]
@@ -320,6 +444,10 @@ fn flappy_obs(env: &WgpuResidentFlappy) -> Vec<f32> {
     read_f32(env.render_packed_buffer())
 }
 
+fn flappy_obs_lease(env: &WgpuResidentFlappy) -> GymnasiumResult<CubeClWgpuBuffer> {
+    env.render_packed_buffer()
+}
+
 #[test]
 fn flappy_resident_failure_disposition_matrix() {
     resident_failure_matrix!(
@@ -339,6 +467,10 @@ fn pendulum_obs(env: &WgpuResidentPendulum) -> Vec<f32> {
     read_f32(env.obs_packed_buffer())
 }
 
+fn pendulum_obs_lease(env: &WgpuResidentPendulum) -> GymnasiumResult<CubeClWgpuBuffer> {
+    env.obs_packed_buffer()
+}
+
 #[test]
 fn pendulum_resident_failure_disposition_matrix() {
     resident_failure_matrix!(
@@ -356,6 +488,12 @@ fn mountain_car_action() -> CubeClWgpuBuffer {
 
 fn mountain_car_obs(env: &WgpuResidentMountainCarContinuous) -> Vec<f32> {
     read_f32(env.obs_packed_buffer())
+}
+
+fn mountain_car_obs_lease(
+    env: &WgpuResidentMountainCarContinuous,
+) -> GymnasiumResult<CubeClWgpuBuffer> {
+    env.obs_packed_buffer()
 }
 
 #[test]
@@ -397,6 +535,10 @@ fn point_mass_obs(env: &WgpuResidentPointMass) -> Vec<f32> {
     read_f32(env.obs_packed_buffer())
 }
 
+fn point_mass_obs_lease(env: &WgpuResidentPointMass) -> GymnasiumResult<CubeClWgpuBuffer> {
+    env.obs_packed_buffer()
+}
+
 #[test]
 fn point_mass_resident_failure_disposition_matrix() {
     resident_failure_matrix!(
@@ -405,5 +547,60 @@ fn point_mass_resident_failure_disposition_matrix() {
         reset_device,
         point_mass_action,
         point_mass_obs
+    );
+}
+
+#[test]
+fn cart_pole_validation_provider_failure_is_terminal_sync_and_async() {
+    validation_provider_failure_matrix!(
+        WgpuResidentCartPole,
+        601,
+        reset_device,
+        cart_action,
+        cart_obs_lease
+    );
+}
+
+#[test]
+fn flappy_validation_provider_failure_is_terminal_sync_and_async() {
+    validation_provider_failure_matrix!(
+        WgpuResidentFlappy,
+        602,
+        reset_device,
+        flappy_action,
+        flappy_obs_lease
+    );
+}
+
+#[test]
+fn pendulum_validation_provider_failure_is_terminal_sync_and_async() {
+    validation_provider_failure_matrix!(
+        WgpuResidentPendulum,
+        603,
+        reset_device,
+        pendulum_action,
+        pendulum_obs_lease
+    );
+}
+
+#[test]
+fn mountain_car_validation_provider_failure_is_terminal_sync_and_async() {
+    validation_provider_failure_matrix!(
+        WgpuResidentMountainCarContinuous,
+        604,
+        reset_device,
+        mountain_car_action,
+        mountain_car_obs_lease
+    );
+}
+
+#[test]
+fn point_mass_validation_provider_failure_is_terminal_sync_and_async() {
+    validation_provider_failure_matrix!(
+        WgpuResidentPointMass,
+        605,
+        reset_device,
+        point_mass_action,
+        point_mass_obs_lease
     );
 }

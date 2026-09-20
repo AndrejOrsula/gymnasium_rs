@@ -394,8 +394,9 @@ impl WgpuResidentFlappy {
     }
 
     /// Last known resident mutation disposition. Provider failures are terminally gated as
-    /// `ProviderUnknown` or `Poisoned`; checked action-validation errors leave this unchanged.
-    pub const fn disposition(&self) -> gymnasium_core::MutationDisposition {
+    /// `ProviderUnknown` or `Poisoned`; invalid caller actions leave this unchanged.
+    /// This runtime query also observes failed readbacks drained after cancellation.
+    pub fn disposition(&self) -> gymnasium_core::MutationDisposition {
         self.core.disposition()
     }
 
@@ -563,9 +564,7 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
             self.core.device(),
             self.core.action_validation(),
         )
-        .map_err(|source| {
-            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
-        })?;
+        .map_err(|source| self.core.validation_failure(source))?;
         // SAFETY: the checked validator above established all action metadata and values.
         unsafe { self.step_device_unchecked(action) }
     }
@@ -580,9 +579,7 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
             self.core.action_validation(),
         )
         .await
-        .map_err(|source| {
-            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Step, source)
-        })?;
+        .map_err(|source| self.core.validation_failure(source))?;
         // SAFETY: the checked validator above established all action metadata and values.
         unsafe { self.step_device_unchecked(action) }
     }

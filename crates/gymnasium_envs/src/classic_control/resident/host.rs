@@ -12,6 +12,8 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl::wgpu::WgpuRuntime;
 use gymnasium_core::{CubeClWgpuBuffer, GymnasiumError, GymnasiumResult};
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
 
 use super::runtime::catch_provider_panic;
 
@@ -76,13 +78,6 @@ where
             started: false,
         }
     }
-
-    /// Drop a provider future after a native poll panic. A poisoned future must never be polled
-    /// again by the cancellation drain.
-    fn disarm(&mut self) {
-        self.pending.take();
-        self.started = false;
-    }
 }
 
 // Moving this wrapper never moves the future inside its `Pin<Box<_>>`.
@@ -110,40 +105,49 @@ where
     }
 }
 
-/// Poll a provider read while containing native provider panics in the existing typed error
-/// boundary. WASM keeps provider behavior unchanged: CubeCL 0.10 may abort internally on mapping
-/// or device-loss failures before Rust can observe a panic.
-struct CatchProviderPanic<'a, F>
+/// Observe an owned provider read from inside the cancellation guard.
+///
+/// The observer is part of the future retained by [`ReadDrainGuard`], rather than a wrapper around
+/// that guard. A cancelled caller therefore still records a provider error, malformed result
+/// count/byte extent, or native poll panic when the detached drain eventually resolves it.
+struct ObserveProviderRead<F>
 where
     F: Future + Send + 'static,
 {
-    guard: ReadDrainGuard<F>,
-    operation: &'a str,
+    pending: Pin<Box<F>>,
+    provider_failed: Arc<AtomicBool>,
+    operation: &'static str,
 }
 
-impl<'a, F> CatchProviderPanic<'a, F>
+impl<F> ObserveProviderRead<F>
 where
     F: Future + Send + 'static,
 {
-    fn new(guard: ReadDrainGuard<F>, operation: &'a str) -> Self {
-        Self { guard, operation }
+    fn new(future: F, provider_failed: Arc<AtomicBool>, operation: &'static str) -> Self {
+        Self {
+            pending: Box::pin(future),
+            provider_failed,
+            operation,
+        }
     }
 }
 
-impl<F> Future for CatchProviderPanic<'_, F>
+impl<F> Unpin for ObserveProviderRead<F> where F: Future + Send + 'static {}
+
+impl<F, T> Future for ObserveProviderRead<F>
 where
-    F: Future + Send + 'static,
+    F: Future<Output = GymnasiumResult<Vec<T>>> + Send + 'static,
 {
-    type Output = GymnasiumResult<F::Output>;
+    type Output = GymnasiumResult<Vec<T>>;
 
     fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
-        let operation = self.operation;
-        let result = catch_provider_panic(operation, || Ok(Pin::new(&mut self.guard).poll(cx)));
+        let this = self.as_mut().get_mut();
+        let result = catch_provider_panic(this.operation, || Ok(this.pending.as_mut().poll(cx)));
         match result {
             Ok(Poll::Pending) => Poll::Pending,
-            Ok(Poll::Ready(output)) => Poll::Ready(Ok(output)),
-            Err(error) => {
-                self.guard.disarm();
+            Ok(Poll::Ready(Ok(values))) => Poll::Ready(Ok(values)),
+            Ok(Poll::Ready(Err(error))) | Err(error) => {
+                this.provider_failed.store(true, Ordering::Release);
                 Poll::Ready(Err(error))
             }
         }
@@ -213,7 +217,8 @@ pub(crate) async fn read_device_values_async<T: CubeElement>(
     client: &ComputeClient<WgpuRuntime>,
     handle: Handle,
     expected_len: usize,
-    label: &str,
+    label: &'static str,
+    provider_failed: Arc<AtomicBool>,
 ) -> GymnasiumResult<Vec<T>> {
     let expected_bytes = expected_len
         .checked_mul(core::mem::size_of::<T>())
@@ -224,23 +229,33 @@ pub(crate) async fn read_device_values_async<T: CubeElement>(
         })?;
 
     let owned_client = client.clone();
-    let provider_future = async move { owned_client.read_async(vec![handle]).await };
-    let bytes_result = CatchProviderPanic::new(ReadDrainGuard::new(provider_future), label).await?;
-    let mut results = bytes_result.map_err(|error| provider_read_error(label, error))?;
-    if results.len() != 1 {
-        return Err(GymnasiumError::DependencyError(format!(
-            "CubeCL/WGPU {label} read returned {} result buffers, expected 1",
-            results.len()
-        )));
-    }
-    let bytes = results.pop().expect("one read result checked above");
-    if bytes.len() != expected_bytes {
-        return Err(GymnasiumError::DependencyError(format!(
-            "CubeCL/WGPU {label} read returned {} bytes, expected {expected_bytes}",
-            bytes.len()
-        )));
-    }
-    Ok(T::from_bytes(&bytes).to_vec())
+    let provider_label = label;
+    let provider_future = async move {
+        let mut results = owned_client
+            .read_async(vec![handle])
+            .await
+            .map_err(|error| provider_read_error(provider_label, error))?;
+        if results.len() != 1 {
+            return Err(GymnasiumError::DependencyError(format!(
+                "CubeCL/WGPU {provider_label} read returned {} result buffers, expected 1",
+                results.len()
+            )));
+        }
+        let bytes = results.pop().expect("one read result checked above");
+        if bytes.len() != expected_bytes {
+            return Err(GymnasiumError::DependencyError(format!(
+                "CubeCL/WGPU {provider_label} read returned {} bytes, expected {expected_bytes}",
+                bytes.len()
+            )));
+        }
+        Ok(T::from_bytes(&bytes).to_vec())
+    };
+    ReadDrainGuard::new(ObserveProviderRead::new(
+        provider_future,
+        provider_failed,
+        label,
+    ))
+    .await
 }
 
 /// Read a typed `f32` lease back to the host, length-checked against the caller's expectation.
@@ -265,7 +280,7 @@ pub(crate) fn read_lease_f32(
 
 #[cfg(test)]
 mod tests {
-    use super::{provider_read_error, CatchProviderPanic, ReadDrainGuard};
+    use super::{provider_read_error, ObserveProviderRead, ReadDrainGuard};
     use core::future::Future;
     use core::pin::Pin;
     use core::task::{Context, Poll, Waker};
@@ -277,6 +292,8 @@ mod tests {
     #[derive(Clone, Copy)]
     enum FakeOutcome {
         PendingThenReady,
+        PendingThenError,
+        PendingThenPanic,
         PendingUntilReleased,
         Ready,
         Error,
@@ -345,6 +362,24 @@ mod tests {
                     let _ = this.signal.send("ready");
                     Poll::Ready(Ok(()))
                 }
+                FakeOutcome::PendingThenError if poll == 0 => {
+                    let _ = this.signal.send("pending");
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+                FakeOutcome::PendingThenError => {
+                    let _ = this.signal.send("drain-error");
+                    Poll::Ready(Err(()))
+                }
+                FakeOutcome::PendingThenPanic if poll == 0 => {
+                    let _ = this.signal.send("pending");
+                    cx.waker().wake_by_ref();
+                    Poll::Pending
+                }
+                FakeOutcome::PendingThenPanic => {
+                    let _ = this.signal.send("drain-panic");
+                    panic!("fake provider read panic after cancellation")
+                }
                 FakeOutcome::PendingUntilReleased => {
                     let gate = this.gate.as_ref().expect("gated fake read has a gate");
                     if gate.ready.load(Ordering::SeqCst) {
@@ -376,6 +411,41 @@ mod tests {
                 }
             }
         }
+    }
+
+    struct SignalAfter<F> {
+        future: F,
+        signal: mpsc::Sender<&'static str>,
+    }
+
+    impl<F> Future for SignalAfter<F>
+    where
+        F: Future + Send + Unpin + 'static,
+    {
+        type Output = F::Output;
+
+        fn poll(mut self: Pin<&mut Self>, cx: &mut Context<'_>) -> Poll<Self::Output> {
+            let this = self.as_mut().get_mut();
+            let result = Pin::new(&mut this.future).poll(cx);
+            if result.is_ready() {
+                let _ = this.signal.send("observed");
+            }
+            result
+        }
+    }
+
+    fn observed_read(
+        future: FakeRead,
+        provider_failed: Arc<AtomicBool>,
+    ) -> ObserveProviderRead<impl Future<Output = gymnasium_core::GymnasiumResult<Vec<u8>>> + Send>
+    {
+        let provider = async move {
+            future
+                .await
+                .map(|()| vec![7])
+                .map_err(|()| GymnasiumError::DependencyError("fake provider read failed".into()))
+        };
+        ObserveProviderRead::new(provider, provider_failed, "fake provider read")
     }
 
     fn context() -> Context<'static> {
@@ -460,32 +530,6 @@ mod tests {
     }
 
     #[test]
-    fn provider_error_is_returned_without_a_detached_repoll() {
-        let (signal, receiver) = mpsc::channel();
-        let polls = Arc::new(AtomicUsize::new(0));
-        let future = FakeRead {
-            polls: polls.clone(),
-            signal,
-            outcome: FakeOutcome::Error,
-            gate: None,
-            _resource: None,
-        };
-        let mut guarded = Box::pin(CatchProviderPanic::new(
-            ReadDrainGuard::new(future),
-            "fake provider error",
-        ));
-        let mut context = context();
-        assert!(matches!(
-            guarded.as_mut().poll(&mut context),
-            Poll::Ready(Ok(Err(())))
-        ));
-        receive(&receiver, "error");
-        drop(guarded);
-        assert_eq!(polls.load(Ordering::SeqCst), 1);
-        assert!(receiver.try_recv().is_err());
-    }
-
-    #[test]
     fn provider_read_failures_are_typed_dependency_errors() {
         let error = provider_read_error("fake read", "mapping failed");
         assert!(matches!(
@@ -496,28 +540,108 @@ mod tests {
     }
 
     #[test]
-    fn provider_panic_is_typed_and_never_repolled() {
+    fn observed_success_leaves_provider_latch_clear() {
         let (signal, receiver) = mpsc::channel();
-        let polls = Arc::new(AtomicUsize::new(0));
-        let future = FakeRead {
-            polls: polls.clone(),
-            signal,
-            outcome: FakeOutcome::Panic,
-            gate: None,
-            _resource: None,
-        };
-        let mut guarded = Box::pin(CatchProviderPanic::new(
-            ReadDrainGuard::new(future),
-            "fake provider panic",
-        ));
+        let provider_failed = Arc::new(AtomicBool::new(false));
+        let mut guarded = Box::pin(ReadDrainGuard::new(observed_read(
+            FakeRead::new(signal, FakeOutcome::Ready),
+            provider_failed.clone(),
+        )));
         let mut context = context();
-        let result = guarded.as_mut().poll(&mut context);
-        assert!(matches!(result, Poll::Ready(Err(error)) if error
-            .to_string()
-            .contains("CubeCL provider fake provider panic panicked")));
-        receive(&receiver, "panic");
-        drop(guarded);
-        assert_eq!(polls.load(Ordering::SeqCst), 1);
-        assert!(receiver.try_recv().is_err());
+        assert!(matches!(
+            guarded.as_mut().poll(&mut context),
+            Poll::Ready(Ok(values)) if values == vec![7]
+        ));
+        receive(&receiver, "ready");
+        assert!(!provider_failed.load(Ordering::Acquire));
+    }
+
+    #[test]
+    fn observed_direct_error_and_panic_set_provider_latch() {
+        for outcome in [FakeOutcome::Error, FakeOutcome::Panic] {
+            let (signal, receiver) = mpsc::channel();
+            let polls = Arc::new(AtomicUsize::new(0));
+            let future = FakeRead {
+                polls: polls.clone(),
+                signal,
+                outcome,
+                gate: None,
+                _resource: None,
+            };
+            let provider_failed = Arc::new(AtomicBool::new(false));
+            let mut guarded = Box::pin(ReadDrainGuard::new(observed_read(
+                future,
+                provider_failed.clone(),
+            )));
+            let mut context = context();
+            let result = guarded.as_mut().poll(&mut context);
+            assert!(matches!(
+                result,
+                Poll::Ready(Err(ref error))
+                    if match outcome {
+                        FakeOutcome::Error => true,
+                        FakeOutcome::Panic => error
+                            .to_string()
+                            .contains("CubeCL provider fake provider read panicked"),
+                        _ => false,
+                    }
+            ));
+            receive(
+                &receiver,
+                match outcome {
+                    FakeOutcome::Error => "error",
+                    FakeOutcome::Panic => "panic",
+                    _ => unreachable!(),
+                },
+            );
+            assert!(provider_failed.load(Ordering::Acquire));
+            drop(guarded);
+            assert_eq!(polls.load(Ordering::SeqCst), 1);
+            assert!(receiver.try_recv().is_err());
+        }
+    }
+
+    #[test]
+    fn cancelled_pending_error_and_panic_set_latch_after_drain_and_release_resource() {
+        for outcome in [FakeOutcome::PendingThenError, FakeOutcome::PendingThenPanic] {
+            let (signal, receiver) = mpsc::channel();
+            let (observed_signal, observed_receiver) = mpsc::channel();
+            let polls = Arc::new(AtomicUsize::new(0));
+            let drops = Arc::new(AtomicUsize::new(0));
+            let future = FakeRead {
+                polls: polls.clone(),
+                signal: signal.clone(),
+                outcome,
+                gate: None,
+                _resource: Some(DropSentinel {
+                    drops: drops.clone(),
+                    signal,
+                }),
+            };
+            let provider_failed = Arc::new(AtomicBool::new(false));
+            let observed = observed_read(future, provider_failed.clone());
+            let mut guarded = Box::pin(ReadDrainGuard::new(SignalAfter {
+                future: observed,
+                signal: observed_signal,
+            }));
+            let mut context = context();
+            assert!(guarded.as_mut().poll(&mut context).is_pending());
+            receive(&receiver, "pending");
+            drop(guarded);
+            receive(
+                &receiver,
+                match outcome {
+                    FakeOutcome::PendingThenError => "drain-error",
+                    FakeOutcome::PendingThenPanic => "drain-panic",
+                    _ => unreachable!(),
+                },
+            );
+            receive(&observed_receiver, "observed");
+            receive(&receiver, "dropped");
+            assert!(provider_failed.load(Ordering::Acquire));
+            assert_eq!(drops.load(Ordering::SeqCst), 1);
+            assert_eq!(polls.load(Ordering::SeqCst), 2);
+            assert!(receiver.try_recv().is_err());
+        }
     }
 }

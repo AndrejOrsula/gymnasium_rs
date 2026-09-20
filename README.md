@@ -183,7 +183,11 @@ third-party implementations default to a typed unsupported-capability error.
 Browser callers must use the async door. Unsafe unchecked doors require caller
 proof of device, shape, dtype, domain, alias and lifetime. Fresh outputs preserve
 old leases. ProviderUnknown/Poisoned resident failures require reconstruction;
-process aborts, foreign panics and asynchronous device failures are not contained.
+observed provider validation failures also gate reuse, including errors from
+cancelled readback drains. Invalid actions and healthy cancellation remain
+recoverable. Resident `disposition()` queries now read runtime health and are no
+longer `const fn`. Process aborts, foreign panics and unreported asynchronous
+device failures are not contained.
 `set_lanes_params` validates a batch before replacing/uploading the full parameter buffer once.
 
 ## Datasets and resource limits

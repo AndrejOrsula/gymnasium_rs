@@ -420,7 +420,10 @@ pub trait ResidentPixelEnv {
     /// [`Self::step_device`] before advancing state. The owned action lease is retained
     /// throughout validation. Dropping the future before admission leaves simulation
     /// state and RNG unchanged; already-submitted validation readbacks retain their
-    /// resources until completion. Once validation succeeds, stepping has no further
+    /// resources until completion. An observed provider validation/readback failure, even
+    /// in a cancelled read's drain, gates later operations as `ProviderUnknown`; invalid
+    /// caller actions and healthy cancellation remain recoverable. Once validation succeeds,
+    /// stepping has no further
     /// await point and follows the synchronous provider health/error contract.
     ///
     /// Existing third-party implementors default to a typed unsupported-capability
@@ -620,7 +623,10 @@ pub trait ResidentContinuousEnv {
     /// [`Self::step_device`] before advancing state. The owned action lease is retained
     /// throughout validation. Dropping the future before admission leaves simulation
     /// state and RNG unchanged; already-submitted validation readbacks retain their
-    /// resources until completion. Once validation succeeds, stepping has no further
+    /// resources until completion. An observed provider validation/readback failure, even
+    /// in a cancelled read's drain, gates later operations as `ProviderUnknown`; invalid
+    /// caller actions and healthy cancellation remain recoverable. Once validation succeeds,
+    /// stepping has no further
     /// await point and follows the synchronous provider health/error contract.
     ///
     /// Existing third-party implementors default to a typed unsupported-capability

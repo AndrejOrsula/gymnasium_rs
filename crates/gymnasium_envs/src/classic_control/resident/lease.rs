@@ -8,6 +8,9 @@ use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult};
 
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::Arc;
+
 use super::host::{read_device_values, read_device_values_async};
 use super::runtime::{catch_provider_panic, launch_dims, runtime_client, validate_buffer_bytes};
 
@@ -123,6 +126,9 @@ pub(crate) struct ActionValidationCache {
     invalid: Handle,
     elements: usize,
     kind: ActionValidationKind,
+    provider_failed: Arc<AtomicBool>,
+    #[cfg(test)]
+    failure: Cell<Option<bool>>,
 }
 
 impl ActionValidationCache {
@@ -162,7 +168,41 @@ impl ActionValidationCache {
             invalid,
             elements,
             kind,
+            provider_failed: Arc::new(AtomicBool::new(false)),
+            #[cfg(test)]
+            failure: Cell::new(None),
         })
+    }
+
+    /// Provider failure survives a cancelled caller because the read drain retains this latch.
+    pub(super) fn provider_failed(&self) -> bool {
+        self.provider_failed.load(Ordering::Acquire)
+    }
+
+    fn provider_result<T>(&self, result: GymnasiumResult<T>) -> GymnasiumResult<T> {
+        if result.is_err() {
+            self.provider_failed.store(true, Ordering::Release);
+        }
+        result
+    }
+
+    #[cfg(test)]
+    pub(super) fn inject_read_failure(&self, panic: bool) {
+        self.failure.set(Some(panic));
+    }
+
+    #[cfg(test)]
+    fn read_failure_hook(&self) -> GymnasiumResult<()> {
+        self.provider_result(catch_provider_panic(
+            "action validation read",
+            || match self.failure.take() {
+                Some(true) => panic!("resident validation provider failure injection"),
+                Some(false) => Err(GymnasiumError::DependencyError(
+                    "resident validation provider failure injection".to_string(),
+                )),
+                None => Ok(()),
+            },
+        ))
     }
 
     /// Return the cache's fixed continuous bounds, if this is a continuous action cache.
@@ -497,19 +537,21 @@ pub(crate) fn validate_device_discrete_action_buffer(
 ) -> GymnasiumResult<()> {
     let (action_handle, invalid_handle, elements, n_actions) =
         discrete_validation_inputs(action, expected_shape, expected_device, cache)?;
-    let client = launch_discrete_validation(
+    let client = cache.provider_result(launch_discrete_validation(
         action_handle,
         invalid_handle.clone(),
         elements,
         n_actions,
         expected_device,
-    )?;
-    let invalid = read_device_values::<u32>(
+    ))?;
+    #[cfg(test)]
+    cache.read_failure_hook()?;
+    let invalid = cache.provider_result(read_device_values::<u32>(
         &client,
         invalid_handle,
         elements,
         "discrete action validation",
-    )?;
+    ))?;
     interpret_discrete_validation(&invalid, n_actions)
 }
 
@@ -523,18 +565,21 @@ pub(crate) async fn validate_device_discrete_action_buffer_async(
 ) -> GymnasiumResult<()> {
     let (action_handle, invalid_handle, elements, n_actions) =
         discrete_validation_inputs(action, expected_shape, expected_device, cache)?;
-    let client = launch_discrete_validation(
+    let client = cache.provider_result(launch_discrete_validation(
         action_handle,
         invalid_handle.clone(),
         elements,
         n_actions,
         expected_device,
-    )?;
+    ))?;
+    #[cfg(test)]
+    cache.read_failure_hook()?;
     let invalid = read_device_values_async::<u32>(
         &client,
         invalid_handle,
         elements,
         "discrete action validation",
+        cache.provider_failed.clone(),
     )
     .await?;
     interpret_discrete_validation(&invalid, n_actions)
@@ -644,7 +689,7 @@ pub(crate) fn validate_device_continuous_action_buffer(
 ) -> GymnasiumResult<()> {
     let (action_handle, invalid_handle, low_handle, high_handle, elements, low, high) =
         continuous_validation_inputs(action, expected_shape, expected_device, cache)?;
-    let client = launch_continuous_validation(
+    let client = cache.provider_result(launch_continuous_validation(
         action_handle,
         invalid_handle.clone(),
         low_handle,
@@ -652,13 +697,15 @@ pub(crate) fn validate_device_continuous_action_buffer(
         elements,
         low.len(),
         expected_device,
-    )?;
-    let invalid = read_device_values::<u32>(
+    ))?;
+    #[cfg(test)]
+    cache.read_failure_hook()?;
+    let invalid = cache.provider_result(read_device_values::<u32>(
         &client,
         invalid_handle,
         elements,
         "continuous action validation",
-    )?;
+    ))?;
     interpret_continuous_validation(&invalid, low, high)
 }
 
@@ -672,7 +719,7 @@ pub(crate) async fn validate_device_continuous_action_buffer_async(
 ) -> GymnasiumResult<()> {
     let (action_handle, invalid_handle, low_handle, high_handle, elements, low, high) =
         continuous_validation_inputs(action, expected_shape, expected_device, cache)?;
-    let client = launch_continuous_validation(
+    let client = cache.provider_result(launch_continuous_validation(
         action_handle,
         invalid_handle.clone(),
         low_handle,
@@ -680,12 +727,15 @@ pub(crate) async fn validate_device_continuous_action_buffer_async(
         elements,
         low.len(),
         expected_device,
-    )?;
+    ))?;
+    #[cfg(test)]
+    cache.read_failure_hook()?;
     let invalid = read_device_values_async::<u32>(
         &client,
         invalid_handle,
         elements,
         "continuous action validation",
+        cache.provider_failed.clone(),
     )
     .await?;
     interpret_continuous_validation(&invalid, low, high)

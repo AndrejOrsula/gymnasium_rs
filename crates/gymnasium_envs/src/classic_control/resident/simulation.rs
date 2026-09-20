@@ -79,6 +79,10 @@ pub(crate) struct StepBuffers {
 pub(crate) enum ResidentFailureStage {
     /// A checked preflight failure: no provider call or resident mutation has begun.
     Preflight,
+    /// Provider failure while reading action-validation flags, before simulation admission.
+    ValidationProvider,
+    /// Native panic at the action-validation read boundary.
+    ValidationProviderPanic,
     /// A provider failure after the kernel launch boundary but before the state-handle commit.
     Provider,
     /// A provider panic after launch, contained by the synchronous provider boundary.
@@ -386,18 +390,26 @@ impl ResidentCore {
         &self.action_validation
     }
 
-    /// Last known resident mutation disposition. Validation/preflight failures remain
+    /// Last known resident mutation disposition. Caller validation/preflight rejections remain
     /// [`MutationDisposition::Unchanged`]; provider failures are terminally gated as
     /// `ProviderUnknown` or `Poisoned`.
-    pub const fn disposition(&self) -> MutationDisposition {
-        self.health.disposition()
+    pub fn disposition(&self) -> MutationDisposition {
+        match self.health.disposition() {
+            MutationDisposition::Unchanged if self.action_validation.provider_failed() => {
+                MutationDisposition::ProviderUnknown
+            }
+            disposition => disposition,
+        }
     }
 
     /// Gate a stateful resident operation after a provider failure. A full reset is deliberately
     /// not accepted after `ProviderUnknown`/`Poisoned`: CubeCL 0.10 exposes neither cancellation
     /// nor completion proof for a failed launch, so reconstruction is the only sound recovery.
     pub fn ensure_ready(&self, operation: EnvironmentOperation) -> GymnasiumResult<()> {
-        self.health.ensure_ready(operation)
+        ResidentHealth {
+            disposition: self.disposition(),
+        }
+        .ensure_ready(operation)
     }
 
     /// Wrap a provider failure whose launch/commit state is not knowable.
@@ -449,6 +461,17 @@ impl ResidentCore {
         self.health.fail(operation, disposition, source)
     }
 
+    /// Classify action admission at its provider boundary, not from an error's wording.
+    /// Invalid metadata or values remain recoverable. A failed validation launch/read (including
+    /// a detached cancelled read) makes the provider terminal even before simulation commits.
+    pub fn validation_failure(&mut self, source: GymnasiumError) -> GymnasiumError {
+        if self.action_validation.provider_failed() {
+            self.provider_failure(EnvironmentOperation::Step, source)
+        } else {
+            Self::unchanged_failure(EnvironmentOperation::Step, source)
+        }
+    }
+
     /// Wrap a recoverable operation failure that did not touch resident state.
     pub fn unchanged_failure(
         operation: EnvironmentOperation,
@@ -476,7 +499,15 @@ impl ResidentCore {
 
     #[cfg(test)]
     pub(crate) fn inject_failure(&mut self, stage: ResidentFailureStage) {
-        self.failure_stage = Some(stage);
+        match stage {
+            ResidentFailureStage::ValidationProvider => {
+                self.action_validation.inject_read_failure(false);
+            }
+            ResidentFailureStage::ValidationProviderPanic => {
+                self.action_validation.inject_read_failure(true);
+            }
+            _ => self.failure_stage = Some(stage),
+        }
     }
 
     #[cfg(test)]
