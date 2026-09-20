@@ -114,6 +114,8 @@ fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
     for required in [
         "crates/gymnasium_sys/generated/pyo3_bindgen_commit.txt",
         "repository: AndrejOrsula/pyo3_bindgen",
+        "token: ${{ secrets.PYO3_BINDGEN_CHECKOUT_TOKEN || secrets.GH_PAT || github.token }}",
+        "persist-credentials: false",
         "ref: ${{ steps.generator_pin.outputs.revision }}",
         "PYO3_BINDGEN_MANIFEST_DIR: ${{ github.workspace }}/pyo3_bindgen_pinned/Cargo.toml",
         "GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test -p ${{ env.SYS_LIB_PACKAGE_NAME }} --features python --locked",

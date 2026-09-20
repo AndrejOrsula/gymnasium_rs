@@ -230,8 +230,7 @@ jobs:
   ## skipping.
   ##
   ## This is deliberately its own job. It fails closed whenever the pinned generator
-  ## cannot be provisioned, which is the standing state until the private-checkout secret
-  ## exists, and while it lived inside the `cargo` matrix that one expected failure made
+  ## cannot be provisioned. While it lived inside the `cargo` matrix that failure made
   ## all three toolchain jobs red. That cost more than tidiness: a permanently red job
   ## cannot be adopted as a required status check, so nothing could gate merges on the
   ## build actually passing. Separating it lets each toolchain job report its own result
@@ -266,7 +265,8 @@ jobs:
         with:
           repository: AndrejOrsula/pyo3_bindgen
           ref: ${{ steps.generator_pin.outputs.revision }}
-          token: ${{ secrets.PYO3_BINDGEN_CHECKOUT_TOKEN || github.token }}
+          token: ${{ secrets.PYO3_BINDGEN_CHECKOUT_TOKEN || secrets.GH_PAT || github.token }}
+          persist-credentials: false
           path: pyo3_bindgen_pinned
       - name: gymnasium_sys generated bindings are current
         env:
