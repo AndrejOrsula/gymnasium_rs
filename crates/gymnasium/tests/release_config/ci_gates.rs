@@ -983,3 +983,56 @@ fn self_hosted_workflows_keep_platform_labels_and_reject_untrusted_pull_requests
         );
     }
 }
+
+#[test]
+fn dependabot_remains_read_only_until_required_checks_are_established() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/dependabot.yml")).unwrap();
+    let active: String = workflow
+        .lines()
+        .filter(|line| !line.trim_start().starts_with('#'))
+        .map(|line| format!("{line}\n"))
+        .collect();
+
+    assert!(
+        active.contains("permissions:\n  contents: read\n  pull-requests: read\n"),
+        "Dependabot metadata must use explicit read-only token permissions until required CI is enforced"
+    );
+    for forbidden in [
+        ": write",
+        "write-all",
+        "gh pr ",
+        "GH_TOKEN:",
+        "GH_PAT",
+        "pull_request_target",
+        "actions/checkout@",
+    ] {
+        assert!(
+            !active.contains(forbidden),
+            "read-only Dependabot reporting must not restore mutation, elevated credentials or PR code execution: {forbidden}"
+        );
+    }
+    for line in active.lines().filter(|line| line.contains("secrets.")) {
+        assert_eq!(
+            line.trim(),
+            "github-token: \"${{ secrets.GITHUB_TOKEN }}\"",
+            "only the read-only workflow token may reach the metadata action"
+        );
+    }
+    for required in [
+        "on: pull_request\n",
+        "id: metadata\n",
+        "github-token: \"${{ secrets.GITHUB_TOKEN }}\"",
+        "UPDATE_TYPE: ${{ steps.metadata.outputs.update-type }}",
+        "\"Update type: $UPDATE_TYPE\"",
+    ] {
+        assert!(
+            active.contains(required),
+            "Dependabot metadata must reach the summary as quoted data: {required}"
+        );
+    }
+    assert!(
+        active.contains("$GITHUB_STEP_SUMMARY"),
+        "manual-review disposition must be visible in the job summary"
+    );
+}
