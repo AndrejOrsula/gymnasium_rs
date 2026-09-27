@@ -1961,6 +1961,7 @@ mod publication_failure_tests {
         fs::File,
         io::{self, BufWriter, Write},
         path::{Path, PathBuf},
+        sync::atomic::{AtomicU64, Ordering},
         time::{SystemTime, UNIX_EPOCH},
     };
 
@@ -1992,12 +1993,14 @@ mod publication_failure_tests {
     }
 
     fn destination() -> PathBuf {
+        static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+        let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
         let timestamp = SystemTime::now()
             .duration_since(UNIX_EPOCH)
             .unwrap()
             .as_nanos();
         std::env::temp_dir().join(format!(
-            "gymnasium-rs-jsonl-failure-{}-{timestamp}.jsonl",
+            "gymnasium-rs-jsonl-failure-{}-{timestamp}-{sequence}.jsonl",
             std::process::id()
         ))
     }

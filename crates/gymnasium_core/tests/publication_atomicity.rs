@@ -9,6 +9,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use std::{
     fs,
     path::{Path, PathBuf},
+    sync::atomic::{AtomicU64, Ordering},
     time::{SystemTime, UNIX_EPOCH},
 };
 
@@ -35,12 +36,14 @@ impl<'de> Deserialize<'de> for FailingValue {
 }
 
 fn unique_destination(extension: &str) -> PathBuf {
+    static NEXT_PATH: AtomicU64 = AtomicU64::new(0);
+    let sequence = NEXT_PATH.fetch_add(1, Ordering::Relaxed);
     let timestamp = SystemTime::now()
         .duration_since(UNIX_EPOCH)
         .unwrap()
         .as_nanos();
     std::env::temp_dir().join(format!(
-        "gymnasium-rs-publication-{}-{timestamp}.{extension}",
+        "gymnasium-rs-publication-{}-{timestamp}-{sequence}.{extension}",
         std::process::id()
     ))
 }
