@@ -184,9 +184,14 @@ function attachCapture(stream, state, field) {
 
 function trackChild(child, captures, field) {
   child.spawnError = undefined;
+  child.exitState = undefined;
+  child.cleanupSignals = [];
   child.once("error", (error) => {
     child.spawnError = error;
     captures[field] = appendCapture(captures[field], `${error.stack ?? error}\n`);
+  });
+  child.once("exit", (code, signal) => {
+    child.exitState = { code, signal };
   });
   return child;
 }
@@ -195,25 +200,48 @@ function hasExited(child) {
   return !child || child.exitCode !== null || child.signalCode !== null;
 }
 
+function childExitState(child) {
+  if (!child) return undefined;
+  if (child.exitState) return child.exitState;
+  if (child.exitCode !== null || child.signalCode !== null) {
+    return { code: child.exitCode, signal: child.signalCode };
+  }
+  return undefined;
+}
+
+async function waitForChildExit(child, timeoutMs) {
+  if (!child || childExitState(child)) return;
+  await new Promise((resolve) => {
+    let timer;
+    const finish = () => {
+      clearTimeout(timer);
+      child.off("exit", finish);
+      resolve();
+    };
+    child.once("exit", finish);
+    timer = setTimeout(finish, timeoutMs);
+  });
+}
+
 function signalOwnedProcess(child, signal) {
-  if (!child) return true;
-  let signalled = false;
+  if (!child) return { sent: false };
+  let sent = false;
   if (child.pid) {
     try {
       process.kill(-child.pid, signal);
-      signalled = true;
+      sent = true;
     } catch {
       // The process group may already have gone away. Try the direct child below.
     }
   }
-  if (!signalled && !hasExited(child)) {
+  if (!sent && !hasExited(child)) {
     try {
-      signalled = child.kill(signal);
+      sent = child.kill(signal);
     } catch {
-      signalled = hasExited(child);
+      // The child may have exited between the state check and the signal call.
     }
   }
-  return signalled || hasExited(child);
+  return { sent };
 }
 
 function ownedGroupRunning(child) {
@@ -251,11 +279,17 @@ async function waitForOwnedGroup(child, timeoutMs) {
   return true;
 }
 
-async function stopOwnedProcess(child) {
+async function stopOwnedProcess(child, onSignal) {
   if (!child) return true;
-  if (ownedGroupRunning(child)) signalOwnedProcess(child, "SIGTERM");
+  if (ownedGroupRunning(child)) {
+    const leaderRunning = !hasExited(child);
+    const result = signalOwnedProcess(child, "SIGTERM");
+    if (leaderRunning && result.sent && !childExitState(child)) onSignal?.("SIGTERM");
+  }
   if (await waitForOwnedGroup(child, PROCESS_STOP_TIMEOUT_MS)) return true;
-  signalOwnedProcess(child, "SIGKILL");
+  const leaderRunning = !hasExited(child);
+  const result = signalOwnedProcess(child, "SIGKILL");
+  if (leaderRunning && result.sent && !childExitState(child)) onSignal?.("SIGKILL");
   return waitForOwnedGroup(child, PROCESS_STOP_TIMEOUT_MS);
 }
 
@@ -547,6 +581,31 @@ function cleanupState({ server, chrome, page, browser, profile }) {
   };
 }
 
+function cleanupTerminationExpected(child, termination = childExitState(child)) {
+  if (!termination || !child?.cleanupSignals?.length) return false;
+  if (termination.code !== null && termination.code !== 0) return false;
+  if (termination.signal) {
+    return child.cleanupSignals.some(({ signal }) => signal === termination.signal);
+  }
+  return termination.code === 0;
+}
+
+function unexpectedRunnerTermination(server) {
+  const termination = childExitState(server);
+  if (!termination || cleanupTerminationExpected(server, termination)) return undefined;
+  if (termination.signal) {
+    return new Error(`wasm test runner terminated by ${termination.signal}`);
+  }
+  if (termination.code !== null && termination.code !== 0) {
+    return new Error(`wasm test runner exited with ${termination.code}`);
+  }
+  return undefined;
+}
+
+function eventLoopTurn() {
+  return new Promise((resolve) => setImmediate(resolve));
+}
+
 async function runFilter(options, filter, index, interrupted) {
   const startedAt = Date.now();
   const deadline = startedAt + options.timeoutSeconds * 1000;
@@ -683,17 +742,22 @@ async function runFilter(options, filter, index, interrupted) {
     if (state.exceptions.length > 0) {
       throw new Error(`browser exception: ${state.exceptions[0].text}`);
     }
-    if (server.exitCode !== null && server.exitCode !== 0) {
-      throw new Error(`wasm test runner exited with ${server.exitCode} after browser result`);
-    }
+    const earlyRunnerError = unexpectedRunnerTermination(server);
+    if (earlyRunnerError) throw earlyRunnerError;
     adapterEvidence = await readAdapterEvidence(page, browser, deadline);
     if (state.exceptions.length > 0) {
       throw new Error(`browser exception: ${state.exceptions[0].text}`);
     }
+    const postAdapterRunnerError = unexpectedRunnerTermination(server);
+    if (postAdapterRunnerError) throw postAdapterRunnerError;
     validatePhysicalAdapter(adapterEvidence, options.expectedVendor);
   } catch (caught) {
     error = caught;
   } finally {
+    // Let page and runner events queued by the final CDP request settle before
+    // asking either owned process to terminate. Their original exit state must
+    // remain distinguishable from the cleanup signal below.
+    await eventLoopTurn();
     const close = async (label, action) => {
       try {
         await action();
@@ -730,15 +794,32 @@ async function runFilter(options, filter, index, interrupted) {
     }
     if (server) {
       try {
-        cleanup.serverStopped = await stopOwnedProcess(server);
+        cleanup.serverStopped = await stopOwnedProcess(server, (signal) => {
+          server.cleanupSignals.push({ signal });
+        });
+        if (cleanup.serverStopped) await waitForChildExit(server, PROCESS_STOP_TIMEOUT_MS);
       } catch (caught) {
         cleanupErrors.push(`wasm test runner shutdown: ${caught.stack ?? caught}`);
       }
     }
   }
 
+  // Cleanup itself can trigger a browser exception or expose a runner failure.
+  // Make the acceptance decision only after those asynchronous operations have
+  // completed and their final child state has been observed.
+  await eventLoopTurn();
+  if (!error && state.exceptions.length > 0) {
+    error = new Error(`browser exception: ${state.exceptions[0].text}`);
+  }
+  const finalRunnerError = unexpectedRunnerTermination(server);
+  if (!error && finalRunnerError) error = finalRunnerError;
+
   const cleanupOk = Object.values(cleanup).every(Boolean) && cleanupErrors.length === 0;
   if (!cleanupOk && !error) error = new Error("owned process or profile cleanup failed");
+  const runnerTermination = childExitState(server);
+  const runnerExitExpectedCleanup = runnerTermination
+    ? cleanupTerminationExpected(server, runnerTermination)
+    : null;
   const report = {
     schemaVersion: 1,
     outcome: error || !cleanupOk ? "failed" : "passed",
@@ -752,6 +833,9 @@ async function runFilter(options, filter, index, interrupted) {
     },
     runner: options.runner,
     chrome: options.chrome,
+    runnerExitCode: runnerTermination?.code ?? null,
+    runnerExitSignal: runnerTermination?.signal ?? null,
+    runnerExitExpectedCleanup,
     expectedVendor: options.expectedVendor,
     serverUrl,
     ownedProcesses: {
@@ -780,6 +864,9 @@ async function runFilter(options, filter, index, interrupted) {
     `browser_exceptions:\n${state.exceptions.map((exception) => exception.text).join("\n")}`,
     `adapter=${JSON.stringify(adapterEvidence?.adapter ?? null)}`,
     `chrome_gpu=${JSON.stringify(adapterEvidence?.chromeGpu ?? null)}`,
+    `runner_exit_code=${report.runnerExitCode}`,
+    `runner_exit_signal=${report.runnerExitSignal ?? ""}`,
+    `runner_exit_expected_cleanup=${report.runnerExitExpectedCleanup ?? ""}`,
     `runner_output:\n${captures.runnerOutput}`,
     `chrome_stderr:\n${captures.chromeStderr}`,
     `cleanup=${JSON.stringify(report.cleanup)}`,

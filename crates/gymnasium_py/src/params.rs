@@ -50,18 +50,7 @@ pub(crate) fn params_from_py(mapping: &Bound<'_, PyAny>) -> PyResult<BTreeMap<St
     let mut map = BTreeMap::new();
     let mut string_bytes = 0usize;
     for (key, value) in dict {
-        let name = key
-            .cast::<PyString>()
-            .map_err(|_| PyTypeError::new_err("parameter names must be strings"))?
-            .to_str()?
-            .to_string();
-        string_bytes = string_bytes.saturating_add(name.len());
-        if string_bytes > PYTHON_CONVERSION_MAX_STRING_BYTES {
-            return Err(pyo3::exceptions::PyValueError::new_err(format!(
-                "Python parameter map string byte budget exceeded: observed {string_bytes}, \
-                 limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
-            )));
-        }
+        let name = parameter_name_from_py(&key, &mut string_bytes)?;
         let decoded = if value.is_instance_of::<PyBool>() {
             InfoValue::Bool(value.extract::<bool>()?)
         } else if value.is_instance_of::<PyInt>() {
@@ -76,6 +65,41 @@ pub(crate) fn params_from_py(mapping: &Bound<'_, PyAny>) -> PyResult<BTreeMap<St
         map.insert(name, decoded);
     }
     Ok(map)
+}
+
+/// Convert one direct parameter key after bounded UTF-8 admission.
+///
+/// `to_str()` can ask CPython to cache a UTF-8 representation, while copying
+/// that borrowed representation into `String` allocates again.  A Unicode
+/// code point needs at least one byte, so reject a key that cannot fit in the
+/// remaining budget before requesting the cache.  For admitted candidates,
+/// the cached UTF-8 representation is bounded by four times that remaining
+/// code-point bound; charge its exact cumulative length before taking Rust
+/// ownership.
+fn parameter_name_from_py(value: &Bound<'_, PyAny>, string_bytes: &mut usize) -> PyResult<String> {
+    let value = value
+        .cast::<PyString>()
+        .map_err(|_| PyTypeError::new_err("parameter names must be strings"))?;
+    let code_points = unsafe { pyo3::ffi::PyUnicode_GET_LENGTH(value.as_ptr()) as usize };
+    let remaining = PYTHON_CONVERSION_MAX_STRING_BYTES - *string_bytes;
+    if code_points > remaining {
+        let observed = string_bytes.checked_add(code_points).unwrap_or(usize::MAX);
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "Python parameter map string byte budget exceeded: observed at least {observed}, \
+             limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+        )));
+    }
+
+    let value = value.to_str()?;
+    let observed = string_bytes.checked_add(value.len()).unwrap_or(usize::MAX);
+    if observed > PYTHON_CONVERSION_MAX_STRING_BYTES {
+        return Err(pyo3::exceptions::PyValueError::new_err(format!(
+            "Python parameter map string byte budget exceeded: observed {observed}, limit \
+             {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+        )));
+    }
+    *string_bytes = observed;
+    Ok(value.to_owned())
 }
 
 /// Convert a scalar reset `initial_state` sequence into the native info value.

@@ -5,7 +5,7 @@ SCRIPT_DIR="$(cd "$(dirname "$(readlink -f "${BASH_SOURCE[0]}")")" &>/dev/null &
 REPOSITORY_DIR="$(dirname "${SCRIPT_DIR}")"
 
 ## Determine the workspace folder
-if [[ -n "$1" ]]; then
+if [[ -n "${1:-}" ]]; then
     # Use the first argument as the workspace folder if provided
     WORKSPACE_FOLDER="$1"
 else

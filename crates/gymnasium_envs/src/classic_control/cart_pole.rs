@@ -321,6 +321,19 @@ impl Env for CartPoleEnv {
             state.theta_dot + params.tau * theta_acc,
         );
 
+        for (field, value) in [
+            ("x", next.x),
+            ("x_dot", next.x_dot),
+            ("theta", next.theta),
+            ("theta_dot", next.theta_dot),
+        ] {
+            if !value.is_finite() {
+                return Err(GymnasiumError::EnvLifecycleError(format!(
+                    "CartPole step produced a non-finite {field} value"
+                )));
+            }
+        }
+
         let terminated = next.x < -params.x_threshold
             || next.x > params.x_threshold
             || next.theta < -params.theta_threshold_radians

@@ -85,6 +85,14 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
+      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0
+        if: ${{ matrix.toolchain == 'stable' }}
+        with:
+          node-version: "22.14.0"
+      - name: stable | Node resident harness regression
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: node --test .github/scripts/test_resident_webgpu.mjs
+
       ## Install dependencies
       - run: python -m pip install gymnasium==${{ env.GYMNASIUM_VERSION }}
 

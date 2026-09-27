@@ -62,6 +62,27 @@ fn continuous_envs_reject_nonfinite_actions_without_mutating_state() {
 }
 
 #[test]
+fn cart_pole_rejects_nonfinite_next_state_without_mutating_state() {
+    let initial_state = CartPoleState::new(0.0, 0.0, 0.0, f64::MAX);
+    let mut cart_pole =
+        CartPoleEnv::new(CartPoleConfig::default().with_initial_state(initial_state)).unwrap();
+    cart_pole.reset().unwrap();
+
+    for attempt in 0..2 {
+        let error = match cart_pole.step(CartPoleEnv::action(1).unwrap()) {
+            Ok(_) => panic!("CartPole accepted a non-finite next state on attempt {attempt}"),
+            Err(error) => error,
+        };
+        assert!(
+            matches!(error, gymnasium_core::GymnasiumError::EnvLifecycleError(_)),
+            "unexpected CartPole error: {error}"
+        );
+        assert!(error.to_string().contains("non-finite"), "{error}");
+        assert_eq!(cart_pole.state(), Some(initial_state));
+    }
+}
+
+#[test]
 fn native_config_validation_rejects_invalid_values_before_construction() {
     // Non-finite reset bounds previously survived construction and panicked inside
     // reset()'s random_range; they must fail at the owning interface, Env::new.

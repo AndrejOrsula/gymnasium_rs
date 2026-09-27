@@ -8,6 +8,8 @@ fails here.
 
 from __future__ import annotations
 
+import sys
+
 import numpy as np
 import pytest
 
@@ -185,6 +187,131 @@ def test_direct_native_reset_rejects_oversized_tag_before_state_effects(
     finally:
         native.close()
         control.close()
+
+
+def test_direct_native_constructor_rejects_oversized_parameter_key_before_utf8_cache() -> (
+    None
+):
+    limit = gymnasium_rs.PYTHON_CONVERSION_MAX_STRING_BYTES
+    key = "\u0100" * (limit + 1)
+    before = sys.getsizeof(key)
+
+    with pytest.raises(ValueError, match="parameter map string byte budget exceeded"):
+        gymnasium_rs.NativeEnv(
+            CART_POLE,
+            seed=17,
+            params={key: 1.0},
+        )
+
+    # CPython's cached UTF-8 representation is included in the Unicode object's
+    # size. The code-point preflight must reject this key before creating that
+    # cached representation.
+    assert sys.getsizeof(key) == before
+
+
+def test_direct_native_parameter_keys_charge_exact_cumulative_utf8_bytes() -> None:
+    limit = gymnasium_rs.PYTHON_CONVERSION_MAX_STRING_BYTES
+    cases = (
+        ("a" * limit, "b"),
+        ("\u0100" * (limit // 2), bytes((0xC4, 0x80)).decode()),
+    )
+    native = gymnasium_rs.NativeEnv(CART_POLE, seed=17)
+    try:
+        for first, second in cases:
+            assert len(first.encode()) == limit
+            before = sys.getsizeof(second)
+            with pytest.raises(
+                ValueError, match="parameter map string byte budget exceeded"
+            ):
+                native.set_params({first: 1.0, second: 1.0})
+            # The second key cannot fit in the remaining zero-byte budget and
+            # must be rejected before its UTF-8 cache or owned copy is made.
+            assert sys.getsizeof(second) == before
+    finally:
+        native.close()
+
+
+def test_direct_native_multibyte_key_uses_exact_utf8_budget_before_schema_lookup() -> (
+    None
+):
+    limit = gymnasium_rs.PYTHON_CONVERSION_MAX_STRING_BYTES
+    key = "\u0100" * (limit // 2 + 1)
+    assert len(key) < limit
+    assert len(key.encode()) > limit
+
+    native = gymnasium_rs.NativeEnv(CART_POLE, seed=17)
+    try:
+        with pytest.raises(
+            ValueError, match="parameter map string byte budget exceeded"
+        ):
+            native.set_params({key: 1.0})
+    finally:
+        native.close()
+
+
+def test_direct_native_parameter_key_rejection_preserves_state_on_reset_and_setter() -> (
+    None
+):
+    limit = gymnasium_rs.PYTHON_CONVERSION_MAX_STRING_BYTES
+    oversized = "x" * (limit + 1)
+    native = gymnasium_rs.NativeEnv(CART_POLE, seed=17)
+    control = gymnasium_rs.NativeEnv(CART_POLE, seed=17)
+    try:
+        native.reset(seed=23)
+        control.reset(seed=23)
+        before = dict(native.params)
+
+        with pytest.raises(
+            ValueError, match="parameter map string byte budget exceeded"
+        ):
+            native.set_params({oversized: 1.0})
+        assert native.params == before
+
+        with pytest.raises(
+            ValueError, match="parameter map string byte budget exceeded"
+        ):
+            native.reset(params={oversized: 1.0})
+        assert native.params == before
+
+        rejected_observation, _ = native.reset()
+        control_observation, _ = control.reset()
+        np.testing.assert_array_equal(rejected_observation, control_observation)
+    finally:
+        native.close()
+        control.close()
+
+
+def test_direct_native_parameter_keys_preserve_aliases_and_bypass_string_hooks() -> (
+    None
+):
+    class HostileParameterKey(str):
+        __hash__ = str.__hash__
+
+        def __len__(self):
+            raise AssertionError("parameter key length hook must not run")
+
+        def encode(self, *_args, **_kwargs):
+            raise AssertionError("parameter key encode hook must not run")
+
+        def __eq__(self, _other):
+            raise AssertionError("parameter key equality hook must not run")
+
+        def __str__(self):
+            raise AssertionError("parameter key string hook must not run")
+
+    native = gymnasium_rs.NativeEnv(
+        PENDULUM,
+        seed=17,
+        params={HostileParameterKey("g"): 5.0},
+    )
+    try:
+        assert native.params["gravity"] == pytest.approx(5.0)
+        native.reset(params={HostileParameterKey("gravity"): 6.0})
+        assert native.params["gravity"] == pytest.approx(6.0)
+        native.set_params({HostileParameterKey("gravity"): 7.0})
+        assert native.params["gravity"] == pytest.approx(7.0)
+    finally:
+        native.close()
 
 
 def test_make_accepts_an_explicit_params_mapping_and_rejects_a_duplicate() -> None:

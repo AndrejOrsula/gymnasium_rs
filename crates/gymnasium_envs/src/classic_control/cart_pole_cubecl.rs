@@ -96,13 +96,6 @@ use super::resident::{
 use super::resident::{launch_dims, validate_launch_elements};
 use super::{observation, seeded_rng, DiscreteAction, Observation};
 
-// MUST mirror super::cart_pole exactly (the parity test is the drift guard).
-// The published observation space normalizes against the SCHEMA defaults, not against a
-// constructed environment's parameters, so the registered space stays byte-stable. Every other
-// consumer of these two numbers reads `self.cfg.params`.
-const X_THRESHOLD: f64 = super::cart_pole_params::DEFAULT_X_THRESHOLD;
-const THETA_THRESHOLD_RADIANS: f64 = super::cart_pole_params::DEFAULT_THETA_THRESHOLD_RADIANS;
-
 /// Units per cube. cubecl-cpu maps one OS thread per unit, so a fixed block
 /// bounds the thread count regardless of `num_envs`; <=1024 keeps it valid on
 /// capped-block GPU backends. Lanes are tiled across a `CubeCount` grid.
@@ -937,9 +930,9 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
         validate_cart_pole_config(&cfg)?;
 
         let high = [
-            X_THRESHOLD * 2.0,
+            cfg.params.x_threshold * 2.0,
             f64::INFINITY,
-            THETA_THRESHOLD_RADIANS * 2.0,
+            cfg.params.theta_threshold_radians * 2.0,
             f64::INFINITY,
         ];
         let observation_space = BoxSpace::new_independent_bounds(
@@ -2040,11 +2033,15 @@ impl WgpuResidentCartPole {
 
 #[cfg(test)]
 mod physics_output_tests {
-    use super::{CartPoleConfig, CartPoleCubeVectorEnv, CartPolePhysics, CartPolePhysicsOutput};
+    use super::{
+        CartPoleConfig, CartPoleCubeVectorEnv, CartPoleParams, CartPolePhysics,
+        CartPolePhysicsOutput, Observation,
+    };
     use crate::classic_control::cart_pole::CartPoleState;
     use gymnasium_core::{
-        EnvironmentOperation, GymnasiumError, MutationDisposition, VectorAutoResetMode, VectorEnv,
-        VectorResetOptions,
+        space::{BoxBounds, Space},
+        split_batched_tensor, EnvironmentOperation, GymnasiumError, MutationDisposition,
+        VectorAutoResetMode, VectorEnv, VectorResetOptions,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 
@@ -2255,6 +2252,83 @@ mod physics_output_tests {
     fn action_for(num_envs: usize) -> crate::classic_control::DiscreteAction {
         ndarray::Array::from_shape_vec(ndarray::IxDyn(&[num_envs, 1]), vec![0usize; num_envs])
             .expect("valid test action")
+    }
+
+    fn expected_observation_bounds(params: &CartPoleParams) -> BoxBounds<f32> {
+        BoxBounds::Independent(vec![
+            (
+                -(params.x_threshold * 2.0) as f32,
+                (params.x_threshold * 2.0) as f32,
+            ),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (
+                -(params.theta_threshold_radians * 2.0) as f32,
+                (params.theta_threshold_radians * 2.0) as f32,
+            ),
+            (f32::NEG_INFINITY, f32::INFINITY),
+        ])
+    }
+
+    #[test]
+    fn host_cartpole_observation_spaces_follow_construction_thresholds() {
+        let default_cfg = CartPoleConfig::default();
+        let default_expected = expected_observation_bounds(&default_cfg.params);
+        let default_env = CartPoleCubeVectorEnv::<EchoPhysics>::new(
+            default_cfg,
+            2,
+            VectorAutoResetMode::Disabled,
+        )
+        .expect("valid default host CartPole environment");
+        assert_eq!(
+            default_env.observation_space().bounds(),
+            &default_expected,
+            "default worker bounds must retain scalar CartPole parity"
+        );
+        assert_eq!(
+            default_env
+                .batched_observation_space()
+                .single_space()
+                .bounds(),
+            &default_expected,
+            "default batched space must reuse worker bounds"
+        );
+
+        let params = CartPoleParams {
+            x_threshold: 3.0,
+            theta_threshold_radians: 0.5,
+            ..CartPoleParams::default()
+        };
+        let cfg = CartPoleConfig {
+            initial_state: Some(CartPoleState::new(5.0, 0.0, 0.8, 0.0)),
+            params,
+            ..CartPoleConfig::default()
+        };
+        let expected = expected_observation_bounds(&cfg.params);
+        let mut env =
+            CartPoleCubeVectorEnv::<EchoPhysics>::new(cfg, 2, VectorAutoResetMode::Disabled)
+                .expect("valid custom-threshold host CartPole environment");
+        assert_eq!(env.observation_space().bounds(), &expected);
+        assert_eq!(
+            env.batched_observation_space().single_space().bounds(),
+            &expected,
+            "custom batched space must reuse custom worker bounds"
+        );
+
+        let reset = env
+            .reset(VectorResetOptions::default())
+            .expect("custom initial state must reset");
+        let worker_observations =
+            split_batched_tensor::<f32, Observation>(&reset.observations, 2, &[4])
+                .expect("custom reset must produce worker observations");
+        assert!(
+            env.observation_space().contains(&worker_observations[0]),
+            "custom reset worker observation must fit worker bounds"
+        );
+        assert!(
+            env.batched_observation_space()
+                .contains(&reset.observations),
+            "custom reset observation must fit both worker and batched bounds"
+        );
     }
 
     fn assert_malformed_output_is_provider_unknown<P: CartPolePhysics>() {

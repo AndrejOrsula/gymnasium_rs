@@ -44,6 +44,32 @@ fn rust_ci_checks_gymnasium_tui_supported_profiles() {
 }
 
 #[test]
+fn stable_linux_ci_runs_the_node_resident_harness_once() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let cargo = job_block(&workflow, "cargo");
+
+    for required in [
+        "runs-on: [self-hosted, Linux, X64, ubuntu-latest]",
+        "if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
+        "      - uses: actions/setup-node@820762786026740c76f36085b0efc47a31fe5020 # v7.0.0\n        if: ${{ matrix.toolchain == 'stable' }}\n        with:\n          node-version: \"22.14.0\"",
+        "      - name: stable | Node resident harness regression\n        if: ${{ matrix.toolchain == 'stable' }}\n        run: node --test .github/scripts/test_resident_webgpu.mjs",
+    ] {
+        assert!(
+            cargo.contains(required),
+            "stable Linux CI must provision Node 22 and run the resident harness under the existing PR guard: {required}"
+        );
+    }
+    assert_eq!(
+        cargo
+            .matches("node --test .github/scripts/test_resident_webgpu.mjs")
+            .count(),
+        1,
+        "the non-GPU Node resident harness should run exactly once in the stable matrix lane"
+    );
+}
+
+#[test]
 fn publish_job_publishes_crates_in_dependency_order() {
     let root = workspace_root();
     let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
