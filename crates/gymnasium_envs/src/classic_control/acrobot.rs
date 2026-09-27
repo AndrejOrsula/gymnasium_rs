@@ -119,6 +119,10 @@ impl AcrobotEnv {
 
     fn sample_initial_state(&mut self) -> AcrobotState {
         let bound = self.cfg.params.reset_bound;
+        // A singleton distribution needs no draw and rand rejects an empty range.
+        if bound == 0.0 {
+            return AcrobotState::new(0.0, 0.0, 0.0, 0.0);
+        }
         AcrobotState::new(
             self.rng.random_range(-bound..bound),
             self.rng.random_range(-bound..bound),
@@ -278,6 +282,18 @@ impl Env for AcrobotEnv {
             torque,
             &params,
         );
+
+        // Validate before wrapping/clipping can hide overflow, and before state publication.
+        for (field, value) in ["theta1", "theta2", "dtheta1", "dtheta2"]
+            .into_iter()
+            .zip(ns)
+        {
+            if !value.is_finite() {
+                return Err(GymnasiumError::EnvLifecycleError(format!(
+                    "Acrobot step produced a non-finite {field} value"
+                )));
+            }
+        }
 
         let next = AcrobotState::new(
             wrap(ns[0], -PI, PI),

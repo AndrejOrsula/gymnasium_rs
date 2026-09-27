@@ -28,17 +28,20 @@
 //! `1/num_envs` of the trajectory stream instead of folding statistics across every worker.
 //! [`VectorWrapper::wrap_rewards`]/[`VectorWrapper::wrap_batched_observation`]/
 //! [`VectorWrapper::wrap_step_return`] receive the *entire* per-step batch in one call precisely
-//! so a single shared estimator can be maintained, matching Gymnasium's vector
-//! `NormalizeReward`/`NormalizeObservation` semantics.
+//! so a single shared estimator can be maintained. Each concrete normalizer documents its
+//! update order.
 //!
 //! # Batch and autoreset semantics
 //!
-//! Two rules are shared by every wrapper in this layer and are worth stating once:
+//! Observation and reward normalizers use different update orders:
 //!
-//! - **Batch-shared statistics.** Within one batch, *all* `num_envs` rows update the shared
+//! - **Observation statistics.** Within one batch, *all* `num_envs` rows update the shared
 //!   estimator first (in worker order), and only then is every row transformed with the resulting
 //!   statistics — so all lanes of one batch see the same statistics, rather than lane `i` being
 //!   normalized before lane `i + 1` has been folded in.
+//! - **Reward statistics.** Real transitions update the shared estimator and scale their
+//!   reward one lane at a time, in ascending worker order. Later lanes include earlier lanes'
+//!   updates, as documented by [`VectorNormalizeReward`](super::vector_normalize_reward::VectorNormalizeReward).
 //! - **Final observations are transform-only**. [`VectorWrapper::wrap_final_observations`]
 //!   normalizes the masked rows with the statistics as of *after* the primary batch update but
 //!   contributes no update of its own: a final observation was already counted when it was that
@@ -49,9 +52,9 @@
 //! [`VectorAutoResetMode::NextStep`] a lane that ended on the *previous* step contributes a
 //! synthetic reset entry carrying a placeholder reward that never existed in the environment
 //! ([`VectorWorkerStepKind::NextStepAutoReset`](crate::env::VectorWorkerStepKind::NextStepAutoReset),
-//! i.e. `!VectorWorkerStep::records_transition()`); such lanes advance no statistics and their
-//! reward is passed through untouched, because a scalar wrapper would never observe that
-//! transition. A [`SameStepAutoReset`](crate::env::VectorWorkerStepKind::SameStepAutoReset) lane
+//! i.e. `!VectorWorkerStep::records_transition()`); such lanes advance no reward or episode
+//! statistics and their reward is passed through untouched. Their reset observations still
+//! contribute to observation statistics. A [`SameStepAutoReset`](crate::env::VectorWorkerStepKind::SameStepAutoReset) lane
 //! carries a *real* terminal reward and is processed normally.
 //!
 //! ## Divergence from Gymnasium

@@ -17,6 +17,7 @@ use crate::{
 /// Requires `E::InfoType == Info`: the dynamic, backend-agnostic info type used to move info
 /// across the wrapper/vector/dataset boundary, the same bound
 /// [`SyncVectorEnv`](crate::env::SyncVectorEnv) already requires.
+/// Exhausted episode lengths return a typed error before stepping; reset clears the counters.
 pub struct RecordEpisodeStatistics<E: Env> {
     episode_return: f64,
     episode_length: u64,
@@ -105,8 +106,21 @@ impl<E: Env> Default for RecordEpisodeStatistics<E> {
 }
 
 impl<E: Env<InfoType = Info>> Wrapper<E> for RecordEpisodeStatistics<E> {
+    fn pre_step(&mut self, _env: &E) -> Result<()> {
+        self.episode_length.checked_add(1).ok_or_else(|| {
+            GymnasiumError::ValueError(
+                "RecordEpisodeStatistics episode length exhausted".to_string(),
+            )
+        })?;
+        Ok(())
+    }
+
     fn post_step(&mut self, _env: &E) -> Result<()> {
-        self.episode_length += 1;
+        self.episode_length = self.episode_length.checked_add(1).ok_or_else(|| {
+            GymnasiumError::ValueError(
+                "RecordEpisodeStatistics episode length exhausted".to_string(),
+            )
+        })?;
         Ok(())
     }
 
@@ -209,6 +223,33 @@ mod tests {
     #[cfg(feature = "ndarray")]
     fn obs() -> Obs {
         ndarray::Array::from_shape_vec(ndarray::IxDyn(&[1]), vec![0.0]).expect("valid test array")
+    }
+
+    #[test]
+    fn exhausted_episode_counter_returns_error_and_can_reset() {
+        let env = TestEnv::new(TestEnvConfig).unwrap();
+        let mut wrapper = RecordEpisodeStatistics::<TestEnv>::new();
+        wrapper
+            .set_state(RecordEpisodeStatisticsState {
+                episode_return: 2.0,
+                episode_length: u64::MAX - 1,
+            })
+            .unwrap();
+        wrapper.post_step(&env).unwrap();
+        let before = wrapper.state();
+        assert!(matches!(
+            wrapper.pre_step(&env),
+            Err(GymnasiumError::ValueError(_))
+        ));
+        assert_eq!(wrapper.state(), before);
+        assert!(matches!(
+            wrapper.post_step(&env),
+            Err(GymnasiumError::ValueError(_))
+        ));
+        assert_eq!(wrapper.state(), before);
+        wrapper.post_reset(&env).unwrap();
+        wrapper.post_step(&env).unwrap();
+        assert_eq!(wrapper.episode_length(), 1);
     }
 
     #[cfg(feature = "ndarray")]

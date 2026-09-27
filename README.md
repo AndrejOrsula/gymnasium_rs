@@ -210,6 +210,10 @@ collections retain all trajectories; Arrow may retain both an immutable snapshot
 and decoder buffers. None is a total-process-memory guarantee. Writers reject
 unsupported metadata versions before emitting batch bytes; Arrow readers charge
 one aggregate JSON element budget across each row's payload columns.
+JSONL and Arrow's JSON payload columns reject non-finite floats during writing;
+they cannot represent those values without data loss. Arrow's native reward
+column preserves IEEE floating-point values. Recorders retain the original
+environment values, and transactional writers preserve the destination on rejection.
 
 Path-based create writers require a trusted, stable, pre-existing real parent.
 They reject aliases and symlink/reparse paths, stage beside the destination, sync,

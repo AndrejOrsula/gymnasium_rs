@@ -30,6 +30,44 @@ fn staggered_env(terminal_at: [usize; 3], mode: VectorAutoResetMode) -> SyncVect
 }
 
 #[test]
+fn exhausted_episode_counter_rejects_all_lanes_before_mutating_statistics_or_infos() {
+    use gymnasium_core::VectorRecordEpisodeStatisticsState;
+    for mode in [
+        VectorAutoResetMode::Disabled,
+        VectorAutoResetMode::SameStep,
+        VectorAutoResetMode::NextStep,
+    ] {
+        let mut env = staggered_env([1, 1, 1], mode);
+        env.reset(VectorResetOptions::new()).unwrap();
+        let mut step = env.step(actions(&[0, 0, 0])).unwrap();
+        let mut wrapper = VectorRecordEpisodeStatistics::new();
+        wrapper
+            .set_state(VectorRecordEpisodeStatisticsState {
+                episode_returns: vec![2.0, 3.0, 4.0],
+                episode_lengths: vec![1, u64::MAX, 3],
+            })
+            .unwrap();
+        let before = wrapper.state();
+        let infos = step.infos.clone();
+        assert!(matches!(
+            wrapper.wrap_step_return(&env, &mut step),
+            Err(gymnasium_core::GymnasiumError::ValueError(_))
+        ));
+        assert_eq!(wrapper.state(), before);
+        assert_eq!(step.infos, infos);
+        if mode == VectorAutoResetMode::NextStep {
+            let mut reset_step = env.step(actions(&[0, 0, 0])).unwrap();
+            wrapper.wrap_step_return(&env, &mut reset_step).unwrap();
+        } else {
+            let mut reset = env.reset(VectorResetOptions::new()).unwrap();
+            wrapper.wrap_reset_return(&env, &mut reset).unwrap();
+        }
+        assert_eq!(wrapper.episode_lengths(), &[0, 0, 0]);
+        assert_eq!(wrapper.episode_returns(), &[0.0, 0.0, 0.0]);
+    }
+}
+
+#[test]
 fn vector_record_episode_statistics_matches_the_scalar_wrapper_for_a_single_worker() {
     // A one-lane vector env is exactly the scalar case, so `VectorRecordEpisodeStatistics` must
     // emit the same `"episode"` payload as `RecordEpisodeStatistics` on the same steps.

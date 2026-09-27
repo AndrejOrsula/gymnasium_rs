@@ -277,6 +277,19 @@ impl ParamField {
             }
         };
         self.check(raw)?;
+        if matches!(self.kind, ParamKind::I64) {
+            let exact = match value {
+                InfoValue::I64(original) => raw as i64 == *original,
+                InfoValue::U64(original) => raw as u64 == *original,
+                _ => true,
+            };
+            if !exact {
+                return Err(GymnasiumError::ValueError(format!(
+                    "parameter `{}` loses integer precision in f64 transport",
+                    self.name
+                )));
+            }
+        }
         Ok(raw)
     }
 
@@ -291,7 +304,12 @@ impl ParamField {
         match self.kind {
             ParamKind::F64 => {}
             ParamKind::I64 => {
-                if value.fract() != 0.0 || value as i64 as f64 != value {
+                // i64::MAX rounds up to 2^63 as f64; a saturating cast round trip alone
+                // would therefore admit that out-of-range value.
+                if !(i64::MIN as f64..-(i64::MIN as f64)).contains(&value)
+                    || value.fract() != 0.0
+                    || value as i64 as f64 != value
+                {
                     return Err(GymnasiumError::ValueError(format!(
                         "parameter `{}` is an i64 field and needs an exactly representable integer, got {value}",
                         self.name
@@ -350,8 +368,49 @@ impl ParamField {
             })?,
         };
         self.check(raw)?;
+        if matches!(self.kind, ParamKind::I64) && !decimal_matches_i64(text, raw as i64) {
+            return Err(GymnasiumError::ValueError(format!(
+                "parameter `{}` needs an exactly representable i64 literal, got `{text}`",
+                self.name
+            )));
+        }
         Ok(raw)
     }
+}
+
+/// Compare the original decimal to the admitted integer, without another floating-point
+/// rounding. The caller has already checked the float grammar and the i64 range. Canonical
+/// significant digits and decimal exponents preserve integral decimal/scientific syntax.
+fn decimal_matches_i64(text: &str, value: i64) -> bool {
+    let negative = text.starts_with('-');
+    let unsigned = text.trim_start_matches(['+', '-']);
+    let (mantissa, exponent) = unsigned.split_once(['e', 'E']).unwrap_or((unsigned, "0"));
+    let fractional_digits = mantissa
+        .split_once('.')
+        .map_or(0, |(_, fraction)| fraction.len());
+    let digits = mantissa.replace('.', "");
+    let digits = digits.trim_start_matches('0');
+    if digits.is_empty() {
+        return value == 0;
+    }
+    if negative != (value < 0) || value == 0 {
+        return false;
+    }
+    let significant = digits.trim_end_matches('0');
+    let Ok(exponent) = exponent.parse::<i128>() else {
+        return false;
+    };
+    let Some(exponent) = exponent
+        .checked_sub(fractional_digits as i128)
+        .and_then(|exponent| exponent.checked_add((digits.len() - significant.len()) as i128))
+    else {
+        return false;
+    };
+    let expected = value.to_string();
+    let expected = expected.trim_start_matches('-');
+    let expected_significant = expected.trim_end_matches('0');
+    significant == expected_significant
+        && exponent == (expected.len() - expected_significant.len()) as i128
 }
 
 /// Render an `f64` so that parsing the result yields the same value.
@@ -1392,5 +1451,65 @@ mod tests {
         for value in [0.1, 1.0 / 3.0, 1e-7, 12.5, -0.30000000000000004] {
             assert_eq!(field.parse(&field.format(value)).unwrap(), value);
         }
+    }
+
+    #[test]
+    fn integer_codecs_reject_loss_without_rejecting_exact_large_values() {
+        let field = ParamField::new("counter", ParamKind::I64, 0.0, (-1e20, 1e20));
+        for value in [9_007_199_254_740_993_i64, -9_007_199_254_740_993, i64::MAX] {
+            assert!(field.decode(&InfoValue::I64(value)).is_err(), "{value}");
+            assert!(field.parse(&value.to_string()).is_err(), "{value}");
+        }
+        assert!(field
+            .decode(&InfoValue::U64(9_007_199_254_740_993))
+            .is_err());
+        assert!(field.decode(&InfoValue::U64(u64::MAX)).is_err());
+        for text in [
+            "9007199254740993.0",
+            "9007199254740993e0",
+            "90071992547409930e-1",
+            "1.00000000000000001",
+            "1e-9999",
+            "9223372036854775808",
+        ] {
+            assert!(field.parse(text).is_err(), "{text}");
+        }
+        for value in [
+            i64::MIN,
+            -9_007_199_254_740_992,
+            9_007_199_254_740_994,
+            1_i64 << 62,
+        ] {
+            let transported = field.decode(&InfoValue::I64(value)).unwrap();
+            assert_eq!(field.encode(transported), InfoValue::I64(value));
+            assert_eq!(field.parse(&value.to_string()).unwrap(), transported);
+        }
+        for text in [
+            "9007199254740994.0",
+            "+90071992547409940e-1",
+            "09007199254740994",
+            "9.007199254740994e15",
+        ] {
+            assert_eq!(
+                field.parse(text).unwrap(),
+                9_007_199_254_740_994.0,
+                "{text}"
+            );
+        }
+        for text in [
+            "0",
+            "-0.0",
+            "0e999999999999999999999999999999999999999999999999",
+        ] {
+            assert_eq!(field.parse(text).unwrap(), 0.0, "{text}");
+        }
+        let high = -(i64::MIN as f64);
+        assert!(field.check(high).is_err());
+        assert!(field.check(high.next_down()).is_ok());
+        assert!(field.check((i64::MIN as f64).next_down()).is_err());
+        assert_eq!(
+            field.decode(&InfoValue::U64(1_u64 << 62)).unwrap(),
+            (1_u64 << 62) as f64
+        );
     }
 }

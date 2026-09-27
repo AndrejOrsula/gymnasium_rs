@@ -17,11 +17,16 @@
 //!   stage-then-commit episode state machine; staging funds every check
 //!   through `validation` before episode state mutates.
 //! - `writer` — atomic file publication shared by the JSONL and Arrow writers.
+//! - `finite_json` — single-pass admission of finite floats for both formats' JSON payloads.
 //! - `jsonl`/`arrow` — the two interchange formats over the same validated
 //!   domain records.
 //!
 //! This module keeps the public domain records (metadata, tensors, episodes,
 //! batches, views) and their serde wire types.
+//!
+//! JSONL and Arrow JSON payloads reject non-finite floating-point values during serialization
+//! instead of silently writing null. Arrow's native reward column preserves IEEE values.
+//! Recorders retain the environment's original values; format admission belongs to writers.
 
 use crate::{
     backend::{DType, TensorLike},
@@ -35,6 +40,7 @@ use std::{
 
 #[cfg(feature = "arrow")]
 mod arrow;
+mod finite_json;
 mod jsonl;
 mod limits;
 mod recorder;

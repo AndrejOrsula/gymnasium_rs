@@ -15,6 +15,52 @@ use gymnasium_envs::{
 };
 use std::{collections::BTreeMap, time::Duration};
 
+#[test]
+fn native_nonfinite_reward_is_preserved_by_recorder_and_rejected_by_jsonl() {
+    use gymnasium_core::{
+        DatasetMetadata, Env, JsonlTrajectoryWriter, RecorderOptions, ScalarTrajectoryRecorder,
+    };
+    use gymnasium_envs::{MountainCarContinuousConfig, MountainCarContinuousEnv};
+
+    let mut env =
+        MountainCarContinuousEnv::new(MountainCarContinuousConfig::default().with_seed(7)).unwrap();
+    let reset = env.reset().unwrap();
+    let mut recorder =
+        ScalarTrajectoryRecorder::<MountainCarContinuousEnv>::new(RecorderOptions::default());
+    recorder
+        .record_reset(&reset.observation, &reset.info)
+        .unwrap();
+    let action = MountainCarContinuousEnv::action(f32::MAX).unwrap();
+    let step = env.step(action.clone()).unwrap();
+    assert_eq!(step.reward, f32::NEG_INFINITY);
+    recorder
+        .record_step(
+            &action,
+            &step.observation,
+            step.reward,
+            step.terminated,
+            step.truncated,
+            &step.info,
+        )
+        .unwrap();
+    recorder
+        .record_reset(&reset.observation, &reset.info)
+        .unwrap();
+    let batch = recorder.into_trajectory_batch(DatasetMetadata::new(
+        "ieee-reward",
+        "rs/classic_control/mountain_car_continuous",
+    ));
+    assert_eq!(
+        *batch.episodes()[0].transitions()[0].reward(),
+        f32::NEG_INFINITY
+    );
+    let error = JsonlTrajectoryWriter::new(Vec::new())
+        .write_batch(&batch)
+        .unwrap_err();
+    assert!(matches!(error, GymnasiumError::ValueError(_)), "{error}");
+    assert!(error.to_string().contains("non-finite"));
+}
+
 #[derive(Default)]
 struct StreamingCapabilityWriter {
     writes: usize,

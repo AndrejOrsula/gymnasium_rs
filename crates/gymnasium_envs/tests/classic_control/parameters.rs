@@ -18,6 +18,170 @@ fn env() -> PendulumEnv {
     PendulumEnv::new(PendulumConfig::default().with_seed(7)).unwrap()
 }
 
+#[test]
+fn zero_reset_widths_are_singletons_at_every_parameter_door() {
+    use gymnasium_envs::{AcrobotConfig, AcrobotEnv};
+    use rand::{rngs::StdRng, RngExt, SeedableRng};
+
+    for (theta, velocity) in [(0.0, 1.0), (1.0, 0.0), (0.0, 0.0)] {
+        for door in ["constructor", "setter", "reset"] {
+            let params = PendulumParams {
+                reset_theta_bound: theta,
+                reset_thetadot_bound: velocity,
+                ..PendulumParams::default()
+            };
+            let config = PendulumConfig::default().with_seed(7);
+            let mut env = PendulumEnv::new(if door == "constructor" {
+                config.with_params(params)
+            } else {
+                config
+            })
+            .unwrap();
+            if door == "setter" {
+                env.set_params(params).unwrap();
+            }
+            if door == "reset" {
+                env.reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+                    "params".to_owned(),
+                    InfoValue::Map(BTreeMap::from([
+                        ("reset_theta_bound".to_owned(), InfoValue::F64(theta)),
+                        ("reset_thetadot_bound".to_owned(), InfoValue::F64(velocity)),
+                    ])),
+                )])))
+                .unwrap();
+            } else {
+                env.reset().unwrap();
+            }
+            let mut rng = StdRng::seed_from_u64(7);
+            let expected_theta = if theta == 0.0 {
+                0.0
+            } else {
+                rng.random_range(-theta..theta)
+            };
+            let expected_velocity = if velocity == 0.0 {
+                0.0
+            } else {
+                rng.random_range(-velocity..velocity)
+            };
+            let state = env.state().unwrap();
+            assert_eq!(
+                (state.theta, state.thetadot),
+                (expected_theta, expected_velocity)
+            );
+            // Singleton fields consume no draw; the next nonzero reset continues the stream.
+            env.set_params(PendulumParams::default()).unwrap();
+            env.reset().unwrap();
+            let defaults = PendulumParams::default();
+            assert_eq!(
+                env.state().unwrap().theta,
+                rng.random_range(-defaults.reset_theta_bound..defaults.reset_theta_bound)
+            );
+            assert_eq!(
+                env.state().unwrap().thetadot,
+                rng.random_range(-defaults.reset_thetadot_bound..defaults.reset_thetadot_bound)
+            );
+        }
+    }
+    for door in ["constructor", "setter", "reset"] {
+        let params = gymnasium_envs::classic_control::acrobot_params::AcrobotParams {
+            reset_bound: 0.0,
+            ..Default::default()
+        };
+        let config = AcrobotConfig::default().with_seed(7);
+        let mut env = AcrobotEnv::new(if door == "constructor" {
+            config.with_params(params)
+        } else {
+            config
+        })
+        .unwrap();
+        if door == "setter" {
+            env.set_params(params).unwrap();
+        }
+        if door == "reset" {
+            env.reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+                "params".to_owned(),
+                InfoValue::Map(BTreeMap::from([(
+                    "reset_bound".to_owned(),
+                    InfoValue::F64(0.0),
+                )])),
+            )])))
+            .unwrap();
+        } else {
+            env.reset().unwrap();
+        }
+        assert_eq!(
+            env.state().unwrap(),
+            gymnasium_envs::AcrobotState::new(0.0, 0.0, 0.0, 0.0)
+        );
+        env.set_params(Default::default()).unwrap();
+        let mut control = AcrobotEnv::new(AcrobotConfig::default().with_seed(7)).unwrap();
+        assert_eq!(
+            env.reset().unwrap().observation,
+            control.reset().unwrap().observation
+        );
+    }
+}
+
+#[test]
+fn acrobot_rejects_nonfinite_integration_without_changing_state() {
+    use gymnasium_core::GymnasiumError;
+    use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
+    use gymnasium_envs::{AcrobotConfig, AcrobotEnv, AcrobotState};
+
+    let unstable = AcrobotParams {
+        link_mass_1: 1e-6,
+        link_mass_2: 1e6,
+        link_length_1: 1e6,
+        link_com_pos_1: 1e-6,
+        link_com_pos_2: 1e6,
+        link_moi: 1e-6,
+        ..AcrobotParams::default()
+    };
+    for (params, initial) in [
+        (
+            AcrobotParams::default(),
+            AcrobotState::new(f64::MAX, f64::MAX, 0.0, 0.0),
+        ),
+        (unstable, AcrobotState::new(0.0, 0.0, 0.0, 0.0)),
+    ] {
+        params.validate().unwrap();
+        AcrobotParams::schema()
+            .check_values(&params.to_values())
+            .unwrap();
+        let mut env = AcrobotEnv::new(
+            AcrobotConfig::default()
+                .with_params(params)
+                .with_initial_state(initial),
+        )
+        .unwrap();
+        env.reset().unwrap();
+        let before = env.state();
+        for _ in 0..2 {
+            let error = env
+                .step(AcrobotEnv::action(1).unwrap())
+                .err()
+                .expect("non-finite integration must fail");
+            assert!(
+                matches!(error, GymnasiumError::EnvLifecycleError(_)),
+                "{error}"
+            );
+            assert_eq!(env.state(), before);
+        }
+        env.set_params(AcrobotParams::default()).unwrap();
+        env.reset_with(ResetOptions::new().with_info(BTreeMap::from([(
+            "initial_state".to_owned(),
+            InfoValue::List(vec![InfoValue::F64(0.0); 4]),
+        )])))
+        .unwrap();
+        assert!(env
+            .step(AcrobotEnv::action(1).unwrap())
+            .unwrap()
+            .observation
+            .iter()
+            .all(|x| x.is_finite()));
+    }
+}
+
 fn torque(value: f32) -> gymnasium_envs::classic_control::ContinuousAction {
     PendulumEnv::action(value).unwrap()
 }

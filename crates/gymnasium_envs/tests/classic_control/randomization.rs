@@ -35,6 +35,51 @@ fn pendulum() -> PendulumEnv {
     PendulumEnv::new(PendulumConfig::default().with_seed(9)).unwrap()
 }
 
+#[test]
+fn log_uniform_rejects_rounded_endpoint_without_consuming_rng() {
+    let low = 1.0_f64;
+    let high = low.next_up();
+    let sampler = ParamSampler::<PendulumParams>::new()
+        .with("mass", ParamDistribution::LogUniform { low, high })
+        .unwrap();
+    let mut accepted = 0;
+    let mut rejected = 0;
+    for seed in 0..100 {
+        let mut rng = SamplerRng::seed_from_u64(seed);
+        let before = rng.serialize_state();
+        match sampler.sample(&PendulumParams::default(), &mut rng) {
+            Ok(params) => {
+                assert!((low..high).contains(&params.mass));
+                accepted += 1;
+            }
+            Err(GymnasiumError::ValueError(_)) => {
+                assert_eq!(rng.serialize_state(), before);
+                assert!(sampler
+                    .sample(&PendulumParams::default(), &mut rng)
+                    .is_err());
+                assert_eq!(rng.serialize_state(), before);
+                rejected += 1;
+            }
+            Err(error) => panic!("unexpected sampler error: {error}"),
+        }
+    }
+    assert!(accepted > 0 && rejected > 0);
+}
+
+#[test]
+fn randomization_can_pin_zero_reset_widths() {
+    let sampler = ParamSampler::<PendulumParams>::new()
+        .with("reset_theta_bound", ParamDistribution::Fixed(0.0))
+        .unwrap()
+        .with("reset_thetadot_bound", ParamDistribution::Fixed(0.0))
+        .unwrap();
+    let mut env = DomainRandomization::new(pendulum(), sampler);
+    assert_eq!(
+        env.reset().unwrap().observation.as_slice().unwrap(),
+        &[1.0, 0.0, 0.0]
+    );
+}
+
 fn sequence_sampler(counter: &Arc<AtomicUsize>) -> ParamSampler<PendulumParams> {
     let counter = Arc::clone(counter);
     ParamSampler::new()

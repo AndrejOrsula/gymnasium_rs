@@ -71,6 +71,24 @@ def run_sdist_smoke(sdist: Path, version: str) -> None:
         wheel_dist.mkdir()
         build_env = os.environ.copy()
         build_env["CARGO_TARGET_DIR"] = str(root / "target")
+        # The wheel's Python/envs profile excludes dataset modules. Compile
+        # their JSONL and Arrow owners from the extracted archive as well, so
+        # a missing optional source cannot hide behind a successful wheel.
+        _run(
+            [
+                "cargo",
+                "check",
+                "--locked",
+                "-p",
+                "gymnasium_core",
+                "--no-default-features",
+                "--features",
+                "arrow",
+                "--lib",
+            ],
+            cwd=source,
+            env=build_env,
+        )
         _run(
             [
                 sys.executable,

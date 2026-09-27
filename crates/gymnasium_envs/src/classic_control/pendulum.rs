@@ -157,8 +157,16 @@ impl PendulumEnv {
         let theta_bound = self.cfg.params.reset_theta_bound;
         let thetadot_bound = self.cfg.params.reset_thetadot_bound;
         PendulumState::new(
-            self.rng.random_range(-theta_bound..theta_bound),
-            self.rng.random_range(-thetadot_bound..thetadot_bound),
+            if theta_bound == 0.0 {
+                0.0
+            } else {
+                self.rng.random_range(-theta_bound..theta_bound)
+            },
+            if thetadot_bound == 0.0 {
+                0.0
+            } else {
+                self.rng.random_range(-thetadot_bound..thetadot_bound)
+            },
         )
     }
 

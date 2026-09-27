@@ -56,6 +56,10 @@ use crate::{
 /// [`VectorEnv::reset`] that must follow, through [`VectorWrapper::wrap_reset_return`], which
 /// zeroes exactly the lanes the (possibly partial) reset touched.
 ///
+/// Exhausted lengths on real transitions reject the batch before any statistics or info
+/// mutation. The underlying provider has already stepped; this hook cannot roll it back.
+/// Synthetic NextStep resets can still clear exhausted counters without incrementing them.
+///
 /// # Reward source
 ///
 /// Statistics are recorded from the rewards *this wrapper* observes. Because
@@ -236,7 +240,16 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
 
         // Complete the read-only classification before mutating counters or infos. The commit
         // pass below reclassifies through the same seam without allocating a worker vector.
-        step_return.for_each_worker_step(num_envs, |_, _| Ok(()))?;
+        step_return.for_each_worker_step(num_envs, |index, worker| {
+            if worker.records_transition() {
+                self.episode_lengths[index].checked_add(1).ok_or_else(|| {
+                    GymnasiumError::ValueError(format!(
+                        "VectorRecordEpisodeStatistics episode length exhausted at lane {index}"
+                    ))
+                })?;
+            }
+            Ok(())
+        })?;
         step_return.for_each_worker_step_mut(num_envs, |index, worker, step_return| {
             // The whole return is validated once before this loop, so no lane can index a short
             // mask and validation cost does not grow quadratically with vector width.

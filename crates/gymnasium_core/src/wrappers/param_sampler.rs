@@ -36,7 +36,8 @@ pub enum ParamDistribution {
         high: f64,
     },
     /// Uniform in the log domain over `[low, high)`, for fields whose useful range spans orders
-    /// of magnitude. Both bounds must be strictly positive.
+    /// of magnitude. Both bounds must be strictly positive. Floating-point rounding outside
+    /// this output interval rejects the draw without advancing the sampler RNG.
     LogUniform {
         /// Inclusive lower bound, strictly positive.
         low: f64,
@@ -127,6 +128,13 @@ impl ParamDistribution {
             return Err(GymnasiumError::ValueError(
                 "parameter distribution produced a non-finite value".to_string(),
             ));
+        }
+        if let Self::Uniform { low, high } | Self::LogUniform { low, high } = self {
+            if !(*low..*high).contains(&value) {
+                return Err(GymnasiumError::ValueError(format!(
+                    "parameter distribution produced {value} outside its interval [{low}, {high})"
+                )));
+            }
         }
         Ok(value)
     }
@@ -238,6 +246,8 @@ impl<P: EnvParams> ParamSampler<P> {
     /// published only after the complete candidate passes validation. A rejected draw therefore
     /// leaves the caller's [`SamplerRng`] unchanged. A custom callback's external side effects
     /// cannot be rolled back.
+    /// Retrying a rejected draw with the same distribution and RNG repeats the rejection;
+    /// callers must change the request or deliberately choose another stream position.
     pub fn sample(&self, base: &P, rng: &mut SamplerRng) -> Result<P> {
         // Admit every distribution before any field consumes randomness.
         for (_, distribution) in &self.entries {

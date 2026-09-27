@@ -355,12 +355,33 @@ fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
     let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
     const BUILD_CONDITION: &str =
         "if: ${{ github.event_name == 'release' || github.event_name == 'workflow_dispatch' }}";
+    const DEFERRED_CONDITION: &str = "if: ${{ github.event_name == 'release' || (github.event_name == 'workflow_dispatch' && inputs.include_deferred_platforms) }}";
 
-    assert_eq!(
-        workflow.matches(BUILD_CONDITION).count(),
-        4,
-        "sdist and all three native wheel jobs must support non-publishing manual evidence"
+    let dispatch = workflow
+        .split_once("\n  workflow_dispatch:\n")
+        .expect("Python workflow should support manual runs")
+        .1
+        .split_once("\nconcurrency:\n")
+        .expect("manual input definitions should end before concurrency")
+        .0;
+    assert!(
+        dispatch.contains("      include_deferred_platforms:\n")
+            && dispatch.contains("        type: boolean\n")
+            && dispatch.contains("        default: false\n"),
+        "manual runs must skip unavailable native platforms unless explicitly selected"
     );
+    for job in ["wheels_sdist", "wheels_linux"] {
+        assert!(
+            job_block(&workflow, job).contains(BUILD_CONDITION),
+            "{job} must run for both releases and default manual verification"
+        );
+    }
+    for job in ["wheels_windows", "wheels_macos"] {
+        assert!(
+            job_block(&workflow, job).contains(DEFERRED_CONDITION),
+            "{job} must require manual opt-in while staying mandatory on release events"
+        );
+    }
     let credentials = workflow
         .split_once("\n  release_credentials:")
         .expect("Python workflow should define release_credentials")
@@ -381,6 +402,17 @@ fn native_wheel_smoke_can_run_manually_without_enabling_publication() {
             && !publication.contains(BUILD_CONDITION),
         "manual wheel evidence must never enable PyPI publication"
     );
+    for dependency in [
+        "wheels_sdist",
+        "wheels_linux",
+        "wheels_windows",
+        "wheels_macos",
+    ] {
+        assert!(
+            publication.contains(&format!("      - {dependency}\n")),
+            "publication must still require {dependency}"
+        );
+    }
 }
 
 #[test]

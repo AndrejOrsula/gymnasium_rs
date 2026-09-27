@@ -3,7 +3,8 @@ use super::writer::{
     AtomicFilePublisher, TrajectoryWriter,
 };
 use super::{
-    validate_dataset_metadata_version, DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch,
+    finite_json::Finite, validate_dataset_metadata_version, DatasetLimits, DatasetMetadata,
+    Episode, TrajectoryBatch,
 };
 use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult};
 use std::{
@@ -201,7 +202,7 @@ where
 
             let metadata_record: JsonlRecord<&DatasetMetadata, &Episode<O, A, R>> =
                 JsonlRecord::Metadata(batch.metadata());
-            serde_json::to_writer(&mut *writer, &metadata_record).map_err(|err| {
+            serde_json::to_writer(&mut *writer, &Finite(&metadata_record)).map_err(|err| {
                 GymnasiumError::ValueError(format!("Failed to serialize metadata: {err}"))
             })?;
             writer.write_all(b"\n")?;
@@ -209,7 +210,7 @@ where
             for episode in batch.episodes() {
                 let episode_record: JsonlRecord<&DatasetMetadata, &Episode<O, A, R>> =
                     JsonlRecord::Episode(episode);
-                serde_json::to_writer(&mut *writer, &episode_record).map_err(|err| {
+                serde_json::to_writer(&mut *writer, &Finite(&episode_record)).map_err(|err| {
                     GymnasiumError::ValueError(format!("Failed to serialize episode: {err}"))
                 })?;
                 writer.write_all(b"\n")?;

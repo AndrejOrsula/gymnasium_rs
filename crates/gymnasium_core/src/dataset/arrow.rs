@@ -2614,7 +2614,7 @@ fn to_json<T>(value: T) -> GymnasiumResult<String>
 where
     T: serde::Serialize,
 {
-    serde_json::to_string(&value).map_err(|err| {
+    serde_json::to_string(&super::finite_json::Finite(&value)).map_err(|err| {
         GymnasiumError::ValueError(format!("Failed to serialize Arrow field: {err}"))
     })
 }

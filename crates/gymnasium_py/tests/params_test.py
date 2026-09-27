@@ -24,6 +24,46 @@ PENDULUM = "rs/classic_control/pendulum"
 MOUNTAIN_CAR_CONTINUOUS = "rs/classic_control/mountain_car_continuous"
 
 
+@pytest.mark.parametrize(
+    ("env_id", "params", "expected"),
+    [
+        (
+            PENDULUM,
+            {"reset_theta_bound": 0.0, "reset_thetadot_bound": 0.0},
+            [1.0, 0.0, 0.0],
+        ),
+        (
+            "rs/classic_control/acrobot",
+            {"reset_bound": 0.0},
+            [1.0, 0.0, 1.0, 0.0, 0.0, 0.0],
+        ),
+    ],
+)
+@pytest.mark.parametrize("door", ["constructor", "setter", "reset"])
+@pytest.mark.parametrize("vector", [False, True])
+def test_zero_reset_widths_through_python_and_catalog(
+    env_id, params, expected, door, vector
+):
+    kwargs = params if door == "constructor" else {}
+    env = (
+        gymnasium_rs.make_vec(env_id, num_envs=2, **kwargs)
+        if vector
+        else gymnasium_rs.make(env_id, **kwargs)
+    )
+    try:
+        if door == "setter":
+            env.set_params(params)
+        observation, _ = env.reset(
+            seed=7, options={"params": params} if door == "reset" else None
+        )
+        expected = np.asarray(expected, dtype=np.float32)
+        if vector:
+            expected = np.tile(expected, (2, 1))
+        np.testing.assert_array_equal(observation, expected)
+    finally:
+        env.close()
+
+
 def test_make_accepts_a_schema_name_and_an_alias() -> None:
     with gymnasium_rs.make(CART_POLE, seed=0, gravity=5.0) as env:
         assert env.params["gravity"] == pytest.approx(5.0)

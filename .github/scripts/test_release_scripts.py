@@ -238,11 +238,45 @@ class ReleaseScriptTests(unittest.TestCase):
                 17,
                 ["python", "-m", "maturin", "build", "--locked"],
             )
-            with patch("sdist_smoke._run", side_effect=[failure]) as run:
+            with patch("sdist_smoke._run", side_effect=[None, failure]) as run:
                 with self.assertRaises(subprocess.CalledProcessError) as raised:
                     run_sdist_smoke(path, VERSION)
             self.assertEqual(raised.exception.returncode, 17)
+            self.assertEqual(run.call_count, 2)
+            self.assertEqual(run.call_args_list[0].args[0][:2], ["cargo", "check"])
+            self.assertEqual(
+                run.call_args_list[1].args[0][1:4], ["-m", "maturin", "build"]
+            )
+
+    def test_sdist_dataset_check_failure_stops_before_wheel(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+            _write_sdist(path)
+            failure = subprocess.CalledProcessError(23, ["cargo", "check"])
+            with patch("sdist_smoke._run", side_effect=[failure]) as run:
+                with self.assertRaises(subprocess.CalledProcessError) as raised:
+                    run_sdist_smoke(path, VERSION)
+            self.assertEqual(raised.exception.returncode, 23)
             self.assertEqual(run.call_count, 1)
+            check = run.call_args_list[0]
+            self.assertEqual(
+                check.args[0],
+                [
+                    "cargo",
+                    "check",
+                    "--locked",
+                    "-p",
+                    "gymnasium_core",
+                    "--no-default-features",
+                    "--features",
+                    "arrow",
+                    "--lib",
+                ],
+            )
+            self.assertEqual(check.kwargs["cwd"].name, ROOT_NAME)
+            self.assertNotIn(
+                "maturin", " ".join(str(call.args[0]) for call in run.call_args_list)
+            )
 
     def test_release_version_matches_current_workspace(self) -> None:
         root = Path(__file__).resolve().parents[2]
