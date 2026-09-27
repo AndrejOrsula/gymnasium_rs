@@ -70,6 +70,43 @@ fn stable_linux_ci_runs_the_node_resident_harness_once() {
 }
 
 #[test]
+fn rust_ci_selects_and_cleans_the_software_vulkan_runtime() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let cargo = job_block(&workflow, "cargo");
+    let setup = cargo
+        .find("name: configure software Vulkan adapter (lavapipe)")
+        .expect("CI must select the software adapter, not merely enumerate devices");
+    let resident = cargo
+        .find("name: cargo test gymnasium_core (cubecl-wgpu all targets)")
+        .unwrap();
+    assert!(
+        setup < resident,
+        "software adapter admission must precede resident tests"
+    );
+    for required in [
+        "VK_DRIVER_FILES=",
+        "VK_ICD_FILENAMES=",
+        "CUBECL_WGPU_DEFAULT_DEVICE=Cpu",
+        "XDG_RUNTIME_DIR=",
+        "GITHUB_ENV",
+        "lvp_icd.x86_64.json",
+        "lvp_icd.json",
+        "PHYSICAL_DEVICE_TYPE_CPU",
+        "name: clean software Vulkan runtime",
+        "if: ${{ always() && steps.vulkan.outputs.runtime != '' }}",
+        "rmdir -- \"$CI_VULKAN_RUNTIME\"",
+    ] {
+        assert!(
+            cargo.contains(required),
+            "missing software Vulkan isolation: {required}"
+        );
+    }
+    let cleanup = cargo.find("name: clean software Vulkan runtime").unwrap();
+    assert!(cleanup > cargo.find("name: stable | Generate coverage").unwrap());
+}
+
+#[test]
 fn publish_job_publishes_crates_in_dependency_order() {
     let root = workspace_root();
     let workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();

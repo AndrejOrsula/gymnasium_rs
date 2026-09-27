@@ -147,13 +147,40 @@ jobs:
           cargo test --locked -p ${{ env.TUI_LIB_PACKAGE_NAME }} --no-default-features --features envs,runner --test dashboard_pty -- --nocapture
 
       ## isolated core feature profiles
-      # The self-hosted Linux image must provision Mesa/lavapipe.  CI verifies
-      # that immutable host setup rather than installing packages or changing
-      # the runner during a job.
-      - name: verify software Vulkan adapter (lavapipe)
+      # This is software Vulkan evidence. Physical GPU/browser qualification
+      # is separate; never let an arbitrary host driver select this CI backend.
+      - name: configure software Vulkan adapter (lavapipe)
+        id: vulkan
         run: |
-          command -v vulkaninfo
-          vulkaninfo --summary
+          set -euo pipefail
+          icd=
+          for candidate in /usr/share/vulkan/icd.d/lvp_icd.x86_64.json /usr/share/vulkan/icd.d/lvp_icd.json; do
+            if [[ -f "$candidate" ]]; then
+              icd="$candidate"
+              break
+            fi
+          done
+          if [[ -z "$icd" ]]; then
+            printf '%s\n' 'Missing provisioned x64 lavapipe ICD' >&2
+            exit 1
+          fi
+          export VK_DRIVER_FILES="$icd"
+          export VK_ICD_FILENAMES="$icd"
+          export CUBECL_WGPU_DEFAULT_DEVICE=Cpu
+          export XDG_RUNTIME_DIR
+          XDG_RUNTIME_DIR="$(mktemp -d "$RUNNER_TEMP/gymnasium-vulkan.XXXXXX")"
+          printf 'runtime=%s\n' "$XDG_RUNTIME_DIR" >> "$GITHUB_OUTPUT"
+          printf '%s\n' "VK_DRIVER_FILES=$VK_DRIVER_FILES" "VK_ICD_FILENAMES=$VK_ICD_FILENAMES" \
+            "CUBECL_WGPU_DEFAULT_DEVICE=$CUBECL_WGPU_DEFAULT_DEVICE" "XDG_RUNTIME_DIR=$XDG_RUNTIME_DIR" >> "$GITHUB_ENV"
+          vulkaninfo --summary > "$XDG_RUNTIME_DIR/vulkan-summary.txt"
+          cat "$XDG_RUNTIME_DIR/vulkan-summary.txt"
+          python3 - "$XDG_RUNTIME_DIR/vulkan-summary.txt" <<'PY'
+          import pathlib, re, sys
+          summary = pathlib.Path(sys.argv[1]).read_text()
+          devices = re.findall(r"deviceType\s*=\s*(\S+)", summary)
+          if not devices or set(devices) != {"PHYSICAL_DEVICE_TYPE_CPU"} or "llvmpipe" not in summary.lower():
+              raise SystemExit("Expected only the selected lavapipe CPU Vulkan adapter")
+          PY
       - name: cargo test gymnasium_core (cubecl-wgpu all targets)
         run: cargo test --locked -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features cubecl-wgpu --lib --bins --tests
       - name: cargo test gymnasium_core (python all targets)
@@ -231,6 +258,14 @@ jobs:
           token: ${{ secrets.CODECOV_TOKEN }}
           files: lcov.info
           fail_ci_if_error: false
+
+      - name: clean software Vulkan runtime
+        if: ${{ always() && steps.vulkan.outputs.runtime != '' }}
+        env:
+          CI_VULKAN_RUNTIME: ${{ steps.vulkan.outputs.runtime }}
+        run: |
+          rm -f -- "$CI_VULKAN_RUNTIME/vulkan-summary.txt"
+          rmdir -- "$CI_VULKAN_RUNTIME"
 
   # Compile the physical-browser regression surface on the declared MSRV.
   # Running them needs a browser with a physical WebGPU adapter.
