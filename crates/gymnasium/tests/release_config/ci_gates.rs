@@ -390,10 +390,7 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
     const TOOLCHAIN: &str = "dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87";
 
     for (job, cargo_marker) in [
-        (
-            "pytest",
-            "python -m maturin build --release --locked --out dist",
-        ),
+        ("pytest", "maturin build --release --locked"),
         ("wheels_sdist", "PyO3/maturin-action@"),
         ("wheels_linux", "PyO3/maturin-action@"),
         ("wheels_windows", "PyO3/maturin-action@"),
@@ -427,6 +424,74 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
                 .find("python .github/scripts/sdist_smoke.py --dist dist --version")
                 .unwrap(),
         "wheels_sdist must provision Rust before its source-build smoke test"
+    );
+}
+
+#[test]
+fn python_pytest_uses_one_owned_venv_for_candidate_wheel_testing() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let pytest = job_block(&workflow, "pytest");
+
+    for required in [
+        "runs-on: [self-hosted, Linux, X64, ubuntu-latest]",
+        "if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}",
+        "actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97",
+        "      - name: Create job-owned pytest virtual environment",
+        "venv_dir=\"$(mktemp -d \"${RUNNER_TEMP}/gymnasium-rs-pytest-venv.XXXXXX\")\"",
+        "printf 'PYTEST_VENV=%s\\n' \"${venv_dir}\" >> \"${GITHUB_ENV}\"",
+        "printf 'PYTEST_PYTHON=%s/bin/python\\n' \"${venv_dir}\" >> \"${GITHUB_ENV}\"",
+        "python -m venv \"${venv_dir}\"",
+        "\"${PYTEST_PYTHON}\" -m pip install",
+        "\"${PYTEST_PYTHON}\" -m maturin build --release --locked",
+        "--interpreter \"${PYTEST_PYTHON}\" --out dist",
+        "\"${PYTEST_PYTHON}\" -m pip install --no-cache-dir --no-deps",
+        "--force-reinstall dist/*.whl",
+        "\"${PYTEST_PYTHON}\" -m pytest",
+        "      - name: Remove job-owned pytest virtual environment",
+        "if: ${{ always() }}",
+        "\"${RUNNER_TEMP}\"/gymnasium-rs-pytest-venv.*)",
+        "rm -rf -- \"${venv_dir}\"",
+    ] {
+        assert!(
+            pytest.contains(required),
+            "pytest must install and test the candidate wheel through one owned venv: {required}"
+        );
+    }
+
+    let setup_python = pytest
+        .find("actions/setup-python@")
+        .expect("pytest should provision Python");
+    let venv = pytest
+        .find("Create job-owned pytest virtual environment")
+        .expect("pytest should create its owned venv");
+    let dependencies = pytest
+        .find("Install Python test dependencies")
+        .expect("pytest should install dependencies");
+    let build = pytest
+        .find("Build locked Python wheel")
+        .expect("pytest should build the locked wheel");
+    let install = pytest
+        .find("Install locked Python wheel")
+        .expect("pytest should install the candidate wheel");
+    let tests = pytest
+        .find("      - name: pytest\n")
+        .expect("pytest should run the Python test suite");
+    let cleanup = pytest
+        .find("Remove job-owned pytest virtual environment")
+        .expect("pytest should clean up its owned venv");
+    assert!(
+        setup_python < venv
+            && venv < dependencies
+            && dependencies < build
+            && build < install
+            && install < tests
+            && tests < cleanup,
+        "pytest venv setup, candidate build/install, tests, and cleanup must remain ordered"
+    );
+    assert!(
+        !pytest.contains("run: python -m pip install") && !pytest.contains("run: pytest\n"),
+        "pytest must not fall back to the self-hosted runner's Python or pytest executable"
     );
 }
 
@@ -866,7 +931,8 @@ fn ci_builds_are_locked_and_runtime_tests_exclude_benchmarks() {
     }
 
     assert!(
-        python_workflow.contains("python -m maturin build --release --locked --out dist")
+        python_workflow.contains("\"${PYTEST_PYTHON}\" -m maturin build --release --locked")
+            && python_workflow.contains("--interpreter \"${PYTEST_PYTHON}\" --out dist")
             && !python_workflow.contains("pip install '.[test]'")
             && !python_workflow.contains("pip install \".[test]\""),
         "Python CI must build the extension through an explicit locked Maturin command"
