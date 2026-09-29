@@ -1,0 +1,464 @@
+//! Reusable host reward functions for environment authors.
+//!
+//! A [`RewardTerm`] combines a signed weight, a [`RewardShape`] and an optional
+//! [`RewardInput`] transform. Configuration is validated once; evaluation is pure and does not
+//! change an environment, RNG or running normalizer. Shapes operate on scalar metrics supplied
+//! by the task: distances, action magnitudes, tracking errors or success indicators. Geometry,
+//! termination, physical time and curriculum decisions remain the task/caller's responsibility.
+//!
+//! ```
+//! use gymnasium_core::reward::{RewardInput, RewardShape, RewardTerm};
+//!
+//! // Full credit within 0.1 of the target; Gaussian falloff outside that band.
+//! let tracking = RewardTerm::new(2.0, RewardShape::Gaussian { scale: 0.5 })?
+//!     .with_input(RewardInput::Distance { target: 1.0, tolerance: 0.1 })?;
+//! assert_eq!(tracking.evaluate(1.0)?, 2.0);
+//!
+//! // An absolute-value penalty; its cap applies after weighting.
+//! let effort = RewardTerm::new(-0.01, RewardShape::Quadratic { limit: 1.0 })?;
+//! let reward = tracking.evaluate(1.0)? + effort.evaluate(2.0)?;
+//! assert_eq!(reward, 1.96);
+//! assert_eq!(effort.range().min, Some(-1.0));
+//!
+//! let mut batch = [0.0; 3];
+//! tracking.evaluate_batch(&[1.0, 2.0, 3.0], &mut batch)?;
+//! assert!(batch[0] > batch[1] && batch[1] > batch[2]);
+//! # Ok::<(), gymnasium_core::GymnasiumError>(())
+//! ```
+//!
+//! The weighted-kernel and explicit-bound design is informed by SRB's reward terms. This module
+//! uses host `f64` arithmetic; it is not a Torch/CubeCL kernel, an autodiff interface or an implicit
+//! tensor readback path. Use [`RewardTerm::evaluate_batch`] for host slices. Existing environments
+//! retain their own reward formulas unless their author explicitly opts into these helpers.
+//!
+//! Use [`RewardComposer`] to name and combine terms with explicit episode timing and static
+//! normalization. Detailed outcomes can be attached to [`crate::Info`] only when requested.
+
+use crate::{GymnasiumError, Result, RewardRange};
+
+mod composition;
+pub use composition::{
+    RewardComponent, RewardComposer, RewardContribution, RewardNormalization, RewardOutcome,
+    RewardTiming, MAX_REWARD_COMPONENTS, MAX_REWARD_NAME_BYTES, REWARD_BREAKDOWN_KEY,
+};
+
+/// Comparison used by a hard threshold. Equality is always an explicit choice.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Comparison {
+    Less,
+    LessEqual,
+    Greater,
+    GreaterEqual,
+}
+
+/// Direction of a logistic soft threshold.
+#[derive(Clone, Copy, Debug, Eq, PartialEq)]
+pub enum Direction {
+    Increasing,
+    Decreasing,
+}
+
+/// Optional conversion of a task metric before evaluating a reward shape.
+///
+/// Distances and thresholds use the metric's own units. Transforms perform no clipping to an
+/// environment's space and do not decide whether an episode has succeeded or ended.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+#[non_exhaustive]
+pub enum RewardInput {
+    /// Use the signed metric unchanged.
+    #[default]
+    Value,
+    /// `max(abs(value - target) - tolerance, 0)`. Tolerance must be finite and nonnegative.
+    Distance { target: f64, tolerance: f64 },
+    /// `max(value - threshold, 0)`: excess above an allowed upper bound.
+    Above { threshold: f64 },
+    /// `max(threshold - value, 0)`: shortfall below an allowed lower bound.
+    Below { threshold: f64 },
+}
+
+impl RewardInput {
+    fn validate(self) -> Result<()> {
+        match self {
+            Self::Value => Ok(()),
+            Self::Distance { target, tolerance } => {
+                finite(target, "reward target")?;
+                nonnegative(tolerance, "reward tolerance")
+            }
+            Self::Above { threshold } | Self::Below { threshold } => {
+                finite(threshold, "reward input threshold")
+            }
+        }
+    }
+
+    fn evaluate(self, value: f64) -> Result<f64> {
+        let transformed = match self {
+            Self::Value => value,
+            Self::Distance { target, tolerance } => {
+                let distance = (value - target).abs();
+                finite(distance, "reward target distance")?;
+                (distance - tolerance).max(0.0)
+            }
+            Self::Above { threshold } if value > threshold => value - threshold,
+            Self::Below { threshold } if value < threshold => threshold - value,
+            Self::Above { .. } | Self::Below { .. } => 0.0,
+        };
+        finite(transformed, "transformed reward input")?;
+        Ok(transformed)
+    }
+}
+
+/// A reward function of one transformed scalar `x` and a signed weight `w`.
+///
+/// All configuration values must be finite. Scales, radii and limits must be strictly positive;
+/// logistic sharpness may be zero. A cost's `limit` caps its **weighted contribution**, not its
+/// input. The bounded kernels have a peak of `w` at zero; a negative weight makes that peak a
+/// penalty, not a distant-error penalty. Use a cost shape for penalties that grow with error.
+#[derive(Clone, Copy, Debug, PartialEq)]
+#[non_exhaustive]
+pub enum RewardShape {
+    /// `w`, independent of the metric (which must still be finite).
+    Constant,
+    /// `clamp(w * x, -limit, limit)`. Preserves the input's sign.
+    SignedLinear { limit: f64 },
+    /// `clamp(w * abs(x), -limit, limit)`.
+    AbsoluteLinear { limit: f64 },
+    /// `clamp(w * x², -limit, limit)`.
+    Quadratic { limit: f64 },
+    /// `clamp(w * ln(cosh(x)), -limit, limit)`, evaluated without overflowing `cosh`.
+    LogCosh { limit: f64 },
+    /// `w * exp(-0.5 * (x / scale)²)`. Scale is the Gaussian standard deviation.
+    Gaussian { scale: f64 },
+    /// `w * exp(-abs(x) / scale)`.
+    Laplacian { scale: f64 },
+    /// `w * (1 - tanh(abs(x) / scale))`; this is not the reciprocal-cosh kernel.
+    OneMinusTanh { scale: f64 },
+    /// `w / (1 + (x / scale)²)`, a kernel with a slower tail than Gaussian.
+    Lorentzian { scale: f64 },
+    /// `w * (1 - (x / radius)²)²` inside `abs(x) < radius`, exactly zero outside.
+    /// Compose with [`RewardInput::Distance`] for a flat tolerance band.
+    Tukey { radius: f64 },
+    /// `w` when the comparison holds, zero otherwise.
+    Threshold {
+        threshold: f64,
+        comparison: Comparison,
+    },
+    /// `w * sigmoid(sign * (x - threshold) * sharpness)`, using a stable logistic function.
+    /// Increasing uses sign `+1`, decreasing uses `-1`; sharpness zero yields `w / 2`.
+    SoftThreshold {
+        threshold: f64,
+        sharpness: f64,
+        direction: Direction,
+    },
+}
+
+impl RewardShape {
+    fn validate(self) -> Result<()> {
+        match self {
+            Self::Constant => Ok(()),
+            Self::SignedLinear { limit }
+            | Self::AbsoluteLinear { limit }
+            | Self::Quadratic { limit }
+            | Self::LogCosh { limit } => positive(limit, "reward limit"),
+            Self::Gaussian { scale }
+            | Self::Laplacian { scale }
+            | Self::OneMinusTanh { scale }
+            | Self::Lorentzian { scale } => positive(scale, "reward scale"),
+            Self::Tukey { radius } => positive(radius, "reward radius"),
+            Self::Threshold { threshold, .. } => finite(threshold, "reward threshold"),
+            Self::SoftThreshold {
+                threshold,
+                sharpness,
+                ..
+            } => {
+                finite(threshold, "reward threshold")?;
+                nonnegative(sharpness, "reward sharpness")
+            }
+        }
+    }
+
+    fn evaluate(self, value: f64, weight: f64) -> f64 {
+        match self {
+            Self::Constant => weight,
+            Self::SignedLinear { limit } => (value * weight).clamp(-limit, limit),
+            Self::AbsoluteLinear { limit } => {
+                capped_cost(value.abs() * weight.abs(), weight, limit)
+            }
+            Self::Quadratic { limit } => {
+                // Weight before the second multiplication: x² may overflow (or underflow)
+                // even when the weighted square is representable. A resulting infinity is a
+                // legitimately saturated nonnegative cost, never an unchecked NaN.
+                let magnitude = (weight.abs() * value.abs()) * value.abs();
+                capped_cost(magnitude, weight, limit)
+            }
+            Self::LogCosh { limit } => {
+                let x = value.abs();
+                let magnitude = if x < 1e-8 {
+                    // ln(cosh(x)) = x²/2 + O(x⁴). The omitted correction is below f64
+                    // precision here. Weight first to retain representable tiny-input costs.
+                    ((weight.abs() * x) * x) * 0.5
+                } else {
+                    let log_cosh = if x < 1.0 {
+                        // cosh(x) - 1 = 2*sinh(x/2)² avoids cancellation near zero.
+                        (2.0 * (x * 0.5).sinh().powi(2)).ln_1p()
+                    } else {
+                        x + (-2.0 * x).exp().ln_1p() - std::f64::consts::LN_2
+                    };
+                    log_cosh * weight.abs()
+                };
+                capped_cost(magnitude, weight, limit)
+            }
+            Self::Gaussian { scale } => {
+                let ratio = value / scale;
+                weighted_exp(-0.5 * ratio * ratio, weight)
+            }
+            Self::Laplacian { scale } => weighted_exp(-value.abs() / scale, weight),
+            Self::OneMinusTanh { scale } => {
+                let ratio = value.abs() / scale;
+                if ratio < 0.5 {
+                    (1.0 - ratio.tanh()) * weight
+                } else {
+                    // 1 - tanh(x) = 2*exp(-2x)/(1+exp(-2x)). Avoid subtracting a
+                    // rounded-to-one tanh and retain a representable weighted tail.
+                    let exponent = -2.0 * ratio;
+                    weighted_exp(exponent, weight) * (2.0 / (1.0 + exponent.exp()))
+                }
+            }
+            Self::Lorentzian { scale } => {
+                if value.abs() <= scale {
+                    let ratio = value / scale;
+                    weight / (1.0 + ratio * ratio)
+                } else {
+                    // Use the reciprocal ratio in the tail and multiply the weight first;
+                    // either x/scale or its square can overflow while the reward stays finite.
+                    let inverse = scale / value.abs();
+                    ((weight * inverse) * inverse) / (1.0 + inverse * inverse)
+                }
+            }
+            Self::Tukey { radius } => {
+                let ratio = value.abs() / radius;
+                if ratio >= 1.0 {
+                    0.0
+                } else {
+                    (1.0 - ratio * ratio).powi(2) * weight
+                }
+            }
+            Self::Threshold {
+                threshold,
+                comparison,
+            } => {
+                let matches = match comparison {
+                    Comparison::Less => value < threshold,
+                    Comparison::LessEqual => value <= threshold,
+                    Comparison::Greater => value > threshold,
+                    Comparison::GreaterEqual => value >= threshold,
+                };
+                if matches {
+                    weight
+                } else {
+                    0.0
+                }
+            }
+            Self::SoftThreshold {
+                threshold,
+                sharpness,
+                direction,
+            } => {
+                if sharpness == 0.0 {
+                    return weight * 0.5;
+                }
+                let delta = match direction {
+                    Direction::Increasing => value - threshold,
+                    Direction::Decreasing => threshold - value,
+                };
+                let x = if delta.is_finite() {
+                    delta * sharpness
+                } else {
+                    // Opposite large operands may overflow before a tiny slope is applied.
+                    // In this branch the scaled operands also have opposite signs, so their
+                    // subtraction cannot create infinity-minus-infinity cancellation.
+                    match direction {
+                        Direction::Increasing => value * sharpness - threshold * sharpness,
+                        Direction::Decreasing => threshold * sharpness - value * sharpness,
+                    }
+                };
+                if x >= 0.0 {
+                    weight / (1.0 + (-x).exp())
+                } else {
+                    weighted_exp(x, weight) / (1.0 + x.exp())
+                }
+            }
+        }
+    }
+}
+
+/// A validated weighted reward term, with pure scalar and host-batch evaluation.
+///
+/// Configuration is private and copied by value; there is no mutable normalization-bound cache.
+/// Non-finite samples are rejected even when the weight is zero. Disabled terms otherwise skip
+/// their input transform and shape. Arithmetic follows host `f64` rounding/underflow behavior;
+/// this API does not promise bitwise transcendental parity across architectures.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct RewardTerm {
+    weight: f64,
+    shape: RewardShape,
+    input: RewardInput,
+}
+
+impl RewardTerm {
+    /// Create a term that directly consumes the signed metric.
+    /// Invalid shape configuration is rejected even for a disabled (zero-weight) term.
+    pub fn new(weight: f64, shape: RewardShape) -> Result<Self> {
+        finite(weight, "reward weight")?;
+        shape.validate()?;
+        Ok(Self {
+            weight,
+            shape,
+            input: RewardInput::Value,
+        })
+    }
+
+    /// Return a term with a validated input transform. Shape thresholds then apply to the
+    /// transformed input, not to the original metric.
+    pub fn with_input(mut self, input: RewardInput) -> Result<Self> {
+        input.validate()?;
+        self.input = input;
+        Ok(self)
+    }
+
+    #[must_use]
+    pub const fn weight(&self) -> f64 {
+        self.weight
+    }
+
+    #[must_use]
+    pub const fn shape(&self) -> RewardShape {
+        self.shape
+    }
+
+    #[must_use]
+    pub const fn input(&self) -> RewardInput {
+        self.input
+    }
+
+    /// Whether this term has a nonzero weight.
+    #[must_use]
+    pub fn enabled(&self) -> bool {
+        self.weight != 0.0
+    }
+
+    /// Conservative finite bounds of the weighted/capped contribution.
+    ///
+    /// The returned [`RewardRange`] always has both endpoints. Bounds can be loose after an
+    /// input transform, and separately reported extremes need not be jointly attainable when
+    /// combining several terms. Disabled terms have exactly `[0, 0]`.
+    #[must_use]
+    pub fn range(&self) -> RewardRange {
+        let (min, max) = if self.enabled() {
+            match self.shape {
+                RewardShape::Constant => (self.weight, self.weight),
+                RewardShape::SignedLinear { limit } => (-limit, limit),
+                RewardShape::AbsoluteLinear { limit }
+                | RewardShape::Quadratic { limit }
+                | RewardShape::LogCosh { limit } => {
+                    if self.weight < 0.0 {
+                        (-limit, 0.0)
+                    } else {
+                        (0.0, limit)
+                    }
+                }
+                _ => (self.weight.min(0.0), self.weight.max(0.0)),
+            }
+        } else {
+            (0.0, 0.0)
+        };
+        RewardRange {
+            min: Some(min),
+            max: Some(max),
+        }
+    }
+
+    /// Evaluate one finite task metric.
+    ///
+    /// An input transform whose subtraction cannot be represented by `f64` is rejected. Explicit
+    /// cost caps saturate overflowing weighted magnitudes; bounded kernels saturate at their
+    /// mathematical tails. NaN is never hidden by a clamp or a zero weight.
+    pub fn evaluate(&self, value: f64) -> Result<f64> {
+        finite(value, "reward input")?;
+        if !self.enabled() {
+            return Ok(0.0);
+        }
+        let input = self.input.evaluate(value)?;
+        let reward = self.shape.evaluate(input, self.weight);
+        finite(reward, "reward output")?;
+        Ok(reward)
+    }
+
+    /// Evaluate a host slice into an equally sized output slice, without allocating.
+    ///
+    /// Empty slices succeed. Length, every input and all arithmetic are validated before any
+    /// output is written. Failure therefore leaves the entire output unchanged, including on a
+    /// late invalid sample. This operation performs no device synchronization or readback.
+    pub fn evaluate_batch(&self, values: &[f64], output: &mut [f64]) -> Result<()> {
+        if values.len() != output.len() {
+            return Err(GymnasiumError::ValueError(format!(
+                "reward batch requires equal input/output lengths, got {} and {}",
+                values.len(),
+                output.len()
+            )));
+        }
+        for &value in values {
+            self.evaluate(value)?;
+        }
+        for (&value, out) in values.iter().zip(output) {
+            *out = self
+                .evaluate(value)
+                .expect("pure reward evaluation was validated before writing");
+        }
+        Ok(())
+    }
+}
+
+fn capped_cost(magnitude: f64, weight: f64, limit: f64) -> f64 {
+    // Every producer uses nonnegative arithmetic on validated inputs. Preserve NaN should that
+    // invariant ever regress, so the public result validator rejects it instead of hiding it.
+    magnitude.clamp(0.0, limit).copysign(weight)
+}
+
+fn weighted_exp(exponent: f64, weight: f64) -> f64 {
+    let kernel = exponent.exp();
+    if kernel < f64::MIN_POSITIVE && weight.abs() > 1.0 {
+        // Avoid losing a representable weighted result by underflowing its unit kernel first.
+        // Every caller supplies a nonpositive exponent, so weight*half cannot overflow.
+        let half = (exponent * 0.5).exp();
+        (weight * half) * half
+    } else {
+        weight * kernel
+    }
+}
+
+fn finite(value: f64, name: &str) -> Result<()> {
+    if !value.is_finite() {
+        return Err(GymnasiumError::ValueError(format!("{name} must be finite")));
+    }
+    Ok(())
+}
+
+fn positive(value: f64, name: &str) -> Result<()> {
+    finite(value, name)?;
+    if value <= 0.0 {
+        return Err(GymnasiumError::ValueError(format!(
+            "{name} must be positive"
+        )));
+    }
+    Ok(())
+}
+
+fn nonnegative(value: f64, name: &str) -> Result<()> {
+    finite(value, name)?;
+    if value < 0.0 {
+        return Err(GymnasiumError::ValueError(format!(
+            "{name} must be nonnegative"
+        )));
+    }
+    Ok(())
+}

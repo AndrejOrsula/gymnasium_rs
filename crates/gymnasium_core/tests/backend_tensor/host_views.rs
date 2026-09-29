@@ -397,15 +397,31 @@ fn numpy_fortran_contiguous_array_has_no_borrowed_host_view() {
     });
 }
 
-// NOTE: a burn dtype-mismatch test was written and then REMOVED. The
-// only way to build a `BurnTensor<f32>` holding F64 `TensorData` is
-// `BurnTensor::<f32>::from_ranked` over a second backend instantiation
-// (`NdArray<f64>`), and instantiating that backend flips burn 0.21's global
-// default float dtype for the whole test binary — it made the pre-existing
-// `burn_ndarray_float_tensors_expose_metadata_spaces_and_batches` fail with
-// `expected F64, got F32`. The mismatch path is covered by construction
-// instead: `with_host_read` is `TensorData::as_slice`, exactly what the
-// already-tested `to_vec` is built on, so both fail identically.
+#[cfg(feature = "burn")]
+#[test]
+fn burn_host_views_reject_unchecked_dtype_mismatch_without_calling_closures() {
+    use gymnasium_core::{BurnTensor, GymnasiumError};
+    type Ranked = burn::tensor::Tensor<burn_ndarray::NdArray<f32>, 1>;
+    let values = vec![1.0 + 2.0_f64.powi(-40), 1.0e100];
+    // Per-tensor dtype avoids changing the backend's global device policy.
+    let ranked = Ranked::from_data(
+        burn::tensor::TensorData::new(values.clone(), [2]),
+        (&burn_ndarray::NdArrayDevice::Cpu, burn::tensor::DType::F64),
+    );
+    let mut host = BurnTensor::<f32>::from_ranked(ranked);
+    let called = std::cell::Cell::new(false);
+    assert!(matches!(
+        host.with_host_read(|_| called.set(true)),
+        Err(GymnasiumError::TypeError(_))
+    ));
+    assert!(matches!(
+        host.with_host_write(|_| called.set(true)),
+        Err(GymnasiumError::TypeError(_))
+    ));
+    assert!(!called.get());
+    assert_eq!(host.as_data().dtype, burn::tensor::DType::F64);
+    assert_eq!(host.as_data().to_vec::<f64>().unwrap(), values);
+}
 
 #[cfg(feature = "burn")]
 #[test]

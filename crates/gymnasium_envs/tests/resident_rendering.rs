@@ -385,3 +385,295 @@ fn cart_pixel_projection_preserves_defaults_and_lookahead_at_nonzero_states() {
         assert_eq!(actual, expected, "short/long nonzero raster, seed {seed}");
     }
 }
+
+// Third-party implementations exercise the default host helpers independently of
+// built-in constructors, which already validate their fixed layouts.
+mod external_host_helpers {
+    use cubecl::prelude::*;
+    use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+    use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult};
+    use gymnasium_envs::{DeviceStep, ResidentContinuousEnv, ResidentPixelEnv};
+    use std::cell::Cell;
+
+    struct Provider {
+        lanes: usize,
+        device: WgpuDevice,
+        output: Option<CubeClWgpuBuffer>,
+        producer_calls: Cell<usize>,
+        device_calls: Cell<usize>,
+        action: Option<CubeClWgpuBuffer>,
+    }
+
+    impl Provider {
+        fn new(lanes: usize, device: WgpuDevice) -> Self {
+            Self {
+                lanes,
+                device,
+                output: None,
+                producer_calls: Cell::new(0),
+                device_calls: Cell::new(0),
+                action: None,
+            }
+        }
+
+        fn device(&self) -> &WgpuDevice {
+            self.device_calls.set(self.device_calls.get() + 1);
+            &self.device
+        }
+
+        fn output(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+            self.producer_calls.set(self.producer_calls.get() + 1);
+            self.output
+                .clone()
+                .ok_or_else(|| GymnasiumError::ValueError("fixture producer reached".to_string()))
+        }
+
+        fn step(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+            self.action = Some(action);
+            Err(GymnasiumError::ValueError(
+                "fixture checked step reached".to_string(),
+            ))
+        }
+
+        fn assert_unreached(&self, result: GymnasiumResult<impl Sized>) {
+            assert!(matches!(result, Err(GymnasiumError::ValueError(_))));
+            assert_eq!(self.producer_calls.get(), 0, "lease producer was called");
+            assert_eq!(self.device_calls.get(), 0, "device was requested");
+            assert!(self.action.is_none(), "checked step was called");
+        }
+    }
+
+    struct Continuous<const OBS: usize, const ACT: usize>(Provider);
+
+    impl<const OBS: usize, const ACT: usize> ResidentContinuousEnv for Continuous<OBS, ACT> {
+        const OBS_DIM: usize = OBS;
+        const ACT_DIM: usize = ACT;
+        const ACTION_LOW: f32 = -1.0;
+        const ACTION_HIGH: f32 = 1.0;
+        const ACTION_LOW_PER_DIM: &'static [f32] = &[-1.0; ACT];
+        const ACTION_HIGH_PER_DIM: &'static [f32] = &[1.0; ACT];
+        const MAX_EPISODE_STEPS: usize = 10;
+
+        fn try_new_on(lanes: usize, _seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+            Ok(Self(Provider::new(lanes, device)))
+        }
+
+        fn num_envs(&self) -> usize {
+            self.0.lanes
+        }
+
+        fn device(&self) -> &WgpuDevice {
+            self.0.device()
+        }
+
+        fn reset(&mut self) {}
+
+        fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+            self.0.output()
+        }
+
+        fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+            self.0.step(action)
+        }
+    }
+
+    struct Pixel<const C: usize, const H: usize, const W: usize>(Provider);
+
+    impl<const C: usize, const H: usize, const W: usize> ResidentPixelEnv for Pixel<C, H, W> {
+        const N_ACTIONS: usize = 2;
+        const RENDER_C: usize = C;
+        const RENDER_H: usize = H;
+        const RENDER_W: usize = W;
+
+        fn try_new_on(lanes: usize, _seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+            Ok(Self(Provider::new(lanes, device)))
+        }
+
+        fn num_envs(&self) -> usize {
+            self.0.lanes
+        }
+
+        fn device(&self) -> &WgpuDevice {
+            self.0.device()
+        }
+
+        fn reset_env(&mut self) {}
+
+        fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+            self.0.output()
+        }
+
+        fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+            self.0.step(action)
+        }
+    }
+
+    fn lease(shape: Vec<usize>, dtype: DeviceDType) -> CubeClWgpuBuffer {
+        let device = WgpuDevice::default();
+        let client = WgpuRuntime::client(&device);
+        // Both element types have the same size. The actual bytes represent
+        // values of the declared type; no unsafe device-provenance forgery.
+        let handle = match dtype {
+            DeviceDType::F32 => client.create_from_slice(f32::as_bytes(&[0.0, 0.25, 0.5, 1.0])),
+            DeviceDType::U32 => client.create_from_slice(u32::as_bytes(&[0, 1, 2, 3])),
+            other => panic!("unexpected test dtype {other:?}"),
+        };
+        // SAFETY: the handle was allocated by the runtime client for `device`.
+        unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, device) }
+            .expect("small four-element test lease")
+    }
+
+    fn assert_metadata_error(result: GymnasiumResult<impl Sized>, field: &str) {
+        let Err(GymnasiumError::ValueError(message)) = result else {
+            panic!("expected a typed {field} admission error");
+        };
+        assert!(message.contains(field), "{message}");
+    }
+
+    #[test]
+    fn continuous_host_readback_rejects_same_count_wrong_shape() {
+        let mut env = Continuous::<2, 1>::try_new(2, 0).unwrap();
+        env.0.output = Some(lease(vec![1, 4], DeviceDType::F32));
+        assert_metadata_error(env.lane_observations(), "shape");
+    }
+
+    #[test]
+    fn continuous_host_readback_rejects_wrong_dtype() {
+        let mut env = Continuous::<2, 1>::try_new(2, 0).unwrap();
+        env.0.output = Some(lease(vec![2, 2], DeviceDType::U32));
+        assert_metadata_error(env.lane_observations(), "dtype");
+    }
+
+    #[test]
+    fn continuous_host_readback_rejects_other_device() {
+        let mut env =
+            Continuous::<2, 1>::try_new_on(2, 0, WgpuDevice::DiscreteGpu(usize::MAX)).unwrap();
+        env.0.output = Some(lease(vec![2, 2], DeviceDType::F32));
+        assert_metadata_error(env.lane_observations(), "device");
+    }
+
+    #[test]
+    fn pixel_host_readback_rejects_same_count_wrong_shape() {
+        let mut env = Pixel::<1, 1, 2>::try_new(2, 0).unwrap();
+        env.0.output = Some(lease(vec![1, 1, 2, 2], DeviceDType::F32));
+        assert_metadata_error(env.render_frames(), "shape");
+    }
+
+    #[test]
+    fn pixel_host_readback_rejects_wrong_dtype() {
+        let mut env = Pixel::<1, 1, 2>::try_new(2, 0).unwrap();
+        env.0.output = Some(lease(vec![2, 1, 1, 2], DeviceDType::U32));
+        assert_metadata_error(env.render_frames(), "dtype");
+    }
+
+    #[test]
+    fn pixel_host_readback_rejects_other_device() {
+        let mut env =
+            Pixel::<1, 1, 2>::try_new_on(2, 0, WgpuDevice::DiscreteGpu(usize::MAX)).unwrap();
+        env.0.output = Some(lease(vec![2, 1, 1, 2], DeviceDType::F32));
+        assert_metadata_error(env.render_frames(), "device");
+    }
+
+    #[test]
+    fn host_readbacks_preserve_values_and_lane_order() {
+        let mut continuous = Continuous::<2, 1>::try_new(2, 0).unwrap();
+        continuous.0.output = Some(lease(vec![2, 2], DeviceDType::F32));
+        assert_eq!(
+            continuous.lane_observations().unwrap(),
+            [vec![0.0, 0.25], vec![0.5, 1.0]]
+        );
+        let mut pixel = Pixel::<1, 1, 2>::try_new(2, 0).unwrap();
+        pixel.0.output = Some(lease(vec![2, 1, 1, 2], DeviceDType::F32));
+        let frames = pixel.render_frames().unwrap();
+        assert_eq!(
+            frames,
+            [
+                gymnasium_core::RenderFrame::rgb_array(vec![0, 0, 0, 64, 64, 64], 2, 1).unwrap(),
+                gymnasium_core::RenderFrame::rgb_array(vec![128, 128, 128, 255, 255, 255], 2, 1)
+                    .unwrap(),
+            ]
+        );
+    }
+
+    fn bad_observation_shape<const OBS: usize>(lanes: usize) {
+        let env = Continuous::<OBS, 1>::try_new(lanes, 0).unwrap();
+        env.0.assert_unreached(env.lane_observations());
+    }
+
+    #[test]
+    fn observation_geometry_fails_before_producer_or_device_calls() {
+        bad_observation_shape::<2>(0);
+        bad_observation_shape::<0>(2);
+        bad_observation_shape::<2>(usize::MAX / 2 + 1);
+        bad_observation_shape::<1>(usize::MAX / 4 + 1);
+    }
+
+    fn bad_pixel_shape<const C: usize, const H: usize, const W: usize>(lanes: usize) {
+        let env = Pixel::<C, H, W>::try_new(lanes, 0).unwrap();
+        env.0.assert_unreached(env.render_frames());
+    }
+
+    #[test]
+    fn pixel_geometry_fails_before_producer_or_device_calls() {
+        bad_pixel_shape::<1, 1, 1>(0);
+        bad_pixel_shape::<0, 1, 1>(1);
+        bad_pixel_shape::<1, 0, 1>(1);
+        bad_pixel_shape::<1, 1, 0>(1);
+        bad_pixel_shape::<4, 1, 1>(1);
+        bad_pixel_shape::<1, { usize::MAX }, 2>(1);
+        bad_pixel_shape::<2, 1, { usize::MAX / 2 + 1 }>(1);
+        bad_pixel_shape::<1, 1, 2>(usize::MAX);
+        bad_pixel_shape::<1, 1, { usize::MAX / 3 + 1 }>(1);
+        bad_pixel_shape::<1, 1, { usize::MAX / 4 + 1 }>(1);
+    }
+
+    fn bad_action_shape<const ACT: usize>(lanes: usize) {
+        let mut env = Continuous::<1, ACT>::try_new(lanes, 0).unwrap();
+        let result = env.step_host_actions(&[]);
+        env.0.assert_unreached(result);
+    }
+
+    #[test]
+    fn host_action_geometry_fails_before_upload_or_step() {
+        bad_action_shape::<2>(usize::MAX / 2 + 1);
+        bad_action_shape::<1>(usize::MAX / 4 + 1);
+        bad_action_shape::<1>(0);
+        bad_action_shape::<0>(2);
+        bad_action_shape::<2>(2); // wrong length for a valid layout
+        let mut pixel = Pixel::<1, 1, 2>::try_new(0, 0).unwrap();
+        let result = pixel.step_host_actions(&[]);
+        pixel.0.assert_unreached(result);
+        let mut pixel = Pixel::<1, 1, 2>::try_new(2, 0).unwrap();
+        let result = pixel.step_host_actions(&[0]);
+        pixel.0.assert_unreached(result);
+    }
+
+    #[test]
+    fn host_actions_reach_checked_step_with_exact_values_and_metadata() {
+        let client = WgpuRuntime::client(&WgpuDevice::default());
+        let mut continuous = Continuous::<2, 2>::try_new(2, 0).unwrap();
+        let actions = [-1.0, -0.5, 0.25, 1.0];
+        let error = continuous.step_host_actions(&actions).unwrap_err();
+        assert!(error.to_string().contains("fixture checked step reached"));
+        let action = continuous.0.action.unwrap();
+        action
+            .expect(&[2, 2], DeviceDType::F32, &WgpuDevice::default())
+            .unwrap();
+        assert_eq!(
+            f32::from_bytes(&client.read_one(action.into_handle()).unwrap()),
+            actions
+        );
+
+        let mut pixel = Pixel::<1, 1, 2>::try_new(2, 0).unwrap();
+        let error = pixel.step_host_actions(&[0, 1]).unwrap_err();
+        assert!(error.to_string().contains("fixture checked step reached"));
+        let action = pixel.0.action.unwrap();
+        action
+            .expect(&[2], DeviceDType::U32, &WgpuDevice::default())
+            .unwrap();
+        assert_eq!(
+            u32::from_bytes(&client.read_one(action.into_handle()).unwrap()),
+            [0, 1]
+        );
+    }
+}

@@ -315,6 +315,128 @@ fn text_codec_rejects_wrong_length_before_assignment() {
 }
 
 #[test]
+fn schema_edits_leave_the_flat_vector_unchanged_after_late_map_failure() {
+    for rejected in [
+        BTreeMap::from([
+            ("power".to_owned(), InfoValue::F64(0.2)),
+            ("reset_high".to_owned(), InfoValue::F64(f64::NAN)),
+        ]),
+        BTreeMap::from([
+            ("power".to_owned(), InfoValue::F64(0.2)),
+            ("reset_high".to_owned(), InfoValue::F64(99.0)),
+        ]),
+        BTreeMap::from([
+            ("power".to_owned(), InfoValue::F64(0.2)),
+            (
+                "reset_high".to_owned(),
+                InfoValue::String("invalid".to_owned()),
+            ),
+        ]),
+        BTreeMap::from([
+            ("power".to_owned(), InfoValue::F64(0.2)),
+            ("unknown".to_owned(), InfoValue::F64(1.0)),
+        ]),
+    ] {
+        let mut values = CartParams::defaults().to_values();
+        let before = values.clone();
+        assert!(SCHEMA.apply_map(&mut values, &rejected, true).is_err());
+        assert_eq!(
+            values, before,
+            "rejected map published an earlier assignment"
+        );
+    }
+}
+
+#[test]
+fn schema_edits_leave_the_flat_vector_unchanged_after_late_text_failure() {
+    for rejected in [
+        "power=0.2 reset_high=NaN",
+        "power=0.2 reset_high=99",
+        "power=0.2 reset_high=invalid",
+        "power=0.2 max_lanes=16",
+        "power=0.2 unknown=1",
+        "power=0.2 broken",
+    ] {
+        let mut values = CartParams::defaults().to_values();
+        let before = values.clone();
+        assert!(SCHEMA.apply_text(&mut values, rejected, true).is_err());
+        assert_eq!(
+            values, before,
+            "rejected text published an earlier assignment"
+        );
+    }
+}
+
+#[test]
+fn schema_edits_preserve_alias_assignment_order_and_untouched_fields() {
+    const FIELDS: &[ParamField] = &[
+        ParamField::new("power", ParamKind::F64, 0.0, (0.0, 10.0)).with_aliases(&["p"]),
+        ParamField::new("untouched", ParamKind::F64, 4.0, (0.0, 10.0)),
+    ];
+    let schema = ParamSchema::new(FIELDS);
+    let mut values = schema.default_values();
+    schema
+        .apply_map(
+            &mut values,
+            &BTreeMap::from([
+                ("power".to_owned(), InfoValue::F64(2.0)),
+                ("p".to_owned(), InfoValue::F64(1.0)),
+            ]),
+            true,
+        )
+        .unwrap();
+    assert_eq!(values, [2.0, 4.0]); // Map iteration places "power" after "p".
+    schema.apply_text(&mut values, "power=2,p=1", true).unwrap();
+    assert_eq!(values, [1.0, 4.0]); // Text retains assignment order.
+    let before = values.clone();
+    assert!(schema
+        .apply_text(&mut values, "p=3,power=invalid", true)
+        .is_err());
+    assert_eq!(values, before);
+}
+
+#[test]
+fn default_distributions_support_pinned_float_and_boolean_ranges() {
+    for (name, field, expected) in [
+        ("real", CODEC_FIELDS[0].with_default_range(1.5, 1.5), 1.5),
+        ("enabled", CODEC_FIELDS[2].with_default_range(1.0, 1.0), 1.0),
+        ("enabled", CODEC_FIELDS[2].with_default_range(0.0, 0.0), 0.0),
+    ] {
+        let sampler = ParamSampler::<CodecParams>::new()
+            .with(name, ParamDistribution::from_field(&field))
+            .unwrap();
+        let mut rng = SamplerRng::seed_from_u64(37);
+        for _ in 0..64 {
+            let candidate = sampler.sample(&CodecParams::defaults(), &mut rng).unwrap();
+            let actual = if name == "real" {
+                candidate.real
+            } else {
+                f64::from(u8::from(candidate.enabled))
+            };
+            assert_eq!(actual, expected);
+        }
+    }
+}
+
+#[test]
+fn default_distributions_keep_integer_samples_inside_fractional_ranges() {
+    let field = CODEC_FIELDS[1].with_default_range(1.2, 2.8);
+    let sampler = ParamSampler::<CodecParams>::new()
+        .with("count", ParamDistribution::from_field(&field))
+        .unwrap();
+    let mut rng = SamplerRng::seed_from_u64(37);
+    for _ in 0..64 {
+        assert_eq!(
+            sampler
+                .sample(&CodecParams::defaults(), &mut rng)
+                .unwrap()
+                .count,
+            2
+        );
+    }
+}
+
+#[test]
 fn every_transport_kind_accepts_exact_values_and_rejects_lossy_values_atomically() {
     CODEC_SCHEMA.validate_schema().unwrap();
 

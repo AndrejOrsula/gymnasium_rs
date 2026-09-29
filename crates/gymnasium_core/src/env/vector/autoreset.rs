@@ -694,7 +694,7 @@ where
             }
         }
 
-        let observations_result =
+        let observations_result = catch_provider_call(EnvironmentOperation::Reset, || {
             batch_tensors::<E::DType, E::TensorLike>((0..num_envs).map(|worker_index| {
                 if reset_mask[worker_index] {
                     reset_observations[worker_index]
@@ -705,7 +705,8 @@ where
                         .as_ref()
                         .expect("unreset observations were preflighted")
                 }
-            }));
+            }))
+        });
         let observations = match observations_result {
             Ok(observations) => observations,
             Err(source) => {
@@ -739,7 +740,9 @@ where
             infos,
             reset_mask,
         };
-        if let Err(source) = reset_return.validate_for(self) {
+        if let Err(source) = catch_provider_call(EnvironmentOperation::Reset, || {
+            reset_return.validate_for(self)
+        }) {
             self.poisoned = true;
             return Err(vector_operation_error(
                 VectorOperation::Reset,
@@ -1114,27 +1117,30 @@ where
             }
         }
 
-        let batched_observations =
-            match batch_tensors::<E::DType, E::TensorLike>(observations.iter()) {
-                Ok(observations) => observations,
-                Err(source) => {
-                    self.poisoned = true;
-                    return Err(vector_operation_error(
-                        VectorOperation::Step,
-                        None,
-                        committed_workers,
-                        MutationDisposition::Poisoned,
-                        source,
-                    ));
-                }
-            };
+        let batched_observations = match catch_provider_call(EnvironmentOperation::Step, || {
+            batch_tensors::<E::DType, E::TensorLike>(observations.iter())
+        }) {
+            Ok(observations) => observations,
+            Err(source) => {
+                self.poisoned = true;
+                return Err(vector_operation_error(
+                    VectorOperation::Step,
+                    None,
+                    committed_workers,
+                    MutationDisposition::Poisoned,
+                    source,
+                ));
+            }
+        };
         let final_observations = if any_final_observation {
             let final_observation_values = final_observation_values.as_ref();
-            match batch_tensors::<E::DType, E::TensorLike>((0..num_envs).map(|worker_index| {
-                final_observation_values
-                    .and_then(|values| values[worker_index].as_ref())
-                    .unwrap_or(&observations[worker_index])
-            })) {
+            match catch_provider_call(EnvironmentOperation::Step, || {
+                batch_tensors::<E::DType, E::TensorLike>((0..num_envs).map(|worker_index| {
+                    final_observation_values
+                        .and_then(|values| values[worker_index].as_ref())
+                        .unwrap_or(&observations[worker_index])
+                }))
+            }) {
                 Ok(observations) => Some(observations),
                 Err(source) => {
                     self.poisoned = true;
@@ -1189,7 +1195,9 @@ where
             final_observations,
             final_infos,
         };
-        if let Err(source) = step_return.validate_for(self) {
+        if let Err(source) = catch_provider_call(EnvironmentOperation::Step, || {
+            step_return.validate_for(self)
+        }) {
             self.poisoned = true;
             return Err(vector_operation_error(
                 VectorOperation::Step,
@@ -1459,8 +1467,9 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
 
     /// Retarget every lane from one parameter set per lane.
     ///
-    /// Preflight rejection leaves every lane unchanged. A provider failure during
-    /// commit reports completed workers and poisons the aggregate; no rollback is attempted.
+    /// Preflight, including copying every candidate, leaves every lane unchanged on rejection.
+    /// A provider failure during commit reports completed workers and poisons the aggregate;
+    /// no rollback is attempted.
     pub fn set_all_params(&mut self, params: &[E::Params]) -> Result<()> {
         self.ensure_params_allowed()?;
         if params.len() != self.envs.len() {
@@ -1479,9 +1488,24 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
         for (worker_index, candidate) in params.iter().enumerate() {
             self.preflight_params(worker_index, candidate)?;
         }
-        let mut committed_workers = Vec::with_capacity(params.len());
+        let mut prepared = Vec::with_capacity(params.len());
         for (worker_index, candidate) in params.iter().enumerate() {
-            self.commit_params(worker_index, candidate.clone(), &mut committed_workers)?;
+            let candidate =
+                catch_provider_call(EnvironmentOperation::SetParams, || Ok(candidate.clone()))
+                    .map_err(|source| {
+                        vector_operation_error(
+                            VectorOperation::SetParams,
+                            Some(worker_index),
+                            Vec::new(),
+                            MutationDisposition::Unchanged,
+                            source,
+                        )
+                    })?;
+            prepared.push(candidate);
+        }
+        let mut committed_workers = Vec::with_capacity(params.len());
+        for (worker_index, candidate) in prepared.into_iter().enumerate() {
+            self.commit_params(worker_index, candidate, &mut committed_workers)?;
         }
         Ok(())
     }
@@ -1494,8 +1518,12 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
         self.ensure_params_allowed()?;
         let mut updated = Vec::with_capacity(self.envs.len());
         for (worker_index, env) in self.envs.iter().enumerate() {
-            let mut params = env.params().clone();
-            params.apply_map(map, true).map_err(|source| {
+            let params = catch_provider_call(EnvironmentOperation::SetParams, || {
+                let mut params = env.params().clone();
+                params.apply_map(map, true)?;
+                Ok(params)
+            })
+            .map_err(|source| {
                 vector_operation_error(
                     VectorOperation::SetParams,
                     Some(worker_index),
@@ -1531,8 +1559,12 @@ impl<E: Env + crate::ParameterizedEnv> SyncVectorEnv<E> {
                 )),
             )
         })?;
-        let mut params = current.params().clone();
-        params.apply_map(map, true).map_err(|source| {
+        let params = catch_provider_call(EnvironmentOperation::SetParams, || {
+            let mut params = current.params().clone();
+            params.apply_map(map, true)?;
+            Ok(params)
+        })
+        .map_err(|source| {
             vector_operation_error(
                 VectorOperation::SetParams,
                 Some(worker_index),

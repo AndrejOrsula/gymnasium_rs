@@ -187,7 +187,9 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for DictSpace<A, T> {
                 self.entries.len() == entries.len()
                     && self.entries.iter().zip(entries).all(
                         |((key, member), (other_key, semantics))| {
-                            key == other_key && member.matches_semantics(semantics)
+                            key == other_key
+                                && semantics.matches_tensor_shape(member.shape())
+                                && member.matches_semantics(semantics)
                         },
                     )
             }

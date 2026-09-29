@@ -22,10 +22,12 @@ pub struct JsonlTrajectoryWriter<W: Write> {
 /// Streaming reader for batches written by [`JsonlTrajectoryWriter`].
 ///
 /// Appended files are returned one batch at a time. Physical blank lines are
-/// ignored but still count toward line-numbered diagnostics. A physical I/O or
-/// size-limit error terminally invalidates this reader because part of the
-/// offending line may already have been consumed; later reads fail instead of
-/// interpreting a suffix as a new record.
+/// ignored but still count toward line-numbered diagnostics. Any error returned
+/// by [`Self::next_record`] or [`Self::next_batch`] terminally invalidates this
+/// reader. Later reads fail without consuming more input or buffered lookahead;
+/// a rejected header or record cannot admit subsequent episodes under an invalid
+/// batch context. The first error retains its original details and location.
+/// Use [`Self::into_inner`] for inspection or explicit reader reconstruction.
 pub struct JsonlTrajectoryReader<B: BufRead> {
     reader: B,
     line: Vec<u8>,
@@ -35,8 +37,13 @@ pub struct JsonlTrajectoryReader<B: BufRead> {
     episode_count: usize,
     limits: DatasetLimits,
     saw_metadata: bool,
-    physical_read_failed: bool,
+    read_failure: Option<JsonlReadFailure>,
     pending_metadata: Option<(DatasetMetadata, JsonlRecordLocation)>,
+}
+
+enum JsonlReadFailure {
+    Physical,
+    Record,
 }
 
 /// Physical location of one record inside a trajectory JSONL stream.
@@ -224,7 +231,6 @@ where
             Ok(()) => {
                 tracing::debug!(
                     format = "jsonl",
-                    env_id = batch.metadata().env_id(),
                     episode_count = batch.len(),
                     "trajectory batch write completed"
                 );
@@ -308,12 +314,12 @@ where
             episode_count: 0,
             limits: limits.into(),
             saw_metadata: false,
-            physical_read_failed: false,
+            read_failure: None,
             pending_metadata: None,
         }
     }
 
-    /// Replaces this reader's resource budget.
+    /// Replaces this reader's resource budget without clearing a previous read failure.
     #[must_use]
     pub fn with_limits(mut self, limits: impl Into<DatasetLimits>) -> Self {
         self.limits = limits.into();
@@ -340,15 +346,9 @@ where
         A: serde::de::DeserializeOwned,
         R: serde::de::DeserializeOwned,
     {
-        if self.physical_read_failed {
-            return Err(GymnasiumError::ValueError(
-                "JSONL reader cannot continue after a physical input error".to_string(),
-            ));
-        }
-
         loop {
             let physical_line = self.read_physical_line().inspect_err(|_| {
-                self.physical_read_failed = true;
+                self.read_failure = Some(JsonlReadFailure::Physical);
             })?;
             let Some((byte_offset, byte_len)) = physical_line else {
                 return Ok(None);
@@ -417,7 +417,17 @@ where
     ///
     /// A metadata record starts a batch and the next metadata record starts the
     /// following batch. EOF returns the active final batch once, then `None`.
+    /// A returned error prevents all further record or batch reads on this reader.
     pub fn next_batch<O, A, R>(&mut self) -> GymnasiumResult<Option<TrajectoryBatch<O, A, R>>>
+    where
+        O: serde::de::DeserializeOwned,
+        A: serde::de::DeserializeOwned,
+        R: serde::de::DeserializeOwned,
+    {
+        self.read_admitted(Self::next_batch_inner)
+    }
+
+    fn next_batch_inner<O, A, R>(&mut self) -> GymnasiumResult<Option<TrajectoryBatch<O, A, R>>>
     where
         O: serde::de::DeserializeOwned,
         A: serde::de::DeserializeOwned,
@@ -472,7 +482,17 @@ where
     /// validated when the record is returned. Lazily-indexing consumers keep
     /// the locations and later re-read individual records through
     /// [`JsonlTrajectoryRecord::parse_line`].
+    /// A returned error prevents all further record or batch reads on this reader.
     pub fn next_record<O, A, R>(&mut self) -> GymnasiumResult<Option<LocatedJsonlRecord<O, A, R>>>
+    where
+        O: serde::de::DeserializeOwned,
+        A: serde::de::DeserializeOwned,
+        R: serde::de::DeserializeOwned,
+    {
+        self.read_admitted(Self::next_record_inner)
+    }
+
+    fn next_record_inner<O, A, R>(&mut self) -> GymnasiumResult<Option<LocatedJsonlRecord<O, A, R>>>
     where
         O: serde::de::DeserializeOwned,
         A: serde::de::DeserializeOwned,
@@ -499,6 +519,27 @@ where
                 Ok(Some((location, JsonlTrajectoryRecord::Episode(episode))))
             }
         }
+    }
+
+    /// Both public read doors share terminal admission, including pending metadata validation.
+    fn read_admitted<T>(
+        &mut self,
+        read: impl FnOnce(&mut Self) -> GymnasiumResult<T>,
+    ) -> GymnasiumResult<T> {
+        let message = match self.read_failure {
+            Some(JsonlReadFailure::Physical) => {
+                "JSONL reader cannot continue after a physical input error"
+            }
+            Some(JsonlReadFailure::Record) => {
+                "JSONL reader cannot continue after a record input error"
+            }
+            None => {
+                return read(self).inspect_err(|_| {
+                    self.read_failure.get_or_insert(JsonlReadFailure::Record);
+                });
+            }
+        };
+        Err(GymnasiumError::ValueError(message.to_owned()))
     }
 
     fn read_physical_line(&mut self) -> GymnasiumResult<Option<(u64, usize)>> {
@@ -653,7 +694,6 @@ fn check_single_record_limits(
 fn log_batch_read<O, A, R>(batch: &TrajectoryBatch<O, A, R>) {
     tracing::debug!(
         format = "jsonl",
-        env_id = batch.metadata().env_id(),
         episode_count = batch.len(),
         "trajectory batch read completed"
     );
@@ -1851,6 +1891,168 @@ mod jsonl_reader_tests {
             )),
             "{error}"
         );
+    }
+
+    fn assert_record_failure_is_terminal(mut reader: JsonlTrajectoryReader<Cursor<Vec<u8>>>) {
+        let position = reader.reader.position();
+        for error in [
+            reader.next_record::<i64, i64, f64>().unwrap_err(),
+            reader.next_batch::<i64, i64, f64>().unwrap_err(),
+            reader.next_record::<i64, i64, f64>().unwrap_err(),
+        ] {
+            assert!(
+                error
+                    .to_string()
+                    .contains("cannot continue after a record input error"),
+                "{error}"
+            );
+            assert_eq!(reader.reader.position(), position);
+        }
+        assert_eq!(reader.into_inner().position(), position);
+    }
+
+    #[test]
+    fn jsonl_failed_schema_cannot_admit_following_episodes_on_retry() {
+        for prefix in [false, true] {
+            for read_batch in [false, true] {
+                let valid = batch("valid", 1, 1.0);
+                let mut invalid_metadata = DatasetMetadata::new("future", "rs/test");
+                invalid_metadata.schema_version = DATASET_SCHEMA_VERSION + 1;
+                let invalid: JsonlRecord<DatasetMetadata, Episode<i64, i64, f64>> =
+                    JsonlRecord::Metadata(invalid_metadata);
+                let invalid_episode: JsonlRecord<DatasetMetadata, Episode<i64, i64, f64>> =
+                    JsonlRecord::Episode(episode(9, 9.0));
+                let mut bytes = if prefix {
+                    write_batches(&[&valid])
+                } else {
+                    Vec::new()
+                };
+                bytes.extend_from_slice(serde_json::to_string(&invalid).unwrap().as_bytes());
+                bytes.push(b'\n');
+                bytes
+                    .extend_from_slice(serde_json::to_string(&invalid_episode).unwrap().as_bytes());
+                bytes.push(b'\n');
+                bytes.extend_from_slice(&write_batches(&[&valid]));
+                let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes));
+                if prefix {
+                    // A complete preceding batch returns before the lookahead error.
+                    assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), Some(valid));
+                }
+                let error = if read_batch {
+                    reader.next_batch::<i64, i64, f64>().unwrap_err()
+                } else {
+                    reader.next_record::<i64, i64, f64>().unwrap_err()
+                };
+                let line = if prefix { 3 } else { 1 };
+                assert!(matches!(error, GymnasiumError::ValueError(_)));
+                assert!(
+                    error.to_string().contains(&format!(
+                        "Unsupported dataset schema version {} at line {line}",
+                        DATASET_SCHEMA_VERSION + 1
+                    )),
+                    "{error}"
+                );
+                assert_record_failure_is_terminal(reader);
+            }
+        }
+    }
+
+    #[test]
+    fn jsonl_failed_record_cannot_resume_with_another_read_method() {
+        let valid = batch("valid", 1, 1.0);
+        let valid_bytes = write_batches(&[&valid]);
+        let header_end = valid_bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+        let mut invalid_episode =
+            serde_json::to_value(JsonlRecord::<DatasetMetadata, _>::Episode(episode(1, 1.0)))
+                .unwrap();
+        invalid_episode["payload"]["reset"]["observation"]["shape"] = serde_json::json!([2]);
+        let structural_error = serde_json::to_vec(&invalid_episode).unwrap();
+
+        for (record, message) in [
+            (b"{invalid}".to_vec(), "JSON"),
+            (
+                b"{\"type\":\"unknown\",\"payload\":{}}".to_vec(),
+                "unknown variant",
+            ),
+            (vec![0xff], "UTF-8"),
+            (structural_error, "shape"),
+        ] {
+            for read_batch in [false, true] {
+                let mut bytes = valid_bytes[..header_end].to_vec();
+                bytes.extend_from_slice(&record);
+                bytes.push(b'\n');
+                bytes.extend_from_slice(&valid_bytes[header_end..]);
+                bytes.extend_from_slice(&valid_bytes);
+                let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes));
+                let error = if read_batch {
+                    reader.next_batch::<i64, i64, f64>().unwrap_err()
+                } else {
+                    reader.next_record::<i64, i64, f64>().unwrap().unwrap();
+                    reader.next_record::<i64, i64, f64>().unwrap_err()
+                };
+                assert!(error.to_string().contains("line 2"), "{error}");
+                assert!(error.to_string().contains(message), "{error}");
+                assert_record_failure_is_terminal(reader);
+            }
+        }
+    }
+
+    #[test]
+    fn jsonl_failed_order_or_budget_cannot_resume_after_limits_change() {
+        let valid = batch("valid", 1, 1.0);
+        let valid_bytes = write_batches(&[&valid]);
+        let header_end = valid_bytes.iter().position(|byte| *byte == b'\n').unwrap() + 1;
+        let mut unordered = valid_bytes[header_end..].to_vec();
+        unordered.extend_from_slice(&valid_bytes);
+        let mut reader = JsonlTrajectoryReader::new(Cursor::new(unordered));
+        let error = reader.next_record::<i64, i64, f64>().unwrap_err();
+        assert!(error.to_string().contains("before metadata"), "{error}");
+        assert_record_failure_is_terminal(reader);
+
+        for limits in [
+            DatasetLimits::default().with_max_records(1),
+            DatasetLimits::default().with_max_episodes(0),
+            DatasetLimits::default().with_max_transitions_per_episode(0),
+        ] {
+            let mut bytes = valid_bytes.clone();
+            bytes.extend_from_slice(&valid_bytes);
+            let mut reader = JsonlTrajectoryReader::new_with_limits(Cursor::new(bytes), limits);
+            reader.next_record::<i64, i64, f64>().unwrap().unwrap();
+            let error = reader.next_record::<i64, i64, f64>().unwrap_err();
+            assert!(
+                matches!(error, GymnasiumError::DatasetLimitExceeded { .. }),
+                "{error}"
+            );
+            assert!(error.to_string().contains("physical line 2"), "{error}");
+            assert_record_failure_is_terminal(reader.with_limits(DatasetLimits::default()));
+        }
+    }
+
+    #[test]
+    fn jsonl_successful_record_batch_switches_preserve_lookahead_and_locations() {
+        use super::JsonlTrajectoryRecord;
+
+        let first = batch("first", 1, 1.0);
+        let second = batch("second", 2, 2.0);
+        let third = batch("third", 3, 3.0);
+        let bytes = write_batches(&[&first, &second, &third]);
+        let mut reader = JsonlTrajectoryReader::new(Cursor::new(bytes));
+        assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), Some(first));
+        let (location, record) = reader.next_record::<i64, i64, f64>().unwrap().unwrap();
+        assert_eq!(location.line_number(), 3);
+        assert_eq!(
+            record,
+            JsonlTrajectoryRecord::Metadata(second.metadata().clone())
+        );
+        let (location, record) = reader.next_record::<i64, i64, f64>().unwrap().unwrap();
+        assert_eq!(location.line_number(), 4);
+        assert_eq!(
+            record,
+            JsonlTrajectoryRecord::Episode(second.episodes()[0].clone())
+        );
+        assert_eq!(reader.next_batch::<i64, i64, f64>().unwrap(), Some(third));
+        assert!(reader.next_record::<i64, i64, f64>().unwrap().is_none());
+        assert!(reader.next_batch::<i64, i64, f64>().unwrap().is_none());
     }
 
     #[test]

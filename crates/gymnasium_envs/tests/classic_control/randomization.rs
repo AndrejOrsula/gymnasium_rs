@@ -888,6 +888,126 @@ fn a_level_map_splits_into_parameters_and_an_initial_state() {
     assert!(error.contains("in full or not at all"), "{error}");
 }
 
+#[test]
+fn reset_input_builders_leave_rejected_values_and_rng_at_the_native_owner() {
+    use gymnasium_envs::PointMassConfig;
+
+    let parameter = |name: &str, value: InfoValue| {
+        ResetOptions::new().with_params(BTreeMap::from([(name.to_owned(), value)]))
+    };
+    for invalid in [
+        parameter("drag", InfoValue::String("invalid".to_owned())),
+        parameter("drag", InfoValue::F64(f64::NAN)),
+        parameter("dt", InfoValue::F64(0.1)),
+        parameter("reset_radius_low", InfoValue::F64(2.9)),
+        ResetOptions::new().with_initial_state([]),
+        ResetOptions::new().with_initial_state([4.0, 0.0, 0.0, 0.0]),
+        ResetOptions::new().with_initial_state([0.0, f64::INFINITY, 0.0, 0.0]),
+    ] {
+        let mut env = PointMassEnv::new(PointMassConfig::default().with_seed(17)).unwrap();
+        let mut reference = PointMassEnv::new(PointMassConfig::default().with_seed(17)).unwrap();
+        assert_eq!(
+            env.reset().unwrap().observation,
+            reference.reset().unwrap().observation
+        );
+        let state = env.state();
+        let params = *env.params();
+        let invalid = invalid.with_seed(999).with_tag("must-not-apply");
+        // Structural preflight does not own candidate parameter/state validation. The native
+        // reset must reject these before applying the requested seed, tag or parameters.
+        assert!(env.reset_with(invalid).is_err());
+        assert_eq!(env.state(), state);
+        assert_eq!(*env.params(), params);
+        assert_eq!(
+            env.reset().unwrap().observation,
+            reference.reset().unwrap().observation
+        );
+        env.close().unwrap();
+        reference.close().unwrap();
+    }
+}
+
+#[test]
+fn split_level_reset_inputs_replay_scalar_and_selected_vector_lanes() {
+    use gymnasium_envs::PointMassConfig;
+
+    let request = |x: f64| {
+        PointMassEnv::level_schema()
+            .split_level_map(&BTreeMap::from([
+                ("drag".to_owned(), InfoValue::F64(0.3)),
+                ("init_x".to_owned(), InfoValue::F64(x)),
+                ("init_y".to_owned(), InfoValue::F64(-0.5)),
+                ("init_vx".to_owned(), InfoValue::F64(0.25)),
+                ("init_vy".to_owned(), InfoValue::F64(0.0)),
+            ]))
+            .unwrap()
+            .into_reset_options()
+            .with_seed(71)
+            .with_tag("fixed-level")
+    };
+    let mut scalar = PointMassEnv::new(PointMassConfig::default()).unwrap();
+    let mut vector = SyncVectorEnv::from_envs(
+        vec![
+            PointMassEnv::new(PointMassConfig::default()).unwrap(),
+            PointMassEnv::new(PointMassConfig::default()).unwrap(),
+        ],
+        VectorAutoResetMode::Disabled,
+    )
+    .unwrap();
+    let scalar_reset = scalar.reset_with(request(1.0)).unwrap();
+    let vector_reset = vector
+        .reset(VectorResetOptions::new().with_worker_options(vec![request(1.0); 2]))
+        .unwrap();
+    for lane in 0..2 {
+        assert_eq!(
+            &vector_reset.observations.as_slice().unwrap()[lane * 4..(lane + 1) * 4],
+            scalar_reset.observation.as_slice().unwrap()
+        );
+        assert_eq!(
+            vector_reset.infos.worker_info(lane).unwrap(),
+            scalar_reset.info
+        );
+    }
+    for _ in 0..3 {
+        let action = PointMassEnv::action(-0.25, 0.5).unwrap();
+        let actions = gymnasium_core::batch_tensors(&[action.clone(), action.clone()]).unwrap();
+        let scalar_step = scalar.step(action).unwrap();
+        let vector_step = vector.step(actions).unwrap();
+        for lane in 0..2 {
+            assert_eq!(
+                &vector_step.observations.as_slice().unwrap()[lane * 4..(lane + 1) * 4],
+                scalar_step.observation.as_slice().unwrap()
+            );
+            assert_eq!(vector_step.rewards[lane], scalar_step.reward);
+        }
+    }
+    let reset = vector
+        .reset(
+            VectorResetOptions::new()
+                .with_reset_mask(vec![true, false])
+                .with_worker_options(vec![request(-1.0), ResetOptions::new()]),
+        )
+        .unwrap();
+    assert_eq!(reset.reset_mask, vec![true, false]);
+    assert_eq!(
+        &reset.observations.as_slice().unwrap()[..4],
+        &[-1.0, -0.5, 0.25, 0.0]
+    );
+    assert_eq!(
+        &reset.observations.as_slice().unwrap()[4..],
+        scalar
+            .state()
+            .unwrap()
+            .observation()
+            .unwrap()
+            .as_slice()
+            .unwrap()
+    );
+    assert!(reset.infos.worker_info(1).unwrap().is_empty());
+    scalar.close().unwrap();
+    vector.close().unwrap();
+}
+
 /// The success flag is off by default, so no default recording moves, and on request it appears
 /// only on the step that terminates.
 #[test]

@@ -133,17 +133,29 @@ impl MountainCarContinuousEnv {
         EnvSpec::new_rs(MOUNTAIN_CAR_CONTINUOUS_ID, std::any::type_name::<Self>())?
             .with_alias("rs/classic_control/mountaincarcontinuous")?
             .with_max_episode_steps(MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS)?
-            // Over in-action-space forces `[-1, 1]`: the per-step action penalty
-            // `-0.1 * a^2` lies in `[-0.1, 0]`, plus the one-off `+100` at the goal.
-            .with_reward_range(Some(-0.1), Some(100.0))
+            .with_reward_range(
+                Some(Self::reward_lower_bound(
+                    &MountainCarContinuousParams::default(),
+                )),
+                Some(100.0),
+            )
             .map(finish_spec)
     }
 
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
-        let params = self.cfg.params;
-        let max_abs_action = params.min_action.abs().max(params.max_action.abs());
-        let min_reward = -0.1 * max_abs_action * max_abs_action;
-        spec.with_reward_range(Some(min_reward), Some(100.0))
+        spec.with_reward_range(
+            Some(Self::reward_lower_bound(&self.cfg.params)),
+            Some(100.0),
+        )
+    }
+
+    fn reward_lower_bound(params: &MountainCarContinuousParams) -> f64 {
+        // Bound in-action-space penalties using the consumed f32 endpoints,
+        // step's f64 multiplication order and the final f32 reward rounding.
+        // Accepted out-of-space actions retain their unbounded raw penalty.
+        let (low, high) = params.action_bounds_f32();
+        let action = f64::from(low.abs().max(high.abs()));
+        f64::from((-(action * action * 0.1)) as f32)
     }
 
     fn sample_initial_state(&mut self) -> MountainCarContinuousState {

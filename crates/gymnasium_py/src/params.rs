@@ -10,8 +10,6 @@
 //! extension's conversion policy, so a hostile mapping is bounded before any
 //! allocation proportional to its contents.
 
-#![cfg(feature = "envs")]
-
 use std::collections::BTreeMap;
 
 use gymnasium::{InfoValue, ParamSchema};
@@ -22,6 +20,7 @@ use pyo3::types::{
     PyTuple,
 };
 
+use crate::convert::limits::PythonConversionBudget;
 use gymnasium::backend::python::{
     PYTHON_CONVERSION_MAX_ELEMENTS, PYTHON_CONVERSION_MAX_STRING_BYTES,
 };
@@ -33,24 +32,25 @@ use gymnasium::backend::python::{
 /// arrive as `1` and lose the caller's intent. Every other type is refused
 /// here, naming the offending key.
 pub(crate) fn params_from_py(mapping: &Bound<'_, PyAny>) -> PyResult<BTreeMap<String, InfoValue>> {
+    params_from_py_bounded(mapping, &mut PythonConversionBudget::default())
+}
+
+/// Decode one map while sharing admission with any other maps in this conversion.
+pub(crate) fn params_from_py_bounded(
+    mapping: &Bound<'_, PyAny>,
+    budget: &mut PythonConversionBudget,
+) -> PyResult<BTreeMap<String, InfoValue>> {
     let dict = mapping.cast::<PyDict>().map_err(|_| {
         PyTypeError::new_err("environment parameters must be a dict of name -> number")
     })?;
     let len = dict.len();
     // A mapping entry contributes its key and scalar value to the shared
     // conversion budget, matching the Rust-owned InfoValue map accounting.
-    let element_count = len.saturating_mul(2);
-    if element_count > PYTHON_CONVERSION_MAX_ELEMENTS {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "Python parameter map element budget exceeded: observed {element_count}, limit \
-             {PYTHON_CONVERSION_MAX_ELEMENTS}"
-        )));
-    }
+    budget.charge_elements(len.saturating_mul(2), "parameter map")?;
 
     let mut map = BTreeMap::new();
-    let mut string_bytes = 0usize;
     for (key, value) in dict {
-        let name = parameter_name_from_py(&key, &mut string_bytes)?;
+        let name = parameter_name_from_py(&key, budget)?;
         let decoded = if value.is_instance_of::<PyBool>() {
             InfoValue::Bool(value.extract::<bool>()?)
         } else if value.is_instance_of::<PyInt>() {
@@ -76,29 +76,26 @@ pub(crate) fn params_from_py(mapping: &Bound<'_, PyAny>) -> PyResult<BTreeMap<St
 /// the cached UTF-8 representation is bounded by four times that remaining
 /// code-point bound; charge its exact cumulative length before taking Rust
 /// ownership.
-fn parameter_name_from_py(value: &Bound<'_, PyAny>, string_bytes: &mut usize) -> PyResult<String> {
+fn parameter_name_from_py(
+    value: &Bound<'_, PyAny>,
+    budget: &mut PythonConversionBudget,
+) -> PyResult<String> {
     let value = value
         .cast::<PyString>()
         .map_err(|_| PyTypeError::new_err("parameter names must be strings"))?;
     let code_points = unsafe { pyo3::ffi::PyUnicode_GET_LENGTH(value.as_ptr()) as usize };
-    let remaining = PYTHON_CONVERSION_MAX_STRING_BYTES - *string_bytes;
+    let remaining = budget.remaining_string_bytes();
+    let limit = budget.limits().max_string_bytes();
     if code_points > remaining {
-        let observed = string_bytes.checked_add(code_points).unwrap_or(usize::MAX);
+        let observed = (limit - remaining).saturating_add(code_points);
         return Err(pyo3::exceptions::PyValueError::new_err(format!(
             "Python parameter map string byte budget exceeded: observed at least {observed}, \
-             limit {PYTHON_CONVERSION_MAX_STRING_BYTES}"
+             limit {limit}"
         )));
     }
 
     let value = value.to_str()?;
-    let observed = string_bytes.checked_add(value.len()).unwrap_or(usize::MAX);
-    if observed > PYTHON_CONVERSION_MAX_STRING_BYTES {
-        return Err(pyo3::exceptions::PyValueError::new_err(format!(
-            "Python parameter map string byte budget exceeded: observed {observed}, limit \
-             {PYTHON_CONVERSION_MAX_STRING_BYTES}"
-        )));
-    }
-    *string_bytes = observed;
+    budget.charge_string_bytes(value.len(), "parameter map")?;
     Ok(value.to_owned())
 }
 

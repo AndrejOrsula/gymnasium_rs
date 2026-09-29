@@ -1,9 +1,9 @@
 //! The one owner of Acrobot's physics, reset distribution, and declared bounds.
 //!
-//! See [`super::pendulum_params`] for the mutability rule. Acrobot leaves five fields static:
-//! `dt` sets the published decision interval, the two velocity limits are observation-space
-//! bounds, and the two torque magnitudes define the discrete action's effect at the space
-//! boundary.
+//! See [`super::pendulum_params`] for the mutability rule. Acrobot leaves three fields static:
+//! `dt` sets the published decision interval and the two velocity limits are observation-space
+//! bounds. `torque_magnitude` is dynamic: it changes the effect of a discrete action without
+//! changing the action space `{0, 1, 2}`.
 //!
 //! `link_length_2` is absent on purpose. The reference never reads it: the second link's dynamics
 //! enter only through its centre-of-mass position and moment of inertia, so a field for it would

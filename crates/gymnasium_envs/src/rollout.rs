@@ -4,7 +4,7 @@ use gymnasium_core::{
     space::SpaceSampleUniform,
     telemetry::{RunId, TELEMETRY_SCHEMA_VERSION},
     AutoResetMode, DType, DatasetMetadata, Env, EnvSpec, Episode, GymnasiumError, GymnasiumResult,
-    Info, RecorderOptions, ScalarTrajectoryRecorder, TensorRecord, TrajectoryBatch,
+    Info, ParamSchema, RecorderOptions, ScalarTrajectoryRecorder, TensorRecord, TrajectoryBatch,
     TrajectoryWriter, VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorTrajectoryRecorder,
     VectorWorkerStep,
 };
@@ -50,10 +50,11 @@ impl NativeRolloutConfig {
 
     /// Construction-time parameter overrides applied before the environment exists.
     ///
-    /// Recorded runs carry the overrides in two places on purpose: here, where they change the
-    /// simulated world, and in the dataset metadata tags, where they say which world was
-    /// recorded. A dataset whose parameters were not the defaults is otherwise
-    /// indistinguishable from one whose were.
+    /// The recorder writes nonempty overrides to the `env_params` metadata tag using canonical
+    /// field names and schema order. Explicit defaults are included; aliases use the schema's
+    /// map assignment order. A caller-supplied final `env_params` tag must match that summary,
+    /// or recording fails before constructing the environment or invoking observers/writers.
+    /// This replaces the previous map, including when `params` is empty.
     #[must_use]
     pub fn with_params_map(
         mut self,
@@ -174,9 +175,11 @@ impl NativeVectorRolloutConfig {
 
     /// Construction-time parameter overrides applied to every lane before it exists.
     ///
-    /// Recorded runs carry the overrides in two places on purpose: here, where they change the
-    /// simulated world, and in the dataset metadata tags, where they say which world was
-    /// recorded.
+    /// The recorder writes nonempty overrides to the `env_params` metadata tag using canonical
+    /// field names and schema order. Explicit defaults are included; aliases use the schema's
+    /// map assignment order. A caller-supplied final `env_params` tag must match that summary,
+    /// or recording fails before constructing any lane or invoking observers/writers.
+    /// This replaces the previous map, including when `params` is empty.
     #[must_use]
     pub fn with_params_map(
         mut self,
@@ -1037,7 +1040,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         // recorded-rollout operation is one lifecycle unit with its own run ID.
         let span = tracing::info_span!(
             "gymnasium.rollout.record",
-            environment_id = cfg.env_id(),
+            environment_id = tracing::field::Empty,
             execution = "scalar",
             requested_steps = cfg.steps(),
             seed = cfg.seed(),
@@ -1049,6 +1052,9 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         // produces them; other modes record empty frames instead of coercing
         // typed output (or no output) into text.
         let capture_render_text = render_mode_produces_text(cfg.render_mode());
+        let descriptor = self.catalog.descriptor(cfg.env_id())?;
+        span.record("environment_id", descriptor.spec().id());
+        let params_tag = recorded_params_tag(&cfg, &descriptor.params_schema())?;
         let env = E::make_from_catalog(
             self.catalog,
             NativeEnvConfig::new(cfg.env_id())
@@ -1110,7 +1116,8 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                     }
                 }
 
-                let batch = recorder.into_trajectory_batch(metadata_from_spec(&cfg, &spec));
+                let batch =
+                    recorder.into_trajectory_batch(metadata_from_spec(&cfg, &spec, &params_tag));
                 Ok((reset_observation, reset_render_text, steps, batch))
             },
             |env: &mut E| env.close(),
@@ -1166,7 +1173,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
     {
         let span = tracing::info_span!(
             "gymnasium.rollout.record",
-            environment_id = cfg.env_id(),
+            environment_id = tracing::field::Empty,
             execution = "vector",
             requested_steps = cfg.steps(),
             num_envs = cfg.num_envs(),
@@ -1180,6 +1187,11 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         // produces them; other modes record empty per-worker frames instead of
         // coercing typed output (or no output) into text.
         let capture_render_text = render_mode_produces_text(cfg.render_mode());
+        self.catalog
+            .validate_host_vector_size(cfg.env_id(), cfg.num_envs())?;
+        let descriptor = self.catalog.descriptor(cfg.env_id())?;
+        span.record("environment_id", descriptor.spec().id());
+        let params_tag = recorded_params_tag(&cfg, &descriptor.params_schema())?;
         let env = E::make_from_catalog(
             self.catalog,
             NativeVectorEnvConfig::new(cfg.env_id(), cfg.num_envs())
@@ -1256,7 +1268,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                     }
                 }
 
-                let mut metadata = metadata_from_spec(&cfg, &spec);
+                let mut metadata = metadata_from_spec(&cfg, &spec, &params_tag);
                 metadata = metadata
                     .with_tag("num_envs", cfg.num_envs().to_string())
                     .with_tag("auto_reset_mode", cfg.auto_reset_mode().as_str());
@@ -1384,7 +1396,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
     {
         let span = tracing::info_span!(
             "gymnasium.rollout.record_to",
-            environment_id = cfg.env_id(),
+            environment_id = tracing::field::Empty,
             execution = "scalar",
             requested_steps = cfg.steps(),
             seed = cfg.seed(),
@@ -1404,6 +1416,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             .descriptor(cfg.env_id())
             .map_err(|error| progress.abort_error(error))?;
         let registered_spec = descriptor.spec().clone();
+        span.record("environment_id", registered_spec.id());
         match descriptor.capabilities().streaming_recording_scalar() {
             NativeCapability::Supported => {}
             NativeCapability::Unsupported { reason } => {
@@ -1420,6 +1433,8 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 ))));
             }
         }
+        let params_tag = recorded_params_tag(&cfg, &descriptor.params_schema())
+            .map_err(|error| progress.abort_error(error))?;
         let env = E::make_from_catalog(
             self.catalog,
             NativeEnvConfig::new(cfg.env_id())
@@ -1429,7 +1444,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         )
         .map_err(|error| progress.abort_error(error))?;
         let spec = env.instance_spec().clone();
-        let metadata = metadata_from_spec(&cfg, &spec);
+        let metadata = metadata_from_spec(&cfg, &spec, &params_tag);
         let result = run_with_cleanup(
             env,
             |env| {
@@ -1688,7 +1703,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
     {
         let span = tracing::info_span!(
             "gymnasium.rollout.record_to",
-            environment_id = cfg.env_id(),
+            environment_id = tracing::field::Empty,
             execution = "vector",
             requested_steps = cfg.steps(),
             num_envs = cfg.num_envs(),
@@ -1710,6 +1725,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
             .descriptor(cfg.env_id())
             .map_err(|error| progress.abort_error(error))?;
         let registered_spec = descriptor.spec().clone();
+        span.record("environment_id", registered_spec.id());
         match descriptor.capabilities().streaming_recording_vector() {
             NativeCapability::Supported => {}
             NativeCapability::Unsupported { reason } => {
@@ -1726,6 +1742,8 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
                 ))));
             }
         }
+        let params_tag = recorded_params_tag(&cfg, &descriptor.params_schema())
+            .map_err(|error| progress.abort_error(error))?;
         let env = E::make_from_catalog(
             self.catalog,
             NativeVectorEnvConfig::new(cfg.env_id(), cfg.num_envs())
@@ -1736,7 +1754,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
         )
         .map_err(|error| progress.abort_error(error))?;
         let spec = env.instance_spec().clone();
-        let metadata = metadata_from_spec(&cfg, &spec)
+        let metadata = metadata_from_spec(&cfg, &spec, &params_tag)
             .with_tag("num_envs", cfg.num_envs().to_string())
             .with_tag("auto_reset_mode", cfg.auto_reset_mode().as_str());
         let result = run_with_cleanup(
@@ -1870,6 +1888,7 @@ impl<'catalog> NativeRolloutRecorder<'catalog> {
 trait NativeRolloutMetadata {
     fn metadata_name(&self) -> &str;
     fn tags(&self) -> &[(String, String)];
+    fn params(&self) -> &std::collections::BTreeMap<String, gymnasium_core::InfoValue>;
 }
 
 impl NativeRolloutMetadata for NativeRolloutConfig {
@@ -1879,6 +1898,10 @@ impl NativeRolloutMetadata for NativeRolloutConfig {
 
     fn tags(&self) -> &[(String, String)] {
         self.tags()
+    }
+
+    fn params(&self) -> &std::collections::BTreeMap<String, gymnasium_core::InfoValue> {
+        self.params()
     }
 }
 
@@ -1890,6 +1913,37 @@ impl NativeRolloutMetadata for NativeVectorRolloutConfig {
     fn tags(&self) -> &[(String, String)] {
         self.tags()
     }
+
+    fn params(&self) -> &std::collections::BTreeMap<String, gymnasium_core::InfoValue> {
+        self.params()
+    }
+}
+
+/// Admit provenance before constructing an environment or emitting any observations/chunks.
+fn recorded_params_tag<C: NativeRolloutMetadata>(
+    cfg: &C,
+    schema: &ParamSchema,
+) -> GymnasiumResult<String> {
+    let mut values = schema.default_values();
+    schema.apply_map(&mut values, cfg.params(), false)?;
+    let summary = schema
+        .fields()
+        .iter()
+        .zip(values)
+        .filter(|(field, _)| cfg.params().keys().any(|name| field.matches(name)))
+        .map(|(field, value)| format!("{}={}", field.name, field.format(value)))
+        .collect::<Vec<_>>()
+        .join(",");
+    // DatasetMetadata gives duplicate tags their final value; preserve that behavior.
+    if let Some((_, supplied)) = cfg.tags().iter().rev().find(|(key, _)| key == "env_params") {
+        if supplied != &summary {
+            return Err(GymnasiumError::InvalidConfigError(
+                "Recorded env_params tag must match the canonical construction parameter overrides"
+                    .to_string(),
+            ));
+        }
+    }
+    Ok(summary)
 }
 
 /// Starting capacity for a rollout's step buffer.
@@ -1903,12 +1957,15 @@ fn step_capacity_hint(steps: u64) -> usize {
     usize::try_from(steps.min(MAX_HINT)).unwrap_or(0)
 }
 
-fn metadata_from_spec<C>(cfg: &C, spec: &EnvSpec) -> DatasetMetadata
+fn metadata_from_spec<C>(cfg: &C, spec: &EnvSpec, params_tag: &str) -> DatasetMetadata
 where
     C: NativeRolloutMetadata,
 {
     let mut metadata =
         DatasetMetadata::new(cfg.metadata_name(), spec.id()).with_tags(cfg.tags().to_vec());
+    if !params_tag.is_empty() {
+        metadata = metadata.with_tag("env_params", params_tag);
+    }
     if let Some(version) = spec.package_version() {
         metadata = metadata.with_package_version(version);
     }

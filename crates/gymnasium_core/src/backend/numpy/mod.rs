@@ -52,6 +52,12 @@ where
         pyo3::Python::attach(|py| {
             let slf = self.bind(py);
             if !PyUntypedArrayMethods::is_c_contiguous(slf) {
+                // The Python copy must obey outstanding Rust borrows of its source too.
+                let source_guard = PyArrayMethods::try_readonly(slf).map_err(|err| {
+                    GymnasiumError::ValueError(format!(
+                        "NumPy array cannot be borrowed for reading: {err}"
+                    ))
+                })?;
                 let contiguous_slf: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> =
                     numpy::get_array_module(py)?
                         .call_method1("ascontiguousarray", (slf,))?
@@ -61,6 +67,7 @@ where
                                 "NumPy ascontiguousarray returned an incompatible array: {err}"
                             ))
                         })?;
+                drop(source_guard);
                 *self = contiguous_slf.unbind();
             }
             Ok(())
@@ -141,6 +148,13 @@ where
     fn to_vec(&self) -> Result<Vec<T>> {
         pyo3::Python::attach(|py| {
             let slf = self.bind(py);
+            // Retain admission on the original storage through both direct export and
+            // Python repacking. Acquiring only the copy's guard bypasses source conflicts.
+            let _source_guard = PyArrayMethods::try_readonly(slf).map_err(|err| {
+                GymnasiumError::ValueError(format!(
+                    "NumPy array cannot be borrowed for reading: {err}"
+                ))
+            })?;
             let array = if PyUntypedArrayMethods::is_c_contiguous(slf) {
                 slf.clone()
             } else {
@@ -153,7 +167,11 @@ where
                         ))
                     })?
             };
-            let readonly = array.readonly();
+            let readonly = array.try_readonly().map_err(|err| {
+                GymnasiumError::ValueError(format!(
+                    "NumPy array cannot be borrowed for reading: {err}"
+                ))
+            })?;
             let values = readonly.as_slice().map_err(|err| {
                 GymnasiumError::TypeError(format!(
                     "NumPy array values could not be exported as an owned Vec: {err}"

@@ -132,6 +132,53 @@ pub enum SpaceSemantics<A: DType> {
     Tuple { members: Vec<Self> },
     /// An ordered dictionary of named nested spaces.
     Dict { entries: Vec<(String, Self)> },
+    /// A fixed-tensor batch, retaining the complete realized layout and one child witness.
+    ///
+    /// The leading dimension in `shape` is the worker count. The child is stored once,
+    /// independent of that count; its declared capacity may differ from its fixed sample shape.
+    Batch {
+        shape: Vec<usize>,
+        single: Box<Self>,
+    },
+}
+
+impl<A: DType> SpaceSemantics<A> {
+    // Composite compatibility must establish the same shape precondition that
+    // Space::compatibility establishes before invoking a child's semantic hook.
+    pub(crate) fn matches_tensor_shape(&self, expected: &[usize]) -> bool {
+        match self {
+            Self::Shape { shape }
+            | Self::Box { shape, .. }
+            | Self::Batch { shape, .. }
+            | Self::MultiBinary { shape, .. }
+            | Self::MultiDiscrete { shape, .. } => shape == expected,
+            Self::Discrete { .. } => expected == [1],
+            Self::Text { max_len, .. } => expected == [*max_len],
+            Self::Tuple { .. } | Self::Dict { .. } => {
+                expected.len() == 1 && self.flat_element_count() == Some(expected[0])
+            }
+        }
+    }
+
+    fn flat_element_count(&self) -> Option<usize> {
+        match self {
+            Self::Shape { shape }
+            | Self::Box { shape, .. }
+            | Self::Batch { shape, .. }
+            | Self::MultiBinary { shape, .. }
+            | Self::MultiDiscrete { shape, .. } => shape
+                .iter()
+                .try_fold(1_usize, |count, dim| count.checked_mul(*dim)),
+            Self::Discrete { .. } => Some(1),
+            Self::Text { max_len, .. } => Some(*max_len),
+            Self::Tuple { members } => members.iter().try_fold(0_usize, |count, member| {
+                count.checked_add(member.flat_element_count()?)
+            }),
+            Self::Dict { entries } => entries.iter().try_fold(0_usize, |count, (_, member)| {
+                count.checked_add(member.flat_element_count()?)
+            }),
+        }
+    }
 }
 
 /// Result of comparing two spaces through the owning [`Space`] interface.
@@ -252,20 +299,23 @@ pub trait Space<A: DType, T: TensorLike<A>> {
     /// worker over borrowed sub-slices of the batch, and only distinguishes valid from
     /// invalid: it reports the worker index itself, so the returned issue is not
     /// forwarded. `values` is always contiguous, and its length is the element count of
-    /// this space's own shape.
+    /// this space's fixed sample shape, which may differ from its declared capacity.
     ///
-    /// The default materializes a tensor with this space's shape and defers to
+    /// The default materializes a tensor with [`Space::fixed_tensor_shape`] and defers to
     /// [`Space::check`], which is exactly what batched validation did previously. Spaces
     /// whose membership test reads only values override this to skip that copy. An
     /// override must agree with [`Space::check`] on validity for such a run; it need not
-    /// reproduce the same issue.
+    /// reproduce the same issue. Direct calls on spaces without a fixed shape retain the
+    /// declared-capacity reconstruction; [`BatchSpace`](crate::BatchSpace) rejects those spaces
+    /// at construction before using this helper.
     ///
     /// If a tensor implementation cannot represent a correctly sized run at all, the
     /// default reports that run as invalid, so batched validation names the offending
     /// worker rather than rejecting the whole batch. Every in-tree tensor builds such a
     /// run successfully, so this distinction is not reachable through them.
     fn check_batched_values(&self, values: &[A]) -> SpaceCheck {
-        match T::from_shape_vec(self.shape(), values.to_vec()) {
+        let shape = self.fixed_tensor_shape().unwrap_or_else(|_| self.shape());
+        match T::from_shape_vec(shape, values.to_vec()) {
             Ok(value) => self.check(&value),
             Err(error) => SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
                 reason: error.to_string(),

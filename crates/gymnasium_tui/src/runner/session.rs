@@ -54,6 +54,7 @@ impl FailureStage {
 pub(super) struct FailureInjection(pub(super) Option<FailureStage>);
 
 impl FailureInjection {
+    #[cfg(any(debug_assertions, test))]
     fn parse(value: Option<&str>) -> Result<Self, String> {
         let stage = match value {
             None | Some("") => None,
@@ -97,6 +98,10 @@ impl FailureInjection {
     }
 
     #[cfg(not(debug_assertions))]
+    #[allow(
+        clippy::unnecessary_wraps,
+        reason = "Keep the same fallible interface as debug builds while ignoring test injection"
+    )]
     pub(super) fn from_process_environment() -> Result<Self, String> {
         Ok(Self::default())
     }

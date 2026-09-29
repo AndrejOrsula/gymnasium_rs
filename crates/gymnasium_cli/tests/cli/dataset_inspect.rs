@@ -87,8 +87,8 @@ fn dataset_inspect_escapes_untrusted_path_and_metadata_but_json_stays_original()
     assert_eq!(traced.stdout, inspect.stdout);
     let telemetry = stderr(&traced);
     assert!(
-        telemetry.contains(r#"env_id="rs/test\u{85}""#),
-        "typed telemetry must visibly escape the C1 control: {telemetry:?}"
+        !telemetry.contains("env_id="),
+        "arbitrary dataset IDs must stay out of telemetry fields: {telemetry:?}"
     );
     assert!(
         telemetry

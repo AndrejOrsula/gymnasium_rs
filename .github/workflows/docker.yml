@@ -64,6 +64,9 @@ jobs:
       - name: Test image resolution truth table
         run: bash .docker/test_image_resolution.bash
 
+      - name: Test GUI credential lifecycle without display access
+        run: python3 .docker/test_gui_credentials.py
+
       ## Extract metadata (tags, labels) from Git reference and GitHub events for the Docker image
       - name: Extract metadata
         id: metadata

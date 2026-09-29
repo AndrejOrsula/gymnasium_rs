@@ -6,9 +6,7 @@ use gymnasium_core::{
 };
 use rand::{rngs::StdRng, RngExt};
 
-use super::pendulum_params::{
-    PendulumParams, DEFAULT_MAX_SPEED, DEFAULT_MAX_TORQUE, PENDULUM_PARAM_SCHEMA,
-};
+use super::pendulum_params::{PendulumParams, PENDULUM_PARAM_SCHEMA};
 use super::{
     continuous_action, extract_continuous_action, finish_spec, impl_classic_config, observation,
     render_frame, seeded_rng, validate_finite_config, validate_state_field, ContinuousAction,
@@ -39,12 +37,6 @@ fn validate_pendulum_state(state: &PendulumState, max_speed: f64) -> GymnasiumRe
     )
 }
 pub const PENDULUM_MAX_EPISODE_STEPS: u64 = 200;
-
-// Physics lives in `pendulum_params`, the single owner shared by this environment, the resident
-// kernel, and the scene renderer. Only the two values the published `EnvSpec` needs at type level
-// are re-bound here, and both read the owner's defaults rather than restating a literal.
-const MAX_SPEED: f64 = DEFAULT_MAX_SPEED;
-const MAX_TORQUE: f32 = DEFAULT_MAX_TORQUE;
 
 /// Internal Pendulum state: the joint angle and its angular velocity.
 ///
@@ -133,24 +125,31 @@ impl PendulumEnv {
     }
 
     pub fn spec() -> GymnasiumResult<EnvSpec> {
-        // Per-step reward is -(angle^2 + 0.1*thetadot^2 + 0.001*torque^2), so the
-        // minimum is attained at the bounds and the maximum is the upright rest.
-        let min_reward =
-            -(PI * PI + 0.1 * (MAX_SPEED * MAX_SPEED) + 0.001 * f64::from(MAX_TORQUE * MAX_TORQUE));
         EnvSpec::new_rs(PENDULUM_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(PENDULUM_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(50))?
-            .with_reward_range(Some(min_reward), Some(0.0))
+            .with_reward_range(
+                Some(Self::reward_lower_bound(&PendulumParams::default())),
+                Some(0.0),
+            )
             .map(finish_spec)
     }
 
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
         let params = self.cfg.params;
-        let min_reward = -(PI * PI
-            + 0.1 * params.max_speed * params.max_speed
-            + 0.001 * params.max_torque * params.max_torque);
         spec.with_decision_interval(Duration::from_secs_f64(params.dt))?
-            .with_reward_range(Some(min_reward), Some(0.0))
+            .with_reward_range(Some(Self::reward_lower_bound(&params)), Some(0.0))
+    }
+
+    fn reward_lower_bound(params: &PendulumParams) -> f64 {
+        // Match step's f32 torque term and f64 state terms, then the emitted
+        // reward dtype. Using the original f64 torque bound can underestimate
+        // the cost of the action space's rounded f32 endpoint.
+        let torque = params.max_torque_f32();
+        let max_cost = PI * PI
+            + 0.1 * (params.max_speed * params.max_speed)
+            + f64::from(0.001_f32 * (torque * torque));
+        f64::from((-max_cost) as f32)
     }
 
     fn sample_initial_state(&mut self) -> PendulumState {

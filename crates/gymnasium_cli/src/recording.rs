@@ -95,9 +95,8 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     let param_overrides =
         crate::native_env::resolve_overrides(&catalog, &canonical_id, request.params)?;
     preflight_streaming_recording(&catalog, &request, &param_overrides)?;
-    // The recorded world is part of the dataset's identity, so the overrides travel into the
-    // metadata as one canonical `name=value` tag rather than being left implicit in the run that
-    // produced the file.
+    // Keep the printed summary aligned with the schema. The native recorder owns the
+    // corresponding env_params metadata tag for CLI and direct Rust callers alike.
     let param_tag = crate::params::summarize_overrides(
         &catalog.descriptor(&canonical_id)?.params_schema(),
         &param_overrides,
@@ -150,22 +149,12 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     .with_metadata_name("gymnasium_cli_vector_rollout")
     .with_tag("source", "gymnasium_cli")
     .with_params_map(param_overrides.clone());
-    let cfg = if param_tag.is_empty() {
-        cfg
-    } else {
-        cfg.with_tag("env_params", param_tag.clone())
-    };
     let scalar_cfg = gymnasium::envs::NativeRolloutConfig::new(request.env_id, request.steps)
         .with_seed(request.seed)
         .with_render_mode(request.render_mode)
         .with_metadata_name("gymnasium_cli_rollout")
         .with_tag("source", "gymnasium_cli")
         .with_params_map(param_overrides);
-    let scalar_cfg = if param_tag.is_empty() {
-        scalar_cfg
-    } else {
-        scalar_cfg.with_tag("env_params", param_tag.clone())
-    };
 
     let report = match (request.num_envs > 1, continuous) {
         (true, false) => {

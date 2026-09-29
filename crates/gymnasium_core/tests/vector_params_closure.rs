@@ -6,7 +6,7 @@
 //! makes preflight errors observable even when the candidate is rejected before a provider call,
 //! and makes a partial provider failure's committed prefix explicit.
 
-use std::collections::BTreeMap;
+use std::{cell::Cell, collections::BTreeMap, panic::AssertUnwindSafe};
 
 use gymnasium_core::{
     batch_tensors, space::BoxSpace, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult,
@@ -22,11 +22,45 @@ fn tensor(value: f32) -> Tensor {
     Array::from_shape_vec(IxDyn(&[1]), vec![value]).expect("one-element tensor")
 }
 
-#[derive(Clone, Debug, PartialEq)]
+#[derive(Debug, PartialEq)]
 struct VectorParams {
     gain: f64,
     bias: f64,
     lanes: i64,
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum PreparationFault {
+    Clone,
+    Get,
+    Decode,
+}
+
+thread_local! {
+    static PREPARATION_FAULT: Cell<Option<(PreparationFault, usize)>> = const { Cell::new(None) };
+}
+
+fn inject_preparation_fault(stage: PreparationFault) {
+    if let Some((selected, remaining)) = PREPARATION_FAULT.get() {
+        if selected == stage {
+            if remaining == 0 {
+                PREPARATION_FAULT.set(None);
+                panic!("injected parameter {stage:?} failure");
+            }
+            PREPARATION_FAULT.set(Some((stage, remaining - 1)));
+        }
+    }
+}
+
+impl Clone for VectorParams {
+    fn clone(&self) -> Self {
+        inject_preparation_fault(PreparationFault::Clone);
+        Self {
+            gain: self.gain,
+            bias: self.bias,
+            lanes: self.lanes,
+        }
+    }
 }
 
 const PARAM_FIELDS: &[ParamField] = &[
@@ -56,6 +90,7 @@ impl EnvParams for VectorParams {
     }
 
     fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
+        inject_preparation_fault(PreparationFault::Decode);
         Ok(Self {
             gain: values[0],
             bias: values[1],
@@ -201,6 +236,7 @@ impl ParameterizedEnv for ProbeEnv {
     type Params = VectorParams;
 
     fn params(&self) -> &Self::Params {
+        inject_preparation_fault(PreparationFault::Get);
         &self.params
     }
 
@@ -296,6 +332,101 @@ fn assert_unchanged_vector_error(result: GymnasiumResult<()>) {
             ..
         } => {}
         other => panic!("expected an unchanged vector error, got {other:?}"),
+    }
+}
+
+fn assert_preparation_unwind(result: std::thread::Result<GymnasiumResult<()>>, worker: usize) {
+    let error = result
+        .expect("parameter preparation unwind must be contained")
+        .unwrap_err();
+    match error {
+        GymnasiumError::VectorOperationError {
+            operation,
+            failed_worker,
+            committed_workers,
+            disposition,
+            source,
+        } => {
+            assert_eq!(operation, VectorOperation::SetParams);
+            assert_eq!(failed_worker, Some(worker));
+            assert!(committed_workers.is_empty());
+            assert_eq!(disposition, MutationDisposition::Unchanged);
+            assert!(
+                source.to_string().contains("injected parameter"),
+                "{source}"
+            );
+        }
+        other => panic!("expected unchanged parameter operation error, got {other:?}"),
+    }
+}
+
+#[test]
+fn candidate_clone_unwind_precedes_every_parameter_write() {
+    for worker in [2, 0, 1] {
+        let mut vector = vector_with_faults(&[Fault::None; 3]);
+        reset_vector(&mut vector);
+        let before = snapshots(&vector);
+        let candidates = (0..3)
+            .map(|_| VectorParams {
+                gain: 3.0,
+                ..VectorParams::defaults()
+            })
+            .collect::<Vec<_>>();
+        PREPARATION_FAULT.set(Some((PreparationFault::Clone, worker)));
+        let result =
+            std::panic::catch_unwind(AssertUnwindSafe(|| vector.set_all_params(&candidates)));
+        assert_eq!(PREPARATION_FAULT.get(), None);
+        assert_eq!(
+            snapshots(&vector),
+            before,
+            "no earlier candidate may commit before cloning completes"
+        );
+        assert_preparation_unwind(result, worker);
+        assert_eq!(vector.disposition(), MutationDisposition::Unchanged);
+        vector
+            .set_all_params(&candidates)
+            .expect("admission failure does not require reset");
+        assert!(vector
+            .envs()
+            .iter()
+            .all(|env| env.provider_writes == 1 && env.params.gain == 3.0));
+        VectorEnv::step(
+            &mut vector,
+            batch_tensors(&[tensor(0.25), tensor(-0.5), tensor(0.75)]).unwrap(),
+        )
+        .unwrap();
+    }
+}
+
+#[test]
+fn parameter_map_preparation_unwinds_preserve_all_lanes() {
+    for stage in [
+        PreparationFault::Get,
+        PreparationFault::Clone,
+        PreparationFault::Decode,
+    ] {
+        for all_workers in [true, false] {
+            let mut vector = vector_with_faults(&[Fault::None; 3]);
+            reset_vector(&mut vector);
+            let before = snapshots(&vector);
+            let map = BTreeMap::from([("gain".to_owned(), InfoValue::F64(3.0))]);
+            PREPARATION_FAULT.set(Some((stage, if all_workers { 2 } else { 0 })));
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| {
+                if all_workers {
+                    vector.set_all_params_map(&map)
+                } else {
+                    vector.set_worker_params_map(2, &map)
+                }
+            }));
+            assert_eq!(PREPARATION_FAULT.get(), None);
+            assert_eq!(snapshots(&vector), before);
+            assert_preparation_unwind(result, 2);
+            assert_eq!(vector.disposition(), MutationDisposition::Unchanged);
+            vector
+                .set_worker_params_map(2, &map)
+                .expect("healthy retry without reset");
+            assert_eq!(vector.envs()[2].provider_writes, 1);
+        }
     }
 }
 

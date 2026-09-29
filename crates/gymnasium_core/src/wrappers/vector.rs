@@ -429,8 +429,12 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         Err(provider_unknown(operation, source))
     }
 
-    fn fail_reset<T>(&mut self, source: GymnasiumError) -> Result<T> {
-        if matches!(source, GymnasiumError::UnsupportedResetOptions { .. }) {
+    fn fail_reset<T>(&mut self, source: GymnasiumError, inner_reset_completed: bool) -> Result<T> {
+        // Once the provider returned a reset, later unsupported-option errors belong to
+        // post-processing and cannot establish unchanged admission state.
+        if !inner_reset_completed
+            && matches!(source, GymnasiumError::UnsupportedResetOptions { .. })
+        {
             return Err(source);
         }
         self.fail_operation(EnvironmentOperation::Reset, source)
@@ -589,22 +593,30 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         V: Sized,
     {
         self.ensure_reset_allowed(&options)?;
-        match catch_provider_call(EnvironmentOperation::Reset, || self.reset_inner(options)) {
+        let mut inner_reset_completed = false;
+        match catch_provider_call(EnvironmentOperation::Reset, || {
+            self.reset_inner(options, &mut inner_reset_completed)
+        }) {
             Ok(reset_return) => {
                 self.disposition = MutationDisposition::Unchanged;
                 Ok(reset_return)
             }
-            Err(source) => self.fail_reset(source),
+            Err(source) => self.fail_reset(source, inner_reset_completed),
         }
     }
 
-    fn reset_inner(&mut self, options: VectorResetOptions) -> Result<VectorResetReturn<V>>
+    fn reset_inner(
+        &mut self,
+        options: VectorResetOptions,
+        inner_reset_completed: &mut bool,
+    ) -> Result<VectorResetReturn<V>>
     where
         V: Sized,
     {
         self.wrapper.pre_reset(&self.env)?;
 
         let mut reset_return = self.env.reset(options)?;
+        *inner_reset_completed = true;
         reset_return.validate_for(&self.env)?;
 
         self.wrapper.post_reset(&self.env)?;

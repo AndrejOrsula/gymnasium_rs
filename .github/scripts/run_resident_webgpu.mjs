@@ -507,7 +507,9 @@ async function waitForTerminal(page, state, deadline, interrupted) {
         expression: "document.getElementById('output')?.textContent || ''",
         returnByValue: true,
       },
-      Math.min(CDP_TIMEOUT_MS, remainingMs(deadline)),
+      // Synchronous WASM tests can occupy the page thread for longer than a
+      // control command. Their result is still bounded by the test deadline.
+      remainingMs(deadline),
     );
     state.domOutput = appendCapture("", result.result?.value ?? "");
     const terminal = terminalSummary(state);

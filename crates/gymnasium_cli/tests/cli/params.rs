@@ -148,6 +148,87 @@ fn every_constructing_command_accepts_a_parameter_override() {
     }
 }
 
+/// The recorder supplies the same canonical provenance to JSONL and delayed Arrow writers,
+/// including zero-step recordings and both scalar/vector action families.
+#[test]
+#[cfg(feature = "dataset")]
+fn recorded_parameter_provenance_round_trips_for_every_recording_branch() {
+    for (id, explicit_default, expected) in [
+        (
+            "rs/classic_control/cart_pole",
+            "tau=0.02",
+            "gravity=5,tau=0.02",
+        ),
+        (
+            "rs/classic_control/pendulum",
+            "dt=0.05",
+            "gravity=5,dt=0.05",
+        ),
+    ] {
+        for num_envs in ["1", "2"] {
+            for steps in ["0", "2"] {
+                let path = temp_path("gymnasium-parameter-provenance", "jsonl");
+                #[cfg(feature = "arrow")]
+                let arrow_path = path.with_extension("arrow");
+                let args = vec![
+                    "record",
+                    id,
+                    path.to_str().unwrap(),
+                    "--num-envs",
+                    num_envs,
+                    "--steps",
+                    steps,
+                    "--param",
+                    explicit_default,
+                    "--param",
+                    "g=5",
+                ];
+                #[cfg(feature = "arrow")]
+                let args = {
+                    let mut args = args;
+                    args.extend(["--arrow", arrow_path.to_str().unwrap()]);
+                    args
+                };
+                let output = gymnasium(&args);
+                assert!(output.status.success(), "stderr: {}", stderr(&output));
+                assert!(stdout(&output).contains(&format!("params: {expected}")));
+
+                let mut reader = gymnasium::JsonlTrajectoryReader::new(std::io::BufReader::new(
+                    std::fs::File::open(&path).unwrap(),
+                ));
+                let batch = reader
+                    .next_batch::<f32, serde_json::Value, f32>()
+                    .unwrap()
+                    .expect("one recorded batch");
+                assert_eq!(
+                    batch
+                        .metadata()
+                        .tags()
+                        .get("env_params")
+                        .map(String::as_str),
+                    Some(expected)
+                );
+                assert!(reader
+                    .next_batch::<f32, serde_json::Value, f32>()
+                    .unwrap()
+                    .is_none());
+                drop(reader);
+
+                #[cfg(feature = "arrow")]
+                {
+                    let summary = gymnasium::summarize_arrow_ipc(&arrow_path).unwrap();
+                    let metadata: gymnasium::DatasetMetadata =
+                        serde_json::from_str(&summary.metadata()["gymnasium_rs.dataset_metadata"])
+                            .unwrap();
+                    assert_eq!(&metadata, batch.metadata());
+                    std::fs::remove_file(arrow_path).unwrap();
+                }
+                std::fs::remove_file(path).unwrap();
+            }
+        }
+    }
+}
+
 /// An override changes the simulated world, not just the printed line.
 #[test]
 #[cfg(feature = "envs")]

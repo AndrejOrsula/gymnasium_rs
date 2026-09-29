@@ -1,13 +1,120 @@
 //! Cross-worker data model: `VectorInfo` dict-of-arrays <-> list-of-dicts round-trip, `BatchSpace` sampling/validation (including zero-element tensors and unbatchable spaces), and semantic space compatibility at construction.
 
 use gymnasium_core::{
+    backend::TensorLike,
     space::{BoxSpace, DiscreteSpace, Space, SpaceSampleUniform, TextSpace},
-    split_batched_tensor, BatchSpace, GymnasiumError, Info, InfoValue, SpaceCheckIssue,
-    SyncVectorEnv, VectorAutoResetMode, VectorInfo, ELAPSED_STEPS_KEY,
+    split_batched_tensor, BatchSpace, GymnasiumError, GymnasiumResult, Info, InfoValue,
+    SpaceCheckIssue, SyncVectorEnv, VectorAutoResetMode, VectorInfo, ELAPSED_STEPS_KEY,
 };
 use ndarray::{Array, IxDyn};
+use std::{borrow::Cow, cell::Cell};
 
 use crate::{actions, Act, CounterEnv, Obs};
+
+#[derive(Clone, Copy)]
+enum BorrowMode {
+    Valid,
+    Absent,
+    RefuseOnce,
+    ShortOnce,
+    LongOnce,
+}
+
+struct TransientReadTensor {
+    shape: Vec<usize>,
+    values: Vec<f32>,
+    mode: BorrowMode,
+    borrowed_reads: Cell<usize>,
+    owned_exports: Cell<usize>,
+}
+
+impl TensorLike<f32> for TransientReadTensor {
+    fn shape(&self) -> Cow<'_, [usize]> {
+        Cow::Borrowed(&self.shape)
+    }
+
+    fn from_shape_vec(shape: &[usize], values: Vec<f32>) -> GymnasiumResult<Self> {
+        Ok(Self {
+            shape: shape.to_vec(),
+            values,
+            mode: BorrowMode::Valid,
+            borrowed_reads: Cell::new(0),
+            owned_exports: Cell::new(0),
+        })
+    }
+
+    fn is_contiguous(&self) -> bool {
+        true
+    }
+    fn ensure_contiguous(&mut self) -> GymnasiumResult<()> {
+        Ok(())
+    }
+
+    fn to_vec(&self) -> GymnasiumResult<Vec<f32>> {
+        self.owned_exports.set(self.owned_exports.get() + 1);
+        Ok(self.values.clone())
+    }
+
+    fn with_host_read<R>(&self, read: impl FnOnce(&[f32]) -> R) -> GymnasiumResult<Option<R>> {
+        let first = self.borrowed_reads.get() == 0;
+        self.borrowed_reads.set(self.borrowed_reads.get() + 1);
+        match self.mode {
+            BorrowMode::Absent => Ok(None),
+            BorrowMode::RefuseOnce if first => Err(GymnasiumError::ValueError(
+                "transient borrow refusal".into(),
+            )),
+            BorrowMode::ShortOnce if first => Ok(Some(read(&self.values[..1]))),
+            BorrowMode::LongOnce if first => Ok(Some(read(&[0.0; 3]))),
+            _ => Ok(Some(read(&self.values))),
+        }
+    }
+}
+
+#[test]
+fn batch_space_does_not_retry_a_detected_read_failure_or_storage_mismatch() {
+    let single = BoxSpace::new_identical_bounds(vec![1], -1.0_f32, 1.0).unwrap();
+    let batch = BatchSpace::new::<f32, TransientReadTensor>(single, 2).unwrap();
+    for mode in [
+        BorrowMode::RefuseOnce,
+        BorrowMode::ShortOnce,
+        BorrowMode::LongOnce,
+    ] {
+        let mut tensor = TransientReadTensor::from_shape_vec(&[2, 1], vec![0.0; 2]).unwrap();
+        tensor.mode = mode;
+        assert_eq!(
+            batch.check(&tensor).issue(),
+            Some(&SpaceCheckIssue::Rejected)
+        );
+        assert_eq!(
+            tensor.borrowed_reads.get(),
+            1,
+            "no internal retry after a detected failure"
+        );
+        assert_eq!(
+            tensor.owned_exports.get(),
+            0,
+            "no owned fallback after a detected failure"
+        );
+        assert!(
+            batch.check(&tensor).is_valid(),
+            "an explicit caller retry can succeed"
+        );
+        assert_eq!(tensor.borrowed_reads.get(), 2);
+        assert_eq!(tensor.owned_exports.get(), 0);
+    }
+}
+
+#[test]
+fn batch_space_still_accepts_valid_borrowed_and_owned_fallback_views() {
+    let single = BoxSpace::new_identical_bounds(vec![1], -1.0_f32, 1.0).unwrap();
+    let batch = BatchSpace::new::<f32, TransientReadTensor>(single, 2).unwrap();
+    for (mode, exports) in [(BorrowMode::Valid, 0), (BorrowMode::Absent, 1)] {
+        let mut tensor = TransientReadTensor::from_shape_vec(&[2, 1], vec![0.0; 2]).unwrap();
+        tensor.mode = mode;
+        assert!(batch.check(&tensor).is_valid());
+        assert_eq!(tensor.owned_exports.get(), exports);
+    }
+}
 
 #[test]
 fn vector_info_round_trips_between_dict_of_arrays_and_list_of_dicts() {

@@ -1,10 +1,11 @@
 #![cfg(feature = "ndarray")]
 
-use std::collections::BTreeMap;
+use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use gymnasium_core::{
-    space::BoxSpace, BoxDynEnv, DynEnvExt, Env, EnvConfig, EnvExt, GymnasiumResult, Info,
-    InfoValue, ResetOptions, ResetReturn, StepReturn,
+    space::BoxSpace, BoxDynEnv, DynEnvExt, Env, EnvConfig, EnvExt, EnvironmentOperation,
+    GymnasiumError, GymnasiumResult, Info, InfoValue, IntoInfo, MutationDisposition, RenderOutput,
+    ResetOptions, ResetReturn, StepReturn,
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -253,4 +254,275 @@ fn unit_info_erases_to_empty_dynamic_info() {
 
     let step = env.step(array(vec![0.5])).unwrap();
     assert!(step.info.is_empty());
+}
+
+#[derive(Default)]
+struct BoundaryTrace {
+    calls: Vec<&'static str>,
+    mutations: usize,
+}
+
+struct ProbeInfo {
+    trace: Rc<RefCell<BoundaryTrace>>,
+    fail: bool,
+}
+
+impl IntoInfo for ProbeInfo {
+    fn into_info(self) -> GymnasiumResult<Info> {
+        self.trace.borrow_mut().calls.push("into_info");
+        if self.fail {
+            Err(GymnasiumError::ValueError("info conversion refused".into()))
+        } else {
+            Ok(Info::new())
+        }
+    }
+}
+
+struct BoundaryEnv {
+    space: BoxSpace<f32>,
+    trace: Rc<RefCell<BoundaryTrace>>,
+    fail_provider: Option<EnvironmentOperation>,
+    fail_info: bool,
+}
+
+impl BoundaryEnv {
+    fn mutate(
+        &mut self,
+        call: &'static str,
+        operation: EnvironmentOperation,
+    ) -> GymnasiumResult<()> {
+        let mut trace = self.trace.borrow_mut();
+        trace.calls.push(call);
+        trace.mutations += 1;
+        if self.fail_provider == Some(operation) {
+            Err(GymnasiumError::ValueError(format!(
+                "{call} provider refused"
+            )))
+        } else {
+            Ok(())
+        }
+    }
+
+    fn info(&self) -> ProbeInfo {
+        ProbeInfo {
+            trace: Rc::clone(&self.trace),
+            fail: self.fail_info,
+        }
+    }
+
+    fn reset_result(&mut self, call: &'static str) -> GymnasiumResult<ResetReturn<Self>> {
+        self.mutate(call, EnvironmentOperation::Reset)?;
+        Ok(ResetReturn {
+            observation: array(vec![0.0]),
+            info: self.info(),
+        })
+    }
+}
+
+impl Env for BoundaryEnv {
+    type DType = f32;
+    type TensorLike = ArrayF32;
+    type ActionDType = f32;
+    type ActionTensorLike = ArrayF32;
+    type Config = ScalarInfoConfig;
+    type ActionSpace = BoxSpace<f32>;
+    type ObservationSpace = BoxSpace<f32>;
+    type RewardType = f32;
+    type InfoType = ProbeInfo;
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        &self.space
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        &self.space
+    }
+
+    fn new(_: Self::Config) -> GymnasiumResult<Self> {
+        Ok(Self {
+            space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
+            trace: Rc::new(RefCell::new(BoundaryTrace::default())),
+            fail_provider: None,
+            fail_info: false,
+        })
+    }
+
+    fn step(&mut self, action: ArrayF32) -> GymnasiumResult<StepReturn<Self>> {
+        self.mutate("step", EnvironmentOperation::Step)?;
+        Ok(StepReturn {
+            observation: action,
+            reward: 0.0,
+            terminated: false,
+            truncated: false,
+            info: self.info(),
+        })
+    }
+
+    fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+        self.reset_result("reset")
+    }
+
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
+        assert_eq!(options.seed(), Some(73));
+        self.reset_result("reset_with")
+    }
+
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        self.mutate("render", EnvironmentOperation::Render)?;
+        Ok(RenderOutput::None)
+    }
+
+    fn close(&mut self) -> GymnasiumResult<()> {
+        self.mutate("close", EnvironmentOperation::Close)
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum BoundaryCall {
+    Step,
+    Reset,
+    ResetWith,
+    Render,
+    Close,
+}
+
+impl BoundaryCall {
+    fn name(self) -> &'static str {
+        match self {
+            Self::Step => "step",
+            Self::Reset => "reset",
+            Self::ResetWith => "reset_with",
+            Self::Render => "render",
+            Self::Close => "close",
+        }
+    }
+
+    fn operation(self) -> EnvironmentOperation {
+        match self {
+            Self::Step => EnvironmentOperation::Step,
+            Self::Reset | Self::ResetWith => EnvironmentOperation::Reset,
+            Self::Render => EnvironmentOperation::Render,
+            Self::Close => EnvironmentOperation::Close,
+        }
+    }
+
+    fn invoke(self, env: &mut BoxDynEnv<f32, ArrayF32, f32, ArrayF32, f32>) -> GymnasiumResult<()> {
+        match self {
+            Self::Step => env.step(array(vec![0.0])).map(|_| ()),
+            Self::Reset => env.reset().map(|_| ()),
+            Self::ResetWith => env
+                .reset_with(ResetOptions::new().with_seed(73))
+                .map(|_| ()),
+            Self::Render => env.render().map(|_| ()),
+            Self::Close => env.close(),
+        }
+    }
+}
+
+fn assert_boundary_error(error: GymnasiumError, expected: EnvironmentOperation, message: &str) {
+    match error {
+        GymnasiumError::EnvironmentOperationError {
+            operation,
+            disposition,
+            source,
+        } => {
+            assert_eq!(operation, expected);
+            assert_eq!(disposition, MutationDisposition::ProviderUnknown);
+            assert!(matches!(*source, GymnasiumError::ValueError(ref value) if value == message));
+        }
+        other => panic!("unexpected boundary error: {other:?}"),
+    }
+}
+
+#[test]
+fn boxed_provider_failures_preserve_source_without_retries_or_automatic_cleanup() {
+    for call in [
+        BoundaryCall::Step,
+        BoundaryCall::Reset,
+        BoundaryCall::ResetWith,
+        BoundaryCall::Render,
+        BoundaryCall::Close,
+    ] {
+        let mut provider = BoundaryEnv::new(ScalarInfoConfig).unwrap();
+        provider.fail_provider = Some(call.operation());
+        let trace = Rc::clone(&provider.trace);
+        let mut env = provider.boxed_dyn();
+        let error = call.invoke(&mut env).unwrap_err();
+        assert_boundary_error(
+            error,
+            call.operation(),
+            &format!("{} provider refused", call.name()),
+        );
+        assert_eq!(trace.borrow().mutations, 1);
+        assert_eq!(trace.borrow().calls, [call.name()]);
+        if !matches!(call, BoundaryCall::Close) {
+            env.close().unwrap();
+            assert_eq!(trace.borrow().calls, [call.name(), "close"]);
+            assert_eq!(trace.borrow().mutations, 2);
+        }
+    }
+}
+
+#[test]
+fn boxed_conversion_failures_preserve_committed_provider_state_and_explicit_cleanup() {
+    for call in [
+        BoundaryCall::Step,
+        BoundaryCall::Reset,
+        BoundaryCall::ResetWith,
+    ] {
+        let mut provider = BoundaryEnv::new(ScalarInfoConfig).unwrap();
+        provider.fail_info = true;
+        let trace = Rc::clone(&provider.trace);
+        let mut env = provider.boxed_dyn();
+        assert_boundary_error(
+            call.invoke(&mut env).unwrap_err(),
+            call.operation(),
+            "info conversion refused",
+        );
+        assert_eq!(trace.borrow().mutations, 1);
+        assert_eq!(trace.borrow().calls, [call.name(), "into_info"]);
+        env.close().unwrap();
+        assert_eq!(trace.borrow().calls, [call.name(), "into_info", "close"]);
+        assert_eq!(trace.borrow().mutations, 2);
+    }
+}
+
+#[test]
+fn boxed_conversion_and_cleanup_errors_remain_separately_observable() {
+    let mut provider = BoundaryEnv::new(ScalarInfoConfig).unwrap();
+    provider.fail_info = true;
+    provider.fail_provider = Some(EnvironmentOperation::Close);
+    let trace = Rc::clone(&provider.trace);
+    let mut env = provider.boxed_dyn();
+    assert_boundary_error(
+        BoundaryCall::Step.invoke(&mut env).unwrap_err(),
+        EnvironmentOperation::Step,
+        "info conversion refused",
+    );
+    assert_boundary_error(
+        env.close().unwrap_err(),
+        EnvironmentOperation::Close,
+        "close provider refused",
+    );
+    assert_eq!(trace.borrow().calls, ["step", "into_info", "close"]);
+    assert_eq!(trace.borrow().mutations, 2);
+}
+
+#[test]
+fn erased_conversion_failure_occurs_after_checked_reset_without_hidden_recovery() {
+    let mut provider = BoundaryEnv::new(ScalarInfoConfig).unwrap();
+    provider.fail_info = true;
+    let trace = Rc::clone(&provider.trace);
+    let mut checked = provider.checked();
+    let result =
+        <_ as gymnasium_core::DynEnv<f32, ArrayF32, f32, ArrayF32, f32>>::reset(&mut checked);
+    assert_boundary_error(
+        result.err().unwrap(),
+        EnvironmentOperation::Reset,
+        "info conversion refused",
+    );
+    assert_eq!(checked.state(), gymnasium_core::EnvLifecycleState::Ready);
+    assert_eq!(trace.borrow().mutations, 1);
+    Env::close(&mut checked).unwrap();
+    assert_eq!(trace.borrow().calls, ["reset", "into_info", "close"]);
 }

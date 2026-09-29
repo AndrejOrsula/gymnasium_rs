@@ -5,8 +5,8 @@
 //! A resident environment keeps its whole state on the GPU, so this owner never
 //! holds an observation. It holds the environment, and each redraw asks the
 //! environment for one view per lane: a [`Scene`] for the state-space rows and
-//! an RGB [`RenderFrame`] for the pixel row, which is this workspace's first
-//! consumer of the `graphics` protocol path. Actions come from one seeded host
+//! an RGB [`RenderFrame`] for the pixel row, displayed by the portable frame
+//! widget. This app does not opt into terminal graphics protocols. Actions come from one seeded host
 //! RNG per lane, uploaded through the environment's own checked host-action
 //! door, so the viewer needs no device vocabulary of its own.
 

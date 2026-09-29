@@ -10,12 +10,15 @@ publish a partial or unrelated directory.
 from __future__ import annotations
 
 import argparse
+import base64
 import csv
+import hashlib
 import io
 import json
 import sys
 import tarfile
 import zipfile
+import zlib
 from pathlib import Path, PurePosixPath
 
 PACKAGE_NAME = "gymnasium_rs"
@@ -26,6 +29,19 @@ EXPECTED_WHEEL_TARGETS = (
     "macos-x86_64",
     "macos-aarch64",
 )
+_RECORD_HASH_ALGORITHMS = frozenset(
+    {
+        "blake2b",
+        "blake2s",
+        "sha256",
+        "sha384",
+        "sha3_256",
+        "sha3_384",
+        "sha3_512",
+        "sha512",
+    }
+)
+_RECORD_READ_SIZE = 1024 * 1024
 
 
 def _fail(message: str) -> None:
@@ -77,6 +93,90 @@ def _metadata_headers(contents: str) -> dict[str, list[str]]:
         key, value = line.split(":", 1)
         headers.setdefault(key, []).append(value.strip())
     return headers
+
+
+def _record_payload_digest(
+    archive: zipfile.ZipFile, name: str, algorithm: str
+) -> tuple[str, int]:
+    try:
+        digest = hashlib.new(algorithm)
+        size = 0
+        with archive.open(name, mode="r") as payload:
+            while chunk := payload.read(_RECORD_READ_SIZE):
+                digest.update(chunk)
+                size += len(chunk)
+    except (
+        EOFError,
+        OSError,
+        RuntimeError,
+        ValueError,
+        zlib.error,
+        zipfile.BadZipFile,
+    ) as error:
+        _fail(f"wheel RECORD payload cannot be read for {name}: {error}")
+    encoded = base64.urlsafe_b64encode(digest.digest()).decode("ascii").rstrip("=")
+    return encoded, size
+
+
+def _validate_wheel_records(
+    archive: zipfile.ZipFile, names: list[str], record_name: str
+) -> None:
+    try:
+        records = archive.read(record_name).decode("utf-8")
+    except (
+        EOFError,
+        OSError,
+        RuntimeError,
+        UnicodeDecodeError,
+        ValueError,
+        zlib.error,
+        zipfile.BadZipFile,
+    ) as error:
+        _fail(f"wheel RECORD is not valid UTF-8: {error}")
+    try:
+        rows = list(csv.reader(io.StringIO(records), strict=True))
+    except csv.Error as error:
+        _fail(f"wheel RECORD is not valid CSV: {error}")
+    if any(len(row) != 3 for row in rows):
+        _fail("wheel RECORD rows must have exactly three fields")
+
+    record_names = [row[0] for row in rows]
+    if len(record_names) != len(set(record_names)):
+        _fail("wheel RECORD contains duplicate member rows")
+    if set(record_names) != set(names):
+        _fail("wheel RECORD does not cover exactly the archive members")
+
+    for name, encoded_digest, encoded_size in rows:
+        if name == record_name:
+            if encoded_digest or encoded_size:
+                _fail("wheel RECORD self-row must have empty hash and size")
+            continue
+        if not encoded_digest or "=" not in encoded_digest:
+            _fail(f"wheel RECORD has no supported digest for {name}")
+        algorithm, digest = encoded_digest.split("=", 1)
+        if algorithm not in _RECORD_HASH_ALGORITHMS:
+            _fail(f"wheel RECORD uses an unsupported or weak hash for {name}")
+        if (
+            not digest
+            or "=" in digest
+            or any(
+                character
+                not in "ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz0123456789-_"
+                for character in digest
+            )
+        ):
+            _fail(f"wheel RECORD digest is not canonical for {name}")
+        if (
+            not encoded_size
+            or not encoded_size.isascii()
+            or not encoded_size.isdecimal()
+        ):
+            _fail(f"wheel RECORD size is not a nonnegative decimal for {name}")
+        expected_digest, actual_size = _record_payload_digest(archive, name, algorithm)
+        if actual_size != int(encoded_size):
+            _fail(f"wheel RECORD size does not match payload for {name}")
+        if digest != expected_digest:
+            _fail(f"wheel RECORD digest does not match payload for {name}")
 
 
 def validate_wheel(path: Path, version: str, expected_target: str | None = None) -> str:
@@ -174,10 +274,7 @@ def validate_wheel(path: Path, version: str, expected_target: str | None = None)
         if wheel_headers.get("Root-Is-Purelib") != ["false"]:
             _fail("native wheel must declare Root-Is-Purelib: false")
 
-        records = archive.read(f"{info_dir}/RECORD").decode("utf-8")
-        record_names = [row[0] for row in csv.reader(io.StringIO(records)) if row]
-        if set(record_names) != set(names):
-            _fail("wheel RECORD does not cover exactly the archive members")
+        _validate_wheel_records(archive, names, f"{info_dir}/RECORD")
 
     return target
 

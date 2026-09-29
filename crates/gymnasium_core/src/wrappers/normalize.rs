@@ -131,6 +131,16 @@ impl<E: Env> NormalizeObservation<E> {
         validate_epsilon(self.epsilon)
     }
 
+    fn validate_dimensions(&self, dimensions: usize) -> Result<()> {
+        if !self.mean.is_empty() && dimensions != self.mean.len() {
+            return Err(GymnasiumError::ValueError(format!(
+                "NormalizeObservation dimensionality mismatch: wrapper expects {} element(s), got {dimensions}",
+                self.mean.len()
+            )));
+        }
+        Ok(())
+    }
+
     /// Snapshot the running mean/variance statistics for checkpointing.
     #[must_use]
     pub fn state(&self) -> NormalizeObservationState {
@@ -180,8 +190,8 @@ impl<E: Env> NormalizeObservation<E> {
     /// adopted) — exactly the checkpoint-restore situation. This variant lets the caller declare
     /// the width it knows from its environment, so restoring a checkpoint taken with a different
     /// observation layout is refused up front instead of surfacing later as a normalization
-    /// mismatch. An empty state (`count == 0`, nothing accumulated) declares no width and is
-    /// accepted against any `expected_dimensions`.
+    /// mismatch. Empty statistic vectors declare no width and are accepted against any
+    /// `expected_dimensions`. Explicitly sized zero-count vectors still establish that width.
     pub fn set_state_checked(
         &mut self,
         state: NormalizeObservationState,
@@ -286,16 +296,10 @@ where
     /// The transformed values are staged and copied back only after every element converted, so
     /// an error leaves `values` unchanged.
     fn apply_frozen(&self, values: &mut [E::DType]) -> Result<()> {
+        self.validate_dimensions(values.len())?;
         if self.count == 0 {
-            // Nothing established yet: identity, matching `RunningMeanStd::normalize_in_place`.
+            // No samples yet: identity, matching `RunningMeanStd::normalize_in_place`.
             return Ok(());
-        }
-        if values.len() != self.mean.len() {
-            return Err(GymnasiumError::ValueError(format!(
-                "NormalizeObservation frozen transform expects {} element(s), got {}",
-                self.mean.len(),
-                values.len()
-            )));
         }
 
         let count = self.count as f64;
@@ -364,20 +368,16 @@ where
         if !self.update_running_mean {
             // Frozen: transform-only, statistics untouched (see `set_update_running_mean`).
             // The same borrowed-fast-path/owned-fallback split as below applies.
-            if let Some(applied) = observation.with_host_write(|values| {
-                if values.is_empty() {
-                    Ok(())
-                } else {
-                    self.apply_frozen(values)
-                }
-            })? {
+            if let Some(applied) =
+                observation.with_host_write(|values| self.apply_frozen(values))?
+            {
                 return applied;
             }
             let mut values = observation.to_vec()?;
+            self.apply_frozen(&mut values)?;
             if values.is_empty() {
                 return Ok(());
             }
-            self.apply_frozen(&mut values)?;
             return observation.replace_from_vec(values);
         }
         // Borrowed-host fast path: normalize in place without an owned round-trip. The write has
@@ -388,6 +388,7 @@ where
         // rather than degrading into a silent copy.
         if let Some(staged) = observation.with_host_write(|values| {
             if values.is_empty() {
+                self.validate_dimensions(0)?;
                 return Ok(None);
             }
             self.stage_and_normalize(values).map(Some)
@@ -401,6 +402,7 @@ where
         let mut values = observation.to_vec()?;
         let n = values.len();
         if n == 0 {
+            self.validate_dimensions(0)?;
             return Ok(());
         }
 
@@ -917,6 +919,93 @@ mod tests {
 
         assert!(matches!(error, GymnasiumError::ValueError(_)));
         assert_eq!(observation[0], 1.0, "the rejected value is unchanged");
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn restored_observation_width_survives_zero_count_and_empty_input_shortcuts() {
+        for count in [0, 3] {
+            for update in [false, true] {
+                let state = NormalizeObservationState {
+                    mean: vec![0.0; 2],
+                    m2: vec![0.0; 2],
+                    count,
+                };
+                for values in [vec![], vec![1.0]] {
+                    let env = TestEnv::<ArrayF32>::new(TestEnvConfig).unwrap();
+                    let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+                    wrapper.set_state(state.clone()).unwrap();
+                    wrapper.set_update_running_mean(update);
+                    let mut observation = array(values.clone());
+                    let before = observation.clone();
+                    let error = wrapper
+                        .wrap_observation(&env, &mut observation)
+                        .unwrap_err();
+                    assert!(error.to_string().contains("dimensionality"), "{error}");
+                    assert_eq!(wrapper.state(), state);
+                    assert_eq!(observation, before);
+
+                    let env = TestEnv::<RejectingReplacementTensor>::new(TestEnvConfig).unwrap();
+                    let mut wrapper =
+                        NormalizeObservation::<TestEnv<RejectingReplacementTensor>>::new();
+                    wrapper.set_state(state.clone()).unwrap();
+                    wrapper.set_update_running_mean(update);
+                    let mut observation = RejectingReplacementTensor {
+                        shape: vec![values.len()],
+                        values: values.clone(),
+                    };
+                    let error = wrapper
+                        .wrap_observation(&env, &mut observation)
+                        .unwrap_err();
+                    assert!(error.to_string().contains("dimensionality"), "{error}");
+                    assert_eq!(wrapper.state(), state);
+                    assert_eq!(observation.values, values);
+                }
+            }
+        }
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn empty_scalar_statistics_allow_empty_input_and_matching_zero_count_identity() {
+        let env = TestEnv::<ArrayF32>::new(TestEnvConfig).unwrap();
+        for update in [false, true] {
+            let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+            wrapper.set_update_running_mean(update);
+            let before = wrapper.state();
+            wrapper.wrap_observation(&env, &mut array(vec![])).unwrap();
+            assert_eq!(wrapper.state(), before);
+            wrapper
+                .wrap_observation(&env, &mut array(vec![1.0, 2.0]))
+                .unwrap();
+            assert_eq!(wrapper.count(), u64::from(update));
+
+            let env = TestEnv::<RejectingReplacementTensor>::new(TestEnvConfig).unwrap();
+            let mut wrapper = NormalizeObservation::<TestEnv<RejectingReplacementTensor>>::new();
+            wrapper.set_update_running_mean(update);
+            let before = wrapper.state();
+            let mut observation = RejectingReplacementTensor {
+                shape: vec![0],
+                values: vec![],
+            };
+            wrapper.wrap_observation(&env, &mut observation).unwrap();
+            assert_eq!(wrapper.state(), before);
+            assert!(observation.values.is_empty());
+        }
+
+        let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+        let state = NormalizeObservationState {
+            mean: vec![0.0; 2],
+            m2: vec![0.0; 2],
+            count: 0,
+        };
+        wrapper.set_state(state.clone()).unwrap();
+        wrapper.set_update_running_mean(false);
+        let mut observation = array(vec![1.0, 2.0]);
+        let before = observation.clone();
+        wrapper.wrap_observation(&env, &mut observation).unwrap();
+        assert_eq!(observation, before);
+        assert_eq!(wrapper.state(), state);
     }
 
     #[cfg(feature = "ndarray")]

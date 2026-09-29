@@ -234,22 +234,28 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
     /// rewards, `terminations`/`truncations`/`auto_reset_mask` *and* the info map in one place: the
     /// reward vector alone cannot tell a real transition from a `NextStep` synthetic reset entry,
     /// nor say which lane's episode just ended.
-    fn wrap_step_return(&mut self, _env: &V, step_return: &mut VectorStepReturn<V>) -> Result<()> {
-        let num_envs = step_return.rewards.len();
-        self.ensure_sized(num_envs)?;
+    fn wrap_step_return(&mut self, env: &V, step_return: &mut VectorStepReturn<V>) -> Result<()> {
+        let num_envs = env.num_envs();
+        self.validate_num_envs(num_envs)?;
 
         // Complete the read-only classification before mutating counters or infos. The commit
         // pass below reclassifies through the same seam without allocating a worker vector.
-        step_return.for_each_worker_step(num_envs, |index, worker| {
-            if worker.records_transition() {
-                self.episode_lengths[index].checked_add(1).ok_or_else(|| {
-                    GymnasiumError::ValueError(format!(
-                        "VectorRecordEpisodeStatistics episode length exhausted at lane {index}"
-                    ))
-                })?;
-            }
-            Ok(())
-        })?;
+        step_return.for_each_worker_step_in_mode(
+            num_envs,
+            env.auto_reset_mode(),
+            |index, worker| {
+                if worker.records_transition() {
+                    let length = self.episode_lengths.get(index).copied().unwrap_or(0);
+                    length.checked_add(1).ok_or_else(|| {
+                        GymnasiumError::ValueError(format!(
+                            "VectorRecordEpisodeStatistics episode length exhausted at lane {index}"
+                        ))
+                    })?;
+                }
+                Ok(())
+            },
+        )?;
+        self.ensure_sized(num_envs)?;
         step_return.for_each_worker_step_mut(num_envs, |index, worker, step_return| {
             // The whole return is validated once before this loop, so no lane can index a short
             // mask and validation cost does not grow quadratically with vector width.
@@ -294,10 +300,11 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
     /// clears all counters, while a partial (masked) reset leaves unmasked lanes mid-episode.
     fn wrap_reset_return(
         &mut self,
-        _env: &V,
+        env: &V,
         reset_return: &mut VectorResetReturn<V>,
     ) -> Result<()> {
-        let num_envs = reset_return.reset_mask.len();
+        let num_envs = env.num_envs();
+        reset_return.validate_structure(num_envs)?;
         self.ensure_sized(num_envs)?;
 
         for index in 0..num_envs {

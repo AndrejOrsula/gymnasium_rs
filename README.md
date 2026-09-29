@@ -81,22 +81,89 @@ PythonEnv handles Box action spaces. PythonDiscreteActionEnv,
 PythonMultiBinaryActionEnv and PythonMultiDiscreteActionEnv provide the matching
 integer action adapters; Discrete/MultiDiscrete require non-negative values.
 Object/NumPy conversion has finite depth/element/string budgets and rejects cycles.
+Info keys/values and space-class names use built-in Unicode length admission before
+UTF-8 caching, followed by exact aggregate byte checks before Rust ownership.
+Provider Info dictionaries remain live; each `IntoInfo` conversion revalidates
+their current contents and returns an owned snapshot.
 Arbitrary Python provider callbacks can allocate before admission; these limits
 are not a provider-side peak-memory guarantee. Action adapters validate and forward
 one owned snapshot; parameter dict inspection uses bounded built-in operations.
+Vector reset parameter conversion shares one budget across lane slots and all
+expanded maps. Broadcast maps admit every copy before allocation; oversized
+inputs fail before changing any lane or its random stream.
+Same-step terminal `final_obs` uses a one-dimensional object array with one
+original observation array per completed lane, preserving its numeric dtype even
+when every lane finishes together.
 
 TensorLike::from_tensor preserves dtype, shape and owned values across enabled
 backends. to_vec/replace_from_vec are owned export/replacement; optional
 with_host_read/with_host_write use guarded borrowing, return None when unavailable,
 and report alias conflicts instead of hiding them with a copy.
 
+`BatchSpace` semantic comparisons retain both batch layout and the single space's
+domain. Equal layouts with different bounds or discrete ranges are incompatible,
+including inside nested spaces. `SpaceSemantics` now includes `Batch { shape, single }`; exhaustive matches need that arm. The witness stores one child
+regardless of worker count. External shape-only spaces retain their fallback.
+
+Burn ranked conversions preserve the requested floating dtype and explicit device
+placement. Rank zero and non-floating requests return errors; dynamic host
+`BurnTensor` still supports scalars and integers. Use `BurnTensor::try_from_ranked`
+to validate imported host data immediately. The older `from_ranked` constructor
+remains unchecked; typed reads and ranked export reject mismatched storage.
+Replacement values must match the ranked tensor's runtime dtype; use typed values
+or an explicit `TensorLike<f32>`/`TensorLike<f64>` call when inference is ambiguous.
+
 ## Parameters and wrappers
 
-Every catalog row publishes an ordered schema with kind, hard domain, default,
+Native Pendulum, MountainCarContinuous and PointMass reward ranges include the
+actual f32 action endpoints and reward rounding. Their numerical minima changed;
+stored metadata remains readable. MountainCarContinuous and PointMass ranges cover
+in-space actions; accepted out-of-space actions retain their raw penalties.
+
+Environment authors can compose host reward functions through
+[`reward::RewardTerm`](crates/gymnasium_core/src/reward.rs): signed/absolute
+linear, quadratic and log-cosh costs; Gaussian, Laplacian, one-minus-tanh,
+Lorentzian and Tukey kernels; constants and hard/soft thresholds. Input transforms
+add target tracking, deadbands and one-sided barriers. Configuration and samples
+must be finite; terms report signed bounds, and host-slice evaluation leaves all
+outputs unchanged on error. Cost caps apply after weighting. These helpers use
+host f64 arithmetic and are opt-in; they do not alter native environment rewards.
+`RewardComposer` combines a bounded named catalog in explicit order. Terms can
+apply every step, on termination, or on either episode end. Static per-step and
+episode-bound scaling preserve signs; dense-horizon scaling leaves event terms
+unchanged. Horizons count actual evaluated transitions, not seconds or repeated
+sub-steps. Detailed outcomes expose `write_info` to attach an optional, versioned
+`reward_breakdown`, refusing collisions. Recorders need an Info filter that
+includes the required leaf paths, or `InfoFilter::all()` for complete nested
+payloads. A native example compares selected and original rewards:
+
+```bash
+cargo run --locked -p gymnasium --features envs --example reward_composition
+```
+
+`metrics::EpisodeMetrics` and `VectorEpisodeMetrics` observe selected rewards or
+Info paths and report bounded sums, means, minima, maxima and last values.
+Missing values explicitly fail or skip; skipped samples do not dilute means.
+Call the observer once per returned step, before the recorder, and notify it of
+resets. Completed summaries use `episode_metrics`; SameStep vector summaries
+follow actual transitions into final_infos. No exporter or tracing payload is
+installed. This JSONL example records both raw and transformed reward returns:
+
+```bash
+cargo run --locked -p gymnasium --features envs,dataset --example episode_metrics
+```
+
+Environment catalog rows publish an ordered schema with kind, hard domain, default,
 search range/scale and Static/Dynamic mutability. Dynamic writes preserve spaces,
 shapes, EnvSpec and render_fps; Static values are construction-only. Resident
 Static fields must remain at defaults even at construction. Typed and erased
 parameter doors share flat f64, Info-map and text codecs.
+
+Native rollout recorders derive the `env_params` metadata tag from `with_params_map`
+for scalar/vector, materialized/streamed runs. The summary uses canonical field
+names in schema order and includes explicitly supplied defaults. Empty maps add
+no tag. A caller-supplied final `env_params` tag must match the summary; conflicting
+provenance fails before environment construction, observers or chunk writes.
 
 ```python
 env = gymnasium_rs.make("rs/classic_control/pendulum", gravity=5.0)
@@ -117,6 +184,52 @@ sampler-facing `StdRng` annotations. Native environment generators remain `StdRn
 Sampler transactions copy state through ChaCha12's supported state API; the RNG
 type itself does not implement Rust's `Clone` trait.
 
+`ParamSampler::over_default_ranges` validates defaults before use. For one field,
+prefer `ParamDistribution::try_from_field` for immediate errors. Singleton float
+ranges are fixed; integer and Bool defaults draw only representable values inside
+their declared closed ranges. Wide integer ranges use bounded storage. Direct
+schema map/text application leaves the supplied values unchanged on rejection.
+
+`check_parameterized_env` checks schema/codecs, identity writes, raw map/text
+rejection, parameter preservation, spaces and render_fps. Use
+`check_parameterized_env_with_probes` with caller-constructed invalid candidates
+to check typed setter rejection or clamping; the checker never bypasses a typed
+parameter constructor's invariants. `check_params_reset_stability` compares
+seeded controls and unseeded continuations around parameter writes, so reseeding
+cannot conceal consumed random draws. These diagnostic probes mutate/reset the
+environment; they do not snapshot or restore arbitrary hidden state.
+
+`check_env` and `check_vector_env` reject invalid sampled actions before stepping
+and attempt close before returning strict-mode errors. Invalid scalar observations
+stop subsequent normal/terminal step probes. The vector checker validates
+primary/final observations, worker fields and autoreset rules through the same
+return validators used by runtime adapters. Its initial full reset must acknowledge
+every worker. Failed or invalid reset/step returns stop normal operations before
+cleanup; successful close permits the intentional post-close rejection probes.
+
+`DynEnv` erases a typed scalar family and retains original provider/conversion
+errors under `ProviderUnknown`. It adds no recovery state or automatic cleanup.
+An Info conversion can fail after a wrapped provider already completed its call;
+the caller must stop normal use, then explicitly reset for recovery or close.
+
+Rust reset callers can use `ResetOptions::with_params`, `with_initial_state` and
+`with_tag` to encode the reserved fields while preserving other options. Each
+builder replaces its own value; `with_info` replaces the complete map. Environment
+validation still owns admissible parameters and states. For a named level, call
+`PointMassEnv::level_schema().split_level_map(&level)?.into_reset_options()` and then
+attach a seed/tag. Missing parameter fields remain sticky; a tag is provenance,
+not a level selector.
+
+The `curriculum_inputs` example chooses easy/hard training reset ranges in the
+application, seeds training once, and uses separate environments for a fixed
+evaluation level. It prints reproducible scalar/vector traces; evaluation cannot
+advance either training stream. Vector autoreset is disabled so each reset can
+carry the application's next inputs and tag. No learner policy is embedded.
+
+```bash
+cargo run --locked -p gymnasium --features envs --example curriculum_inputs
+```
+
 CheckedEnv enforces lifecycle ordering; SyncVectorEnv::reset_checked checks masks
 against previous autoresets. ActionRepeat aggregates rewards and nonzero integer
 elapsed_steps, stopping at termination/truncation. Statistics wrappers preserve
@@ -124,8 +237,15 @@ raw episode returns when placed closest to the environment. Vector observation
 normalization includes reset observations in shared statistics; final observations
 are transform-only. Reward/statistics wrappers skip synthetic NextStep rows.
 state()/set_state() support wrapper snapshots; set_update_running_mean(false)
-freezes observation statistics. Underlying environment positioning and training
-checkpoint envelopes remain caller-owned.
+freezes scalar/vector observation or reward statistics for evaluation. Frozen
+reward normalization leaves finite rewards unchanged until statistics exist.
+Changing reward-update mode clears discounted-return accumulators while retaining
+statistics; repeated selection of the current mode is a no-op. Resume training at
+an episode boundary, or use separate evaluation wrappers to retain a paused
+training episode. Mode, underlying environment positioning and training checkpoint
+envelopes remain caller-owned; existing snapshot fields are unchanged.
+Restored observation statistics retain their declared width even at zero count;
+empty or differently sized observations are rejected once that width is known.
 
 ## CLI and terminal rendering
 
@@ -176,6 +296,14 @@ portable frames/scenes with host readback for display. Host live RGB/opaque
 rendering remains unsupported. WgpuHostCartPoleVectorEnv keeps host state and
 transfers physics columns each step; it is distinct from resident environments.
 
+Default resident host helpers reject empty or overflowing layouts before provider
+work. Observation and pixel readbacks require the exact documented shape, f32
+dtype and environment device selector; equal element counts are insufficient.
+Pixel conversion supports one, two or three channels and preserves lane order.
+Resident Pendulum normalizes reset angles outside \[-pi, pi\] before storing them;
+wide reset ranges now produce costs consistent with the observed angle. In-range
+reset draws and default trajectories retain their behavior.
+
 CubeClWgpuBuffer leases retain device-selector, shape and dtype metadata. Checked
 `step_device` validates synchronously; `step_device_async(actions).await` awaits
 the same validation before stepping. Both resident traits provide the async door;
@@ -214,6 +342,9 @@ JSONL and Arrow's JSON payload columns reject non-finite floats during writing;
 they cannot represent those values without data loss. Arrow's native reward
 column preserves IEEE floating-point values. Recorders retain the original
 environment values, and transactional writers preserve the destination on rejection.
+Any JSONL stream-read error invalidates that reader. Further record or batch reads
+reject without consuming input; changing limits does not resume it. Use
+`into_inner` for inspection or explicit reconstruction after a failure.
 
 Path-based create writers require a trusted, stable, pre-existing real parent.
 They reject aliases and symlink/reparse paths, stage beside the destination, sync,
@@ -228,8 +359,15 @@ and unsupported filesystem aliases are outside the contract.
 
 Libraries emit tracing without subscribers. The CLI filters on stderr through
 RUST_LOG; mandatory errors remain visible even with telemetry disabled.
-gymnasium_core::telemetry owns the versioned field/privacy contract. Metrics,
-exporters and propagation are not implemented.
+gymnasium_core::telemetry owns the versioned field/privacy contract. Operational
+metric export and trace propagation are not implemented.
+
+Telemetry schema 2 records canonical native environment IDs only after lookup.
+Subscribers must capture span updates; failed lookup leaves the ID unset.
+Python construction IDs, dataset metadata IDs, registry entry points and provider
+version strings are no longer structured fields. Custom Python render modes use
+the category `other`; original provider arguments, dataset contents and mandatory
+errors retain their values. Consumers that require schema 1 fields must migrate.
 
 Dockerfile builds the locked checkout with digest-pinned bases and installs its
 wheel. [Build](.docker/build.bash), [run](.docker/run.bash),
@@ -237,6 +375,22 @@ wheel. [Build](.docker/build.bash), [run](.docker/run.bash),
 helpers are for trusted development, with host/device access opt-in. The
 [host installer](.docker/host/install_docker.bash) requires explicit
 `DOCKER_INSTALL_ALLOW_SUDO=true` before elevated installation steps.
+
+`ENABLE_GUI=true` requires `DISPLAY`, Python 3.10 or newer, and a local Linux
+Docker daemon. Each launch uses its own Xauthority file inside a private host directory, mounted
+read-only at `/tmp/.gymnasium.xauth`. The file is readable by explicitly selected
+container users; the host directory stays accessible only to its owner.
+The launcher removes its files after Docker returns, including failed setup
+and handled termination signals. SIGKILL or host failure can leave the private
+directory behind. Detached GUI containers retain their mounted credentials,
+but must be recreated through the helper after stopping; restarting requires
+the removed source. GUI mode therefore rejects `--restart` policies other than
+`no`. GUI-off restart behavior is unchanged. These credentials grant access to
+the selected X server, so only use GUI mode with trusted images and container users.
+The GUI restart check understands current Docker option/value boundaries.
+For a new long option it does not recognize, use `--option=value` or
+`--switch=true`; unknown bare/short options are rejected before credential setup.
+
 Container startup/PointMass/provider-boundary smoke is not positive physical-GPU
 proof. CubeCL CPU needs an equipped MLIR runner; ignored parity tests are not passes.
 

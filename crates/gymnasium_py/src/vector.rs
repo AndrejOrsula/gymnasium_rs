@@ -643,10 +643,20 @@ type WorkerParams = Vec<Option<std::collections::BTreeMap<String, gymnasium::Inf
 /// single dict, which is the same level for every lane, and a per-lane sequence
 /// of dicts or `None`, which is what a level-design loop assigns when each lane
 /// gets its own level. A sequence of the wrong length is refused rather than
-/// padded, so a lane never silently keeps the previous level.
+/// padded, so a lane never silently keeps the previous level. One conversion
+/// budget covers all lane slots and expanded maps, including broadcast copies.
 fn parse_worker_params(
     params: Option<&Bound<'_, PyAny>>,
     num_envs: usize,
+) -> PyResult<Option<WorkerParams>> {
+    parse_worker_params_bounded(params, num_envs, &mut PythonConversionBudget::default())
+}
+
+#[cfg(feature = "envs")]
+fn parse_worker_params_bounded(
+    params: Option<&Bound<'_, PyAny>>,
+    num_envs: usize,
+    budget: &mut PythonConversionBudget,
 ) -> PyResult<Option<WorkerParams>> {
     let Some(params) = params else {
         return Ok(None);
@@ -654,6 +664,7 @@ fn parse_worker_params(
     if params.is_none() {
         return Ok(None);
     }
+    budget.charge_elements(num_envs, "vector reset parameters")?;
 
     if let Ok(list) = params.cast::<PyList>() {
         if list.len() != num_envs {
@@ -668,13 +679,28 @@ fn parse_worker_params(
             if item.is_none() {
                 lanes.push(None);
             } else {
-                lanes.push(Some(crate::params::params_from_py(&item)?));
+                lanes.push(Some(crate::params::params_from_py_bounded(&item, budget)?));
             }
         }
         return Ok(Some(lanes));
     }
 
-    let shared = crate::params::params_from_py(params)?;
+    let shared = crate::params::params_from_py_bounded(params, budget)?;
+    // The first map is already admitted. Charge every additional owned copy
+    // before `vec!` can allocate and clone the broadcast payload.
+    let additional_copies = num_envs.saturating_sub(1);
+    budget.charge_elements(
+        shared
+            .len()
+            .saturating_mul(2)
+            .saturating_mul(additional_copies),
+        "vector reset parameters",
+    )?;
+    let key_bytes: usize = shared.keys().map(String::len).sum();
+    budget.charge_string_bytes(
+        key_bytes.saturating_mul(additional_copies),
+        "vector reset parameters",
+    )?;
     Ok(Some(vec![Some(shared); num_envs]))
 }
 
@@ -764,6 +790,148 @@ fn parse_bool_sequence_bounded<'py>(
             })
         })
         .collect()
+}
+
+#[cfg(all(test, feature = "envs"))]
+mod parameter_budget_tests {
+    use super::*;
+    use gymnasium::backend::python::{
+        PYTHON_CONVERSION_MAX_ELEMENTS, PYTHON_CONVERSION_MAX_STRING_BYTES,
+    };
+    use pyo3::types::PyDict;
+
+    #[test]
+    fn worker_parameter_budget_applies_to_broadcast_string_copies() {
+        Python::initialize();
+        Python::attach(|py| {
+            let map = PyDict::new(py);
+            map.set_item("x".repeat(PYTHON_CONVERSION_MAX_STRING_BYTES / 2 + 1), 1.0)
+                .unwrap();
+            let error = match parse_worker_params(Some(map.as_any()), 2) {
+                Ok(_) => panic!("broadcast copies must share the string budget"),
+                Err(error) => error,
+            };
+            assert!(error.is_instance_of::<PyValueError>(py));
+            assert!(error.to_string().contains("string byte budget exceeded"));
+        });
+    }
+
+    #[test]
+    fn worker_parameter_budget_applies_across_lane_maps() {
+        Python::initialize();
+        Python::attach(|py| {
+            let map = PyDict::new(py);
+            map.set_item("x".repeat(PYTHON_CONVERSION_MAX_STRING_BYTES / 2 + 1), 1.0)
+                .unwrap();
+            let lanes = PyList::new(py, [&map, &map]).unwrap();
+            let error = match parse_worker_params(Some(lanes.as_any()), 2) {
+                Ok(_) => panic!("per-lane maps must share the string budget"),
+                Err(error) => error,
+            };
+            assert!(error.is_instance_of::<PyValueError>(py));
+            assert!(error.to_string().contains("string byte budget exceeded"));
+        });
+    }
+
+    #[test]
+    fn worker_parameter_budget_rejects_lane_slots_before_broadcast_allocation() {
+        Python::initialize();
+        Python::attach(|py| {
+            let map = PyDict::new(py);
+            let error =
+                match parse_worker_params(Some(map.as_any()), PYTHON_CONVERSION_MAX_ELEMENTS + 1) {
+                    Ok(_) => panic!("outer lane slots must fit the element budget"),
+                    Err(error) => error,
+                };
+            assert!(error.is_instance_of::<PyValueError>(py));
+            assert!(error.to_string().contains("element budget exceeded"));
+        });
+    }
+
+    fn remaining_budget(elements: usize, string_bytes: usize) -> PythonConversionBudget {
+        let mut budget = PythonConversionBudget::default();
+        budget
+            .charge_elements(PYTHON_CONVERSION_MAX_ELEMENTS - elements, "test prefix")
+            .unwrap();
+        budget
+            .charge_string_bytes(
+                PYTHON_CONVERSION_MAX_STRING_BYTES - string_bytes,
+                "test prefix",
+            )
+            .unwrap();
+        budget
+    }
+
+    #[test]
+    fn worker_parameter_budget_counts_slots_keys_values_and_utf8_exactly() {
+        Python::initialize();
+        Python::attach(|py| {
+            let map = PyDict::new(py);
+            map.set_item("é", 5.0).unwrap();
+            let lanes = PyList::new(py, [&map, &map]).unwrap();
+            for input in [map.as_any(), lanes.as_any()] {
+                // Two lane slots, two keys and two scalar values; two copies of a two-byte key.
+                let decoded =
+                    parse_worker_params_bounded(Some(input), 2, &mut remaining_budget(6, 4))
+                        .unwrap()
+                        .unwrap();
+                assert_eq!(decoded.len(), 2);
+                assert!(decoded.iter().all(|lane| {
+                    lane.as_ref().unwrap()["é"] == gymnasium::InfoValue::F64(5.0)
+                }));
+                for (elements, bytes, expected) in [
+                    (5, 4, "element budget exceeded"),
+                    (6, 3, "string byte budget exceeded"),
+                ] {
+                    let error = parse_worker_params_bounded(
+                        Some(input),
+                        2,
+                        &mut remaining_budget(elements, bytes),
+                    )
+                    .unwrap_err();
+                    assert!(error.to_string().contains(expected), "{error}");
+                }
+            }
+        });
+    }
+
+    #[test]
+    fn worker_parameter_budget_preserves_none_empty_maps_and_lane_count_rejection() {
+        Python::initialize();
+        Python::attach(|py| {
+            let empty = PyDict::new(py);
+            let map = PyDict::new(py);
+            map.set_item("g", 5.0).unwrap();
+            let none = py.None().into_bound(py);
+            let lanes = PyList::new(py, [none.as_any(), empty.as_any(), map.as_any()]).unwrap();
+            let decoded =
+                parse_worker_params_bounded(Some(lanes.as_any()), 3, &mut remaining_budget(5, 1))
+                    .unwrap()
+                    .unwrap();
+            assert!(decoded[0].is_none());
+            assert!(decoded[1].as_ref().unwrap().is_empty());
+            assert_eq!(
+                decoded[2].as_ref().unwrap()["g"],
+                gymnasium::InfoValue::F64(5.0)
+            );
+            for input in [None, Some(none.as_any())] {
+                assert!(
+                    parse_worker_params_bounded(input, 3, &mut remaining_budget(0, 0))
+                        .unwrap()
+                        .is_none()
+                );
+            }
+            let broadcast =
+                parse_worker_params_bounded(Some(empty.as_any()), 3, &mut remaining_budget(3, 0))
+                    .unwrap()
+                    .unwrap();
+            assert!(broadcast
+                .iter()
+                .all(|lane| lane.as_ref().unwrap().is_empty()));
+            let error = parse_worker_params(Some(lanes.as_any()), 2).unwrap_err();
+            assert!(error.to_string().contains("exactly 2 entries"), "{error}");
+        });
+    }
 }
 
 #[cfg(all(test, not(feature = "envs")))]

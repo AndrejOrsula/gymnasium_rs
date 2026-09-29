@@ -1,6 +1,23 @@
-use crate::Result;
+use crate::{GymnasiumError, Result};
 
 use std::collections::{BTreeMap, HashMap};
+
+pub(crate) const MAX_DIAGNOSTIC_NAME_BYTES: usize = 64;
+
+pub(crate) fn validate_diagnostic_name(name: &str) -> Result<()> {
+    if name.is_empty()
+        || name.len() > MAX_DIAGNOSTIC_NAME_BYTES
+        || !name.as_bytes()[0].is_ascii_lowercase()
+        || !name
+            .bytes()
+            .all(|byte| byte.is_ascii_lowercase() || byte.is_ascii_digit() || byte == b'_')
+    {
+        return Err(GymnasiumError::ValueError(format!(
+            "diagnostic name must match [a-z][a-z0-9_]* and contain 1–{MAX_DIAGNOSTIC_NAME_BYTES} bytes"
+        )));
+    }
+    Ok(())
+}
 
 /// The [`Info`] key carrying ELAPSED SUB-STEPS: how many underlying env steps the just-returned
 /// step spanned, as [`InfoValue::U64`].
@@ -35,6 +52,10 @@ pub const ELAPSED_STEPS_KEY: &str = "elapsed_steps";
 ///   supplied. A step emits [`crate::IS_SUCCESS_KEY`] only on the terminating step of a
 ///   goal-reaching environment that was constructed with success reporting enabled.
 /// - [`ELAPSED_STEPS_KEY`] is documented on its own constant above.
+/// - [`crate::reward::REWARD_BREAKDOWN_KEY`] is emitted only by an explicit reward outcome
+///   diagnostic request. Its versioned map is documented by [`crate::reward::RewardOutcome`].
+/// - [`crate::metrics::EPISODE_METRICS_KEY`] contains an explicitly requested completed-episode
+///   metric summary. Its observer and wire contract are documented in [`crate::metrics`].
 ///
 /// Device-resident environments carry no per-step info, so the tag echo and `is_success` are
 /// host-tier only.
@@ -310,6 +331,7 @@ mod python {
                 let key = key.cast::<PyString>().map_err(|err| {
                     GymnasiumError::TypeError(format!("Python info key is not a string: {err}"))
                 })?;
+                budget.preflight_string(key, "info")?;
                 let key = key.to_str().map_err(|err| {
                     GymnasiumError::TypeError(format!("Python info key is not valid UTF-8: {err}"))
                 })?;
@@ -355,6 +377,7 @@ mod python {
             let value = value.cast::<PyString>().map_err(|err| {
                 GymnasiumError::TypeError(format!("Python info string is invalid: {err}"))
             })?;
+            budget.preflight_string(value, "info")?;
             let value = value.to_str().map_err(|err| {
                 GymnasiumError::TypeError(format!("Python info string is not valid UTF-8: {err}"))
             })?;

@@ -956,6 +956,102 @@ mro_env.observation_space = Combined()
     });
 }
 
+#[cfg(feature = "python")]
+#[test]
+fn python_string_admission_bounds_space_names_without_subclass_hooks() {
+    use gymnasium_core::{PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        for aggregate in [false, true] {
+            let locals = PyDict::new(py);
+            locals.set_item("aggregate", aggregate).unwrap();
+            py.run(
+                c_str!(
+                    r#"
+class MisleadingLength(str):
+    calls = 0
+    def __len__(self):
+        type(self).calls += 1
+        return 0
+
+class ClassMetadata:
+    pass
+
+text = MisleadingLength(chr(0x100) * (4 if aggregate else 1_048_577))
+before = str.__sizeof__(text)
+metadata = ClassMetadata()
+if aggregate:
+    metadata.__name__ = "x" * (1_048_576 - 3)
+    base = ClassMetadata()
+    base.__name__ = text
+    metadata.__mro__ = (base,)
+else:
+    metadata.__name__ = text
+    metadata.__mro__ = ()
+
+class Space:
+    @property
+    def __class__(self):
+        return metadata
+
+class Env:
+    action_space = Space()
+    observation_space = Space()
+    close_calls = 0
+    def close(self):
+        self.close_calls += 1
+
+env = Env()
+"#
+                ),
+                Some(&locals),
+                Some(&locals),
+            )
+            .unwrap();
+            let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+            let error = match PythonEnv::<f32>::from_py_env(
+                PythonEnvConfig {
+                    env_id: "unicode-space-metadata".to_owned(),
+                    seed: None,
+                    render_mode: RenderMode::None,
+                },
+                env_object,
+            ) {
+                Ok(_) => panic!("oversized space metadata accepted"),
+                Err(error) => error,
+            };
+            assert!(
+                error.to_string().contains("string byte budget exceeded"),
+                "{error}"
+            );
+            let unchanged = py
+                .eval(
+                    c_str!("str.__sizeof__(text) == before"),
+                    Some(&locals),
+                    Some(&locals),
+                )
+                .unwrap()
+                .extract::<bool>()
+                .unwrap();
+            assert!(
+                unchanged,
+                "UTF-8 cache grew for rejected space metadata: aggregate={aggregate}"
+            );
+            py.run(
+                c_str!("assert MisleadingLength.calls == 0\nassert env.close_calls == 1"),
+                Some(&locals),
+                Some(&locals),
+            )
+            .unwrap();
+        }
+    });
+}
+
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 #[test]
 fn python_object_env_reports_observation_box_shape_context() {

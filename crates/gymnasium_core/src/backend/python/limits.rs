@@ -11,7 +11,7 @@
 
 use crate::{GymnasiumError, Result};
 use pyo3::{
-    types::{PyAnyMethods, PyList, PyListMethods, PyTuple, PyTupleMethods},
+    types::{PyAnyMethods, PyList, PyListMethods, PyString, PyTuple, PyTupleMethods},
     Bound, PyAny,
 };
 
@@ -141,6 +141,36 @@ impl PythonConversionBudget {
             return Err(self.limit_error(context, "element", observed, self.limits.max_elements()));
         }
         self.elements = observed;
+        Ok(())
+    }
+
+    /// Reject a Unicode length that cannot fit before `to_str()` requests a
+    /// cached UTF-8 representation. Each code point needs at least one byte;
+    /// an admitted string can still cache at most four bytes per code point
+    /// before the caller charges its exact UTF-8 size. Do not dispatch a
+    /// string subclass's `__len__` hook at this admission boundary.
+    pub(crate) fn preflight_string(
+        &self,
+        value: &Bound<'_, PyString>,
+        context: &str,
+    ) -> Result<()> {
+        // SAFETY: `PyString` establishes a live Unicode object under the
+        // attached interpreter. The checked C API also prepares legacy
+        // strings on older CPython; direct layout access requires readiness.
+        let code_points = unsafe { pyo3::ffi::PyUnicode_GetLength(value.as_ptr()) };
+        if code_points < 0 {
+            return Err(pyo3::PyErr::fetch(value.py()).into());
+        }
+        let code_points = code_points as usize;
+        let observed = self.string_bytes.saturating_add(code_points);
+        if observed > self.limits.max_string_bytes() {
+            return Err(self.limit_error(
+                context,
+                "string byte",
+                observed,
+                self.limits.max_string_bytes(),
+            ));
+        }
         Ok(())
     }
 

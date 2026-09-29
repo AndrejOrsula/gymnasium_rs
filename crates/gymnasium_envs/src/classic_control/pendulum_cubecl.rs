@@ -22,9 +22,13 @@
 //! (even at the ±π seam, where the CPU's half-open `[-π, π)` and this env's closed `[-π, π]`
 //! wrap ranges may land on opposite signs of the boundary). Crossing parity is pinned by
 //! `cpu_and_gpu_pendulum_agree_across_pi_boundary_crossings` below.
+//! Reset draws outside this interval are normalized through `atan2(sin θ, cos θ)` before
+//! storage. This supports the full `reset_theta_bound` parameter domain while leaving in-range
+//! draws unchanged, so the first live reward describes the angle represented by the observation.
 //!
-//! f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Constants are baked
-//! into the kernels; `num_envs` is unbounded (kernels tile across a `CubeCount` grid + length-guard).
+//! f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Dynamic parameters
+//! use the per-lane device buffer. Constructors admit lane counts against element/byte extents
+//! and the u32 kernel-index limit; provider memory limits still apply.
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
@@ -116,7 +120,14 @@ fn pendulum_autoreset_step(
             let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
             let theta_bound = params[p + param_layout::IDX_RESET_THETA_BOUND];
             let thetadot_bound = params[p + param_layout::IDX_RESET_THETADOT_BOUND];
-            out_state[idx * 2] = hash_draw(base ^ 1u32, 0.0f32 - theta_bound, 2.0f32 * theta_bound);
+            let mut theta = hash_draw(base ^ 1u32, 0.0f32 - theta_bound, 2.0f32 * theta_bound);
+            // A Dynamic reset bound can exceed pi. Restore the stored-angle invariant before
+            // either reward evaluation or the live step's single-wrap update. Trig reduction
+            // avoids cancellation in a large f32 quotient/product; ordinary draws stay exact.
+            if theta.abs() > 3.14159265f32 {
+                theta = theta.sin().atan2(theta.cos());
+            }
+            out_state[idx * 2] = theta;
             out_state[idx * 2 + 1] = hash_draw(
                 base ^ 2u32,
                 0.0f32 - thetadot_bound,
@@ -197,8 +208,8 @@ fn pack_obs_pendulum(state: &Array<f32>, out: &mut Array<f32>) {
 /// still reads validation flags; the continuous analogue of
 /// [`super::cart_pole_cubecl::WgpuResidentCartPole`] (whose action is a discrete `u32`).
 ///
-/// f32/wgpu → seed-stable + within-tolerance, not bit-exact. `num_envs` is unbounded (kernels tile
-/// across a `CubeCount` grid + length-guard every lane).
+/// f32/wgpu → seed-stable + within-tolerance, not bit-exact. Lane counts must pass the
+/// constructor's checked extents and the u32 kernel-index limit; provider memory limits apply.
 pub struct WgpuResidentPendulum {
     /// Shared resident plumbing: the packed `[N, 2]` lane-major state (lane `i`'s dims at
     /// `state[i*2 + d]`, d = 0:theta, 1:theta_dot), the `done`/`episode` autoreset flags and the RNG

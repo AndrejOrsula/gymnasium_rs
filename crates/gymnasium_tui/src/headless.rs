@@ -1,7 +1,7 @@
 //! Deterministic headless text-grid rendering for CLI output and fixtures.
 
 use ratatui_core::{
-    buffer::Buffer,
+    buffer::{Buffer, CellWidth},
     layout::Rect,
     style::{Color, Modifier, Style},
     widgets::Widget,
@@ -57,6 +57,7 @@ pub fn render_env_grid(grid: &EnvGrid<'_>, width: u16, height: u16) -> String {
 }
 
 /// Converts a Ratatui buffer to newline-terminated, right-trimmed text.
+/// Hidden continuation cells after wide glyphs are omitted.
 #[must_use]
 pub fn buffer_to_string(buffer: &Buffer) -> String {
     let area = *buffer.area();
@@ -64,9 +65,21 @@ pub fn buffer_to_string(buffer: &Buffer) -> String {
 
     for y in area.top()..area.bottom() {
         let mut line = String::new();
+        let mut continuation_cells = 0;
         for x in area.left()..area.right() {
+            if continuation_cells > 0 {
+                continuation_cells -= 1;
+                continue;
+            }
             let symbol = buffer.cell((x, y)).map_or(" ", |cell| cell.symbol());
             line.push_str(symbol);
+            // A single byte already occupies this cell, including low-level
+            // control symbols that this serializer has always left unchanged.
+            continuation_cells = if symbol.len() == 1 {
+                0
+            } else {
+                symbol.cell_width().saturating_sub(1)
+            };
         }
         lines.push(line.trim_end().to_string());
     }
@@ -199,6 +212,27 @@ mod tests {
         let mut buffer = Buffer::empty(Rect::new(0, 0, 4, 2));
         buffer[(0, 0)].set_symbol("x");
         assert_eq!(buffer_to_string(&buffer), "x\n");
+
+        buffer[(0, 0)].set_symbol("\u{1b}");
+        buffer[(1, 0)].set_symbol("x");
+        assert_eq!(buffer_to_string(&buffer), "\u{1b}x\n");
+    }
+
+    #[test]
+    fn headless_export_preserves_unicode_display_columns() {
+        for text in ["A中e\u{301}界Z", "ｶﾞa", "👩‍💻x"] {
+            let area = Rect::new(7, 9, 10, 2);
+            let mut buffer = Buffer::empty(area);
+            buffer.set_stringn(
+                area.x,
+                area.y,
+                text,
+                usize::from(area.width),
+                Style::default(),
+            );
+            buffer.set_stringn(area.x, area.y + 1, "ab界", 3, Style::default());
+            assert_eq!(buffer_to_string(&buffer), format!("{text}\nab\n"));
+        }
     }
 
     #[test]

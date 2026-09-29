@@ -32,8 +32,10 @@ pub mod backend;
 #[cfg(feature = "dataset")]
 pub mod dataset;
 pub mod env;
+pub mod metrics;
 pub mod pacing;
 pub mod registration;
+pub mod reward;
 pub mod space;
 pub mod telemetry;
 pub mod utils;
@@ -59,16 +61,17 @@ pub use dataset::{
     ArrowIpcTrajectoryWriter,
 };
 pub use env::{
-    batch_tensors, check_env, check_parameterized_env, check_params_reset_stability,
-    check_vector_env, split_batched_tensor, BatchSpace, BoxDynEnv, BoxDynEnvFor, CheckIssue,
-    CheckOptions, CheckReport, CheckedEnv, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn, Env,
-    EnvCheckMode, EnvConfig, EnvExt, EnvLifecycleState, EnvParams, Info, InfoValue, IntoInfo,
-    NativeResetRequest, OpaqueRenderOutput, ParamField, ParamKind, ParamMutability, ParamSchema,
-    ParameterizedEnv, Primitive, RenderFrame, RenderMode, RenderOutput, ResetOptions, ResetReturn,
-    Scale, Scene, SplitLevel, StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
-    VectorInfo, VectorResetOptions, VectorResetPlan, VectorResetReturn, VectorStepInfoSource,
-    VectorStepObservationSource, VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
-    ELAPSED_STEPS_KEY, INITIAL_STATE_KEY, INIT_PREFIX, IS_SUCCESS_KEY, PARAMS_KEY, TAG_KEY,
+    batch_tensors, check_env, check_parameterized_env, check_parameterized_env_with_probes,
+    check_params_reset_stability, check_vector_env, split_batched_tensor, BatchSpace, BoxDynEnv,
+    BoxDynEnvFor, CheckIssue, CheckOptions, CheckReport, CheckedEnv, DynEnv, DynEnvExt,
+    DynResetReturn, DynStepReturn, Env, EnvCheckMode, EnvConfig, EnvExt, EnvLifecycleState,
+    EnvParams, Info, InfoValue, IntoInfo, NativeResetRequest, OpaqueRenderOutput, ParamField,
+    ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, Primitive, RenderFrame, RenderMode,
+    RenderOutput, ResetOptions, ResetReturn, Scale, Scene, SplitLevel, StepReturn, SyncVectorEnv,
+    VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetPlan,
+    VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
+    VectorWorkerStep, VectorWorkerStepKind, ELAPSED_STEPS_KEY, INITIAL_STATE_KEY, INIT_PREFIX,
+    IS_SUCCESS_KEY, PARAMS_KEY, TAG_KEY,
 };
 pub use pacing::Pacer;
 pub use registration::{

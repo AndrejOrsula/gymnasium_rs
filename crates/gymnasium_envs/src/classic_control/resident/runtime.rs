@@ -12,6 +12,8 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 #[cfg(feature = "cubecl-wgpu")]
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+#[cfg(feature = "cubecl-wgpu")]
+use gymnasium_core::DeviceDType;
 use gymnasium_core::{GymnasiumError, GymnasiumResult};
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 use std::panic::{catch_unwind, AssertUnwindSafe};
@@ -61,6 +63,31 @@ pub(crate) fn validate_buffer_bytes(
             "resident {label} allocation of {elements} elements overflows byte count"
         ))
     })
+}
+
+/// Admit a nonempty host-helper layout before calling a producer or acquiring a client.
+/// Unlike kernel launch admission, this checks host element/byte arithmetic without imposing
+/// a provider-specific index limit on third-party trait implementations.
+#[cfg(feature = "cubecl-wgpu")]
+pub(crate) fn validate_host_shape(
+    shape: &[usize],
+    dtype: DeviceDType,
+    label: &str,
+) -> GymnasiumResult<usize> {
+    if shape.is_empty() || shape.contains(&0) {
+        return Err(GymnasiumError::ValueError(format!(
+            "resident {label} requires a non-degenerate shape, got {shape:?}"
+        )));
+    }
+    let elements = shape.iter().try_fold(1usize, |count, &dimension| {
+        count.checked_mul(dimension).ok_or_else(|| {
+            GymnasiumError::ValueError(format!(
+                "resident {label} shape {shape:?} overflows element count"
+            ))
+        })
+    })?;
+    validate_buffer_bytes(elements, dtype.size_bytes(), label)?;
+    Ok(elements)
 }
 
 /// Validate an element count before it is narrowed to CubeCL's `u32` launch index.

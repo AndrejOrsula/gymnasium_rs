@@ -34,23 +34,23 @@ fn array_usize(shape: &[usize], data: Vec<usize>) -> ArrayUsize {
 }
 
 #[derive(Clone)]
-struct TrailingTensor {
+struct TrailingTensor<V = f32> {
     shape: Vec<usize>,
-    values: Vec<f32>,
+    values: Vec<V>,
 }
 
-impl TrailingTensor {
-    fn new(shape: Vec<usize>, values: Vec<f32>) -> Self {
+impl<V> TrailingTensor<V> {
+    fn new(shape: Vec<usize>, values: Vec<V>) -> Self {
         Self { shape, values }
     }
 }
 
-impl TensorLike<f32> for TrailingTensor {
+impl<V: DType> TensorLike<V> for TrailingTensor<V> {
     fn shape(&self) -> Cow<'_, [usize]> {
         Cow::Borrowed(&self.shape)
     }
 
-    fn from_shape_vec(shape: &[usize], data: Vec<f32>) -> GymnasiumResult<Self> {
+    fn from_shape_vec(shape: &[usize], data: Vec<V>) -> GymnasiumResult<Self> {
         Ok(Self::new(shape.to_vec(), data))
     }
 
@@ -62,9 +62,37 @@ impl TensorLike<f32> for TrailingTensor {
         Ok(())
     }
 
-    fn to_vec(&self) -> GymnasiumResult<Vec<f32>> {
+    fn to_vec(&self) -> GymnasiumResult<Vec<V>> {
         Ok(self.values.clone())
     }
+}
+
+#[test]
+fn text_space_requires_declared_extent_to_match_exported_characters() {
+    let space = TextSpace::<u8>::new(5).unwrap();
+    for (extent, values) in [
+        (0, b"abc".to_vec()),
+        (1, b"abc".to_vec()),
+        (4, b"abc".to_vec()),
+        (3, Vec::new()),
+    ] {
+        let count = values.len();
+        let tensor = TrailingTensor::new(vec![extent], values);
+        assert_eq!(
+            space.check(&tensor).issue(),
+            Some(&SpaceCheckIssue::WrongElementCount {
+                expected: extent,
+                actual: count
+            })
+        );
+    }
+    let valid = TrailingTensor::new(vec![3], b"abc".to_vec());
+    assert!(space.check(&valid).is_valid());
+    let empty = TrailingTensor::<u8>::new(vec![0], Vec::new());
+    assert!(matches!(
+        space.check(&empty).issue(),
+        Some(SpaceCheckIssue::WrongLength { actual: 0, .. })
+    ));
 }
 
 #[derive(Clone)]

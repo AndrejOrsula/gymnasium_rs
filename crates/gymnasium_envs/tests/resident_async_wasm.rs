@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 
 use cubecl::{
     prelude::*,
-    wgpu::{init_setup_async, RuntimeOptions, WebGpu, WgpuDevice, WgpuRuntime},
+    wgpu::{init_device, init_setup_async, RuntimeOptions, WebGpu, WgpuDevice, WgpuRuntime},
 };
 use gymnasium_core::{
     CubeClWgpuBuffer, DeviceDType, EnvironmentOperation, GymnasiumError, MutationDisposition,
@@ -129,10 +129,13 @@ fn u32_lease(
     metadata_device: WgpuDevice,
     dtype: DeviceDType,
 ) -> CubeClWgpuBuffer {
+    assert_eq!(
+        device, &metadata_device,
+        "test lease must retain its actual origin"
+    );
     let client = WgpuRuntime::client(device);
     let handle = client.create_from_slice(u32::as_bytes(values));
-    // SAFETY: the handle is allocated by `device`; the deliberately mismatched metadata cases
-    // are rejected before any provider launch and exist only to test that validation door.
+    // SAFETY: the handle is allocated by `device`, whose identity matches the recorded selector.
     unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, metadata_device) }
         .expect("probe lease byte extent")
 }
@@ -144,9 +147,13 @@ fn f32_lease(
     metadata_device: WgpuDevice,
     dtype: DeviceDType,
 ) -> CubeClWgpuBuffer {
+    assert_eq!(
+        device, &metadata_device,
+        "test lease must retain its actual origin"
+    );
     let client = WgpuRuntime::client(device);
     let handle = client.create_from_slice(f32::as_bytes(values));
-    // SAFETY: as above; the intentionally mismatched metadata cases are rejected before launch.
+    // SAFETY: the handle is allocated by `device`, whose identity matches the recorded selector.
     unsafe { CubeClWgpuBuffer::try_from_handle(handle, shape, dtype, metadata_device) }
         .expect("probe lease byte extent")
 }
@@ -159,13 +166,12 @@ async fn yield_microtasks() {
     }
 }
 
-async fn exercise_discrete<E: ResidentPixelEnv>(label: &str) {
+async fn exercise_discrete<E: ResidentPixelEnv>(label: &str, wrong_device: &WgpuDevice) {
     const LANES: usize = 2;
     const SEED: u64 = 0x519e_3779;
     let device = WgpuDevice::default();
     let mut control = E::try_new_on(LANES, SEED, device.clone()).expect("control resident env");
     let mut tested = E::try_new_on(LANES, SEED, device.clone()).expect("tested resident env");
-    let wrong_device = WgpuDevice::DiscreteGpu(0);
 
     // The first validation read must be Pending in the browser. Dropping that future exercises
     // cancellation, then the same environment must accept and complete a later step.
@@ -231,10 +237,10 @@ async fn exercise_discrete<E: ResidentPixelEnv>(label: &str) {
     let kind = format!("{label}: dtype mismatch");
     assert_invalid_pixel_action(&mut tested, bad_dtype, &kind).await;
     let bad_device = u32_lease(
-        &device,
+        wrong_device,
         &[0, 0],
         vec![LANES],
-        wrong_device,
+        wrong_device.clone(),
         DeviceDType::U32,
     );
     let kind = format!("{label}: device mismatch");
@@ -313,13 +319,12 @@ async fn exercise_discrete<E: ResidentPixelEnv>(label: &str) {
     );
 }
 
-async fn exercise_continuous<E: ResidentContinuousEnv>(label: &str) {
+async fn exercise_continuous<E: ResidentContinuousEnv>(label: &str, wrong_device: &WgpuDevice) {
     const LANES: usize = 2;
     const SEED: u64 = 0x7a_11_4d_22;
     let device = WgpuDevice::default();
     let mut control = E::try_new_on(LANES, SEED, device.clone()).expect("control resident env");
     let mut tested = E::try_new_on(LANES, SEED, device.clone()).expect("tested resident env");
-    let wrong_device = WgpuDevice::DiscreteGpu(0);
     let expected_shape = vec![LANES, E::ACT_DIM];
     let valid = vec![0.0f32; LANES * E::ACT_DIM];
 
@@ -390,10 +395,10 @@ async fn exercise_continuous<E: ResidentContinuousEnv>(label: &str) {
     let kind = format!("{label}: dtype mismatch");
     assert_invalid_continuous_action(&mut tested, bad_dtype, &kind).await;
     let bad_device = f32_lease(
-        &device,
+        wrong_device,
         &valid,
         expected_shape.clone(),
-        wrong_device,
+        wrong_device.clone(),
         DeviceDType::F32,
     );
     let kind = format!("{label}: device mismatch");
@@ -492,10 +497,63 @@ async fn async_resident_all_five_validation_and_cancellation() {
     let setup = init_setup_async::<WebGpu>(&device, RuntimeOptions::default()).await;
     println!("ASYNC_PROBE_WGPU_ADAPTER={:?}", setup.adapter.get_info());
     println!("ASYNC_PROBE_WGPU_BACKEND={:?}", setup.backend);
+    // Register the setup once under a distinct client selector. Foreign leases are allocated
+    // through that actual client, preserving the typed lease's unsafe provenance contract.
+    let foreign_device = init_device(setup, RuntimeOptions::default());
+    assert_ne!(device, foreign_device);
 
-    exercise_discrete::<WgpuResidentCartPole>("CartPole").await;
-    exercise_discrete::<WgpuResidentFlappy>("Flappy").await;
-    exercise_continuous::<WgpuResidentPendulum>("Pendulum").await;
-    exercise_continuous::<WgpuResidentMountainCarContinuous>("MountainCarContinuous").await;
-    exercise_continuous::<WgpuResidentPointMass>("PointMass").await;
+    exercise_discrete::<WgpuResidentCartPole>("CartPole", &foreign_device).await;
+    exercise_discrete::<WgpuResidentFlappy>("Flappy", &foreign_device).await;
+    exercise_continuous::<WgpuResidentPendulum>("Pendulum", &foreign_device).await;
+    exercise_continuous::<WgpuResidentMountainCarContinuous>(
+        "MountainCarContinuous",
+        &foreign_device,
+    )
+    .await;
+    exercise_continuous::<WgpuResidentPointMass>("PointMass", &foreign_device).await;
+}
+
+#[wasm_bindgen_test]
+async fn async_pendulum_wide_reset_angles_preserve_reward_geometry() {
+    use gymnasium_core::EnvParams;
+    use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
+
+    let device = WgpuDevice::default();
+    let setup = init_setup_async::<WebGpu>(&device, RuntimeOptions::default()).await;
+    println!("ASYNC_PROBE_WGPU_ADAPTER={:?}", setup.adapter.get_info());
+    println!("ASYNC_PROBE_WGPU_BACKEND={:?}", setup.backend);
+    for bound in [0.0, std::f64::consts::PI, 4.0 * std::f64::consts::PI, 1.0e6] {
+        let params = PendulumParams {
+            gravity: 0.0,
+            reset_theta_bound: bound,
+            reset_thetadot_bound: 0.0,
+            ..PendulumParams::defaults()
+        };
+        let mut env = WgpuResidentPendulum::try_new_with_params_on(8, 42, params, device.clone())
+            .expect("admitted reset range");
+        env.try_reset_device().expect("browser-safe reset");
+        let before = continuous_state(&env).await;
+        let step = env
+            .step_device_async(f32_lease(
+                &device,
+                &[0.0; 8],
+                vec![8, 1],
+                device.clone(),
+                DeviceDType::F32,
+            ))
+            .await
+            .expect("async step after reset");
+        let actual = digest(&step).await;
+        assert_eq!(actual.first, [0; 8]);
+        for (lane, obs) in before.chunks_exact(3).enumerate() {
+            let theta = f64::from(obs[1]).atan2(f64::from(obs[0]));
+            let omega = f64::from(obs[2]);
+            let expected = -(theta * theta + 0.1 * omega * omega);
+            assert!(
+                (f64::from(actual.reward[lane]) - expected).abs() < 1.0e-4,
+                "reset bound {bound}, lane {lane}: expected {expected}, got {}",
+                actual.reward[lane]
+            );
+        }
+    }
 }

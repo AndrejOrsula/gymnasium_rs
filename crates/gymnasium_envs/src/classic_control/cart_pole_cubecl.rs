@@ -1423,14 +1423,15 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
 /// after the launches complete. This is the shape oniro's driver calls for GPU-resident
 /// collection.
 ///
-/// f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). CartPole
-/// constants and the `[-0.05, 0.05]` reset range are baked into the kernel.
+/// f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Dynamic physics
+/// and reset parameters come from each lane's parameter buffer.
 ///
 /// SCALE NOTE: [`Self::step_k`] tiles its kernels across a `CubeCount` grid (block =
-/// `CARTPOLE_CUBE_BLOCK`), so `num_envs` is unbounded — the kernels length-guard every lane
-/// (`ABSOLUTE_POS < len`), like [`CartPolePhysics::step`]. Large N is exactly where a
+/// `CARTPOLE_CUBE_BLOCK`). Constructors check element/byte extents and the u32 index limit;
+/// provider memory limits still apply. Kernels length-guard every lane, like
+/// [`CartPolePhysics::step`]. Large N is exactly where a
 /// GPU-resident collector can beat CPU collection (which steps N envs serially). `step_k`
-/// keeps 7·K output buffers device-resident until the end-of-rollout readback phase, so device
+/// retains each step's state and transition buffers until the end-of-rollout readback, so device
 /// memory scales with K (fine for bounded rollouts; chunk very long ones). Each retained buffer is
 /// read separately during that phase; this is not one packed provider synchronization.
 #[cfg(feature = "cubecl-wgpu")]
@@ -1721,8 +1722,8 @@ impl WgpuResidentCartPole {
     /// (output-buffer alloc, grid dimensioning, state+done commit, `DeviceStep` assembly) lives in
     /// [`ResidentCore::step`]; only this kernel call stays here. The ONE packed `[N, OBS_DIM]`
     /// lane-major output buffer keeps the kernel at 9 storage buffers (WebGPU's 10-per-stage limit),
-    /// and it is tiled across a `CubeCount` grid so N is unbounded (the kernel guards
-    /// `ABSOLUTE_POS < in_action.len()`), mirroring `CartPolePhysics::step`.
+    /// and it is tiled across a `CubeCount` grid within the constructor's checked extent/index
+    /// limits. The kernel guards `ABSOLUTE_POS < in_action.len()`.
     fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep> {
         let n = self.core.num_envs;
         let step = self

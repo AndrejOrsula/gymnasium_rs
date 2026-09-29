@@ -18,13 +18,15 @@ use super::runtime::{
 };
 use super::DeviceStep;
 
-/// A uniform draw in `[lo, lo+span)` from a hashed counter — the in-kernel murmur3 PRNG (u32-only;
+/// A nominal uniform draw in `[lo, lo+span)` from a hashed counter — the in-kernel murmur3 PRNG (u32-only;
 /// WGSL has no u64), drawing a fresh on-device init/respawn value at each episode reset (or, for
 /// [`super::super::flappy_cubecl`], each pipe respawn). The ONE canonical finalizer shared by every
 /// resident env's autoreset kernel, each mapping its own draw onto this same hash: CartPole's
 /// `[-0.05, 0.05)` init state, Pendulum's `θ ∈ [-π, π)` / `θ̇ ∈ [-1, 1)` init state,
 /// MountainCarContinuous's `position ∈ [-0.6, -0.4)` init state, and Flappy's `[3, 13)` pipe-gap
-/// centre.
+/// centre. The hash retains 24 bits, so different counters can produce the same draw; f32
+/// rounding can also reach the nominal upper endpoint. This function does not clamp that
+/// rounding or promise distinct consecutive outputs.
 #[cube]
 pub(crate) fn hash_draw(counter: u32, lo: f32, span: f32) -> f32 {
     let mut h = counter;

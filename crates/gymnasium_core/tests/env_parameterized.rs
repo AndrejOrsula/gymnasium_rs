@@ -6,13 +6,15 @@
 
 #![cfg(feature = "ndarray")]
 
+use rand::{RngExt, SeedableRng};
 use std::collections::BTreeMap;
 
 use gymnasium_core::{
-    check_parameterized_env, check_params_reset_stability, space::BoxSpace, CheckOptions,
-    CheckReport, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info, InfoValue,
-    ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, RenderOutput,
-    ResetOptions, ResetReturn, Scale, StepReturn, SyncVectorEnv, VectorAutoResetMode,
+    check_parameterized_env, check_parameterized_env_with_probes, check_params_reset_stability,
+    space::BoxSpace, CheckOptions, CheckReport, Env, EnvConfig, EnvParams, GymnasiumError,
+    GymnasiumResult, Info, InfoValue, ParamField, ParamKind, ParamMutability, ParamSchema,
+    ParameterizedEnv, RenderOutput, ResetOptions, ResetReturn, Scale, StepReturn, SyncVectorEnv,
+    VectorAutoResetMode,
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -81,6 +83,9 @@ struct DropEnv {
     drift: f64,
     /// Set by the misbehaving variant to break exactly one rule at a time.
     fault: Fault,
+    rng: rand::rngs::StdRng,
+    use_rng: bool,
+    reshaped_observation: bool,
 }
 
 #[derive(Clone, Copy, Default, PartialEq)]
@@ -94,6 +99,10 @@ enum Fault {
     /// Advances hidden state on every parameter write, standing in for a `set_params` that
     /// consumes a draw from the environment's random number generator.
     DisturbsRngOnWrite,
+    ConsumesRngOnWrite,
+    ConsumesRngOnChange,
+    RefusesPerturbation,
+    ChangesObservationShape,
     RefusesWrite,
     PanicsOnWrite,
 }
@@ -133,6 +142,9 @@ impl Env for DropEnv {
             height: 0.0,
             drift: 0.0,
             fault: Fault::None,
+            rng: rand::rngs::StdRng::seed_from_u64(0),
+            use_rng: false,
+            reshaped_observation: false,
         })
     }
 
@@ -162,7 +174,14 @@ impl Env for DropEnv {
         // A deterministic stand-in for a reset draw: the seed perturbs the spawn height, so a
         // parameter write that consumed randomness or moved state would show up as a different
         // observation for the same seed.
-        let jitter = f64::from((request.seed.unwrap_or(0) % 7) as u32) * 0.01;
+        let jitter = if self.use_rng {
+            if let Some(seed) = request.seed {
+                self.rng = rand::rngs::StdRng::seed_from_u64(seed);
+            }
+            f64::from(self.rng.random::<f32>()) * 0.01
+        } else {
+            f64::from((request.seed.unwrap_or(0) % 7) as u32) * 0.01
+        };
         self.height = request
             .initial_state
             .as_ref()
@@ -178,10 +197,15 @@ impl Env for DropEnv {
             info.insert("tag", InfoValue::String(tag.to_string()));
         }
 
-        Ok(ResetReturn {
-            observation: array(vec![self.height as f32]),
-            info,
-        })
+        let observation = array(vec![self.height as f32]);
+        let observation = if self.reshaped_observation {
+            observation
+                .into_shape_with_order(ndarray::IxDyn(&[1, 1]))
+                .unwrap()
+        } else {
+            observation
+        };
+        Ok(ResetReturn { observation, info })
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -201,6 +225,15 @@ impl ParameterizedEnv for DropEnv {
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
+        if self.fault == Fault::ConsumesRngOnChange && params != self.params {
+            let _ = self.rng.random::<f32>();
+        }
+        if self.fault == Fault::RefusesPerturbation && params.gravity == 4.0 {
+            self.params = params;
+            return Err(GymnasiumError::ValueError(
+                "injected perturbation failure".into(),
+            ));
+        }
         if self.fault == Fault::RefusesWrite {
             self.params.gravity = 7.0;
             return Err(GymnasiumError::ValueError(
@@ -214,6 +247,10 @@ impl ParameterizedEnv for DropEnv {
                 params.gravity = params.gravity.clamp(0.1, 100.0);
             }
             Fault::DisturbsRngOnWrite => self.drift += 0.25,
+            Fault::ConsumesRngOnWrite => {
+                let _ = self.rng.random::<f32>();
+            }
+            Fault::ChangesObservationShape => self.reshaped_observation = true,
             _ => {}
         }
         DropParams::schema().check_values(&params.to_values())?;
@@ -264,7 +301,12 @@ fn accepting_a_static_write_is_reported() {
 #[test]
 fn clamping_instead_of_rejecting_is_reported() {
     let mut env = DropEnv::with_fault(Fault::ClampsDomain);
-    let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+    let invalid = DropParams {
+        gravity: 101.0,
+        ..DropParams::defaults()
+    };
+    let report =
+        check_parameterized_env_with_probes(&mut env, CheckOptions::warning(), &[invalid]).unwrap();
     assert!(has(&report, "params_domain"), "{:?}", report.issues());
 }
 
@@ -281,6 +323,131 @@ fn a_parameter_write_that_disturbs_the_reset_stream_is_reported() {
         has(&report, "params_reset_stability"),
         "the identity write advanced hidden state and must be caught: {:?}",
         report.issues()
+    );
+}
+
+#[test]
+fn reset_checker_detects_consumption_of_a_reseeded_rng() {
+    for fault in [Fault::ConsumesRngOnWrite, Fault::ConsumesRngOnChange] {
+        let mut env = DropEnv::with_fault(fault);
+        env.use_rng = true;
+        let perturbation = DropParams {
+            gravity: 4.0,
+            ..DropParams::defaults()
+        };
+        let report = check_params_reset_stability(
+            &mut env,
+            CheckOptions::warning().with_seed(11),
+            perturbation.clone(),
+        )
+        .unwrap();
+        assert!(
+            has(&report, "params_reset_stability"),
+            "a reseed must not hide setter RNG consumption: {:?}",
+            report.issues()
+        );
+        assert!(matches!(
+            check_params_reset_stability(
+                &mut env,
+                CheckOptions::strict().with_seed(11),
+                perturbation
+            ),
+            Err(GymnasiumError::EnvCheckError(_))
+        ));
+    }
+}
+
+#[test]
+fn reset_checker_accepts_unchanged_rng_continuations() {
+    let mut env = DropEnv::new(DropConfig).unwrap();
+    env.use_rng = true;
+    let report = check_params_reset_stability(
+        &mut env,
+        CheckOptions::strict().with_seed(11),
+        DropParams {
+            gravity: 4.0,
+            ..DropParams::defaults()
+        },
+    )
+    .unwrap();
+    assert!(report.is_ok());
+    assert_eq!(env.params, DropParams::defaults());
+}
+
+#[test]
+fn reset_checker_restores_parameters_after_a_mutating_probe_failure() {
+    let mut env = DropEnv::with_fault(Fault::RefusesPerturbation);
+    let error = check_params_reset_stability(
+        &mut env,
+        CheckOptions::warning(),
+        DropParams {
+            gravity: 4.0,
+            ..DropParams::defaults()
+        },
+    )
+    .unwrap_err();
+    assert!(error.to_string().contains("injected perturbation failure"));
+    assert_eq!(env.params, DropParams::defaults());
+}
+
+#[test]
+fn reset_checker_preserves_primary_and_restoration_failures() {
+    let mut env = DropEnv::with_fault(Fault::RefusesWrite);
+    let error = check_params_reset_stability(
+        &mut env,
+        CheckOptions::warning(),
+        DropParams {
+            gravity: 4.0,
+            ..DropParams::defaults()
+        },
+    )
+    .unwrap_err();
+    match error {
+        GymnasiumError::PrimaryAndCleanupError { primary, cleanup } => {
+            assert!(primary
+                .to_string()
+                .contains("provider refused after mutation"));
+            assert!(cleanup
+                .to_string()
+                .contains("provider refused after mutation"));
+        }
+        error => panic!("both failures must survive: {error}"),
+    }
+    assert_eq!(env.params.gravity, 7.0);
+}
+
+#[test]
+fn reset_checker_detects_shape_changes_with_identical_exported_values() {
+    let mut env = DropEnv::with_fault(Fault::ChangesObservationShape);
+    let report =
+        check_params_reset_stability(&mut env, CheckOptions::warning(), DropParams::defaults())
+            .unwrap();
+    assert!(has(&report, "params_reset_stability"));
+    assert_eq!(env.reset().unwrap().observation.shape(), &[1, 1]);
+}
+
+#[test]
+fn reset_checker_refuses_invalid_perturbations_before_touching_state_or_rng() {
+    let mut env = DropEnv::new(DropConfig).unwrap();
+    env.use_rng = true;
+    env.height = 123.0;
+    let error = check_params_reset_stability(
+        &mut env,
+        CheckOptions::warning(),
+        DropParams {
+            gravity: f64::NAN,
+            ..DropParams::defaults()
+        },
+    )
+    .unwrap_err();
+    assert!(matches!(error, GymnasiumError::ValueError(_)));
+    assert_eq!(env.height, 123.0);
+    assert_eq!(env.params, DropParams::defaults());
+    let mut control = DropEnv::new(DropConfig).unwrap();
+    control.use_rng = true;
+    assert_eq!(
+        env.reset().unwrap().observation,
+        control.reset().unwrap().observation
     );
 }
 

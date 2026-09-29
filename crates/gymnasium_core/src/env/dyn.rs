@@ -33,6 +33,16 @@ pub struct DynResetReturn<T> {
 /// observation space, and info type while keeping the scalar dtype, tensor backend, and reward
 /// type explicit. It preserves the full runtime protocol, including reset options and render
 /// metadata, without losing backend identity.
+///
+/// The blanket [`Env`] adapter calls each provider method once. Returned provider errors and
+/// subsequent [`IntoInfo`] conversion errors carry [`MutationDisposition::ProviderUnknown`],
+/// with the original error retained as the source. Erasure does not add lifecycle state,
+/// automatic cleanup, retries, rollback, or a panic boundary. Callers own recovery and close.
+///
+/// Wrapping a provider in [`super::CheckedEnv`] before erasure enforces its lifecycle. Info
+/// conversion still occurs after that wrapper's successful call: a conversion failure does not
+/// invalidate the wrapper's state. The caller must stop normal use and explicitly reset or close
+/// after such an error rather than infer recovery from the wrapped provider's state.
 pub trait DynEnv<OA, OT, AA, AT, R>
 where
     OA: DType,

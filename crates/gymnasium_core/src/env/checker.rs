@@ -1,9 +1,9 @@
 use rand::{rngs::StdRng, SeedableRng};
 
-use super::{Env, EnvParams, ParamKind, ParameterizedEnv, ResetOptions};
+use super::{Env, EnvParams, InfoValue, ParameterizedEnv, ResetOptions};
 use crate::{
     backend::TensorLike,
-    space::{SpaceCompatibility, SpaceSampleUniform},
+    space::{SpaceSampleUniform, SpaceSemantics},
     GymnasiumError, Result, Space,
 };
 
@@ -117,6 +117,10 @@ impl CheckReport {
 /// This checker intentionally probes lifecycle misuse. Raw environments that do not enforce
 /// reset-before-step, terminal-step reset, or use-after-close rules should either fail in strict
 /// mode or be wrapped in [`crate::CheckedEnv`].
+/// Samples rejected by the action space are reported without stepping. Close is attempted
+/// before strict-mode failure; post-close rejection is probed only after successful close.
+/// An invalid reset observation skips the normal step; an invalid step observation skips the
+/// terminal-misuse step probe. Provider panics and arbitrary hidden state are not recovered.
 pub fn check_env<E>(env: &mut E, options: CheckOptions) -> Result<CheckReport>
 where
     E: Env,
@@ -134,15 +138,17 @@ where
         }
     }
 
-    let reset_succeeded = match env.reset() {
+    let reset_valid = match env.reset() {
         Ok(reset) => {
             if let Some(issue) = env.observation_space().check(&reset.observation).issue() {
                 report.push(
                     "reset_observation_space",
                     format!("reset observation rejected by observation_space: {issue}"),
                 );
+                false
+            } else {
+                true
             }
-            true
         }
         Err(err) => {
             report.push("reset", format!("reset failed: {err}"));
@@ -150,19 +156,24 @@ where
         }
     };
 
-    if reset_succeeded {
+    if reset_valid {
         let step_action = sample_action(env, &mut rng, &mut report, "sample_action_after_reset");
         if let Ok(action) = step_action {
             match env.step(action) {
                 Ok(step) => {
-                    if let Some(issue) = env.observation_space().check(&step.observation).issue() {
+                    let observation_valid = if let Some(issue) =
+                        env.observation_space().check(&step.observation).issue()
+                    {
                         report.push(
                             "step_observation_space",
                             format!("step observation rejected by observation_space: {issue}"),
                         );
-                    }
+                        false
+                    } else {
+                        true
+                    };
 
-                    if step.terminated || step.truncated {
+                    if observation_valid && (step.terminated || step.truncated) {
                         if let Ok(action_after_done) =
                             sample_action(env, &mut rng, &mut report, "sample_action_after_done")
                         {
@@ -227,6 +238,7 @@ where
             check,
             format!("sampled action rejected by action_space: {issue}"),
         );
+        return Err(GymnasiumError::SpaceError(issue.to_string()));
     }
 
     Ok(action)
@@ -238,20 +250,49 @@ where
 /// is bounded on [`Env`] alone and cannot detect whether a given environment also implements
 /// [`ParameterizedEnv`].
 ///
-/// The pass verifies the properties the rest of the parameter machinery relies on and that a
-/// hand-written implementation can plausibly get wrong:
+/// The pass performs representative checks of properties the parameter machinery
+/// relies on and that a hand-written implementation can get wrong:
 ///
 /// - the declared schema is well formed, and the defaults round-trip through the flat vector;
-/// - every codec agrees with the flat vector, so a map write and a text write cannot diverge;
-/// - writing the environment's own current parameters back is accepted and changes nothing;
+/// - the current values round-trip through the flat, map and text codecs;
+/// - writing the environment's own current parameters back preserves their values;
 /// - writing a `Static` field through the dynamic door is refused;
-/// - writing a value outside a field's domain is refused, and the previous parameters survive;
-/// - `set_params` does not disturb the observation the environment last produced, which is what
-///   makes a between-step retarget safe for a trajectory an outer loop is scoring.
+/// - invalid map/text values are refused, and the previous parameters survive;
+/// - parameter writes preserve the published spaces and rendering frame rate.
 ///
-/// The environment must be reset before this is called, because the last check compares
-/// observations.
+/// The automatic probes never construct invalid typed parameters through
+/// [`EnvParams::from_values`], whose input must already satisfy the schema. Use
+/// [`check_parameterized_env_with_probes`] to exercise typed rejection with
+/// invalid candidates that the caller can construct legitimately.
+///
+/// This pass does not step, reset or inspect hidden state. Use
+/// [`check_params_reset_stability`] for observable reset-stream stability.
+/// A faulty write may mutate the provider: restoration is attempted for changed
+/// parameters, but hidden state cannot be rolled back by this checker.
 pub fn check_parameterized_env<E>(env: &mut E, options: CheckOptions) -> Result<CheckReport>
+where
+    E: Env + ParameterizedEnv,
+{
+    check_parameterized_env_with_probes(env, options, &[])
+}
+
+/// Run the automatic parameter checks and test caller-supplied invalid typed candidates.
+///
+/// Each candidate must violate a schema domain/kind, a cross-field constraint,
+/// or a Static-field constraint relative to the original parameters. A valid
+/// candidate produces a `params_probe` issue and is not sent to the setter.
+/// The caller owns candidate construction; this function never bypasses a
+/// parameter type's construction invariants.
+///
+/// Rejected writes must preserve parameters. Changed parameters are restored
+/// when possible; failed restoration stops further probes and remains in the
+/// report alongside the original issue. Space/frame-rate changes are also
+/// reported. Strict mode converts a nonempty report to an error.
+pub fn check_parameterized_env_with_probes<E>(
+    env: &mut E,
+    options: CheckOptions,
+    invalid_candidates: &[E::Params],
+) -> Result<CheckReport>
 where
     E: Env + ParameterizedEnv,
 {
@@ -289,9 +330,40 @@ where
             "EnvParams::defaults() does not report itself as default",
         );
     }
+    if let Err(error) = schema
+        .check_values(&default_values)
+        .and_then(|()| defaults.validate())
+    {
+        report.push(
+            "params_defaults",
+            format!("default parameters fail validation: {error}"),
+        );
+        return finish(report, options);
+    }
+    match E::Params::from_values_checked(&default_values) {
+        Ok(round_tripped) if round_tripped.to_values() == default_values => {}
+        Ok(_) => report.push(
+            "params_defaults",
+            "default parameters do not round-trip through from_values",
+        ),
+        Err(error) => report.push(
+            "params_defaults",
+            format!("default parameter round-trip failed: {error}"),
+        ),
+    }
 
     let current = env.params().clone();
     let current_values = current.to_values();
+    if let Err(error) = schema
+        .check_values(&current_values)
+        .and_then(|()| current.validate())
+    {
+        report.push(
+            "params_codec",
+            format!("the environment's own parameters fail validation: {error}"),
+        );
+        return finish(report, options);
+    }
     match E::Params::from_values_checked(&current_values) {
         Ok(round_tripped) => {
             if round_tripped.to_values() != current_values {
@@ -339,8 +411,20 @@ where
         ),
     }
 
-    let action_space_before = env.action_space().clone();
-    let observation_space_before = env.observation_space().clone();
+    // Space clones may share mutable backing metadata. Keep owned witnesses.
+    let snapshot = ParameterCheckSnapshot::<E> {
+        original: &current,
+        values: &current_values,
+        action: (
+            env.action_space().shape().to_vec(),
+            env.action_space().semantics(),
+        ),
+        observation: (
+            env.observation_space().shape().to_vec(),
+            env.observation_space().semantics(),
+        ),
+        render_fps: env.render_fps(),
+    };
     if let Err(error) = env.set_params(current.clone()) {
         report.push(
             "params_identity_write",
@@ -353,84 +437,209 @@ where
         );
     }
 
-    for field in schema.fields() {
-        let mut probe = std::collections::BTreeMap::new();
-        probe.insert(field.name.to_string(), field.encode(field.default));
-        if !field.mutability.is_dynamic() && env.set_params_map(&probe).is_ok() {
-            report.push(
-                "params_static_write",
-                format!(
-                    "static parameter `{}` was accepted through the dynamic write door",
-                    field.name
-                ),
-            );
+    'probes: {
+        if !snapshot.restore_changed_params(env, &mut report, None) {
+            break 'probes;
         }
-
-        // A `Bool` field's typed representation cannot hold an out-of-domain value: a bool is
-        // either true or false, so `from_values` necessarily rounds the probe back into the
-        // domain and the door has nothing to reject. The map codec is the only door that can
-        // refuse such a value, and it is exercised above.
-        if matches!(field.kind, ParamKind::Bool) {
-            continue;
-        }
-
-        // Probe the typed door, not the map door. The map codec validates before the value ever
-        // reaches the environment, so a `set_params` that clamps instead of rejecting would hide
-        // behind the codec until a caller built a `Params` value directly and got a level it
-        // never asked for.
-        let index = schema
-            .index_of(field.name)
-            .expect("field came from this schema");
-        let outside = if field.domain.1.is_finite() {
-            field.domain.1 + 1.0
-        } else {
-            field.domain.0 - 1.0
-        };
-        let mut values = current_values.clone();
-        values[index] = outside;
-        if let Ok(candidate) = E::Params::from_values(&values) {
-            if env.set_params(candidate).is_ok() {
-                report.push(
-                    "params_domain",
+        for field in schema.fields() {
+            if !field.mutability.is_dynamic() {
+                let probe = std::collections::BTreeMap::from([(
+                    field.name.to_owned(),
+                    field.encode(field.default),
+                )]);
+                let result = env.set_params_map(&probe);
+                if !check_parameter_rejection(
+                    env,
+                    result,
+                    &snapshot,
+                    &mut report,
+                    "params_static_write",
                     format!(
-                        "parameter `{}` accepted {outside}, which is outside its domain",
+                        "static parameter `{}` was accepted through the map door",
                         field.name
                     ),
+                ) {
+                    break 'probes;
+                }
+                let result =
+                    env.set_params_text(&format!("{}={}", field.name, field.format(field.default)));
+                if !check_parameter_rejection(
+                    env,
+                    result,
+                    &snapshot,
+                    &mut report,
+                    "params_static_write",
+                    format!(
+                        "static parameter `{}` was accepted through the text door",
+                        field.name
+                    ),
+                ) {
+                    break 'probes;
+                }
+            }
+            // Unlike high + 1, next_up is strictly outside even at huge bounds.
+            // Infinity above f64::MAX is also invalid under the finite contract.
+            let outside = field.domain.1.next_up();
+            let probe = std::collections::BTreeMap::from([(
+                field.name.to_owned(),
+                InfoValue::F64(outside),
+            )]);
+            let result = env.set_params_map(&probe);
+            if !check_parameter_rejection(
+                env,
+                result,
+                &snapshot,
+                &mut report,
+                "params_domain",
+                format!(
+                    "parameter `{}` accepted invalid map value {outside}",
+                    field.name
+                ),
+            ) {
+                break 'probes;
+            }
+            let result = env.set_params_text(&format!("{}={outside}", field.name));
+            if !check_parameter_rejection(
+                env,
+                result,
+                &snapshot,
+                &mut report,
+                "params_domain",
+                format!(
+                    "parameter `{}` accepted invalid text value {outside}",
+                    field.name
+                ),
+            ) {
+                break 'probes;
+            }
+        }
+        for (index, candidate) in invalid_candidates.iter().enumerate() {
+            let values = candidate.to_values();
+            let invalid = schema.check_values(&values).is_err()
+                || candidate.validate().is_err()
+                || schema
+                    .fields()
+                    .iter()
+                    .zip(&values)
+                    .zip(&current_values)
+                    .any(|((field, value), original)| {
+                        !field.mutability.is_dynamic() && value != original
+                    });
+            if !invalid {
+                report.push(
+                    "params_probe",
+                    format!("typed probe {index} is valid; supply an invalid candidate"),
                 );
+                continue;
+            }
+            let result = env.set_params(candidate.clone());
+            if !check_parameter_rejection(
+                env,
+                result,
+                &snapshot,
+                &mut report,
+                "params_domain",
+                format!("typed setter accepted invalid parameter probe {index}"),
+            ) {
+                break 'probes;
             }
         }
     }
 
-    if env.params().to_values() != current_values {
+    finish(report, options)
+}
+
+fn check_parameter_rejection<E: Env + ParameterizedEnv>(
+    env: &mut E,
+    result: Result<()>,
+    snapshot: &ParameterCheckSnapshot<'_, E>,
+    report: &mut CheckReport,
+    check: &'static str,
+    message: String,
+) -> bool {
+    if result.is_ok() {
+        report.push(check, message);
+    }
+    snapshot.restore_changed_params(env, report, result.err())
+}
+
+struct ParameterCheckSnapshot<'a, E: Env + ParameterizedEnv> {
+    original: &'a E::Params,
+    values: &'a [f64],
+    action: (Vec<usize>, SpaceSemantics<E::ActionDType>),
+    observation: (Vec<usize>, SpaceSemantics<E::DType>),
+    render_fps: Option<u32>,
+}
+
+impl<E: Env + ParameterizedEnv> ParameterCheckSnapshot<'_, E> {
+    fn check_metadata(&self, env: &E, report: &mut CheckReport) {
+        for (changed, check, message) in [
+            (
+                self.action.0 != env.action_space().shape()
+                    || !env.action_space().matches_semantics(&self.action.1),
+                "params_space_stability",
+                "a parameter write changed the action space",
+            ),
+            (
+                self.observation.0 != env.observation_space().shape()
+                    || !env
+                        .observation_space()
+                        .matches_semantics(&self.observation.1),
+                "params_space_stability",
+                "a parameter write changed the observation space",
+            ),
+            (
+                self.render_fps != env.render_fps(),
+                "params_render_fps_stability",
+                "a parameter write changed render_fps",
+            ),
+        ] {
+            if changed
+                && !report
+                    .issues
+                    .iter()
+                    .any(|issue| issue.check == check && issue.message == message)
+            {
+                report.push(check, message);
+            }
+        }
+    }
+
+    fn restore_changed_params(
+        &self,
+        env: &mut E,
+        report: &mut CheckReport,
+        error: Option<GymnasiumError>,
+    ) -> bool {
+        self.check_metadata(env, report);
+        if env.params().to_values() == self.values {
+            return true;
+        }
         report.push(
             "params_rejection",
-            "a rejected parameter write still changed the environment's parameters",
+            match error {
+                Some(error) => format!("a rejected parameter write changed parameters: {error}"),
+                None => "a parameter probe changed the environment's parameters".to_owned(),
+            },
         );
+        let restored = env.set_params(self.original.clone());
+        self.check_metadata(env, report);
+        if let Err(error) = restored {
+            report.push(
+                "params_restore",
+                format!("restoring original parameters failed: {error}"),
+            );
+            return false;
+        }
+        if env.params().to_values() != self.values {
+            report.push(
+                "params_restore",
+                "restoration succeeded without restoring the original parameters",
+            );
+            return false;
+        }
+        true
     }
-
-    // The defining property of a `Dynamic` field: writing one leaves the published spaces alone.
-    // A space change would invalidate every batched buffer and every policy head already built
-    // against this environment, which is why such a field must be `Static` instead.
-    if matches!(
-        action_space_before.compatibility(env.action_space()),
-        SpaceCompatibility::Incompatible { .. }
-    ) {
-        report.push(
-            "params_space_stability",
-            "a parameter write changed the action space",
-        );
-    }
-    if matches!(
-        observation_space_before.compatibility(env.observation_space()),
-        SpaceCompatibility::Incompatible { .. }
-    ) {
-        report.push(
-            "params_space_stability",
-            "a parameter write changed the observation space",
-        );
-    }
-
-    finish(report, options)
 }
 
 fn finish(report: CheckReport, options: CheckOptions) -> Result<CheckReport> {
@@ -454,9 +663,16 @@ fn finish(report: CheckReport, options: CheckOptions) -> Result<CheckReport> {
 /// only in how often an adversary rewrote a parameter would diverge, and every seeded replay of a
 /// recorded level would be unreproducible.
 ///
-/// The check performs a seeded reset, writes the environment's own parameters back, performs the
-/// same seeded reset, and requires an identical observation. It then writes a different value and
-/// restores the original, and requires the same seeded reset to still match.
+/// The control run performs a seeded reset followed by an unseeded reset. Each
+/// probe starts from the same seed, writes either the original parameters or a
+/// perturbation followed by restoration, then observes the unseeded continuation.
+/// Both seeded observations and continuations must match in shape and values.
+/// No reseed occurs between a parameter write and its observed continuation.
+///
+/// This deliberately resets/advances the environment and leaves it at the last
+/// observed reset. It tests observable reset behavior, not every hidden state
+/// component or future random draw. Changed parameters are restored on error
+/// when possible; a failed restoration is retained alongside the primary error.
 pub fn check_params_reset_stability<E>(
     env: &mut E,
     options: CheckOptions,
@@ -470,35 +686,76 @@ where
     let seed = options.seed;
     let original = env.params().clone();
 
-    let baseline = env
-        .reset_with(ResetOptions::new().with_seed(seed))?
-        .observation
-        .to_vec()?;
+    let original_values = original.to_values();
+    let schema = E::Params::schema();
+    schema.validate_schema()?;
+    schema.check_values(&original_values)?;
+    original.validate()?;
+    schema.check_values(&perturbation.to_values())?;
+    perturbation.validate()?;
+    env.validate_params(&perturbation)?;
 
-    env.set_params(original.clone())?;
-    let after_identity = env
-        .reset_with(ResetOptions::new().with_seed(seed))?
-        .observation
-        .to_vec()?;
-    if after_identity != baseline {
-        report.push(
-            "params_reset_stability",
-            "writing the current parameters back changed the seeded reset observation, so \
-             set_params consumed randomness or mutated state",
-        );
-    }
+    let snapshot = |env: &mut E, options| {
+        let observation = env.reset_with(options)?.observation;
+        Ok::<_, GymnasiumError>((observation.shape().into_owned(), observation.to_vec()?))
+    };
+    let result = (|| {
+        let baseline = snapshot(env, ResetOptions::new().with_seed(seed))?;
+        let continuation = snapshot(env, ResetOptions::new())?;
+        for identity_only in [true, false] {
+            let seeded = snapshot(env, ResetOptions::new().with_seed(seed))?;
+            if seeded != baseline {
+                report.push(
+                    "params_reset_stability",
+                    "the seeded control reset is not repeatable",
+                );
+            }
+            if !identity_only {
+                env.set_params(perturbation.clone())?;
+            }
+            env.set_params(original.clone())?;
+            if env.params().to_values() != original_values {
+                report.push(
+                    "params_reset_stability",
+                    "a parameter write did not restore the original parameters",
+                );
+                return Ok(());
+            }
+            let observed = snapshot(env, ResetOptions::new())?;
+            if observed != continuation {
+                report.push("params_reset_stability", if identity_only {
+                    "writing the current parameters changed the unseeded reset continuation"
+                } else {
+                    "changing parameters and restoring them changed the unseeded reset continuation"
+                });
+            }
+        }
+        Ok(())
+    })();
 
-    env.set_params(perturbation)?;
-    env.set_params(original)?;
-    let after_round_trip = env
-        .reset_with(ResetOptions::new().with_seed(seed))?
-        .observation
-        .to_vec()?;
-    if after_round_trip != baseline {
-        report.push(
-            "params_reset_stability",
-            "changing a parameter and restoring it changed the seeded reset observation",
-        );
+    if env.params().to_values() == original_values {
+        result?;
+    } else {
+        let cleanup = env.set_params(original).and_then(|()| {
+            if env.params().to_values() == original_values {
+                Ok(())
+            } else {
+                Err(GymnasiumError::ValueError(
+                    "parameter restoration returned success without restoring original values"
+                        .into(),
+                ))
+            }
+        });
+        match (result, cleanup) {
+            (Err(primary), Err(cleanup)) => {
+                return Err(GymnasiumError::PrimaryAndCleanupError {
+                    primary: Box::new(primary),
+                    cleanup: Box::new(cleanup),
+                })
+            }
+            (Err(error), _) | (_, Err(error)) => return Err(error),
+            (Ok(()), Ok(())) => {}
+        }
     }
 
     finish(report, options)

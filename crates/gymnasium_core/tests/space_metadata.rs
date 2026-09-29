@@ -2,7 +2,8 @@
 
 use gymnasium_core::{
     space::{
-        BoxSpace, DictSpace, DynSpaceSampleUniform, SpaceSampleUniform, SpaceSemantics, TupleSpace,
+        BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform, SpaceSampleUniform,
+        SpaceSemantics, TextSpace, TupleSpace,
     },
     wrappers::{
         clipping::ActionClipping,
@@ -93,6 +94,68 @@ impl SpaceSampleUniform<f32, Tensor> for ShapeOnlySpace {
         Tensor::from_shape_vec(IxDyn(&self.shape), vec![0.0; self.shape.iter().product()])
             .map_err(|err| GymnasiumError::SpaceError(err.to_string()))
     }
+}
+
+#[test]
+fn composites_compare_child_shapes_before_shape_only_semantic_hooks() {
+    for (left_shape, right_shape) in [
+        (vec![2, 3], vec![1, 6]),
+        (vec![0, 3], vec![0, 4]),
+        (vec![1], vec![]),
+    ] {
+        for right_builtin in [false, true] {
+            let make_member = |shape: Vec<usize>, builtin: bool| -> DynSpace {
+                if builtin {
+                    DynSpace::new(BoxSpace::new_identical_bounds(shape, -1.0, 1.0).unwrap())
+                } else {
+                    DynSpace::new(ShapeOnlySpace { shape })
+                }
+            };
+            let left_member = make_member(left_shape.clone(), false);
+            let right_member = make_member(right_shape.clone(), right_builtin);
+            let equal_member = make_member(left_shape.clone(), right_builtin);
+            let left = TupleSpace::new(vec![left_member.clone()]).unwrap();
+            let right = TupleSpace::new(vec![right_member.clone()]).unwrap();
+            assert_eq!(
+                left.shape(),
+                right.shape(),
+                "the outer flattened size cannot reveal this mismatch"
+            );
+            assert!(left.compatibility(&right).is_incompatible());
+            assert!(right.compatibility(&left).is_incompatible());
+            assert!(left
+                .compatibility(&TupleSpace::new(vec![equal_member.clone()]).unwrap())
+                .is_compatible());
+
+            let left = DictSpace::new(vec![("value".into(), left_member)]).unwrap();
+            let right = DictSpace::new(vec![("value".into(), right_member)]).unwrap();
+            assert_eq!(left.shape(), right.shape());
+            assert!(left.compatibility(&right).is_incompatible());
+            assert!(right.compatibility(&left).is_incompatible());
+            assert!(left
+                .compatibility(&DictSpace::new(vec![("value".into(), equal_member)]).unwrap())
+                .is_compatible());
+        }
+    }
+}
+
+#[test]
+fn shape_only_children_compare_against_nested_composite_layouts() {
+    let nested = DynSpace::new(
+        DictSpace::new(vec![(
+            "inner".into(),
+            DynSpace::new(BoxSpace::new_identical_bounds(vec![2, 3], -1.0, 1.0).unwrap()),
+        )])
+        .unwrap(),
+    );
+    let right = TupleSpace::new(vec![nested.clone()]).unwrap();
+    let wrong = TupleSpace::new(vec![DynSpace::new(ShapeOnlySpace { shape: vec![1, 6] })]).unwrap();
+    let same = TupleSpace::new(vec![DynSpace::new(ShapeOnlySpace { shape: vec![6] })]).unwrap();
+    assert_eq!(wrong.shape(), right.shape());
+    assert!(wrong.compatibility(&right).is_incompatible());
+    assert!(right.compatibility(&wrong).is_incompatible());
+    assert!(same.compatibility(&right).is_compatible());
+    assert!(right.compatibility(&same).is_compatible());
 }
 
 #[derive(Clone, Copy)]
@@ -214,6 +277,194 @@ fn batch_dyn_forwards_unbounded_like_and_preserves_batch_shape() {
     let outside = tensor(&[2, 1], vec![100.0, -100.0]);
     assert!(!batch.contains(&outside));
     assert!(unbounded.contains(&outside));
+    assert!(batch.compatibility(&unbounded).is_incompatible());
+    assert!(unbounded.compatibility(&batch).is_incompatible());
+}
+
+fn batch_member(shape: Vec<usize>, high: f32, workers: usize) -> DynSpace {
+    DynSpace::new(
+        BatchSpace::new::<f32, Tensor>(
+            DynSpace::new(BoxSpace::new_identical_bounds(shape, -1.0, high).unwrap()),
+            workers,
+        )
+        .unwrap(),
+    )
+}
+
+#[test]
+fn batch_semantics_compare_domains_and_preserve_external_shape_fallback() {
+    let left = batch_member(vec![1], 1.0, 2);
+    let right = batch_member(vec![1], 2.0, 2);
+    let equal = batch_member(vec![1], 1.0, 2);
+    let outside = tensor(&[2, 1], vec![1.5, 0.0]);
+    assert!(!left.contains(&outside));
+    assert!(right.contains(&outside));
+    assert!(left.compatibility(&right).is_incompatible());
+    assert!(right.compatibility(&left).is_incompatible());
+    assert_ne!(left.semantics(), right.semantics());
+    assert!(left.compatibility(&equal).is_compatible());
+
+    let external = ShapeOnlySpace { shape: vec![2, 1] };
+    assert!(left.compatibility(&external).is_compatible());
+    assert!(external.compatibility(&left).is_compatible());
+    let external_child =
+        BatchSpace::new::<f32, Tensor>(ShapeOnlySpace { shape: vec![1] }, 2).unwrap();
+    assert!(left.compatibility(&external_child).is_compatible());
+    assert!(external_child.compatibility(&left).is_compatible());
+}
+
+#[test]
+fn nested_batches_and_composites_keep_child_domains_and_layouts() {
+    for child_shape in [vec![2, 3], vec![0, 3]] {
+        let left = batch_member(child_shape.clone(), 1.0, 2);
+        let different = batch_member(child_shape, 2.0, 2);
+        let left_nested = BatchSpace::new::<f32, Tensor>(left.clone(), 3).unwrap();
+        let different_nested = BatchSpace::new::<f32, Tensor>(different.clone(), 3).unwrap();
+        assert!(left_nested
+            .compatibility(&different_nested)
+            .is_incompatible());
+        assert!(different_nested
+            .compatibility(&left_nested)
+            .is_incompatible());
+
+        let left_tuple = TupleSpace::new(vec![left.clone()]).unwrap();
+        let different_tuple = TupleSpace::new(vec![different.clone()]).unwrap();
+        assert!(left_tuple.compatibility(&different_tuple).is_incompatible());
+        assert!(different_tuple.compatibility(&left_tuple).is_incompatible());
+
+        let left_dict = DictSpace::new(vec![("value".into(), left)]).unwrap();
+        let different_dict = DictSpace::new(vec![("value".into(), different)]).unwrap();
+        assert!(left_dict.compatibility(&different_dict).is_incompatible());
+        assert!(different_dict.compatibility(&left_dict).is_incompatible());
+    }
+
+    for (left_shape, right_shape) in [(vec![2, 3], vec![1, 6]), (vec![0, 3], vec![0, 4])] {
+        let left = TupleSpace::new(vec![batch_member(left_shape, 1.0, 2)]).unwrap();
+        let right = TupleSpace::new(vec![batch_member(right_shape, 1.0, 2)]).unwrap();
+        assert_eq!(left.shape(), right.shape());
+        assert!(left.compatibility(&right).is_incompatible());
+        assert!(right.compatibility(&left).is_incompatible());
+    }
+}
+
+#[test]
+fn batched_discrete_semantics_include_start_and_cardinality() {
+    type Integers = Array<usize, IxDyn>;
+    let left = BatchSpace::new::<usize, Integers>(DiscreteSpace::new_at(3, 4).unwrap(), 2).unwrap();
+    for (n, start) in [(3, 5), (4, 4)] {
+        let right = BatchSpace::new::<usize, Integers>(DiscreteSpace::new_at(n, start).unwrap(), 2)
+            .unwrap();
+        assert!(
+            <BatchSpace<_> as Space<usize, Integers>>::compatibility(&left, &right)
+                .is_incompatible()
+        );
+        assert!(
+            <BatchSpace<_> as Space<usize, Integers>>::compatibility(&right, &left)
+                .is_incompatible()
+        );
+    }
+}
+
+#[test]
+fn sync_vector_rejects_different_batched_worker_domains() {
+    let result = SyncVectorEnv::from_envs(
+        vec![
+            MetadataEnv::new_fixture(batch_member(vec![1], 1.0, 2)),
+            MetadataEnv::new_fixture(batch_member(vec![1], 2.0, 2)),
+        ],
+        VectorAutoResetMode::Disabled,
+    );
+    let error = result
+        .err()
+        .expect("different child domains must reject construction");
+    assert!(error
+        .to_string()
+        .contains("observation space is semantically incompatible"));
+}
+
+#[test]
+fn batch_witness_size_does_not_scale_with_worker_count() {
+    let child = BoxSpace::new_identical_bounds(vec![0], -1.0_f32, 1.0).unwrap();
+    let child_witness = <BoxSpace<f32> as Space<f32, Tensor>>::semantics(&child);
+    let batch = BatchSpace::new::<f32, Tensor>(child, usize::MAX).unwrap();
+    assert_eq!(
+        <BatchSpace<_> as Space<f32, Tensor>>::semantics(&batch),
+        SpaceSemantics::Batch {
+            shape: vec![usize::MAX, 0],
+            single: Box::new(child_witness)
+        }
+    );
+}
+
+#[derive(Clone)]
+struct FixedCapacitySpace {
+    capacity: [usize; 1],
+}
+
+impl Space<f32, Tensor> for FixedCapacitySpace {
+    fn shape(&self) -> &[usize] {
+        &self.capacity
+    }
+
+    fn contains(&self, value: &Tensor) -> bool {
+        value.shape() == [3]
+    }
+
+    fn fixed_tensor_shape(
+        &self,
+    ) -> Result<&[usize], gymnasium_core::space::SpaceBatchabilityIssue> {
+        Ok(&[3])
+    }
+}
+
+impl SpaceSampleUniform<f32, Tensor> for FixedCapacitySpace {
+    fn sample(&self, _: &mut rand::rngs::StdRng) -> GymnasiumResult<Tensor> {
+        Ok(tensor(&[3], vec![0.0; 3]))
+    }
+}
+
+#[test]
+fn batch_witness_preserves_realized_layout_and_external_declared_capacity() {
+    let batch = BatchSpace::new::<f32, Tensor>(FixedCapacitySpace { capacity: [6] }, 2).unwrap();
+    let different =
+        BatchSpace::new::<f32, Tensor>(FixedCapacitySpace { capacity: [9] }, 2).unwrap();
+    assert_eq!(batch.shape(), &[2, 3]);
+    assert_eq!(batch.shape(), different.shape());
+    assert_eq!(
+        batch.semantics(),
+        SpaceSemantics::Batch {
+            shape: vec![2, 3],
+            single: Box::new(SpaceSemantics::Shape { shape: vec![6] }),
+        }
+    );
+    assert!(batch.compatibility(&batch.clone()).is_compatible());
+    assert!(batch.compatibility(&different).is_incompatible());
+    assert!(different.compatibility(&batch).is_incompatible());
+    let realized = batch.sample_seeded(13).unwrap();
+    assert!(batch
+        .single_space()
+        .check_batched_values(&[0.0; 3])
+        .is_valid());
+    assert!(batch
+        .single_space()
+        .check_batched_values(&[0.0; 2])
+        .is_invalid());
+    assert!(batch.contains(&realized));
+
+    let nested = TupleSpace::new(vec![DynSpace::new(batch)]).unwrap();
+    let external =
+        TupleSpace::new(vec![DynSpace::new(ShapeOnlySpace { shape: vec![2, 3] })]).unwrap();
+    assert!(nested.compatibility(&external).is_compatible());
+    assert!(external.compatibility(&nested).is_compatible());
+}
+
+#[test]
+fn variable_space_direct_worker_checks_retain_capacity_behavior() {
+    type Bytes = Array<u8, IxDyn>;
+    let text = TextSpace::<u8>::new(4).unwrap();
+    assert!(<TextSpace<u8> as Space<u8, Bytes>>::check_batched_values(&text, b"test").is_valid());
+    assert!(<TextSpace<u8> as Space<u8, Bytes>>::check_batched_values(&text, b"bad").is_invalid());
+    assert!(BatchSpace::new::<u8, Bytes>(text, 2).is_err());
 }
 
 #[test]

@@ -333,3 +333,171 @@ fn python_info_rejects_cycles_depth_and_string_budget() {
             .expect("shared noncyclic info values are valid");
     });
 }
+
+#[cfg(feature = "python")]
+#[test]
+fn python_string_admission_rejects_info_before_utf8_cache_growth() {
+    use gymnasium_core::{backend::python::PYTHON_CONVERSION_MAX_STRING_BYTES, IntoInfo};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        for as_key in [false, true] {
+            for aggregate in [false, true] {
+                for subclass in [false, true] {
+                    let locals = PyDict::new(py);
+                    locals.set_item("subclass", subclass).unwrap();
+                    locals
+                        .set_item(
+                            "code_points",
+                            if aggregate {
+                                4
+                            } else {
+                                PYTHON_CONVERSION_MAX_STRING_BYTES + 1
+                            },
+                        )
+                        .unwrap();
+                    py.run(
+                        c_str!(
+                            r#"
+class MisleadingLength(str):
+    def __len__(self):
+        raise AssertionError("Unicode admission invoked a subclass hook")
+
+text = chr(0x100) * code_points
+if subclass:
+    text = MisleadingLength(text)
+before = str.__sizeof__(text)
+"#
+                        ),
+                        Some(&locals),
+                        Some(&locals),
+                    )
+                    .unwrap();
+                    let text = locals.get_item("text").unwrap().unwrap();
+                    let info = PyDict::new(py);
+                    if aggregate {
+                        info.set_item("", "a".repeat(PYTHON_CONVERSION_MAX_STRING_BYTES - 3))
+                            .unwrap();
+                    }
+                    if as_key {
+                        info.set_item(&text, 0).unwrap();
+                    } else {
+                        info.set_item("v", &text).unwrap();
+                    }
+                    let error = info
+                        .unbind()
+                        .into_info()
+                        .expect_err("oversized Info accepted");
+                    assert!(
+                        error.to_string().contains("string byte budget exceeded"),
+                        "{error}"
+                    );
+                    let unchanged = py
+                        .eval(
+                            c_str!("str.__sizeof__(text) == before"),
+                            Some(&locals),
+                            Some(&locals),
+                        )
+                        .unwrap()
+                        .extract::<bool>()
+                        .unwrap();
+                    assert!(unchanged, "UTF-8 cache grew: key={as_key}, aggregate={aggregate}, subclass={subclass}");
+                }
+            }
+        }
+    });
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn python_string_admission_preserves_exact_utf8_boundaries() {
+    use gymnasium_core::{
+        backend::python::PYTHON_CONVERSION_MAX_STRING_BYTES, InfoValue, IntoInfo,
+    };
+    use pyo3::types::{PyDict, PyDictMethods};
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        for as_key in [false, true] {
+            for extra_byte in [false, true] {
+                let mut text = "é".repeat(PYTHON_CONVERSION_MAX_STRING_BYTES / 2);
+                if extra_byte {
+                    text.push('x');
+                }
+                let info = PyDict::new(py);
+                if as_key {
+                    info.set_item(&text, 0).unwrap();
+                } else {
+                    info.set_item("", &text).unwrap();
+                }
+                let result = info.unbind().into_info();
+                if extra_byte {
+                    let error = result.expect_err("one extra UTF-8 byte was accepted");
+                    assert!(
+                        error.to_string().contains("string byte budget exceeded"),
+                        "{error}"
+                    );
+                } else {
+                    let info = result.expect("exact UTF-8 budget was rejected");
+                    if as_key {
+                        assert_eq!(info.get(&text), Some(&InfoValue::I64(0)));
+                    } else {
+                        assert_eq!(info.get(""), Some(&InfoValue::String(text)));
+                    }
+                }
+            }
+        }
+    });
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn python_string_admission_revalidates_retained_info_after_mutation() {
+    use gymnasium_core::{InfoValue, IntoInfo};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let nested = PyDict::new(py);
+        nested.set_item("value", "initial").unwrap();
+        let info = PyDict::new(py);
+        info.set_item("nested", &nested).unwrap();
+        let retained = info.unbind();
+        let snapshot = retained.clone_ref(py).into_info().unwrap();
+        let oversized = py
+            .eval(c_str!("chr(0x100) * 1_048_577"), None, None)
+            .unwrap();
+        nested.set_item("value", &oversized).unwrap();
+        let error = retained
+            .clone_ref(py)
+            .into_info()
+            .expect_err("mutated oversized Info accepted");
+        assert!(
+            error.to_string().contains("string byte budget exceeded"),
+            "{error}"
+        );
+        nested.set_item("value", "updated").unwrap();
+        let updated = retained.into_info().unwrap();
+        let Some(InfoValue::Map(original)) = snapshot.get("nested") else {
+            panic!("missing original nested map");
+        };
+        let Some(InfoValue::Map(current)) = updated.get("nested") else {
+            panic!("missing updated nested map");
+        };
+        assert_eq!(
+            original.get("value"),
+            Some(&InfoValue::String("initial".to_owned()))
+        );
+        assert_eq!(
+            current.get("value"),
+            Some(&InfoValue::String("updated".to_owned()))
+        );
+    });
+}

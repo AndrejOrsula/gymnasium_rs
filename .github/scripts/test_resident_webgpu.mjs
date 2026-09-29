@@ -55,6 +55,11 @@ class FakeWebSocket {
     } else if (message.method === "SystemInfo.getInfo") {
       result = { gpu: { devices: [{ driverVendor: "NVIDIA" }], featureStatus: { webgpu: "enabled_readback" } } };
     }
+    if (message.method === "Runtime.evaluate" && expression.includes("document.getElementById")
+      && syntheticMode === "stalled-main-thread") return;
+    const responseDelay = message.method === "Runtime.evaluate"
+      && expression.includes("document.getElementById") && syntheticMode === "slow-main-thread"
+      ? 16_000 : 0;
     setTimeout(() => {
       this.emit("message", { data: JSON.stringify({ id: message.id, result }) });
       if (adapterProbe && syntheticMode === "exception") {
@@ -68,7 +73,7 @@ class FakeWebSocket {
       if (adapterProbe && syntheticMode === "runner-exit") {
         setTimeout(() => fs.writeFileSync(syntheticMarker, "runner-exit-requested"), 0);
       }
-    }, 0);
+    }, responseDelay);
   }
 
   close() {
@@ -77,7 +82,7 @@ class FakeWebSocket {
   }
 }
 
-async function runSyntheticFilter(mode) {
+async function runSyntheticFilter(mode, timeoutSeconds = 5) {
   syntheticMode = mode;
   const root = fs.mkdtempSync(path.join(os.tmpdir(), "resident-runfilter-test-"));
   const wasm = path.join(root, "fake-wasm.js");
@@ -161,7 +166,7 @@ process.on("SIGINT", () => process.exit(0));
       filters: ["synthetic"],
       outputDir: path.join(root, "out"),
       runner,
-      timeoutSeconds: 5,
+      timeoutSeconds,
       wasm,
       wasmBytes: fs.statSync(wasm).size,
       wasmSha256,
@@ -217,6 +222,27 @@ test("healthy persistent runner termination passes as cleanup", { concurrency: f
   assert.equal(report.runnerExitExpectedCleanup, true);
   assert.equal(runnerExitRecord, false);
   assert.equal(persisted.outcome, "passed");
+});
+
+test("synchronous WASM may occupy the page beyond the control-command timeout", {
+  concurrency: false, timeout: 40_000,
+}, async () => {
+  const { report, persisted } = await runSyntheticFilter("slow-main-thread", 30);
+  assert.equal(report.outcome, "passed");
+  assert.equal(report.test.exactOnePassZeroFail, true);
+  assert.equal(report.cleanup.ok, true);
+  assert.equal(persisted.outcome, "passed");
+});
+
+test("an unresponsive page still fails at the overall test deadline", {
+  concurrency: false, timeout: 15_000,
+}, async () => {
+  const { report, persisted } = await runSyntheticFilter("stalled-main-thread", 2);
+  assert.equal(report.outcome, "failed");
+  assert.match(report.error, /timed out|deadline/);
+  assert.equal(report.test.exactOnePassZeroFail, false);
+  assert.equal(report.cleanup.ok, true);
+  assert.equal(persisted.outcome, "failed");
 });
 
 test("nonzero runner exit caused during cleanup still fails", { concurrency: false, timeout: 15_000 }, async () => {

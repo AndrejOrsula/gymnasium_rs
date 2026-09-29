@@ -16,9 +16,9 @@
 //! on-device (a terminated lane resets next step with ZERO host sync), mirroring
 //! [`super::cart_pole_cubecl::WgpuResidentCartPole`].
 //!
-//! f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). All constants are
-//! baked into the kernels. Like the resident CartPole, [`WgpuResidentFlappy`] tiles its kernels
-//! across a `CubeCount` grid so `num_envs` is unbounded (every lane length-guarded).
+//! f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Dynamic physics
+//! and gap parameters use each lane's parameter buffer. Constructors check element/byte extents
+//! and the u32 index limit; tiled kernels length-guard lanes, and provider memory limits apply.
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
@@ -88,7 +88,8 @@ const FLAPPY_CUBE_BLOCK: u32 = 64;
 // mapped to the pipe-gap range. Draws a fresh pipe gap entirely on-device at each respawn /
 // episode reset. Mid-episode respawn draws additionally mix the per-lane respawn serial
 // (`serial * 2246822519`, xxhash's PRIME32_2, decorrelating it from the lane/episode mixes), so
-// successive respawns within one episode never repeat a draw; serial 0 mixes to a no-op, keeping
+// successive respawns within one episode use different counters. Finite hash/float outputs can
+// repeat; serial 0 mixes to a no-op, keeping
 // the first respawn of every episode on the historical `(seed, lane, episode)`-only stream.
 
 /// Fully on-device Flappy step WITH NextStep autoreset (the resident collector's core). Live lanes
@@ -267,9 +268,9 @@ fn render_flappy(in_state: &Array<f32>, params: &Array<f32>, out: &mut Array<f32
 /// omits that readback when the caller proves the action contract. Implements [`ResidentPixelEnv`], so
 /// oniro's generic conv-DQN collector drives it exactly like the resident CartPole.
 ///
-/// f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Flappy constants and
-/// the `[3, 13]` gap range are baked into the kernels. `num_envs` is unbounded — the kernels
-/// length-guard every lane (`ABSOLUTE_POS < len`) and tile across a `CubeCount` grid.
+/// f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Dynamic physics
+/// and gap parameters use each lane's buffer. Constructors check lane extents and the u32
+/// index limit; provider memory limits still apply.
 pub struct WgpuResidentFlappy {
     /// Shared resident plumbing: the packed `[N, OBS_DIM]` lane-major state (lane `i`'s dims at
     /// `state[i*OBS_DIM + d]`, d = 0:bird_y, 1:bird_vy, 2:pipe_x, 3:gap_y), the `done`/`episode`

@@ -28,7 +28,7 @@ use std::collections::BTreeMap;
 use super::{CheckOptions, CheckReport, EnvCheckMode, RenderOutput, ResetOptions};
 use crate::{
     backend::{DType, TensorLike},
-    space::{try_reserve_space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform},
+    space::{try_reserve_space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics},
     GymnasiumError, Info, InfoValue, Result, Space,
 };
 
@@ -354,6 +354,25 @@ where
         &self.shape
     }
 
+    fn semantics(&self) -> SpaceSemantics<A> {
+        SpaceSemantics::Batch {
+            shape: self.shape.clone(),
+            single: Box::new(self.single.semantics()),
+        }
+    }
+
+    fn matches_semantics(&self, other: &SpaceSemantics<A>) -> bool {
+        match other {
+            SpaceSemantics::Shape { .. } => true,
+            SpaceSemantics::Batch { shape, single } => {
+                self.shape == *shape
+                    && single.matches_tensor_shape(self.single.shape())
+                    && self.single.matches_semantics(single)
+            }
+            _ => false,
+        }
+    }
+
     fn contains(&self, value: &T) -> bool {
         self.check(value).is_valid()
     }
@@ -369,8 +388,8 @@ where
         // Fast path: validate each worker over a borrowed run of the batch. The
         // previous route split the batch into `num_envs` owned tensors purely so
         // the single space could be asked about each one, copying the whole batch
-        // on every check. Anything unexpected here falls through to that route,
-        // so the reported issue is unchanged.
+        // on every check. A detected read failure or storage mismatch is final for this
+        // check; only an unavailable borrowed path may fall through to the owned route.
         let single_shape = &self.shape[1..];
         // `split_batched_tensor` rejects a non-contiguous batch outright, so the
         // borrowed route must refuse one too rather than validating elements in
@@ -397,8 +416,12 @@ where
                                 .unwrap_or(SpaceCheck::Valid),
                         )
                     });
-                    if let Ok(Some(Some(check))) = borrowed {
-                        return check;
+                    match borrowed {
+                        Ok(Some(Some(check))) => return check,
+                        Ok(Some(None)) | Err(_) => {
+                            return SpaceCheck::Invalid(SpaceCheckIssue::Rejected);
+                        }
+                        Ok(None) => {}
                     }
                 }
             }
@@ -641,11 +664,20 @@ pub trait VectorEnv {
     }
 }
 
+/// Exercise vector lifecycle and complete reset/step return contracts with sampled actions.
+///
+/// The initial reset requests every worker and must acknowledge each one. A failed or invalid
+/// reset skips normal stepping/rendering; a failed or invalid step skips normal rendering.
+/// Samples rejected by the action space are never passed to the environment. Close is attempted
+/// before strict-mode failure, and post-close rejection is probed only after successful close.
+/// These destructive probes do not recover provider state or contain arbitrary provider panics.
 pub fn check_vector_env<V>(env: &mut V, options: CheckOptions) -> Result<CheckReport>
 where
     V: VectorEnv,
     V::BatchedActionSpace: SpaceSampleUniform<V::ActionDType, V::BatchedActionTensorLike>,
 {
+    use validation::VectorReturnValidationError;
+
     let mut report = CheckReport::default();
     let mut rng = StdRng::seed_from_u64(options.seed);
 
@@ -676,60 +708,68 @@ where
         }
     }
 
-    match env.reset(VectorResetOptions::new()) {
-        Ok(reset) => {
-            if let Some(issue) = env
-                .batched_observation_space()
-                .check(&reset.observations)
-                .issue()
-            {
-                report.push(
-                    "reset_observation_space",
-                    format!("reset observations rejected by batched_observation_space: {issue}"),
-                );
+    let reset_valid = match env.reset(VectorResetOptions::new()) {
+        Ok(reset) => match reset.validate_with_diagnostics(env, env.batched_observation_space()) {
+            Ok(()) => {
+                let full_reset = reset.reset_mask.iter().all(|reset| *reset);
+                if !full_reset {
+                    report.push("reset_mask", "full reset did not acknowledge every worker");
+                }
+                full_reset
             }
-            if reset.reset_mask.len() != env.num_envs() || reset.infos.num_envs() != env.num_envs()
-            {
+            Err(error) => {
+                let check = match &error {
+                    VectorReturnValidationError::Lengths(_) => "reset_lengths",
+                    VectorReturnValidationError::Observations(_) => "reset_observation_space",
+                    VectorReturnValidationError::Contract(_) => "reset_contract",
+                };
                 report.push(
-                    "reset_lengths",
-                    "reset return lengths do not match num_envs",
+                    check,
+                    format!("invalid reset return: {}", error.into_error()),
                 );
+                false
+            }
+        },
+        Err(err) => {
+            report.push("reset", format!("reset failed: {err}"));
+            false
+        }
+    };
+
+    let mut can_render = reset_valid;
+    if reset_valid {
+        if let Ok(action) = sample_vector_action(env, &mut rng, &mut report, "sample_after_reset") {
+            match env.step(action) {
+                Ok(step) => {
+                    if let Err(error) =
+                        step.validate_with_diagnostics(env, env.batched_observation_space())
+                    {
+                        let check = match &error {
+                            VectorReturnValidationError::Lengths(_) => "step_lengths",
+                            VectorReturnValidationError::Observations(_) => {
+                                "step_observation_space"
+                            }
+                            VectorReturnValidationError::Contract(_) => "step_contract",
+                        };
+                        report.push(
+                            check,
+                            format!("invalid step return: {}", error.into_error()),
+                        );
+                        can_render = false;
+                    }
+                }
+                Err(err) => {
+                    report.push("step_after_reset", format!("step failed: {err}"));
+                    can_render = false;
+                }
             }
         }
-        Err(err) => report.push("reset", format!("reset failed: {err}")),
     }
 
-    if let Ok(action) = sample_vector_action(env, &mut rng, &mut report, "sample_after_reset") {
-        match env.step(action) {
-            Ok(step) => {
-                if let Some(issue) = env
-                    .batched_observation_space()
-                    .check(&step.observations)
-                    .issue()
-                {
-                    report.push(
-                        "step_observation_space",
-                        format!("step observations rejected by batched_observation_space: {issue}"),
-                    );
-                }
-
-                if step.rewards.len() != env.num_envs()
-                    || step.terminations.len() != env.num_envs()
-                    || step.truncations.len() != env.num_envs()
-                    || step.auto_reset_mask.len() != env.num_envs()
-                    || step.final_observation_mask.len() != env.num_envs()
-                    || step.infos.num_envs() != env.num_envs()
-                    || step.final_infos.num_envs() != env.num_envs()
-                {
-                    report.push("step_lengths", "step return lengths do not match num_envs");
-                }
-            }
-            Err(err) => report.push("step_after_reset", format!("step failed: {err}")),
+    if can_render {
+        if let Err(err) = env.render() {
+            report.push("render", format!("render failed: {err}"));
         }
-    }
-
-    if let Err(err) = env.render() {
-        report.push("render", format!("render failed: {err}"));
     }
 
     let close_action = sample_vector_action(env, &mut rng, &mut report, "sample_before_close");
@@ -776,6 +816,7 @@ where
             check,
             format!("sampled action rejected by batched_action_space: {issue}"),
         );
+        return Err(GymnasiumError::SpaceError(issue.to_string()));
     }
 
     Ok(action)
@@ -933,13 +974,6 @@ where
     })?;
     let mut workers = try_reserve_space(num_envs, "split batched tensor outputs")?;
 
-    if single_len == 0 {
-        for _ in 0..num_envs {
-            workers.push(T::from_shape_vec(single_shape, Vec::new())?);
-        }
-        return Ok(workers);
-    }
-
     // Borrowed-host fast path: carve the per-worker chunks directly out of the backend's storage,
     // paying one copy per chunk instead of a whole-tensor export plus a per-chunk copy. Tensor
     // construction deliberately happens after the provider guard is released. `Ok(None)` = no
@@ -954,10 +988,15 @@ where
                 )));
             }
             let mut chunks = try_reserve_space(num_envs, "split batched tensor chunks")?;
-            for chunk in view.chunks(single_len) {
-                let mut values = try_reserve_space(chunk.len(), "a split batched tensor chunk")?;
-                values.extend_from_slice(chunk);
-                chunks.push(values);
+            if single_len == 0 {
+                chunks.resize_with(num_envs, Vec::new);
+            } else {
+                for chunk in view.chunks(single_len) {
+                    let mut values =
+                        try_reserve_space(chunk.len(), "a split batched tensor chunk")?;
+                    values.extend_from_slice(chunk);
+                    chunks.push(values);
+                }
             }
             Ok(chunks)
         })
@@ -980,6 +1019,13 @@ where
             total_len,
             values.len()
         )));
+    }
+
+    if single_len == 0 {
+        for _ in 0..num_envs {
+            workers.push(T::from_shape_vec(single_shape, Vec::new())?);
+        }
+        return Ok(workers);
     }
 
     for chunk in values.chunks(single_len) {

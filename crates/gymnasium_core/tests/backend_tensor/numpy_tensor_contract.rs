@@ -5,6 +5,189 @@ use gymnasium_core::{BackendKind, DeviceKind, TensorLike};
 
 #[cfg(feature = "numpy")]
 #[test]
+fn numpy_contiguous_repair_stays_a_noop_under_a_mutable_borrow() {
+    use numpy::PyArrayMethods;
+    type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
+    pyo3::Python::initialize();
+    let mut tensor = <PyArrayF32 as TensorLike<f32>>::from_vec(vec![1.0, 2.0]).unwrap();
+    pyo3::Python::attach(|py| {
+        let alias = tensor.clone_ref(py);
+        let guard = alias.bind(py).try_readwrite().unwrap();
+        let pointer = tensor.as_ptr();
+        tensor.ensure_contiguous().unwrap();
+        assert_eq!(tensor.as_ptr(), pointer);
+        drop(guard);
+    });
+    assert_eq!(tensor.to_vec().unwrap(), [1.0, 2.0]);
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn numpy_owned_repacking_preserves_readonly_and_unaligned_strided_support() {
+    use numpy::{PyArrayMethods, PyUntypedArrayMethods};
+    use pyo3::{ffi::c_str, types::PyAnyMethods};
+    type PyArrayF32 = pyo3::Py<numpy::PyArray<f32, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        for (expression, expected, aligned) in [
+            (
+                c_str!("__import__('numpy').arange(6, dtype='float32').reshape(2, 3).T"),
+                vec![0.0, 3.0, 1.0, 4.0, 2.0, 5.0],
+                true,
+            ),
+            (
+                c_str!("__import__('numpy').frombuffer(bytes(25), dtype='float32', offset=1)[::2]"),
+                vec![0.0; 3],
+                false,
+            ),
+        ] {
+            let mut tensor: PyArrayF32 = py
+                .eval(expression, None, None)
+                .unwrap()
+                .cast_into::<numpy::PyArray<f32, numpy::IxDyn>>()
+                .unwrap()
+                .unbind();
+            assert!(!tensor.is_contiguous());
+            assert_eq!(tensor.bind(py).is_aligned(), aligned);
+            tensor.bind(py).call_method1("setflags", (false,)).unwrap();
+            let alias = tensor.clone_ref(py);
+            let guard = alias.bind(py).try_readonly().unwrap();
+            assert_eq!(tensor.to_vec().unwrap(), expected);
+            tensor.ensure_contiguous().unwrap();
+            assert!(tensor.is_contiguous());
+            assert_ne!(tensor.as_ptr(), alias.as_ptr());
+            assert_eq!(tensor.to_vec().unwrap(), expected);
+            drop(guard);
+            assert_eq!(alias.to_vec().unwrap(), expected);
+            assert!(!alias.is_contiguous());
+        }
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn numpy_owned_export_refuses_mutable_borrows_before_any_copy() {
+    use numpy::PyArrayMethods;
+    use pyo3::ffi::c_str;
+    use std::panic::AssertUnwindSafe;
+    type PyArrayF64 = pyo3::Py<numpy::PyArray<f64, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        for (expression, expected) in [
+            (
+                c_str!("__import__('numpy').arange(6, dtype='float64').reshape(2, 3)"),
+                vec![0.0, 1.0, 2.0, 3.0, 4.0, 5.0],
+            ),
+            (
+                c_str!("__import__('numpy').arange(6, dtype='float64').reshape(2, 3).T"),
+                vec![0.0, 3.0, 1.0, 4.0, 2.0, 5.0],
+            ),
+            (
+                c_str!("__import__('numpy').arange(6, dtype='float64').reshape(2, 3)[:, ::2]"),
+                vec![0.0, 2.0, 3.0, 5.0],
+            ),
+            (
+                c_str!("__import__('numpy').arange(6, dtype='float64')[::-1]"),
+                vec![5.0, 4.0, 3.0, 2.0, 1.0, 0.0],
+            ),
+        ] {
+            let tensor: PyArrayF64 = py
+                .eval(expression, None, None)
+                .unwrap()
+                .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
+                .unwrap()
+                .unbind();
+            let pointer = tensor.as_ptr();
+            let shape = tensor.shape().into_owned();
+            let contiguous = tensor.is_contiguous();
+            let guard = tensor
+                .bind(py)
+                .try_readwrite()
+                .expect("fixture mutable borrow");
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| tensor.to_vec()));
+            let error = result
+                .expect("owned export must return a typed borrow error")
+                .expect_err("owned export must not copy around a mutable borrow");
+            assert!(matches!(
+                error,
+                gymnasium_core::GymnasiumError::ValueError(_)
+            ));
+            assert!(error.to_string().contains("borrow"), "{error}");
+            assert_eq!(tensor.as_ptr(), pointer);
+            assert_eq!(tensor.shape().as_ref(), shape);
+            assert_eq!(tensor.is_contiguous(), contiguous);
+            drop(guard);
+            assert_eq!(tensor.to_vec().unwrap(), expected);
+        }
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
+fn numpy_contiguity_repair_refuses_mutable_source_borrow_without_rebinding() {
+    use numpy::PyArrayMethods;
+    use pyo3::ffi::c_str;
+    use std::panic::AssertUnwindSafe;
+    type PyArrayF64 = pyo3::Py<numpy::PyArray<f64, numpy::IxDyn>>;
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        for (expression, expected) in [
+            (
+                c_str!("__import__('numpy').arange(6, dtype='float64').reshape(2, 3).T"),
+                vec![0.0, 3.0, 1.0, 4.0, 2.0, 5.0],
+            ),
+            (
+                c_str!("__import__('numpy').arange(6, dtype='float64').reshape(2, 3)[:, ::2]"),
+                vec![0.0, 2.0, 3.0, 5.0],
+            ),
+            (
+                c_str!("__import__('numpy').arange(6, dtype='float64')[::-1]"),
+                vec![5.0, 4.0, 3.0, 2.0, 1.0, 0.0],
+            ),
+        ] {
+            let mut tensor: PyArrayF64 = py
+                .eval(expression, None, None)
+                .unwrap()
+                .cast_into::<numpy::PyArray<f64, numpy::IxDyn>>()
+                .unwrap()
+                .unbind();
+            assert!(!tensor.is_contiguous());
+            let alias = tensor.clone_ref(py);
+            let pointer = tensor.as_ptr();
+            let shape = tensor.shape().into_owned();
+            let guard = alias
+                .bind(py)
+                .try_readwrite()
+                .expect("fixture mutable borrow");
+            let result = std::panic::catch_unwind(AssertUnwindSafe(|| tensor.ensure_contiguous()));
+            let error = result
+                .expect("repacking must return a typed borrow error")
+                .expect_err("repacking must not copy around a mutable borrow");
+            assert!(matches!(
+                error,
+                gymnasium_core::GymnasiumError::ValueError(_)
+            ));
+            assert!(error.to_string().contains("borrow"), "{error}");
+            assert_eq!(tensor.as_ptr(), pointer);
+            assert_eq!(tensor.shape().as_ref(), shape);
+            assert!(!tensor.is_contiguous());
+            drop(guard);
+            tensor.ensure_contiguous().unwrap();
+            assert_ne!(tensor.as_ptr(), pointer);
+            assert_eq!(tensor.shape().as_ref(), shape);
+            assert!(tensor.is_contiguous());
+            assert_eq!(tensor.to_vec().unwrap(), expected);
+            assert_eq!(alias.to_vec().unwrap(), expected);
+            assert!(!alias.is_contiguous());
+        }
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
 fn numpy_shape_errors_and_contiguity_repair_are_fallible() {
     type PyArrayF64 = pyo3::Py<numpy::PyArray<f64, numpy::IxDyn>>;
 

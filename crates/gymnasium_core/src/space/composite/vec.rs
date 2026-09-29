@@ -162,11 +162,10 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for TupleSpace<A, T> {
             SpaceSemantics::Shape { .. } => true,
             SpaceSemantics::Tuple { members } => {
                 self.members.len() == members.len()
-                    && self
-                        .members
-                        .iter()
-                        .zip(members)
-                        .all(|(member, semantics)| member.matches_semantics(semantics))
+                    && self.members.iter().zip(members).all(|(member, semantics)| {
+                        semantics.matches_tensor_shape(member.shape())
+                            && member.matches_semantics(semantics)
+                    })
             }
             _ => false,
         }

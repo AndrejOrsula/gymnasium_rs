@@ -62,7 +62,9 @@ impl<E: Env> Wrapper<E> for TimeLimit {
 
     fn post_step(&mut self, _env: &E) -> Result<()> {
         self.validate_budget()?;
-        self.current_step += 1;
+        // A caller may continue driving hooks after truncation. Keep the exhausted state instead
+        // of wrapping back below the budget (or panicking after the provider already stepped).
+        self.current_step = self.current_step.saturating_add(1);
         Ok(())
     }
 
@@ -86,5 +88,78 @@ impl<E: Env> Wrapper<E> for TimeLimit {
 
     fn pre_reset(&mut self, _env: &E) -> Result<()> {
         self.validate_budget()
+    }
+}
+
+#[cfg(all(test, feature = "ndarray"))]
+mod tests {
+    use super::*;
+    use crate::{space::BoxSpace, EnvConfig, Info, ResetReturn, StepReturn};
+
+    type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
+
+    #[derive(Clone)]
+    struct Config;
+    impl EnvConfig for Config {}
+
+    struct ProbeEnv(BoxSpace<f32>);
+
+    impl Env for ProbeEnv {
+        type DType = f32;
+        type TensorLike = Tensor;
+        type ActionDType = f32;
+        type ActionTensorLike = Tensor;
+        type Config = Config;
+        type ActionSpace = BoxSpace<f32>;
+        type ObservationSpace = BoxSpace<f32>;
+        type RewardType = f32;
+        type InfoType = Info;
+
+        fn action_space(&self) -> &Self::ActionSpace {
+            &self.0
+        }
+        fn observation_space(&self) -> &Self::ObservationSpace {
+            &self.0
+        }
+        fn new(_: Config) -> Result<Self> {
+            Ok(Self(BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?))
+        }
+        fn step(&mut self, observation: Tensor) -> Result<StepReturn<Self>> {
+            Ok(StepReturn {
+                observation,
+                reward: 0.0,
+                terminated: false,
+                truncated: false,
+                info: Info::new(),
+            })
+        }
+        fn reset(&mut self) -> Result<ResetReturn<Self>> {
+            Ok(ResetReturn {
+                observation: Tensor::zeros(ndarray::IxDyn(&[1])),
+                info: Info::new(),
+            })
+        }
+    }
+
+    #[test]
+    fn exhausted_time_limit_keeps_truncating_until_reset() {
+        let mut env = ProbeEnv::new(Config).unwrap();
+        let mut wrapper = TimeLimit {
+            max_steps: u64::MAX,
+            current_step: u64::MAX - 1,
+        };
+        for _ in 0..3 {
+            let mut step = env.step(Tensor::zeros(ndarray::IxDyn(&[1]))).unwrap();
+            wrapper.post_step(&env).unwrap();
+            wrapper.wrap_step_return(&env, &mut step).unwrap();
+            assert!(step.truncated);
+            assert!(!step.terminated);
+        }
+        wrapper.post_reset(&env).unwrap();
+        let mut step = env.step(Tensor::zeros(ndarray::IxDyn(&[1]))).unwrap();
+        wrapper.post_step(&env).unwrap();
+        wrapper.wrap_step_return(&env, &mut step).unwrap();
+        assert!(!step.truncated);
+        assert_eq!(wrapper.current_step, 1);
     }
 }

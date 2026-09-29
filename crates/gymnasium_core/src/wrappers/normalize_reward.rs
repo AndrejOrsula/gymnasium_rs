@@ -27,6 +27,9 @@ use crate::{
 /// Gymnasium; only the per-episode `discounted_return` accumulator is reset by
 /// [`Wrapper::post_reset`]. Non-finite rewards are rejected before either the reward or running
 /// state is changed.
+///
+/// [`set_update_running_mean(false)`](NormalizeReward::set_update_running_mean) freezes statistics for evaluation.
+/// Changing mode starts a new discounted-return segment; snapshot fields remain unchanged.
 pub struct NormalizeReward<E: Env> {
     discounted_return: f64,
     mean: f64,
@@ -34,6 +37,7 @@ pub struct NormalizeReward<E: Env> {
     count: u64,
     gamma: f64,
     epsilon: f64,
+    update_running_mean: bool,
     marker: PhantomData<fn() -> E>,
 }
 
@@ -68,6 +72,7 @@ impl<E: Env> NormalizeReward<E> {
             count: 0,
             gamma: 0.99,
             epsilon: 1e-8,
+            update_running_mean: true,
             marker: PhantomData,
         }
     }
@@ -112,6 +117,35 @@ impl<E: Env> NormalizeReward<E> {
     #[must_use]
     pub fn count(&self) -> u64 {
         self.count
+    }
+
+    /// Whether rewards update the running statistics (`true`, the default).
+    #[must_use]
+    pub const fn update_running_mean(&self) -> bool {
+        self.update_running_mean
+    }
+
+    /// Freeze (`false`) or resume (`true`) reward-statistic updates.
+    ///
+    /// Frozen rewards use `reward / sqrt(m2/count + epsilon)` without advancing statistics or
+    /// accumulating evaluation returns. With no samples, finite rewards pass through unchanged.
+    /// Input, configuration and output-dtype validation still apply. Reset still clears the
+    /// discounted return; explicitly restored state otherwise remains untouched while frozen.
+    ///
+    /// **Changing mode clears the discounted return**, retaining mean, m2 and count. Calling
+    /// this with the current mode is idempotent. Resume starts a fresh return segment, so an
+    /// evaluation interval cannot silently join two pieces of a training episode. Switch at
+    /// episode boundaries, or use separate evaluation/training instances to preserve a paused
+    /// episode. To resume a saved training trajectory, enable updates before restoring its state
+    /// and the corresponding environment position. To evaluate, restore and then freeze.
+    ///
+    /// Mode, gamma and epsilon remain caller-owned configuration, outside [`NormalizeRewardState`].
+    /// [`Self::set_state`] does not change this mode.
+    pub fn set_update_running_mean(&mut self, update_running_mean: bool) {
+        if self.update_running_mean != update_running_mean {
+            self.discounted_return = 0.0;
+            self.update_running_mean = update_running_mean;
+        }
     }
 
     fn validate_configuration(&self) -> Result<()> {
@@ -184,14 +218,19 @@ impl<E: Env> Wrapper<E> for NormalizeReward<E> {
                 "NormalizeReward reward must be finite".to_string(),
             ));
         }
-        let discounted_return = checked_discounted_return(self.discounted_return, self.gamma, r)?;
-
         // Fold the discounted return with the shared scalar Welford arithmetic. Keeping the
         // scalar fields in their native form avoids constructing one-element vectors on every
         // reward while retaining the same validation and commit ordering.
-        let next_count = checked_next_count(self.count)?;
-        let (next_mean, next_m2) =
-            checked_welford_update(self.mean, self.m2, next_count, discounted_return, 0)?;
+        let (discounted_return, next_mean, next_m2, next_count) = if self.update_running_mean {
+            let discounted_return =
+                checked_discounted_return(self.discounted_return, self.gamma, r)?;
+            let next_count = checked_next_count(self.count)?;
+            let (next_mean, next_m2) =
+                checked_welford_update(self.mean, self.m2, next_count, discounted_return, 0)?;
+            (discounted_return, next_mean, next_m2, next_count)
+        } else {
+            (self.discounted_return, self.mean, self.m2, self.count)
+        };
 
         // Unlike `NormalizeObservation`, the reward itself (not the discounted return) is
         // rescaled, and only by the running standard deviation — no mean-centering — so this
@@ -485,6 +524,37 @@ mod tests {
 
     #[cfg(feature = "ndarray")]
     #[test]
+    fn set_state_rejects_non_finite_discounted_return_without_mutation() {
+        let mut wrapper = NormalizeReward::<TestEnv>::new();
+        let valid = NormalizeRewardState {
+            discounted_return: 2.5,
+            mean: 1.0,
+            m2: 3.0,
+            count: 2,
+        };
+        wrapper
+            .set_state(valid.clone())
+            .expect("a finite restored state must be accepted");
+
+        for discounted_return in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+            let error = wrapper
+                .set_state(NormalizeRewardState {
+                    discounted_return,
+                    ..valid.clone()
+                })
+                .expect_err("a non-finite restored discounted return must be rejected");
+
+            assert!(matches!(error, GymnasiumError::ValueError(_)));
+            assert_eq!(
+                wrapper.state(),
+                valid,
+                "rejected discounted return must preserve the prior valid state"
+            );
+        }
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
     fn try_builders_reject_non_finite_configuration() {
         assert!(matches!(
             NormalizeReward::<TestEnv>::new().try_with_gamma(f64::INFINITY),
@@ -540,9 +610,161 @@ mod tests {
         };
 
         let json = serde_json::to_string(&state).expect("state must serialize");
+        assert_eq!(
+            json,
+            r#"{"discounted_return":1.25,"mean":0.5,"m2":3.75,"count":9}"#
+        );
         let restored: NormalizeRewardState =
             serde_json::from_str(&json).expect("state must deserialize");
 
         assert_eq!(state, restored, "serde round-trip must be lossless");
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn frozen_reward_keeps_fixed_scale_and_starts_a_new_training_segment() {
+        let env = TestEnv::new(TestEnvConfig).unwrap();
+        let mut wrapper = NormalizeReward::<TestEnv>::new().with_gamma(0.5);
+        assert!(wrapper.update_running_mean());
+        for mut reward in [2.0, 4.0] {
+            wrapper.wrap_reward(&env, &mut reward).unwrap();
+        }
+        let training = wrapper.state();
+        assert_eq!(training.discounted_return, 5.0);
+        wrapper.set_update_running_mean(true);
+        assert_eq!(
+            wrapper.state(),
+            training,
+            "same mode keeps an in-flight return"
+        );
+        wrapper.set_update_running_mean(false);
+        assert!(!wrapper.update_running_mean());
+        let frozen = NormalizeRewardState {
+            discounted_return: 0.0,
+            ..training
+        };
+        assert_eq!(wrapper.state(), frozen);
+        for raw in [2.0_f32, 4.0, -3.0] {
+            let mut reward = raw;
+            wrapper.wrap_reward(&env, &mut reward).unwrap();
+            let expected = (f64::from(raw) / (2.25_f64 + 1e-8).sqrt()) as f32;
+            assert_eq!(reward.to_bits(), expected.to_bits());
+            assert_eq!(wrapper.state(), frozen);
+        }
+        wrapper.set_update_running_mean(true);
+        let mut reward = 10.0;
+        wrapper.wrap_reward(&env, &mut reward).unwrap();
+        assert_eq!(
+            wrapper.state().discounted_return,
+            10.0,
+            "evaluation rewards must not seed training returns"
+        );
+        assert_eq!(wrapper.count(), 3);
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn frozen_reward_fresh_identity_and_restore_keep_zero_count_coherent() {
+        let env = TestEnv::new(TestEnvConfig).unwrap();
+        let mut wrapper = NormalizeReward::<TestEnv>::new();
+        wrapper.set_update_running_mean(false);
+        let before = wrapper.state();
+        for raw in [0.0_f32, -0.0, -2.0, f32::MAX] {
+            let mut reward = raw;
+            wrapper.wrap_reward(&env, &mut reward).unwrap();
+            assert_eq!(reward.to_bits(), raw.to_bits());
+            assert_eq!(wrapper.state(), before);
+        }
+        wrapper.set_state(before).unwrap();
+        assert!(
+            !wrapper.update_running_mean(),
+            "restore must not enable updates"
+        );
+        wrapper
+            .set_state(NormalizeRewardState {
+                discounted_return: 9.0,
+                mean: 3.0,
+                m2: 4.0,
+                count: 2,
+            })
+            .unwrap();
+        let restored = wrapper.state();
+        wrapper.set_update_running_mean(false);
+        assert_eq!(
+            wrapper.state(),
+            restored,
+            "repeated mode selection is idempotent"
+        );
+        let mut reward = 2.0;
+        wrapper.wrap_reward(&env, &mut reward).unwrap();
+        assert_eq!(wrapper.state(), restored);
+        wrapper.post_reset(&env).unwrap();
+        assert_eq!(
+            wrapper.state(),
+            NormalizeRewardState {
+                discounted_return: 0.0,
+                ..restored
+            }
+        );
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn frozen_reward_rejections_preserve_input_and_statistics() {
+        let env = TestEnv::new(TestEnvConfig).unwrap();
+        let mut wrapper = NormalizeReward::<TestEnv>::new().with_epsilon(1e-12);
+        wrapper
+            .set_state(NormalizeRewardState {
+                discounted_return: 0.0,
+                mean: 0.0,
+                m2: 0.0,
+                count: 2,
+            })
+            .unwrap();
+        wrapper.set_update_running_mean(false);
+        let before = wrapper.state();
+        for raw in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
+            let mut reward = raw;
+            assert!(wrapper.wrap_reward(&env, &mut reward).is_err());
+            assert_eq!(reward.to_bits(), raw.to_bits());
+            assert_eq!(wrapper.state(), before);
+        }
+        for mut invalid in [
+            NormalizeReward::<TestEnv>::new().with_gamma(f64::NAN),
+            NormalizeReward::<TestEnv>::new().with_epsilon(0.0),
+        ] {
+            invalid.set_update_running_mean(false);
+            let before = invalid.state();
+            let mut reward = 1.0;
+            assert!(invalid.wrap_reward(&env, &mut reward).is_err());
+            assert_eq!(reward, 1.0);
+            assert_eq!(invalid.state(), before);
+        }
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn frozen_reward_does_not_advance_saturated_counts() {
+        let env = TestEnv::new(TestEnvConfig).unwrap();
+        let mut wrapper = NormalizeReward::<TestEnv>::new();
+        wrapper
+            .set_state(NormalizeRewardState {
+                discounted_return: 1.0,
+                mean: 0.0,
+                m2: 0.0,
+                count: u64::MAX,
+            })
+            .unwrap();
+        wrapper.set_update_running_mean(false);
+        let before = wrapper.state();
+        let mut reward = 1.0;
+        wrapper.wrap_reward(&env, &mut reward).unwrap();
+        assert_eq!(reward, 10_000.0);
+        assert_eq!(wrapper.state(), before);
+        wrapper.set_update_running_mean(true);
+        let mut reward = 1.0;
+        assert!(wrapper.wrap_reward(&env, &mut reward).is_err());
+        assert_eq!(reward, 1.0);
+        assert_eq!(wrapper.state(), before);
     }
 }

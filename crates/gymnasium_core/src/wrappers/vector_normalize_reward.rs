@@ -40,6 +40,8 @@ use crate::{
 /// The `mean`/`m2`/`count` statistics accumulate across episodes and are never reset; only the
 /// per-lane discounted-return accumulators are zeroed. Non-finite rewards are rejected before the
 /// step return or running state is changed.
+/// [`set_update_running_mean(false)`](VectorNormalizeReward::set_update_running_mean) freezes statistics for evaluation;
+/// changing mode clears all lane accumulators without discarding their established width.
 ///
 /// # Lane policy
 ///
@@ -50,7 +52,8 @@ use crate::{
 /// i.e. `!VectorWorkerStep::records_transition()`) are skipped entirely: their reward is left
 /// untouched and folded into neither the accumulator nor the shared estimator. This is exactly the
 /// set of entries a scalar [`Wrapper`](crate::wrappers::Wrapper) would never observe, so scalar
-/// equivalence is preserved. Lanes classified as
+/// equivalence is preserved. Their reset clears any retained accumulator after the whole batch
+/// has passed validation. Lanes classified as
 /// [`SameStepAutoReset`](crate::env::VectorWorkerStepKind::SameStepAutoReset) carry a *real*
 /// terminal reward and are processed normally.
 ///
@@ -69,6 +72,7 @@ pub struct VectorNormalizeReward<V: VectorEnv> {
     stats: RunningMeanStd,
     gamma: f64,
     epsilon: f64,
+    update_running_mean: bool,
     marker: PhantomData<fn() -> V>,
 }
 
@@ -104,6 +108,7 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
             stats: RunningMeanStd::new(),
             gamma: 0.99,
             epsilon: 1e-8,
+            update_running_mean: true,
             marker: PhantomData,
         }
     }
@@ -150,6 +155,33 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     #[must_use]
     pub fn count(&self) -> u64 {
         self.stats.count()
+    }
+
+    /// Whether actual transition rewards update shared statistics (`true`, the default).
+    #[must_use]
+    pub const fn update_running_mean(&self) -> bool {
+        self.update_running_mean
+    }
+
+    /// Freeze (`false`) or resume (`true`) reward-statistic updates.
+    ///
+    /// Frozen real rewards use the fixed shared variance, with identity scaling when count is
+    /// zero. Statistics and evaluation returns do not accumulate. NextStep synthetic entries
+    /// remain unscaled, but all inputs and casts still undergo atomic batch validation. Resets
+    /// and final transitions still clear the corresponding lane's return accumulator.
+    ///
+    /// **Changing mode clears every lane's accumulator**, keeping shared mean, m2, count and
+    /// established width. Repeating the current mode changes nothing. Training therefore resumes
+    /// a fresh return segment. Switch at episode boundaries, or use separate instances to retain
+    /// a paused training trajectory; see [`super::normalize_reward::NormalizeReward::set_update_running_mean`].
+    /// Mode, gamma and epsilon remain caller-owned configuration outside the existing snapshot
+    /// format. State restoration does not change mode; enable updates before restoring a training
+    /// snapshot if its in-flight returns must be retained.
+    pub fn set_update_running_mean(&mut self, update_running_mean: bool) {
+        if self.update_running_mean != update_running_mean {
+            self.discounted_returns.fill(0.0);
+            self.update_running_mean = update_running_mean;
+        }
     }
 
     fn validate_configuration(&self) -> Result<()> {
@@ -283,9 +315,9 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
     /// [`VectorWrapper::wrap_rewards`] because normalization needs `terminations`/`truncations`/`auto_reset_mask` alongside the
     /// rewards: the reward vector alone cannot tell a real transition from a `NextStep` synthetic
     /// reset entry, nor say when a lane's accumulator must restart.
-    fn wrap_step_return(&mut self, _env: &V, step_return: &mut VectorStepReturn<V>) -> Result<()> {
+    fn wrap_step_return(&mut self, env: &V, step_return: &mut VectorStepReturn<V>) -> Result<()> {
         self.validate_configuration()?;
-        let num_envs = step_return.rewards.len();
+        let num_envs = env.num_envs();
         self.validate_num_envs(num_envs)?;
 
         let needs_returns = self.discounted_returns.is_empty() && num_envs > 0;
@@ -297,7 +329,7 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
         // reward cast before either the step return or wrapper state is touched. The scalar
         // statistics are carried in locals, so this all-or-nothing pass needs no cloned vectors
         // or per-step worker-classification allocation.
-        step_return.for_each_worker_step(num_envs, |index, worker| {
+        step_return.for_each_worker_step_in_mode(num_envs, env.auto_reset_mode(), |index, worker| {
             let reward = checked_reward_to_f64(step_return.rewards[index], index)?;
             if !worker.records_transition() {
                 // `NextStepAutoReset`: a synthetic reset entry for a worker that ended on an
@@ -307,15 +339,17 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
                 return Ok(());
             }
 
-            let previous_return = if needs_returns {
-                0.0
-            } else {
-                self.discounted_returns[index]
-            };
-            let discounted_return = checked_discounted_return(previous_return, self.gamma, reward)?;
-            let next_count = checked_next_count(count)?;
-            (mean, m2) = checked_welford_update(mean, m2, next_count, discounted_return, 0)?;
-            count = next_count;
+            if self.update_running_mean {
+                let previous_return = if needs_returns {
+                    0.0
+                } else {
+                    self.discounted_returns[index]
+                };
+                let discounted_return = checked_discounted_return(previous_return, self.gamma, reward)?;
+                let next_count = checked_next_count(count)?;
+                (mean, m2) = checked_welford_update(mean, m2, next_count, discounted_return, 0)?;
+                count = next_count;
+            }
 
             // Scale-only: unlike `NormalizeObservation` this rescales the reward (not the
             // discounted return) by the running standard deviation with no mean-centering, so
@@ -345,21 +379,29 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
         count = self.stats.count();
         step_return.for_each_worker_step_mut(num_envs, |index, worker, step_return| {
             if !worker.records_transition() {
+                // An observed reset also clears an explicitly restored in-flight accumulator.
+                // No reward or shared-statistic update belongs to this synthetic row.
+                self.discounted_returns[index] = 0.0;
                 return Ok(());
             }
             let reward = checked_reward_to_f64(step_return.rewards[index], index)
                 .expect("reward conversion was validated in the preceding pass");
-            let discounted_return =
-                checked_discounted_return(self.discounted_returns[index], self.gamma, reward)
-                    .expect("discounted return was validated in the preceding pass");
-            let next_count = checked_next_count(count)
-                .expect("sample count was validated in the preceding pass");
-            let (next_mean, next_m2) =
-                checked_welford_update(mean, m2, next_count, discounted_return, 0)
-                    .expect("Welford update was validated in the preceding pass");
-            mean = next_mean;
-            m2 = next_m2;
-            count = next_count;
+            let discounted_return = if self.update_running_mean {
+                let discounted_return =
+                    checked_discounted_return(self.discounted_returns[index], self.gamma, reward)
+                        .expect("discounted return was validated in the preceding pass");
+                let next_count = checked_next_count(count)
+                    .expect("sample count was validated in the preceding pass");
+                let (next_mean, next_m2) =
+                    checked_welford_update(mean, m2, next_count, discounted_return, 0)
+                        .expect("Welford update was validated in the preceding pass");
+                mean = next_mean;
+                m2 = next_m2;
+                count = next_count;
+                discounted_return
+            } else {
+                self.discounted_returns[index]
+            };
             let normalized = checked_scale_value(reward, m2, count, self.epsilon)
                 .expect("reward scale was validated in the preceding pass");
             let converted = num_traits::cast::<f64, V::RewardType>(normalized)
@@ -373,7 +415,7 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
             };
             Ok(())
         })?;
-        if count != 0 || !self.stats.mean().is_empty() {
+        if self.update_running_mean && (count != 0 || !self.stats.mean().is_empty()) {
             self.stats.commit_scalar(mean, m2, count);
         }
         Ok(())
@@ -384,12 +426,13 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
     /// lanes mid-episode. The shared `mean`/`m2`/`count` statistics are never reset.
     fn wrap_reset_return(
         &mut self,
-        _env: &V,
+        env: &V,
         reset_return: &mut VectorResetReturn<V>,
     ) -> Result<()> {
         self.validate_configuration()?;
-        let num_envs = reset_return.reset_mask.len();
+        let num_envs = env.num_envs();
         self.validate_num_envs(num_envs)?;
+        reset_return.validate_structure(num_envs)?;
         if self.discounted_returns.is_empty() && num_envs > 0 {
             self.discounted_returns = vec![0.0; num_envs];
             return Ok(());
@@ -447,6 +490,10 @@ mod tests {
         };
 
         let json = serde_json::to_string(&state).expect("state must serialize");
+        assert_eq!(
+            json,
+            r#"{"discounted_returns":[1.25,-0.5],"mean":0.5,"m2":3.75,"count":9}"#
+        );
         let restored: VectorNormalizeRewardState =
             serde_json::from_str(&json).expect("state must deserialize");
 

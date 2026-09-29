@@ -5,20 +5,24 @@
 // - conformance: check_vector_env acceptance + VectorResetReturn/VectorStepReturn validator.
 // - reset_plan: VectorResetOptions resolution + reset atomicity and worker-context errors.
 // - failure_dispositions: reset/step/close failure attribution and mutation dispositions.
+// - backend_failures: post-provider tensor unwinds and full-reset recovery.
 // - autoreset: NextStep/SameStep/Disabled state machine + VectorWorkerStepKind classification.
 // - info_and_batch_space: VectorInfo round-trip + BatchSpace batching/validation rules.
 // - normalize_observation: shared-estimator VectorNormalizeObservation.
 // - normalize_reward: VectorNormalizeReward shared stats + per-lane accumulators.
 // - record_episode_statistics: per-lane episode return/length bookkeeping.
+// - metrics: bounded selected-value summaries and transactional scalar/vector observers.
 // - wrapper_stack: composed stack order + checkpoint/restore.
 // Shared fixtures (CounterEnv, NativeCounterVectorEnv, env builders, helpers) live below and are
 // reached from modules via `use crate::...`.
 
 mod action_repeat;
 mod autoreset;
+mod backend_failures;
 mod conformance;
 mod failure_dispositions;
 mod info_and_batch_space;
+mod metrics;
 mod normalize_observation;
 mod normalize_reward;
 mod record_episode_statistics;

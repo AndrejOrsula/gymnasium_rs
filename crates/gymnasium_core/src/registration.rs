@@ -463,7 +463,6 @@ impl Registry {
 
         tracing::debug!(
             environment_id = spec.id(),
-            entry_point = spec.entry_point(),
             environment_type = type_name::<E>(),
             factory_type = type_name::<F>(),
             "registering environment factory"
@@ -633,7 +632,6 @@ where
     let span = tracing::debug_span!(
         "gymnasium.registry.construct",
         environment_id = spec.id(),
-        entry_point = spec.entry_point(),
         requested_type = type_name::<E>(),
     );
     let _entered = span.enter();

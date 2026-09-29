@@ -3,9 +3,7 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 
-#[cfg(any(feature = "burn", feature = "ndarray"))]
 use gymnasium_core::space::BoxSpace;
-#[cfg(any(feature = "burn", feature = "ndarray"))]
 use gymnasium_core::Space;
 use gymnasium_core::{batch_tensors, split_batched_tensor, TensorLike};
 #[cfg(any(feature = "burn", feature = "ndarray"))]
@@ -15,6 +13,7 @@ use gymnasium_core::{BackendKind, DeviceKind};
 enum HugeTensorAccess {
     Borrowed,
     Owned,
+    Refuse,
 }
 
 #[derive(Debug)]
@@ -22,6 +21,7 @@ struct HugeShapeTensor {
     shape: Vec<usize>,
     access: HugeTensorAccess,
     reads: Cell<usize>,
+    values: Vec<f32>,
 }
 
 impl HugeShapeTensor {
@@ -30,6 +30,7 @@ impl HugeShapeTensor {
             shape,
             access,
             reads: Cell::new(0),
+            values: Vec::new(),
         }
     }
 
@@ -43,8 +44,10 @@ impl TensorLike<f32> for HugeShapeTensor {
         Cow::Borrowed(&self.shape)
     }
 
-    fn from_shape_vec(shape: &[usize], _data: Vec<f32>) -> gymnasium_core::GymnasiumResult<Self> {
-        Ok(Self::new(shape.to_vec(), HugeTensorAccess::Owned))
+    fn from_shape_vec(shape: &[usize], data: Vec<f32>) -> gymnasium_core::GymnasiumResult<Self> {
+        let mut tensor = Self::new(shape.to_vec(), HugeTensorAccess::Owned);
+        tensor.values = data;
+        Ok(tensor)
     }
 
     fn is_contiguous(&self) -> bool {
@@ -57,7 +60,7 @@ impl TensorLike<f32> for HugeShapeTensor {
 
     fn to_vec(&self) -> gymnasium_core::GymnasiumResult<Vec<f32>> {
         self.reads.set(self.reads.get() + 1);
-        Ok(Vec::new())
+        Ok(self.values.clone())
     }
 
     fn with_host_read<R>(
@@ -66,13 +69,82 @@ impl TensorLike<f32> for HugeShapeTensor {
     ) -> gymnasium_core::GymnasiumResult<Option<R>> {
         self.reads.set(self.reads.get() + 1);
         match self.access {
-            HugeTensorAccess::Borrowed => Ok(Some(f(&[]))),
+            HugeTensorAccess::Borrowed => Ok(Some(f(&self.values))),
             HugeTensorAccess::Owned => Ok(None),
+            HugeTensorAccess::Refuse => Err(gymnasium_core::GymnasiumError::ValueError(
+                "injected empty tensor read refusal".into(),
+            )),
         }
     }
 }
 
 const HUGE_DIMENSION: usize = usize::MAX / 2 + 1;
+
+#[test]
+fn empty_split_rejects_excess_storage_on_borrowed_and_owned_paths() {
+    for access in [HugeTensorAccess::Borrowed, HugeTensorAccess::Owned] {
+        for workers in [0, 2] {
+            let mut source = HugeShapeTensor::new(vec![workers, 0, 3], access);
+            source.values.push(7.0);
+            let error = split_batched_tensor::<f32, HugeShapeTensor>(&source, workers, &[0, 3])
+                .expect_err("empty split must validate backing values");
+            assert!(
+                error
+                    .to_string()
+                    .contains("wrong element count: expected 0, got 1"),
+                "{error}"
+            );
+            if workers != 0 {
+                let space = BoxSpace::new_identical_bounds(vec![0, 3], -1.0_f32, 1.0).unwrap();
+                let batch = gymnasium_core::BatchSpace::new::<f32, HugeShapeTensor>(space, workers)
+                    .unwrap();
+                assert!(batch.check(&source).is_invalid());
+            }
+        }
+    }
+}
+
+#[test]
+fn empty_split_propagates_backend_read_errors() {
+    let source = HugeShapeTensor::new(vec![2, 0, 3], HugeTensorAccess::Refuse);
+    let error = split_batched_tensor::<f32, HugeShapeTensor>(&source, 2, &[0, 3])
+        .expect_err("empty split must not bypass backend errors");
+    assert!(
+        error
+            .to_string()
+            .contains("injected empty tensor read refusal"),
+        "{error}"
+    );
+    assert_eq!(
+        source.reads(),
+        1,
+        "a refused borrowed view must not trigger an owned export"
+    );
+}
+
+#[test]
+fn empty_split_keeps_zero_and_positive_worker_batches_valid() {
+    for access in [HugeTensorAccess::Borrowed, HugeTensorAccess::Owned] {
+        for workers in [0, 1, 3] {
+            let source = HugeShapeTensor::new(vec![workers, 0, 2], access);
+            let split =
+                split_batched_tensor::<f32, HugeShapeTensor>(&source, workers, &[0, 2]).unwrap();
+            assert_eq!(split.len(), workers);
+            for tensor in split {
+                assert_eq!(tensor.shape().as_ref(), &[0, 2]);
+                assert!(tensor.to_vec().unwrap().is_empty());
+            }
+            assert_eq!(
+                source.reads(),
+                if matches!(access, HugeTensorAccess::Borrowed) {
+                    1
+                } else {
+                    2
+                }
+            );
+        }
+    }
+}
 
 #[test]
 fn batch_tensors_rejects_overflowing_total_for_borrowed_and_owned_sources() {
@@ -245,6 +317,141 @@ fn ndarray_to_vec_exports_noncontiguous_views_without_mutating() {
 
 #[cfg(feature = "burn")]
 #[test]
+fn ranked_burn_conversions_preserve_float_dtype_and_f64_precision() {
+    use gymnasium_core::{burn_tensor_from_shape_vec_on, BurnTensor};
+    type Backend = burn_ndarray::NdArray<f32>;
+    type Ranked = burn::tensor::Tensor<Backend, 1>;
+    let device = burn_ndarray::NdArrayDevice::Cpu;
+    let values = vec![1.0 + 2.0_f64.powi(-40), 1.0e100];
+    let from_helper =
+        burn_tensor_from_shape_vec_on::<f64, Backend, 1>(&[2], values.clone(), &device).unwrap();
+    let from_trait = <Ranked as TensorLike<f64>>::from_shape_vec(&[2], values.clone()).unwrap();
+    let host = BurnTensor::<f64>::from_shape_vec(&[2], values.clone()).unwrap();
+    let from_host = host.clone().into_ranked_on::<Backend, 1>(&device).unwrap();
+    let from_default = host.into_ranked::<Backend, 1>().unwrap();
+    for tensor in [from_helper, from_trait, from_host, from_default] {
+        assert_eq!(tensor.dtype(), burn::tensor::DType::F64);
+        assert_eq!(
+            <Ranked as TensorLike<f64>>::to_vec(&tensor).unwrap(),
+            values
+        );
+        assert_eq!(tensor.device(), device);
+    }
+}
+
+#[cfg(feature = "burn")]
+#[test]
+fn ranked_burn_replacement_preserves_dtype_and_rejects_mismatched_elements() {
+    type Ranked = burn::tensor::Tensor<burn_ndarray::NdArray<f32>, 1>;
+    let device = burn_ndarray::NdArrayDevice::Cpu;
+    let original = vec![1.0 + 2.0_f64.powi(-40), 1.0e100];
+    let mut tensor = Ranked::from_data(
+        burn::tensor::TensorData::new(original.clone(), [2]),
+        (&device, burn::tensor::DType::F64),
+    );
+    let error = <Ranked as TensorLike<f32>>::replace_from_vec(&mut tensor, vec![3.0, 4.0])
+        .expect_err("a mismatched replacement must not change dtype");
+    assert!(matches!(
+        error,
+        gymnasium_core::GymnasiumError::TypeError(_)
+    ));
+    assert_eq!(tensor.dtype(), burn::tensor::DType::F64);
+    assert_eq!(
+        <Ranked as TensorLike<f64>>::to_vec(&tensor).unwrap(),
+        original
+    );
+    assert!(matches!(
+        <Ranked as TensorLike<f64>>::replace_from_vec(&mut tensor, vec![0.0]),
+        Err(gymnasium_core::GymnasiumError::ValueError(_))
+    ));
+    assert_eq!(tensor.dtype(), burn::tensor::DType::F64);
+    assert_eq!(
+        <Ranked as TensorLike<f64>>::to_vec(&tensor).unwrap(),
+        original
+    );
+    let replacement = vec![-1.0e100, 1.0 + 2.0_f64.powi(-45)];
+    <Ranked as TensorLike<f64>>::replace_from_vec(&mut tensor, replacement.clone()).unwrap();
+    assert_eq!(tensor.dtype(), burn::tensor::DType::F64);
+    assert_eq!(tensor.device(), device);
+    assert_eq!(
+        <Ranked as TensorLike<f64>>::to_vec(&tensor).unwrap(),
+        replacement
+    );
+}
+
+#[cfg(feature = "burn")]
+#[test]
+fn ranked_burn_admission_rejects_rank_zero_and_nonfloat_requests() {
+    use gymnasium_core::{burn_tensor_from_shape_vec_on, BurnTensor};
+    type Backend = burn_ndarray::NdArray<f32>;
+    let device = burn_ndarray::NdArrayDevice::Cpu;
+    let scalar = std::panic::catch_unwind(|| {
+        burn_tensor_from_shape_vec_on::<f32, Backend, 0>(&[], vec![1.0], &device)
+    });
+    assert!(scalar
+        .expect("rank zero must be rejected before Burn panics")
+        .is_err());
+    let scalar = BurnTensor::<f32>::from_shape_vec(&[], vec![1.0]).unwrap();
+    assert!(scalar.into_ranked_on::<Backend, 0>(&device).is_err());
+    assert!(matches!(
+        burn_tensor_from_shape_vec_on::<i32, Backend, 1>(&[1], vec![1], &device),
+        Err(gymnasium_core::GymnasiumError::TypeError(_))
+    ));
+    let integers = BurnTensor::<i32>::from_shape_vec(&[1], vec![1]).unwrap();
+    assert!(matches!(
+        integers.into_ranked_on::<Backend, 1>(&device),
+        Err(gymnasium_core::GymnasiumError::TypeError(_))
+    ));
+    let empty =
+        burn_tensor_from_shape_vec_on::<f64, Backend, 2>(&[0, 3], Vec::new(), &device).unwrap();
+    assert_eq!(empty.dtype(), burn::tensor::DType::F64);
+    assert!(
+        <burn::tensor::Tensor<Backend, 2> as TensorLike<f64>>::to_vec(&empty)
+            .unwrap()
+            .is_empty()
+    );
+}
+
+#[cfg(feature = "burn")]
+#[test]
+fn ranked_burn_checked_host_import_rejects_dtype_mismatch_without_narrowing() {
+    use gymnasium_core::{BurnTensor, GymnasiumError};
+    type Backend = burn_ndarray::NdArray<f32>;
+    type Ranked = burn::tensor::Tensor<Backend, 2>;
+    let device = burn_ndarray::NdArrayDevice::Cpu;
+    let values = vec![1.0 + 2.0_f64.powi(-40), 1.0e100];
+    let tensor = Ranked::from_data(
+        burn::tensor::TensorData::new(values.clone(), [1, 2]),
+        (&device, burn::tensor::DType::F64),
+    );
+    let host = BurnTensor::<f64>::try_from_ranked(tensor.clone()).unwrap();
+    assert_eq!(host.shape().as_ref(), &[1, 2]);
+    assert_eq!(host.to_vec().unwrap(), values);
+    assert!(matches!(
+        BurnTensor::<f32>::try_from_ranked(tensor.clone()),
+        Err(GymnasiumError::TypeError(_))
+    ));
+
+    // The retained unchecked constructor must not silently repair the declared
+    // type by narrowing values during a later ranked export.
+    let legacy = BurnTensor::<f32>::from_ranked(tensor);
+    assert!(matches!(legacy.to_vec(), Err(GymnasiumError::TypeError(_))));
+    assert!(matches!(
+        legacy.into_ranked_on::<Backend, 2>(&device),
+        Err(GymnasiumError::TypeError(_))
+    ));
+
+    let empty = Ranked::from_data(
+        burn::tensor::TensorData::new(Vec::<f64>::new(), [0, 2]),
+        (&device, burn::tensor::DType::F64),
+    );
+    let host = BurnTensor::<f64>::try_from_ranked(empty).unwrap();
+    assert_eq!(host.shape().as_ref(), &[0, 2]);
+    assert!(host.to_vec().unwrap().is_empty());
+}
+
+#[cfg(feature = "burn")]
+#[test]
 fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
     use burn_ndarray::NdArrayDevice;
     use gymnasium_core::burn_tensor_from_shape_vec_on;
@@ -293,7 +500,8 @@ fn burn_ndarray_float_tensors_expose_metadata_spaces_and_batches() {
     );
     let device = burn::tensor::Tensor::device(&ranked);
     let mut ranked = ranked;
-    ranked.replace_from_vec(vec![1.0, 2.0, 3.0, 4.0]).unwrap();
+    <RankedBurnTensor2 as TensorLike<f32>>::replace_from_vec(&mut ranked, vec![1.0, 2.0, 3.0, 4.0])
+        .unwrap();
     assert_eq!(burn::tensor::Tensor::device(&ranked), device);
     assert_eq!(
         <RankedBurnTensor2 as TensorLike<f32>>::to_vec(&ranked).unwrap(),

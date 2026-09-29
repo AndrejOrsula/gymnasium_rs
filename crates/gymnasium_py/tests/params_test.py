@@ -547,6 +547,46 @@ def test_vector_reset_options_reject_a_mismatched_lane_count() -> None:
         env.close()
 
 
+@pytest.mark.parametrize("env_id", [CART_POLE, PENDULUM])
+@pytest.mark.parametrize("direct", [False, True])
+@pytest.mark.parametrize("broadcast", [False, True])
+def test_vector_reset_parameter_budget_rejects_before_state_or_rng_changes(
+    env_id, direct, broadcast
+) -> None:
+    constructor = gymnasium_rs.NativeVectorEnv if direct else gymnasium_rs.make_vec
+    native = constructor(env_id, num_envs=2, seed=17)
+    control = constructor(env_id, num_envs=2, seed=17)
+    try:
+        native.reset()
+        control.reset()
+        native.set_params({"gravity": 7.0}, index=0)
+        control.set_params({"gravity": 7.0}, index=0)
+        before = native.params
+        # Each map fits the byte limit, but both owned copies exceed it. A multibyte
+        # key ensures the aggregate check counts UTF-8 bytes, not code points.
+        key = "é" * (gymnasium_rs.PYTHON_CONVERSION_MAX_STRING_BYTES // 4 + 1)
+        shared = {key: 1.0}
+        params = shared if broadcast else [shared, shared]
+        with pytest.raises(ValueError, match="string byte budget exceeded"):
+            if direct:
+                native.reset(seed=41, params=params)
+            else:
+                native.reset(seed=41, options={"params": params})
+        assert native.params == before
+
+        actions = [0, 1] if env_id == CART_POLE else [[0.0], [0.0]]
+        for actual, expected in zip(
+            native.step(actions)[:4], control.step(actions)[:4]
+        ):
+            np.testing.assert_array_equal(actual, expected)
+        actual, _ = native.reset()
+        expected, _ = control.reset()
+        np.testing.assert_array_equal(actual, expected)
+    finally:
+        native.close()
+        control.close()
+
+
 def test_vector_set_params_writes_one_lane_or_every_lane() -> None:
     env = gymnasium_rs.make_vec(CART_POLE, num_envs=3, seed=1)
     try:

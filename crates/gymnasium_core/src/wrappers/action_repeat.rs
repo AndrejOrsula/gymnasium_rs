@@ -42,9 +42,10 @@ use crate::{
 /// aggregate can be published, so a reset is required. There is no arbitrary elapsed cap.
 /// A failed inner step/reset or another post-step aggregation error records a mutation disposition
 /// and blocks further steps until a reset completes successfully. Close is attempted at most once;
-/// a failed close is terminal. Recoverable Rust unwinds from synchronous provider calls are
-/// converted to typed operation errors. This does not contain process aborts, foreign faults, or
-/// asynchronous failures.
+/// a failed close is terminal. Recoverable Rust unwinds from synchronous provider calls and
+/// action copies are converted to typed operation errors. A first-copy failure leaves the
+/// environment unchanged; a later-copy failure is partially committed and requires reset.
+/// This does not contain process aborts, foreign faults, or asynchronous failures.
 pub struct ActionRepeat<E: Env> {
     /// Inner [`Env`] instance driven `repeat` times per outer step.
     inner: E,
@@ -230,7 +231,12 @@ where
         let action_now = if repeat == 1 {
             pending.take().expect("the action is taken exactly once")
         } else {
-            pending.as_ref().expect("the action is still owned").clone()
+            match catch_provider_call(EnvironmentOperation::Step, || {
+                Ok(pending.as_ref().expect("the action is still owned").clone())
+            }) {
+                Ok(action) => action,
+                Err(source) => return self.fail_step(MutationDisposition::Unchanged, source),
+            }
         };
 
         let mut step =
@@ -248,12 +254,12 @@ where
         let mut executed = 1;
 
         while executed < repeat && !step.terminated && !step.truncated {
-            let action_now = if executed + 1 == repeat {
-                pending.take().expect("the action is taken exactly once")
-            } else {
-                pending.as_ref().expect("the action is still owned").clone()
-            };
             let next_step = match catch_provider_call(EnvironmentOperation::Step, || {
+                let action_now = if executed + 1 == repeat {
+                    pending.take().expect("the action is taken exactly once")
+                } else {
+                    pending.as_ref().expect("the action is still owned").clone()
+                };
                 self.inner.step(action_now)
             }) {
                 Ok(step) => step,

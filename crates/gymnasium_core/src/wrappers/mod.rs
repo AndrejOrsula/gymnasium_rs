@@ -424,16 +424,23 @@ impl<E: Env> WrappedEnv<E> {
     /// Wrapper for [`Env::reset()`] that applies all [`Wrapper`] instances in sequence.
     pub fn reset(&mut self) -> Result<ResetReturn<E>> {
         self.ensure_operation_allowed(EnvironmentOperation::Reset)?;
-        match catch_provider_call(EnvironmentOperation::Reset, || self.reset_inner(None)) {
+        let mut inner_reset_completed = false;
+        match catch_provider_call(EnvironmentOperation::Reset, || {
+            self.reset_inner(None, &mut inner_reset_completed)
+        }) {
             Ok(reset_return) => {
                 self.disposition = MutationDisposition::Unchanged;
                 Ok(reset_return)
             }
-            Err(source) => self.fail_reset(source),
+            Err(source) => self.fail_reset(source, inner_reset_completed),
         }
     }
 
-    fn reset_inner(&mut self, options: Option<ResetOptions>) -> Result<ResetReturn<E>> {
+    fn reset_inner(
+        &mut self,
+        options: Option<ResetOptions>,
+        inner_reset_completed: &mut bool,
+    ) -> Result<ResetReturn<E>> {
         for wrapper in &mut self.wrappers {
             wrapper.pre_reset(&self.env)?;
         }
@@ -442,6 +449,7 @@ impl<E: Env> WrappedEnv<E> {
             Some(options) => self.env.reset_with(options)?,
             None => self.env.reset()?,
         };
+        *inner_reset_completed = true;
 
         for wrapper in &mut self.wrappers {
             wrapper.post_reset(&self.env)?;
@@ -453,8 +461,12 @@ impl<E: Env> WrappedEnv<E> {
         Ok(reset_return)
     }
 
-    fn fail_reset<T>(&mut self, source: GymnasiumError) -> Result<T> {
-        if matches!(source, GymnasiumError::UnsupportedResetOptions { .. }) {
+    fn fail_reset<T>(&mut self, source: GymnasiumError, inner_reset_completed: bool) -> Result<T> {
+        // A post-reset hook can return the same error variant as option admission. The provider
+        // has already reset at that point, so an unpublished result cannot preserve old health.
+        if !inner_reset_completed
+            && matches!(source, GymnasiumError::UnsupportedResetOptions { .. })
+        {
             return Err(source);
         }
         self.fail_operation(EnvironmentOperation::Reset, source)
@@ -464,14 +476,15 @@ impl<E: Env> WrappedEnv<E> {
     /// forwarding `options` to the inner [`Env`] instead of dropping them.
     pub fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<E>> {
         self.ensure_operation_allowed(EnvironmentOperation::Reset)?;
+        let mut inner_reset_completed = false;
         match catch_provider_call(EnvironmentOperation::Reset, || {
-            self.reset_inner(Some(options))
+            self.reset_inner(Some(options), &mut inner_reset_completed)
         }) {
             Ok(reset_return) => {
                 self.disposition = MutationDisposition::Unchanged;
                 Ok(reset_return)
             }
-            Err(source) => self.fail_reset(source),
+            Err(source) => self.fail_reset(source, inner_reset_completed),
         }
     }
 

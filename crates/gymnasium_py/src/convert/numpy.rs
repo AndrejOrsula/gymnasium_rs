@@ -19,6 +19,7 @@ use super::limits::PythonConversionBudget;
 #[cfg(feature = "envs")]
 struct NumpyApi {
     array: Py<PyAny>,
+    empty: Py<PyAny>,
     float32: Py<PyAny>,
     bool_: Py<PyAny>,
     uint8: Py<PyAny>,
@@ -34,6 +35,7 @@ fn numpy_api(py: Python<'_>) -> PyResult<&'static NumpyApi> {
         let numpy = PyModule::import(py, "numpy")?;
         Ok(NumpyApi {
             array: numpy.getattr("array")?.unbind(),
+            empty: numpy.getattr("empty")?.unbind(),
             float32: numpy.getattr("float32")?.unbind(),
             bool_: numpy.getattr("bool_")?.unbind(),
             uint8: numpy.getattr("uint8")?.unbind(),
@@ -114,13 +116,62 @@ pub(crate) fn numpy_array_object(py: Python<'_>, values: Vec<Py<PyAny>>) -> PyRe
     let numpy = numpy_api(py)?;
     let kwargs = PyDict::new(py);
     kwargs.set_item("dtype", numpy.object_.bind(py))?;
-    let list = PyList::new(py, values)?;
-    Ok(numpy.array.bind(py).call((list,), Some(&kwargs))?.unbind())
+    // Shape inference recursively expands equally shaped arrays/lists even with
+    // dtype=object. Each worker value must occupy one opaque object slot instead.
+    let array = numpy.empty.bind(py).call((values.len(),), Some(&kwargs))?;
+    for (index, value) in values.into_iter().enumerate() {
+        array.set_item(index, value)?;
+    }
+    Ok(array.unbind())
 }
 
 #[cfg(all(test, feature = "envs"))]
 mod tests {
     use super::*;
+
+    #[test]
+    fn object_numpy_outputs_keep_each_worker_value_opaque() {
+        Python::initialize();
+        Python::attach(|py| {
+            let observation = numpy_array_f32(py, &[2], vec![1.0, 2.0]).unwrap();
+            let nested = PyList::new(py, [1.0, 2.0]).unwrap().into_any().unbind();
+            for values in [
+                vec![],
+                vec![observation.clone_ref(py)],
+                vec![observation.clone_ref(py), observation.clone_ref(py)],
+                vec![nested.clone_ref(py), nested.clone_ref(py)],
+                vec![observation.clone_ref(py), py.None()],
+            ] {
+                let expected = values
+                    .iter()
+                    .map(|value| value.clone_ref(py))
+                    .collect::<Vec<_>>();
+                let output = numpy_array_object(py, values).unwrap();
+                let output = output.bind(py);
+                assert_eq!(
+                    output
+                        .getattr("shape")
+                        .unwrap()
+                        .extract::<Vec<usize>>()
+                        .unwrap(),
+                    vec![expected.len()]
+                );
+                assert_eq!(
+                    output
+                        .getattr("dtype")
+                        .unwrap()
+                        .getattr("kind")
+                        .unwrap()
+                        .extract::<String>()
+                        .unwrap(),
+                    "O"
+                );
+                for (index, value) in expected.iter().enumerate() {
+                    assert!(output.get_item(index).unwrap().is(value.bind(py)));
+                }
+            }
+        });
+    }
 
     #[test]
     fn typed_numpy_outputs_reject_wrong_data_lengths_before_list_creation() {

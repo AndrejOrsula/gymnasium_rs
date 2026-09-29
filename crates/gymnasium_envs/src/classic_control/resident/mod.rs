@@ -362,16 +362,27 @@ pub trait ResidentPixelEnv {
     /// shows have to come back to the host once — and the channel-to-component mapping is the
     /// shared one in `classic_control::pixels`, so both resident pixel environments show the same
     /// meaning for the same channel.
+    ///
+    /// Rejects degenerate/overflowing layouts and unsupported channel counts before calling
+    /// the producer. The returned lease must match the exact shape, f32 dtype and env device.
     fn render_frames(&self) -> GymnasiumResult<Vec<RenderFrame>>
     where
         Self: Sized,
     {
+        let num_envs = self.num_envs();
+        let shape = [num_envs, Self::RENDER_C, Self::RENDER_H, Self::RENDER_W];
+        crate::classic_control::pixels::LeaseLayout::try_new(
+            num_envs,
+            Self::RENDER_C,
+            Self::RENDER_H,
+            Self::RENDER_W,
+        )?;
+        runtime::validate_host_shape(&shape, DeviceDType::F32, "render")?;
         let buffer = self.render_packed_buffer()?;
-        let expected = self.num_envs() * Self::RENDER_C * Self::RENDER_H * Self::RENDER_W;
-        let values = read_lease_f32(&buffer, expected, "resident render")?;
+        let values = read_lease_f32(&buffer, &shape, self.device(), "render")?;
         crate::classic_control::pixels::lease_frames(
             &values,
-            self.num_envs(),
+            num_envs,
             Self::RENDER_C,
             Self::RENDER_H,
             Self::RENDER_W,
@@ -386,11 +397,13 @@ pub trait ResidentPixelEnv {
     /// would have to reach for CubeCL directly to upload a handful of integers. The upload is
     /// this environment's own client, so the resulting lease is on the right device by
     /// construction, and validation is still the checked door's.
+    /// Empty or overflowing lane layouts are rejected before upload.
     fn step_host_actions(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep>
     where
         Self: Sized,
     {
         let num_envs = self.num_envs();
+        runtime::validate_host_shape(&[num_envs], DeviceDType::U32, "host action")?;
         if actions.len() != num_envs {
             return Err(GymnasiumError::ValueError(format!(
                 "a resident host action row must hold {num_envs} actions, got {}",
@@ -567,16 +580,16 @@ pub trait ResidentContinuousEnv {
     /// The split is what a per-lane host view needs: a scene is drawn from ONE lane's
     /// observation, and every consumer that reconstructs the lane boundaries itself is one
     /// more place that can get `OBS_DIM` wrong.
+    /// Rejects degenerate/overflowing layouts before calling the producer, and requires
+    /// the returned lease to match the exact shape, f32 dtype and environment device.
     fn lane_observations(&self) -> GymnasiumResult<Vec<Vec<f32>>>
     where
         Self: Sized,
     {
+        let shape = [self.num_envs(), Self::OBS_DIM];
+        runtime::validate_host_shape(&shape, DeviceDType::F32, "observation")?;
         let buffer = self.obs_packed_buffer()?;
-        let values = read_lease_f32(
-            &buffer,
-            self.num_envs() * Self::OBS_DIM,
-            "resident observation",
-        )?;
+        let values = read_lease_f32(&buffer, &shape, self.device(), "observation")?;
         Ok(values
             .chunks_exact(Self::OBS_DIM)
             .map(<[f32]>::to_vec)
@@ -588,19 +601,20 @@ pub trait ResidentContinuousEnv {
     /// The host-side counterpart of [`Self::step_device`], for the same reason its pixel sibling
     /// has one: a viewer or a script holds its actions on the host, and without this door it
     /// would have to reach for CubeCL to upload them.
+    /// Empty or overflowing lane/action layouts are rejected before upload.
     fn step_host_actions(&mut self, actions: &[f32]) -> GymnasiumResult<DeviceStep>
     where
         Self: Sized,
     {
-        let expected = self.num_envs() * Self::ACT_DIM;
+        let shape = [self.num_envs(), Self::ACT_DIM];
+        let expected = runtime::validate_host_shape(&shape, DeviceDType::F32, "host action")?;
         if actions.len() != expected {
             return Err(GymnasiumError::ValueError(format!(
                 "a resident host action row must hold {expected} values, got {}",
                 actions.len()
             )));
         }
-        let lease =
-            upload_action_lease_f32(actions, vec![self.num_envs(), Self::ACT_DIM], self.device())?;
+        let lease = upload_action_lease_f32(actions, shape.to_vec(), self.device())?;
         self.step_device(lease)
     }
 

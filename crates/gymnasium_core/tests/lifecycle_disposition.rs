@@ -1,13 +1,229 @@
 #![cfg(feature = "ndarray")]
 
-use std::{cell::RefCell, panic::AssertUnwindSafe, rc::Rc};
+use std::{
+    cell::{Cell, RefCell},
+    panic::AssertUnwindSafe,
+    rc::Rc,
+};
 
 use gymnasium_core::{
-    space::BoxSpace, ActionRepeat, Env, EnvConfig, EnvExt, EnvLifecycleState, EnvironmentOperation,
-    GymnasiumError, Info, MutationDisposition, RenderOutput, ResetReturn, StepReturn,
+    backend::TensorLike, space::BoxSpace, ActionRepeat, Env, EnvConfig, EnvExt, EnvLifecycleState,
+    EnvironmentOperation, GymnasiumError, GymnasiumResult, Info, MutationDisposition, RenderOutput,
+    ResetOptions, ResetReturn, StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorResetOptions,
+    VectorResetReturn, VectorWrapper, WrappedEnv, WrappedVectorEnv, Wrapper,
 };
 
 type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
+
+#[derive(Default)]
+struct CloneControl {
+    calls: Cell<usize>,
+    fail_at: Cell<Option<usize>>,
+}
+
+struct CloneAction {
+    tensor: Tensor,
+    control: Rc<CloneControl>,
+}
+
+impl Clone for CloneAction {
+    fn clone(&self) -> Self {
+        let call = self.control.calls.get() + 1;
+        self.control.calls.set(call);
+        assert_ne!(
+            self.control.fail_at.get(),
+            Some(call),
+            "injected action clone failure"
+        );
+        Self {
+            tensor: self.tensor.clone(),
+            control: self.control.clone(),
+        }
+    }
+}
+
+impl TensorLike<f32> for CloneAction {
+    fn shape(&self) -> std::borrow::Cow<'_, [usize]> {
+        std::borrow::Cow::Borrowed(self.tensor.shape())
+    }
+
+    fn from_shape_vec(shape: &[usize], data: Vec<f32>) -> GymnasiumResult<Self> {
+        Ok(Self {
+            tensor: Tensor::from_shape_vec(ndarray::IxDyn(shape), data)?,
+            control: Rc::default(),
+        })
+    }
+
+    fn is_contiguous(&self) -> bool {
+        self.tensor.is_contiguous()
+    }
+    fn ensure_contiguous(&mut self) -> GymnasiumResult<()> {
+        self.tensor.ensure_contiguous()
+    }
+    fn to_vec(&self) -> GymnasiumResult<Vec<f32>> {
+        self.tensor.to_vec()
+    }
+}
+
+struct CloneEnv {
+    inner: TestEnv,
+    terminal_at: Option<usize>,
+}
+
+impl Env for CloneEnv {
+    type DType = f32;
+    type TensorLike = Tensor;
+    type ActionDType = f32;
+    type ActionTensorLike = CloneAction;
+    type Config = TestConfig;
+    type ActionSpace = BoxSpace<f32>;
+    type ObservationSpace = BoxSpace<f32>;
+    type RewardType = f32;
+    type InfoType = Info;
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        self.inner.action_space()
+    }
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        self.inner.observation_space()
+    }
+    fn new(config: Self::Config) -> GymnasiumResult<Self> {
+        Ok(Self {
+            inner: TestEnv::new(config.control),
+            terminal_at: None,
+        })
+    }
+
+    fn step(&mut self, action: CloneAction) -> GymnasiumResult<StepReturn<Self>> {
+        let step = self.inner.step(action.tensor)?;
+        Ok(StepReturn {
+            observation: step.observation,
+            reward: step.reward,
+            terminated: self.terminal_at == Some(self.inner.control.borrow().steps),
+            truncated: step.truncated,
+            info: step.info,
+        })
+    }
+
+    fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+        let reset = self.inner.reset()?;
+        Ok(ResetReturn {
+            observation: reset.observation,
+            info: reset.info,
+        })
+    }
+}
+
+fn clone_action(control: &Rc<CloneControl>) -> CloneAction {
+    CloneAction {
+        tensor: action(),
+        control: control.clone(),
+    }
+}
+
+#[test]
+fn first_action_clone_unwind_preserves_healthy_repeat_without_provider_call() {
+    let control = Rc::new(RefCell::new(Control::default()));
+    let clones = Rc::new(CloneControl::default());
+    let mut repeated = ActionRepeat::try_new(
+        CloneEnv {
+            inner: env(control.clone()),
+            terminal_at: None,
+        },
+        3,
+    )
+    .unwrap();
+    repeated.reset().unwrap();
+    clones.fail_at.set(Some(1));
+    let result =
+        std::panic::catch_unwind(AssertUnwindSafe(|| repeated.step(clone_action(&clones))));
+    assert_eq!(control.borrow().steps, 0);
+    let error = result
+        .expect("first action clone unwind must be contained")
+        .err()
+        .expect("injected clone failure");
+    assert_environment_error(
+        error,
+        EnvironmentOperation::Step,
+        MutationDisposition::Unchanged,
+    );
+    assert_eq!(repeated.disposition(), MutationDisposition::Unchanged);
+    clones.fail_at.set(None);
+    repeated
+        .step(clone_action(&clones))
+        .expect("retry without reset");
+    assert_eq!(control.borrow().steps, 3);
+}
+
+#[test]
+fn later_action_clone_unwind_requires_repeat_recovery() {
+    for failed_clone in [2, 3] {
+        let control = Rc::new(RefCell::new(Control::default()));
+        let clones = Rc::new(CloneControl::default());
+        let mut repeated = ActionRepeat::try_new(
+            CloneEnv {
+                inner: env(control.clone()),
+                terminal_at: None,
+            },
+            4,
+        )
+        .unwrap();
+        repeated.reset().unwrap();
+        clones.fail_at.set(Some(failed_clone));
+        let result =
+            std::panic::catch_unwind(AssertUnwindSafe(|| repeated.step(clone_action(&clones))));
+        assert_eq!(control.borrow().steps, failed_clone - 1);
+        let error = result
+            .expect("later action clone unwind must be contained")
+            .err()
+            .expect("injected clone failure");
+        assert_environment_error(
+            error,
+            EnvironmentOperation::Step,
+            MutationDisposition::PartiallyCommitted,
+        );
+        assert_eq!(
+            repeated.disposition(),
+            MutationDisposition::PartiallyCommitted
+        );
+        assert!(repeated.step(clone_action(&clones)).is_err());
+        assert_eq!(
+            clones.calls.get(),
+            failed_clone,
+            "blocked step must not clone"
+        );
+        assert_eq!(control.borrow().steps, failed_clone - 1);
+        clones.fail_at.set(None);
+        repeated.reset().unwrap();
+        repeated.step(clone_action(&clones)).unwrap();
+        assert_eq!(control.borrow().steps, 4);
+    }
+}
+
+#[test]
+fn action_repeat_clones_lazily_and_moves_the_last_action() {
+    for (repeat, terminal_at, expected_steps, expected_clones) in
+        [(1, None, 1, 0), (4, Some(1), 1, 1), (3, None, 3, 2)]
+    {
+        let control = Rc::new(RefCell::new(Control::default()));
+        let clones = Rc::new(CloneControl::default());
+        clones.fail_at.set(Some(expected_clones + 1));
+        let mut repeated = ActionRepeat::try_new(
+            CloneEnv {
+                inner: env(control.clone()),
+                terminal_at,
+            },
+            repeat,
+        )
+        .unwrap();
+        repeated.reset().unwrap();
+        let step = repeated.step(clone_action(&clones)).unwrap();
+        assert_eq!(control.borrow().steps, expected_steps);
+        assert_eq!(clones.calls.get(), expected_clones);
+        assert_eq!(step.reward, expected_steps as f32);
+        assert_eq!(step.terminated, terminal_at.is_some());
+    }
+}
 
 fn tensor(value: f32) -> Tensor {
     ndarray::Array::from_shape_vec(ndarray::IxDyn(&[1]), vec![value]).expect("valid tensor")
@@ -172,6 +388,247 @@ fn expect_error<T>(result: gymnasium_core::GymnasiumResult<T>) -> GymnasiumError
 
 fn env(control: Rc<RefCell<Control>>) -> TestEnv {
     TestEnv::new(control)
+}
+
+#[derive(Clone, Copy, Debug, PartialEq)]
+enum ResetHookStage {
+    Pre,
+    Post,
+    Return,
+    Observation,
+    Info,
+}
+
+struct UnsupportedResetHook {
+    stage: ResetHookStage,
+    enabled: Rc<Cell<bool>>,
+}
+
+impl UnsupportedResetHook {
+    fn reject_at(&self, stage: ResetHookStage) -> GymnasiumResult<()> {
+        if self.stage == stage && self.enabled.get() {
+            Err(GymnasiumError::UnsupportedResetOptions {
+                seed_requested: false,
+                info_keys: vec!["hook_option".to_string()],
+            })
+        } else {
+            Ok(())
+        }
+    }
+}
+
+impl Wrapper<TestEnv> for UnsupportedResetHook {
+    fn pre_reset(&mut self, _: &TestEnv) -> GymnasiumResult<()> {
+        self.reject_at(ResetHookStage::Pre)
+    }
+    fn post_reset(&mut self, _: &TestEnv) -> GymnasiumResult<()> {
+        self.reject_at(ResetHookStage::Post)
+    }
+    fn wrap_reset_return(&self, _: &TestEnv, _: &mut ResetReturn<TestEnv>) -> GymnasiumResult<()> {
+        self.reject_at(ResetHookStage::Return)
+    }
+    fn wrap_observation(&mut self, _: &TestEnv, _: &mut Tensor) -> GymnasiumResult<()> {
+        self.reject_at(ResetHookStage::Observation)
+    }
+    fn wrap_info(&self, _: &TestEnv, _: &mut Info) -> GymnasiumResult<()> {
+        self.reject_at(ResetHookStage::Info)
+    }
+}
+
+impl VectorWrapper<SyncVectorEnv<TestEnv>> for UnsupportedResetHook {
+    fn pre_reset(&mut self, _: &SyncVectorEnv<TestEnv>) -> GymnasiumResult<()> {
+        self.reject_at(ResetHookStage::Pre)
+    }
+    fn post_reset(&mut self, _: &SyncVectorEnv<TestEnv>) -> GymnasiumResult<()> {
+        self.reject_at(ResetHookStage::Post)
+    }
+    fn wrap_reset_return(
+        &mut self,
+        _: &SyncVectorEnv<TestEnv>,
+        _: &mut VectorResetReturn<SyncVectorEnv<TestEnv>>,
+    ) -> GymnasiumResult<()> {
+        self.reject_at(ResetHookStage::Return)
+    }
+    fn wrap_batched_observation(
+        &mut self,
+        _: &SyncVectorEnv<TestEnv>,
+        _: &mut Tensor,
+    ) -> GymnasiumResult<()> {
+        self.reject_at(ResetHookStage::Observation)
+    }
+    fn wrap_infos(
+        &self,
+        _: &SyncVectorEnv<TestEnv>,
+        _: &mut gymnasium_core::VectorInfo,
+    ) -> GymnasiumResult<()> {
+        self.reject_at(ResetHookStage::Info)
+    }
+}
+
+#[test]
+fn scalar_post_reset_unsupported_hook_poisoning_survives_checked_nesting() {
+    for stage in [
+        ResetHookStage::Post,
+        ResetHookStage::Return,
+        ResetHookStage::Observation,
+        ResetHookStage::Info,
+    ] {
+        for with_options in [false, true] {
+            let control = Rc::new(RefCell::new(Control::default()));
+            let enabled = Rc::new(Cell::new(false));
+            let mut checked = WrappedEnv::new(env(control.clone()))
+                .with_wrapper(UnsupportedResetHook {
+                    stage,
+                    enabled: enabled.clone(),
+                })
+                .checked();
+            checked.reset().unwrap();
+            checked.step(action()).unwrap();
+            enabled.set(true);
+            let result = if with_options {
+                checked.reset_with(ResetOptions::new())
+            } else {
+                checked.reset()
+            };
+            assert_environment_error(
+                expect_error(result),
+                EnvironmentOperation::Reset,
+                MutationDisposition::ProviderUnknown,
+            );
+            assert_eq!(control.borrow().resets, 2, "{stage:?}");
+            assert_eq!(
+                control.borrow().steps,
+                0,
+                "the inner reset already committed"
+            );
+            assert_eq!(
+                checked.inner().disposition(),
+                MutationDisposition::ProviderUnknown
+            );
+            assert_eq!(checked.state(), EnvLifecycleState::NeedsReset);
+            assert!(checked.step(action()).is_err());
+            assert_eq!(control.borrow().steps, 0);
+            enabled.set(false);
+            checked.reset().unwrap();
+            checked.step(action()).unwrap();
+            assert_eq!(checked.disposition(), MutationDisposition::Unchanged);
+            assert_eq!(
+                checked.inner().disposition(),
+                MutationDisposition::Unchanged
+            );
+        }
+    }
+}
+
+#[test]
+fn vector_post_reset_unsupported_hook_requires_full_recovery() {
+    for stage in [
+        ResetHookStage::Post,
+        ResetHookStage::Return,
+        ResetHookStage::Observation,
+        ResetHookStage::Info,
+    ] {
+        let control = Rc::new(RefCell::new(Control::default()));
+        let enabled = Rc::new(Cell::new(false));
+        let inner = SyncVectorEnv::from_envs(
+            vec![env(control.clone()), env(control.clone())],
+            VectorAutoResetMode::Disabled,
+        )
+        .unwrap();
+        let mut wrapped = WrappedVectorEnv::new(
+            inner,
+            UnsupportedResetHook {
+                stage,
+                enabled: enabled.clone(),
+            },
+        );
+        let actions = || Tensor::zeros(ndarray::IxDyn(&[2, 1]));
+        wrapped.reset(VectorResetOptions::new()).unwrap();
+        wrapped.step(actions()).unwrap();
+        enabled.set(true);
+        assert_environment_error(
+            expect_error(wrapped.reset(VectorResetOptions::new())),
+            EnvironmentOperation::Reset,
+            MutationDisposition::ProviderUnknown,
+        );
+        assert_eq!(control.borrow().resets, 4, "{stage:?}");
+        assert_eq!(control.borrow().steps, 0);
+        assert_eq!(wrapped.disposition(), MutationDisposition::ProviderUnknown);
+        assert!(wrapped.step(actions()).is_err());
+        enabled.set(false);
+        assert!(wrapped
+            .reset(VectorResetOptions::new().with_reset_mask(vec![true, false]))
+            .is_err());
+        assert_eq!(
+            control.borrow().resets,
+            4,
+            "partial recovery must not reach the provider"
+        );
+        wrapped.reset(VectorResetOptions::new()).unwrap();
+        wrapped.step(actions()).unwrap();
+        assert_eq!(wrapped.disposition(), MutationDisposition::Unchanged);
+    }
+}
+
+#[test]
+fn unsupported_scalar_provider_and_pre_reset_hooks_still_preserve_admission_state() {
+    for hook_rejection in [false, true] {
+        let control = Rc::new(RefCell::new(Control::default()));
+        let enabled = Rc::new(Cell::new(false));
+        let mut checked = WrappedEnv::new(env(control.clone()))
+            .with_wrapper(UnsupportedResetHook {
+                stage: ResetHookStage::Pre,
+                enabled: enabled.clone(),
+            })
+            .checked();
+        checked.reset().unwrap();
+        checked.step(action()).unwrap();
+        enabled.set(hook_rejection);
+        let error = expect_error(checked.reset_with(ResetOptions::new().with_seed(7)));
+        assert!(matches!(
+            error,
+            GymnasiumError::UnsupportedResetOptions { .. }
+        ));
+        assert_eq!(control.borrow().resets, 1);
+        assert_eq!(control.borrow().steps, 1);
+        assert_eq!(checked.state(), EnvLifecycleState::Ready);
+        assert_eq!(checked.disposition(), MutationDisposition::Unchanged);
+        assert_eq!(
+            checked.inner().disposition(),
+            MutationDisposition::Unchanged
+        );
+        enabled.set(false);
+        checked.step(action()).unwrap();
+    }
+}
+
+#[test]
+fn unsupported_vector_pre_reset_hook_still_preserves_admission_state() {
+    let control = Rc::new(RefCell::new(Control::default()));
+    let enabled = Rc::new(Cell::new(false));
+    let inner = SyncVectorEnv::from_envs(vec![env(control.clone())], VectorAutoResetMode::Disabled)
+        .unwrap();
+    let mut wrapped = WrappedVectorEnv::new(
+        inner,
+        UnsupportedResetHook {
+            stage: ResetHookStage::Pre,
+            enabled: enabled.clone(),
+        },
+    );
+    let actions = || Tensor::zeros(ndarray::IxDyn(&[1, 1]));
+    wrapped.reset(VectorResetOptions::new()).unwrap();
+    wrapped.step(actions()).unwrap();
+    enabled.set(true);
+    let error = expect_error(wrapped.reset(VectorResetOptions::new()));
+    assert!(matches!(
+        error,
+        GymnasiumError::UnsupportedResetOptions { .. }
+    ));
+    assert_eq!(control.borrow().resets, 1);
+    assert_eq!(control.borrow().steps, 1);
+    assert_eq!(wrapped.disposition(), MutationDisposition::Unchanged);
+    enabled.set(false);
+    wrapped.step(actions()).unwrap();
 }
 
 #[test]

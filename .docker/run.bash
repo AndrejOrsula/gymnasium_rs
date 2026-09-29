@@ -158,24 +158,100 @@ fi
 GUI_VOLUMES=()
 GUI_ENVS=()
 if [[ "${ENABLE_GUI,,}" = true ]]; then
-    # To enable GUI, make sure processes in the container can connect to the x server
-    XAUTH="${TMPDIR:-"/tmp"}/xauth_docker_${REPOSITORY_NAME}"
-    touch "${XAUTH}"
-    chmod a+r "${XAUTH}"
-    XAUTH_LIST=$(xauth nlist "${DISPLAY:?DISPLAY is required when ENABLE_GUI=true}")
-    if [ -n "${XAUTH_LIST}" ]; then
-        echo "${XAUTH_LIST}" | sed -e 's/^..../ffff/' | xauth -f "${XAUTH}" nmerge -
+    if ! command -v python3 >/dev/null 2>&1 || ! python3 -c 'import sys; sys.exit(sys.version_info < (3, 10))'; then
+        echo >&2 "ERROR: GUI credential supervision requires Python 3.10 or newer"
+        exit 2
     fi
+    # A detached container retains its file bind after host cleanup, but restart
+    # needs the removed source. Reject automatic restart rather than leave a
+    # long-lived host credential or silently override the caller's policy.
+    for ((option_index = 0; option_index < ${#DOCKER_RUN_OPTIONS[@]}; option_index++)); do
+        case "${DOCKER_RUN_OPTIONS[option_index]}" in
+            --restart)
+                GUI_RESTART_POLICY="${DOCKER_RUN_OPTIONS[option_index + 1]:-}"
+                option_index=$((option_index + 1))
+                ;;
+            --restart=*)
+                GUI_RESTART_POLICY="${DOCKER_RUN_OPTIONS[option_index]#--restart=}"
+                ;;
+                # An attached value is unambiguous, including for future options.
+            --*=*) continue ;;
+                --detach|--disable-content-trust|--help|--init|--interactive|--no-healthcheck|\
+                    --oom-kill-disable|--privileged|--publish-all|--quiet|--read-only|--rm|\
+                --sig-proxy|--tty|--use-api-socket)
+                continue
+                ;;
+                # Docker run's value-taking options. Keep legacy aliases here too;
+                # Docker remains responsible for admitting the values themselves.
+                --add-host|--annotation|--attach|--blkio-weight|--blkio-weight-device|\
+                    --cap-add|--cap-drop|--cgroup-parent|--cgroupns|--cidfile|--cpu-count|\
+                    --cpu-percent|--cpu-period|--cpu-quota|--cpu-rt-period|--cpu-rt-runtime|\
+                    --cpu-shares|--cpus|--cpuset-cpus|--cpuset-mems|--detach-keys|--device|\
+                    --device-cgroup-rule|--device-read-bps|--device-read-iops|--device-write-bps|\
+                    --device-write-iops|--dns|--dns-option|--dns-search|--domainname|--entrypoint|\
+                    --env|--env-file|--expose|--gpus|--group-add|--health-cmd|--health-interval|\
+                    --health-retries|--health-start-interval|--health-start-period|--health-timeout|\
+                    --hostname|--io-maxbandwidth|--io-maxiops|--ip|--ip6|--ipc|--isolation|\
+                    --kernel-memory|--label|--label-file|--link|--link-local-ip|--log-driver|\
+                    --log-opt|--mac-address|--memory|--memory-reservation|--memory-swap|\
+                    --memory-swappiness|--mount|--name|--net|--network|--network-alias|\
+                    --oom-score-adj|--pid|--pids-limit|--platform|--publish|--pull|--runtime|\
+                    --security-opt|--shm-size|--stop-signal|--stop-timeout|--storage-opt|\
+                    --sysctl|--tmpfs|--ulimit|--umask|--user|--userns|--uts|--volume|\
+                --volume-driver|--volumes-from|--workdir)
+                option_index=$((option_index + 1))
+                continue
+                ;;
+            --) break ;;
+            --*)
+                echo >&2 "ERROR: Unknown GUI option ${DOCKER_RUN_OPTIONS[option_index]}; use --option=value (or --switch=true) for new Docker options."
+                exit 2
+                ;;
+            -?*)
+                GUI_SHORT_OPTIONS="${DOCKER_RUN_OPTIONS[option_index]#-}"
+                while [[ -n "${GUI_SHORT_OPTIONS}" ]]; do
+                    GUI_SHORT_OPTION="${GUI_SHORT_OPTIONS:0:1}"
+                    GUI_SHORT_OPTIONS="${GUI_SHORT_OPTIONS:1}"
+                    case "${GUI_SHORT_OPTION}" in
+                        d|i|P|q|t)
+                            if [[ "${GUI_SHORT_OPTIONS}" == =* ]]; then
+                                break
+                            fi
+                            ;;
+                        a|c|e|h|l|m|p|u|v|w)
+                            if [[ -z "${GUI_SHORT_OPTIONS}" ]]; then
+                                option_index=$((option_index + 1))
+                            fi
+                            break
+                            ;;
+                        *)
+                            echo >&2 "ERROR: Unknown GUI short option -${GUI_SHORT_OPTION}; use its long --option=value form."
+                            exit 2
+                            ;;
+                    esac
+                done
+                continue
+                ;;
+            *) break ;; # Docker stops parsing options at the image argument.
+        esac
+        if [[ "${GUI_RESTART_POLICY}" != no ]]; then
+            echo >&2 "ERROR: GUI credentials belong to one launch; --restart must be no. Recreate GUI containers through this launcher."
+            exit 2
+        fi
+    done
+    : "${DISPLAY:?DISPLAY is required when ENABLE_GUI=true}"
+
+    # The supervisor creates credentials only after installing signal handlers;
+    # no credential exists during the Bash-to-Python startup handoff.
     # GUI-enabling volumes
     GUI_VOLUMES=(
-        "${XAUTH}:${XAUTH}"
         "/tmp/.X11-unix:/tmp/.X11-unix"
         "/dev/input:/dev/input"
     )
     # GUI-enabling environment variables
     GUI_ENVS=(
         DISPLAY="${DISPLAY}"
-        XAUTHORITY="${XAUTH}"
+        XAUTHORITY="/tmp/.gymnasium.xauth"
     )
 fi
 
@@ -198,4 +274,8 @@ DOCKER_RUN_CMD+=(
 printf '\033[1;90m'
 printf '%q ' "${DOCKER_RUN_CMD[@]}"
 printf '\033[0m\n'
-exec "${DOCKER_RUN_CMD[@]}"
+if [[ "${ENABLE_GUI,,}" != true ]]; then
+    exec "${DOCKER_RUN_CMD[@]}"
+fi
+
+exec python3 "${SCRIPT_DIR}/gui_supervisor.py" "${#DOCKER_COMMAND[@]}" "${DOCKER_RUN_CMD[@]}"

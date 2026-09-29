@@ -79,15 +79,7 @@ fn extract_bounded_class_name(
         GymnasiumError::TypeError(format!("Python {context} is not a string: {err}"))
     })?;
 
-    // `to_str()` may ask CPython to create a cached UTF-8 representation. A
-    // Unicode scalar needs at least one UTF-8 byte, so reject an over-budget
-    // code-point count before that conversion. For admitted values the cache
-    // is bounded by four times the byte budget; charge its exact byte length
-    // before copying it into Rust ownership.
-    let code_points = value.len()?;
-    if code_points > budget.limits().max_string_bytes() {
-        budget.charge_string_bytes(code_points, context)?;
-    }
+    budget.preflight_string(value, context)?;
     let value = value.to_str().map_err(|err| {
         GymnasiumError::TypeError(format!("Python {context} is not valid UTF-8: {err}"))
     })?;

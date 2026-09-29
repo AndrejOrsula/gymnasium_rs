@@ -16,6 +16,21 @@ use super::{
     VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind,
 };
 
+/// Preserve checker issue categories without repeating observation-space reads.
+pub(super) enum VectorReturnValidationError {
+    Lengths(GymnasiumError),
+    Observations(GymnasiumError),
+    Contract(GymnasiumError),
+}
+
+impl VectorReturnValidationError {
+    pub(super) fn into_error(self) -> GymnasiumError {
+        match self {
+            Self::Lengths(error) | Self::Observations(error) | Self::Contract(error) => error,
+        }
+    }
+}
+
 impl VectorResetOptions {
     /// Validate worker counts, mask semantics, and inactive-worker options.
     ///
@@ -106,13 +121,27 @@ where
     where
         S: Space<V::DType, V::BatchedTensorLike>,
     {
+        self.validate_with_diagnostics(env, batched_observation_space)
+            .map_err(VectorReturnValidationError::into_error)
+    }
+
+    pub(super) fn validate_with_diagnostics<S>(
+        &self,
+        env: &V,
+        batched_observation_space: &S,
+    ) -> std::result::Result<(), VectorReturnValidationError>
+    where
+        S: Space<V::DType, V::BatchedTensorLike>,
+    {
         let expected = env.num_envs();
-        self.validate_structure(expected)?;
+        self.validate_structure(expected)
+            .map_err(VectorReturnValidationError::Lengths)?;
         validate_vector_observations(
             "reset observations",
             batched_observation_space,
             &self.observations,
         )
+        .map_err(VectorReturnValidationError::Observations)
     }
 }
 
@@ -167,42 +196,42 @@ where
     where
         S: Space<V::DType, V::BatchedTensorLike>,
     {
+        self.validate_with_diagnostics(env, batched_observation_space)
+            .map_err(VectorReturnValidationError::into_error)
+    }
+
+    pub(super) fn validate_with_diagnostics<S>(
+        &self,
+        env: &V,
+        batched_observation_space: &S,
+    ) -> std::result::Result<(), VectorReturnValidationError>
+    where
+        S: Space<V::DType, V::BatchedTensorLike>,
+    {
         let expected = env.num_envs();
-        self.validate_structure(expected)?;
+        // Length checks read only field metadata. Keep their diagnostic distinct while sharing
+        // the complete structural rules and checking each observation tensor only once.
+        self.validate_worker_lengths(expected)
+            .map_err(VectorReturnValidationError::Lengths)?;
+        self.validate_structure(expected)
+            .map_err(VectorReturnValidationError::Contract)?;
         validate_vector_observations(
             "step observations",
             batched_observation_space,
             &self.observations,
-        )?;
+        )
+        .map_err(VectorReturnValidationError::Observations)?;
         if let Some(final_observations) = &self.final_observations {
             validate_vector_observations(
                 "final observations",
                 batched_observation_space,
                 final_observations,
-            )?;
+            )
+            .map_err(VectorReturnValidationError::Contract)?;
         }
 
-        for worker_index in 0..expected {
-            let worker = self.worker_step_unchecked(worker_index)?;
-            let legal = match env.auto_reset_mode() {
-                VectorAutoResetMode::Disabled => worker.kind() == VectorWorkerStepKind::Transition,
-                VectorAutoResetMode::NextStep => {
-                    worker.kind() != VectorWorkerStepKind::SameStepAutoReset
-                }
-                VectorAutoResetMode::SameStep => {
-                    worker.kind() != VectorWorkerStepKind::NextStepAutoReset
-                        && worker.done() == self.auto_reset_mask[worker_index]
-                }
-            };
-            if !legal {
-                return Err(GymnasiumError::ValueError(format!(
-                    "worker {worker_index} returned '{}' under '{}' autoreset mode",
-                    worker.kind().as_str(),
-                    env.auto_reset_mode().as_str(),
-                )));
-            }
-        }
-        Ok(())
+        self.for_each_worker_step_in_mode(expected, env.auto_reset_mode(), |_, _| Ok(()))
+            .map_err(VectorReturnValidationError::Contract)
     }
 
     pub fn validate_worker_lengths(&self, expected: usize) -> Result<()> {
@@ -253,6 +282,39 @@ where
             visit(worker_index, worker)?;
         }
         Ok(())
+    }
+
+    /// Visit structurally valid workers under the producer's autoreset mode, without reading
+    /// observation tensors. Callbacks must stage any mutation until this entire pass succeeds.
+    pub(crate) fn for_each_worker_step_in_mode<F>(
+        &self,
+        expected: usize,
+        mode: VectorAutoResetMode,
+        mut visit: F,
+    ) -> Result<()>
+    where
+        F: FnMut(usize, VectorWorkerStep) -> Result<()>,
+    {
+        self.for_each_worker_step(expected, |worker_index, worker| {
+            let legal = match mode {
+                VectorAutoResetMode::Disabled => worker.kind() == VectorWorkerStepKind::Transition,
+                VectorAutoResetMode::NextStep => {
+                    worker.kind() != VectorWorkerStepKind::SameStepAutoReset
+                }
+                VectorAutoResetMode::SameStep => {
+                    worker.kind() != VectorWorkerStepKind::NextStepAutoReset
+                        && worker.done() == self.auto_reset_mask[worker_index]
+                }
+            };
+            if !legal {
+                return Err(GymnasiumError::ValueError(format!(
+                    "worker {worker_index} returned '{}' under '{}' autoreset mode",
+                    worker.kind().as_str(),
+                    mode.as_str(),
+                )));
+            }
+            visit(worker_index, worker)
+        })
     }
 
     /// Visit each classified worker while allowing the callback to update this return.

@@ -15,9 +15,10 @@ mod return_types;
 mod vector;
 
 pub use checker::{
-    check_env, check_parameterized_env, check_params_reset_stability, CheckIssue, CheckOptions,
-    CheckReport, EnvCheckMode,
+    check_env, check_parameterized_env, check_parameterized_env_with_probes,
+    check_params_reset_stability, CheckIssue, CheckOptions, CheckReport, EnvCheckMode,
 };
+pub(crate) use info::{validate_diagnostic_name, MAX_DIAGNOSTIC_NAME_BYTES};
 pub use info::{Info, InfoValue, IntoInfo, ELAPSED_STEPS_KEY};
 pub use lifecycle::{CheckedEnv, EnvExt, EnvLifecycleState};
 pub use params::{
@@ -219,6 +220,23 @@ pub trait Env {
 
 /// Options accepted by [`Env::reset_with()`] for a single reset call, as opposed to
 /// [`EnvConfig::seed()`] which only seeds the environment once at construction time.
+///
+/// Reserved-field builders encode requests without validating an environment's parameter or
+/// state domain. They preserve other keys, whereas [`Self::with_info`] replaces the entire map.
+///
+/// ```
+/// use std::collections::BTreeMap;
+/// use gymnasium_core::{InfoValue, ResetOptions};
+/// let options = ResetOptions::new()
+///     .with_params(BTreeMap::from([("gravity".to_owned(), InfoValue::F64(8.0))]))
+///     .with_initial_state([0.25, 0.0])
+///     .with_tag("evaluation/pendulum-1")
+///     .with_seed(7);
+/// let request = options.native_scalar_reset()?;
+/// assert_eq!(request.initial_state, Some(vec![0.25, 0.0]));
+/// assert_eq!(request.tag, Some("evaluation/pendulum-1"));
+/// # Ok::<(), gymnasium_core::GymnasiumError>(())
+/// ```
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct ResetOptions {
     seed: Option<u64>,
@@ -247,6 +265,44 @@ impl ResetOptions {
     #[must_use]
     pub fn with_info(mut self, info: BTreeMap<String, InfoValue>) -> Self {
         self.info = info;
+        self
+    }
+
+    /// Request partial parameter writes through the existing reserved [`PARAMS_KEY`].
+    ///
+    /// Replaces the complete parameter map, preserving the seed and other options. This only
+    /// encodes a request: the receiving environment still owns supported keys, field types,
+    /// domains, static-field restrictions and cross-field validation. Unspecified parameters
+    /// retain the provider's current values, or sampled values under domain randomization.
+    #[must_use]
+    pub fn with_params(mut self, params: BTreeMap<String, InfoValue>) -> Self {
+        self.info
+            .insert(PARAMS_KEY.to_owned(), InfoValue::Map(params));
+        self
+    }
+
+    /// Pin an initial state for this reset through the reserved [`INITIAL_STATE_KEY`].
+    ///
+    /// Replaces only that option. The provider validates the state length, finite values and
+    /// bounds against the effective parameters before applying it. This does not establish a
+    /// persistent reset distribution or make an unsupported provider accept initial states.
+    #[must_use]
+    pub fn with_initial_state(mut self, state: impl Into<Vec<f64>>) -> Self {
+        self.info.insert(
+            INITIAL_STATE_KEY.to_owned(),
+            InfoValue::List(state.into().into_iter().map(InfoValue::F64).collect()),
+        );
+        self
+    }
+
+    /// Attach an opaque provenance tag through the reserved [`TAG_KEY`].
+    ///
+    /// Replaces only the tag. Parameter-aware native providers echo it into reset Info; it
+    /// neither selects a level nor changes a random stream. Other providers may reject it.
+    #[must_use]
+    pub fn with_tag(mut self, tag: impl Into<String>) -> Self {
+        self.info
+            .insert(TAG_KEY.to_owned(), InfoValue::String(tag.into()));
         self
     }
 

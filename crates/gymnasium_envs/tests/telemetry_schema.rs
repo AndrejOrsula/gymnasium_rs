@@ -16,11 +16,13 @@ use gymnasium_core::{
     telemetry::{
         FORBIDDEN_TELEMETRY_FIELDS, RUN_ID_FIELD, TELEMETRY_SCHEMA_FIELD, TELEMETRY_SCHEMA_VERSION,
     },
-    GymnasiumResult, TrajectoryBatch, TrajectoryWriter, VectorAutoResetMode,
+    DType, Env, GymnasiumError, GymnasiumResult, InfoValue, JsonlTrajectoryWriter, RenderMode,
+    TrajectoryBatch, TrajectoryWriter, VectorAutoResetMode, VectorEnv,
 };
 use gymnasium_envs::{
-    NativeEnvCatalog, NativeRolloutChunking, NativeRolloutConfig, NativeRolloutRecorder,
-    NativeVectorRolloutConfig, CART_POLE_ID,
+    NativeEnvCatalog, NativeEnvConfig, NativeRolloutChunking, NativeRolloutConfig,
+    NativeRolloutRecorder, NativeVectorEnvConfig, NativeVectorRolloutConfig, CART_POLE_ID,
+    POINT_MASS_ID,
 };
 
 /// Minimal capturing subscriber: records every span's name/fields and every
@@ -35,6 +37,7 @@ struct Captured {
     spans: Vec<CapturedSpan>,
     events: Vec<BTreeMap<String, String>>,
     next_span_id: u64,
+    span_positions: BTreeMap<u64, usize>,
 }
 
 struct CapturedSpan {
@@ -76,15 +79,22 @@ impl tracing::Subscriber for Recorder {
         let mut state = self.state.lock().unwrap();
         let mut fields = BTreeMap::new();
         span.record(&mut FieldMap(&mut fields));
+        state.next_span_id += 1;
+        let id = state.next_span_id;
+        let position = state.spans.len();
+        state.span_positions.insert(id, position);
         state.spans.push(CapturedSpan {
             name: span.metadata().name().to_string(),
             fields,
         });
-        state.next_span_id += 1;
-        tracing::span::Id::from_u64(state.next_span_id)
+        tracing::span::Id::from_u64(id)
     }
 
-    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+    fn record(&self, span: &tracing::span::Id, values: &tracing::span::Record<'_>) {
+        let mut state = self.state.lock().unwrap();
+        let position = state.span_positions[&span.into_u64()];
+        values.record(&mut FieldMap(&mut state.spans[position].fields));
+    }
 
     fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
 
@@ -156,13 +166,367 @@ fn assert_lifecycle_correlation(span: &CapturedSpan) -> String {
 #[derive(Default)]
 struct NullWriter;
 
-impl TrajectoryWriter<f32, usize, f32> for NullWriter {
-    fn write_batch(&mut self, _batch: &TrajectoryBatch<f32, usize, f32>) -> GymnasiumResult<()> {
+impl<A: DType> TrajectoryWriter<f32, A, f32> for NullWriter {
+    fn write_batch(&mut self, _batch: &TrajectoryBatch<f32, A, f32>) -> GymnasiumResult<()> {
         Ok(())
     }
 
     fn finish(&mut self) -> GymnasiumResult<()> {
         Ok(())
+    }
+}
+
+#[test]
+fn capture_retains_deferred_fields_on_the_correct_span() {
+    let (captured, ()) = Recorder::capture(|| {
+        let first = tracing::info_span!("capture.first", environment_id = tracing::field::Empty);
+        let second = tracing::info_span!("capture.second", environment_id = tracing::field::Empty);
+        second.record("environment_id", POINT_MASS_ID);
+        first.record("environment_id", CART_POLE_ID);
+    });
+    for (name, id) in [
+        ("capture.first", CART_POLE_ID),
+        ("capture.second", POINT_MASS_ID),
+    ] {
+        assert_eq!(captured.spans_named(name)[0].fields["environment_id"], id);
+    }
+}
+
+const ALIASED_FAMILIES: [(bool, &str, &str); 2] = [
+    (false, "rs/classic_control/cartpole", CART_POLE_ID),
+    (true, "rs/classic_control/pointmass", POINT_MASS_ID),
+];
+
+fn construct(
+    catalog: &NativeEnvCatalog,
+    continuous: bool,
+    vector: bool,
+    id: &str,
+    workers: usize,
+    render_mode: RenderMode,
+) -> GymnasiumResult<()> {
+    let scalar_cfg = NativeEnvConfig::new(id).with_render_mode(render_mode.clone());
+    let vector_cfg = NativeVectorEnvConfig::new(id, workers).with_render_mode(render_mode);
+    match (continuous, vector) {
+        (false, false) => catalog
+            .make_discrete(scalar_cfg)
+            .and_then(|mut env| env.close()),
+        (true, false) => catalog
+            .make_continuous(scalar_cfg)
+            .and_then(|mut env| env.close()),
+        (false, true) => catalog
+            .make_discrete_vector(vector_cfg)
+            .and_then(|mut env| env.close()),
+        (true, true) => catalog
+            .make_continuous_vector(vector_cfg)
+            .and_then(|mut env| env.close()),
+    }
+}
+
+#[test]
+fn construction_records_canonical_ids_after_lookup_even_on_later_failure() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    for (continuous, alias, canonical) in ALIASED_FAMILIES {
+        for vector in [false, true] {
+            for invalid_render in [false, true] {
+                let render_mode = if invalid_render {
+                    RenderMode::Other("untrusted-custom-render".to_string())
+                } else {
+                    RenderMode::None
+                };
+                let (captured, result) = Recorder::capture(|| {
+                    construct(&catalog, continuous, vector, alias, 2, render_mode)
+                });
+                assert_eq!(result.is_err(), invalid_render);
+                let spans = captured.spans_named("gymnasium.native.construct");
+                assert_eq!(spans.len(), 1);
+                assert_eq!(spans[0].fields["environment_id"], canonical);
+                for span in &captured.spans {
+                    if let Some(id) = span.fields.get("environment_id") {
+                        assert_eq!(id, canonical, "nested span {}", span.name);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn construction_does_not_record_unresolved_ids_or_reorder_vector_validation() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let unknown = format!("rs/unregistered\u{85}{}", "x".repeat(2048));
+    for continuous in [false, true] {
+        for vector in [false, true] {
+            for workers in [0, 2] {
+                let run = || {
+                    construct(
+                        &catalog,
+                        continuous,
+                        vector,
+                        &unknown,
+                        workers,
+                        RenderMode::None,
+                    )
+                };
+                let disabled = tracing::subscriber::with_default(
+                    tracing::subscriber::NoSubscriber::default(),
+                    run,
+                )
+                .unwrap_err();
+                let (captured, result) = Recorder::capture(run);
+                let error = result.unwrap_err();
+                assert_eq!(error.to_string(), disabled.to_string());
+                assert_eq!(
+                    std::mem::discriminant(&error),
+                    std::mem::discriminant(&disabled)
+                );
+                if vector && workers == 0 {
+                    assert!(matches!(error, GymnasiumError::InvalidConfigError(_)));
+                    assert_eq!(error.to_string(), "Invalid environment configuration: Native vector env requires num_envs to be greater than zero");
+                } else {
+                    assert!(matches!(error, GymnasiumError::ValueError(_)));
+                }
+                let spans = captured.spans_named("gymnasium.native.construct");
+                assert_eq!(spans.len(), 1);
+                assert!(
+                    !spans[0].fields.contains_key("environment_id"),
+                    "unresolved ID was recorded"
+                );
+            }
+        }
+    }
+}
+
+#[derive(Clone, Copy, Debug)]
+enum RecordingRoute {
+    Scalar,
+    Vector,
+    StreamScalar,
+    StreamVector,
+}
+
+#[test]
+fn materialized_vector_rollouts_preserve_constructor_admission_precedence() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    for (continuous, alias, _) in ALIASED_FAMILIES {
+        let wrong_family = if continuous {
+            CART_POLE_ID
+        } else {
+            POINT_MASS_ID
+        };
+        for id in [alias, "rs/unregistered", wrong_family]
+            .into_iter()
+            .chain(catalog.resident_only_ids())
+        {
+            let expected = construct(&catalog, continuous, true, id, 0, RenderMode::None)
+                .unwrap_err()
+                .to_string();
+            for invalid_provenance in [1, 2, 0] {
+                let mut cfg = NativeVectorRolloutConfig::new(id, 0, 2);
+                if invalid_provenance == 1 {
+                    cfg = cfg.with_params_map(BTreeMap::from([(
+                        "not_a_parameter".to_owned(),
+                        InfoValue::F64(1.0),
+                    )]));
+                } else if invalid_provenance == 2 {
+                    cfg = cfg.with_tag("env_params", "not_a_parameter=1");
+                }
+                let run = || {
+                    if continuous {
+                        recorder
+                            .record_continuous_vector_rollout(cfg.clone())
+                            .map(|_| ())
+                    } else {
+                        recorder.record_vector_rollout(cfg.clone()).map(|_| ())
+                    }
+                };
+                let disabled = tracing::subscriber::with_default(
+                    tracing::subscriber::NoSubscriber::default(),
+                    run,
+                )
+                .unwrap_err();
+                let (captured, result) = Recorder::capture(run);
+                let error = result.unwrap_err();
+                assert_eq!(
+                    error.to_string(),
+                    expected,
+                    "{id}, provenance={invalid_provenance}"
+                );
+                assert_eq!(error.to_string(), disabled.to_string());
+                let spans = captured.spans_named("gymnasium.rollout.record");
+                assert_eq!(spans.len(), 1);
+                assert_lifecycle_correlation(spans[0]);
+                assert!(!spans[0].fields.contains_key("environment_id"));
+            }
+        }
+    }
+}
+
+impl RecordingRoute {
+    const ALL: [Self; 4] = [
+        Self::Scalar,
+        Self::Vector,
+        Self::StreamScalar,
+        Self::StreamVector,
+    ];
+
+    const fn span_name(self) -> &'static str {
+        match self {
+            Self::Scalar | Self::Vector => "gymnasium.rollout.record",
+            Self::StreamScalar | Self::StreamVector => "gymnasium.rollout.record_to",
+        }
+    }
+
+    fn run(
+        self,
+        recorder: &NativeRolloutRecorder<'_>,
+        continuous: bool,
+        id: &str,
+        params: BTreeMap<String, InfoValue>,
+    ) -> GymnasiumResult<Vec<u8>> {
+        let scalar = NativeRolloutConfig::new(id, 2).with_params_map(params.clone());
+        let vector = NativeVectorRolloutConfig::new(id, 2, 2).with_params_map(params);
+        let chunking = NativeRolloutChunking::new(1).unwrap();
+        let mut bytes = Vec::new();
+        let mut writer = JsonlTrajectoryWriter::new(&mut bytes);
+        match (self, continuous) {
+            (Self::Scalar, false) => recorder
+                .record_rollout(scalar)
+                .and_then(|rollout| writer.write_batch(rollout.trajectory_batch())),
+            (Self::Scalar, true) => recorder
+                .record_continuous_rollout(scalar)
+                .and_then(|rollout| writer.write_batch(rollout.trajectory_batch())),
+            (Self::Vector, false) => recorder
+                .record_vector_rollout(vector)
+                .and_then(|rollout| writer.write_batch(rollout.trajectory_batch())),
+            (Self::Vector, true) => recorder
+                .record_continuous_vector_rollout(vector)
+                .and_then(|rollout| writer.write_batch(rollout.trajectory_batch())),
+            (Self::StreamScalar, false) => recorder
+                .record_rollout_to(scalar, chunking, &mut writer)
+                .map(|_| ()),
+            (Self::StreamScalar, true) => recorder
+                .record_continuous_rollout_to_with_observer(
+                    scalar,
+                    chunking,
+                    &mut writer,
+                    |_, _| Ok(()),
+                    |_| Ok(()),
+                )
+                .map(|_| ()),
+            (Self::StreamVector, false) => recorder
+                .record_vector_rollout_to(vector, chunking, &mut writer)
+                .map(|_| ()),
+            (Self::StreamVector, true) => recorder
+                .record_continuous_vector_rollout_to_with_observer(
+                    vector,
+                    chunking,
+                    &mut writer,
+                    |_, _| Ok(()),
+                    |_| Ok(()),
+                )
+                .map(|_| ()),
+        }?;
+        writer.finish()?;
+        drop(writer);
+        Ok(bytes)
+    }
+}
+
+#[test]
+fn tracing_and_aliases_preserve_recorded_trajectories_in_every_route() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    for route in RecordingRoute::ALL {
+        for (continuous, alias, canonical) in ALIASED_FAMILIES {
+            let disabled = tracing::subscriber::with_default(
+                tracing::subscriber::NoSubscriber::default(),
+                || route.run(&recorder, continuous, canonical, BTreeMap::new()),
+            )
+            .unwrap();
+            let (_, traced) =
+                Recorder::capture(|| route.run(&recorder, continuous, alias, BTreeMap::new()));
+            let traced = traced.unwrap();
+            assert!(!traced.is_empty());
+            assert_eq!(traced, disabled, "{route:?}, continuous={continuous}");
+        }
+    }
+}
+
+#[test]
+fn every_rollout_path_records_canonical_ids_before_parameter_rejection() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    for route in RecordingRoute::ALL {
+        for (continuous, alias, canonical) in ALIASED_FAMILIES {
+            for invalid_params in [false, true] {
+                let params = if invalid_params {
+                    BTreeMap::from([("not_a_parameter".to_string(), InfoValue::F64(1.0))])
+                } else {
+                    BTreeMap::new()
+                };
+                let (captured, result) =
+                    Recorder::capture(|| route.run(&recorder, continuous, alias, params));
+                assert_eq!(
+                    result.is_err(),
+                    invalid_params,
+                    "{route:?}, continuous={continuous}"
+                );
+                let spans = captured.spans_named(route.span_name());
+                assert_eq!(spans.len(), 1);
+                assert_lifecycle_correlation(spans[0]);
+                assert_eq!(spans[0].fields["environment_id"], canonical, "{route:?}");
+                for span in &captured.spans {
+                    if let Some(id) = span.fields.get("environment_id") {
+                        assert_eq!(id, canonical, "nested span {}", span.name);
+                    }
+                }
+            }
+        }
+    }
+}
+
+#[test]
+fn failed_rollout_lookup_keeps_lifecycle_correlation_without_recording_the_input() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let unknown = format!("rs/unregistered\u{85}{}", "x".repeat(2048));
+    for route in RecordingRoute::ALL {
+        for continuous in [false, true] {
+            let run = || route.run(&recorder, continuous, &unknown, BTreeMap::new());
+            let disabled = tracing::subscriber::with_default(
+                tracing::subscriber::NoSubscriber::default(),
+                run,
+            )
+            .unwrap_err();
+            let (captured, result) = Recorder::capture(run);
+            let error = result.unwrap_err();
+            assert_eq!(error.to_string(), disabled.to_string());
+            match route {
+                RecordingRoute::Scalar | RecordingRoute::Vector => {
+                    assert!(matches!(error, GymnasiumError::ValueError(_)));
+                }
+                RecordingRoute::StreamScalar | RecordingRoute::StreamVector => {
+                    let GymnasiumError::StreamedRolloutError {
+                        chunks_written,
+                        source,
+                    } = error
+                    else {
+                        panic!("streamed lookup must retain its progress error");
+                    };
+                    assert_eq!(chunks_written, 0);
+                    assert!(matches!(*source, GymnasiumError::ValueError(_)));
+                }
+            }
+            let spans = captured.spans_named(route.span_name());
+            assert_eq!(spans.len(), 1);
+            assert_lifecycle_correlation(spans[0]);
+            assert!(
+                !spans[0].fields.contains_key("environment_id"),
+                "{route:?}: unresolved ID was recorded"
+            );
+        }
     }
 }
 
@@ -354,7 +718,6 @@ fn rollout_telemetry_stays_payload_free_and_inside_the_contract_vocabulary() {
         "episodes_written",
         "environment_count",
         "alias_count",
-        "entry_point",
         "environment_type",
         "factory_type",
         "requested_type",

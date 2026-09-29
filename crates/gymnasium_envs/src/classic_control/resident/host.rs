@@ -10,8 +10,8 @@ use core::pin::Pin;
 use core::task::{Context, Poll};
 use cubecl::prelude::*;
 use cubecl::server::Handle;
-use cubecl::wgpu::WgpuRuntime;
-use gymnasium_core::{CubeClWgpuBuffer, GymnasiumError, GymnasiumResult};
+use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult};
 use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
 
@@ -258,23 +258,21 @@ pub(crate) async fn read_device_values_async<T: CubeElement>(
     .await
 }
 
-/// Read a typed `f32` lease back to the host, length-checked against the caller's expectation.
-///
-/// The lease already carries its own shape, so this door checks the caller's expectation against
-/// it BEFORE any read: a viewer that miscomputed `N · C · H · W` should be told so, rather than
-/// be handed a correctly read buffer of the wrong meaning.
+/// Read an `f32` lease after admitting its exact shape, dtype and expected device.
+/// Equal element counts alone cannot establish the lane layout or element representation.
+/// All metadata checks precede client acquisition and provider readback.
 pub(crate) fn read_lease_f32(
     buffer: &CubeClWgpuBuffer,
-    expected_len: usize,
+    expected_shape: &[usize],
+    expected_device: &WgpuDevice,
     label: &str,
 ) -> GymnasiumResult<Vec<f32>> {
-    let elements: usize = buffer.shape().iter().product();
-    if elements != expected_len {
-        return Err(GymnasiumError::ValueError(format!(
-            "resident {label} lease holds {elements} values, expected {expected_len}"
-        )));
-    }
-    let client = super::runtime::runtime_client(buffer.device());
+    buffer.expect(expected_shape, DeviceDType::F32, expected_device)?;
+    let expected_len =
+        super::runtime::validate_host_shape(expected_shape, DeviceDType::F32, label)?;
+    let client = catch_provider_panic(label, || {
+        Ok(super::runtime::runtime_client(expected_device))
+    })?;
     read_device_values::<f32>(&client, buffer.as_handle().clone(), expected_len, label)
 }
 

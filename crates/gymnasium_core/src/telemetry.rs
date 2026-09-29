@@ -31,7 +31,7 @@
 //! | Span | Required fields |
 //! | --- | --- |
 //! | `gymnasium.cli.command` | `command` |
-//! | `gymnasium.rollout.record` | `environment_id`, `execution`, `requested_steps`, `seed` (+ `num_envs`, `auto_reset_mode` for vector execution) |
+//! | `gymnasium.rollout.record` | `execution`, `requested_steps`, `seed` (+ `num_envs`, `auto_reset_mode` for vector execution); `environment_id` after successful ID lookup |
 //! | `gymnasium.rollout.record_to` | the `gymnasium.rollout.record` fields + `episodes_per_chunk` |
 //! | `gymnasium.tui.session` | `output`, `mode`, `tile_count` |
 //!
@@ -42,6 +42,16 @@
 //! defaults where no lifecycle span exists (plain environment construction
 //! and stepping) stay run-ID-free by design.
 //!
+//! Native construction and recorded-rollout spans declare `environment_id`
+//! without an initial value. The existing catalog lookup records its canonical
+//! registered ID when it succeeds, including when a later operation fails.
+//! Spans created before admission retain their lifecycle correlation when lookup
+//! fails, but have no `environment_id` value. Subscribers must capture span updates;
+//! the ID is not necessarily present when a span is first created. Registry
+//! construction already has an admitted spec and records its canonical ID.
+//! Python construction records only the declared render-mode category: `none`,
+//! `human`, `rgb_array`, `ansi`, `scene`, or `other`.
+//!
 //! # Versioning
 //!
 //! [`TELEMETRY_SCHEMA_VERSION`] identifies the event schema and is recorded
@@ -49,6 +59,13 @@
 //! captured stream is self-describing. The version bumps when a stable span
 //! or field is renamed, removed, retyped, or changes meaning. Purely
 //! additive fields and spans do not bump it.
+//!
+//! Version 2 admits canonical native IDs after lookup instead of recording raw
+//! inputs, removes Python construction IDs, dataset metadata `env_id`, registry
+//! `entry_point`, and provider-version string fields, and classifies custom
+//! Python render modes as `other`. Original provider arguments, dataset metadata
+//! and mandatory error results are unchanged. Version 1 consumers that require
+//! those fields or only inspect initial span attributes must migrate.
 //!
 //! # Run correlation
 //!
@@ -71,12 +88,19 @@
 //!
 //! # Cardinality
 //!
-//! Field values must have bounded cardinality per process: enumerations,
-//! counts, seeds, registered environment IDs, declared modes, and the run
-//! ID itself. Metric-name-like values must respect the dataset ingress
-//! 256-series bound. Unbounded user strings must not become fields;
-//! filesystem paths and error text appear only in `path`/`error`/message
-//! diagnostics, never as correlation or aggregation keys.
+//! Categorical fields use closed enumerations, admitted canonical registry IDs,
+//! or compile-time Rust type names. Unknown IDs, aliases supplied by callers,
+//! arbitrary dataset metadata, entry points, custom render-mode text and
+//! provider-supplied version strings are not categorical fields. Do not truncate
+//! or hash arbitrary text to disguise its unbounded cardinality.
+//!
+//! Counts, seeds and run IDs are explicit numerical/correlation fields; their
+//! number of distinct values is not bounded by a small per-process catalog.
+//! They are not metric labels. Metric-name-like values must respect the dataset
+//! ingress 256-series bound. Filesystem paths, provider versions and error text
+//! may appear in `path`/`error`/message diagnostics, never as aggregation keys.
+//! Registered IDs can also grow with application registrations; this convention
+//! is an admission policy, not a total telemetry storage or process-memory bound.
 //!
 //! # Privacy
 //!
@@ -99,7 +123,7 @@ use std::fmt::{self, Display};
 /// Recorded on every lifecycle span as [`TELEMETRY_SCHEMA_FIELD`]. Bumps on
 /// breaking changes to stable span/field names, types, or meaning; additive
 /// changes keep the version.
-pub const TELEMETRY_SCHEMA_VERSION: u32 = 1;
+pub const TELEMETRY_SCHEMA_VERSION: u32 = 2;
 
 /// Field name carrying [`TELEMETRY_SCHEMA_VERSION`] on lifecycle spans.
 pub const TELEMETRY_SCHEMA_FIELD: &str = "telemetry_schema";
@@ -181,7 +205,7 @@ mod tests {
 
     #[test]
     fn schema_version_is_pinned_and_recorded_under_stable_field_names() {
-        assert_eq!(TELEMETRY_SCHEMA_VERSION, 1);
+        assert_eq!(TELEMETRY_SCHEMA_VERSION, 2);
         assert_eq!(TELEMETRY_SCHEMA_FIELD, "telemetry_schema");
         assert_eq!(RUN_ID_FIELD, "run_id");
     }

@@ -12,7 +12,6 @@ use gymnasium_core::{
 };
 use rand::{rngs::StdRng, RngExt};
 
-use super::point_mass_params as params_owner;
 use super::point_mass_params::{PointMassParams, POINT_MASS_PARAM_SCHEMA};
 use super::{
     finish_spec, impl_classic_config, observation, render_frame, seeded_rng,
@@ -21,18 +20,6 @@ use super::{
 
 pub const POINT_MASS_ID: &str = "rs/classic_control/point_mass";
 pub const POINT_MASS_MAX_EPISODE_STEPS: u64 = 200;
-
-// The env is original to this repository (no upstream reference); the documented contract is
-// this file plus the golden traces in `dynamics_traces.rs`. Every physical constant is owned by
-// `point_mass_params`; the three re-bound below are the schema defaults, which the descriptor
-// and the scene renderer normalize against so their output stays byte-stable.
-/// Default half-width of the square arena `[-ARENA_BOUND, ARENA_BOUND]^2`.
-const ARENA_BOUND: f64 = params_owner::DEFAULT_ARENA_BOUND;
-/// Default weight of the `‖a‖²` action penalty in the reward.
-const ACTION_COST: f64 = params_owner::DEFAULT_ACTION_COST;
-/// Default per-dimension action bounds, deliberately DIFFERENT per dimension (the whole point of
-/// this env): thrust `ax ∈ [-1, 1]`, `ay ∈ [-2, 2]`.
-const ACTION_HIGH: [f32; 2] = params_owner::DEFAULT_ACTION_HIGH;
 
 /// Internal state: planar position and velocity. The observation IS the state
 /// (4-dim `[x, y, vx, vy]`).
@@ -115,28 +102,36 @@ impl PointMassEnv {
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         // Over in-action-space thrusts the per-step reward is
         // `-(‖p‖ + 0.05·‖a‖²)`: `‖p‖ ≤ √(2·3²) = √18` and `‖a‖² ≤ 1² + 2² = 5`,
-        // so the reward lies in `[-(√18 + 0.25), 0]` and the env never terminates
-        // (the registry's TimeLimit truncates at 200 steps — Pendulum's precedent).
-        let min_reward = -((2.0 * ARENA_BOUND * ARENA_BOUND).sqrt()
-            + ACTION_COST
-                * (f64::from(ACTION_HIGH[0]) * f64::from(ACTION_HIGH[0])
-                    + f64::from(ACTION_HIGH[1]) * f64::from(ACTION_HIGH[1])));
+        // rounded to the emitted f32 reward. The env never terminates (the
+        // registry's TimeLimit truncates at 200 steps — Pendulum's precedent).
         EnvSpec::new_rs(POINT_MASS_ID, std::any::type_name::<Self>())?
             .with_alias("rs/classic_control/pointmass")?
             .with_max_episode_steps(POINT_MASS_MAX_EPISODE_STEPS)?
             .with_decision_interval(Duration::from_millis(50))?
-            .with_reward_range(Some(min_reward), Some(0.0))
+            .with_reward_range(
+                Some(Self::reward_lower_bound(&PointMassParams::default())),
+                Some(0.0),
+            )
             .map(finish_spec)
     }
 
     pub(crate) fn instance_spec_from(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
         let params = self.cfg.params;
-        let max_action_x = params.action_low_x.abs().max(params.action_high_x.abs());
-        let max_action_y = params.action_low_y.abs().max(params.action_high_y.abs());
-        let min_reward = -((2.0 * params.arena_bound * params.arena_bound).sqrt()
-            + params.action_cost * (max_action_x * max_action_x + max_action_y * max_action_y));
         spec.with_decision_interval(Duration::from_secs_f64(params.dt))?
-            .with_reward_range(Some(min_reward), Some(0.0))
+            .with_reward_range(Some(Self::reward_lower_bound(&params)), Some(0.0))
+    }
+
+    fn reward_lower_bound(params: &PointMassParams) -> f64 {
+        // Bound each consumed f32 action component independently. Keep step's
+        // f64 arithmetic grouping and final reward rounding, including the
+        // position at the arena corner. Out-of-space raw penalties are excluded.
+        let (low, high) = params.action_bounds_f32();
+        let ax = f64::from(low[0].abs().max(high[0].abs()));
+        let ay = f64::from(low[1].abs().max(high[1].abs()));
+        let arena = params.arena_bound;
+        let distance = (arena * arena + arena * arena).sqrt();
+        let action_penalty = params.action_cost * (ax * ax + ay * ay);
+        f64::from((-(distance + action_penalty)) as f32)
     }
 
     fn sample_initial_state(&mut self) -> PointMassState {

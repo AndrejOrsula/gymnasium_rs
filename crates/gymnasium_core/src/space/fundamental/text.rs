@@ -65,6 +65,12 @@ where
         };
 
         let len = value.len();
+        if actual_shape[0] != len {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                expected: actual_shape[0],
+                actual: len,
+            });
+        }
         if !self.len_range.contains(&len) {
             return SpaceCheck::Invalid(SpaceCheckIssue::WrongLength {
                 min: self.min_len(),

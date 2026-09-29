@@ -60,6 +60,27 @@ pub struct SplitLevel {
     pub initial_state: Option<Vec<f64>>,
 }
 
+impl SplitLevel {
+    /// Encode this level using the existing parameter and initial-state reset keys.
+    ///
+    /// Typically follows [`ParamSchema::split_level_map`]. Empty parameters and an absent state
+    /// are omitted, so an empty level gives ordinary empty options. An explicit `Some` state,
+    /// including an empty vector, is preserved for provider validation. This conversion adds
+    /// no seed or tag and does not validate a provider's coupled parameter/state constraints.
+    /// Attach provenance with [`crate::ResetOptions::with_tag`] and seed deliberately afterward.
+    #[must_use]
+    pub fn into_reset_options(self) -> crate::ResetOptions {
+        let mut options = crate::ResetOptions::new();
+        if !self.params.is_empty() {
+            options = options.with_params(self.params);
+        }
+        if let Some(state) = self.initial_state {
+            options = options.with_initial_state(state);
+        }
+        options
+    }
+}
+
 /// Name prefix marking a level-schema field as an initial-state component rather than a
 /// parameter. `init_theta` is the initial angle; `theta` would be a physics parameter.
 pub const INIT_PREFIX: &str = "init_";
@@ -245,6 +266,49 @@ impl ParamField {
     #[must_use]
     pub fn matches(&self, name: &str) -> bool {
         self.name == name || self.aliases.contains(&name)
+    }
+
+    /// Shared declaration checks for schema owners and field-derived default samplers.
+    pub(crate) fn validate_definition(&self) -> Result<()> {
+        let (low, high) = self.domain;
+        if !(low.is_finite() && high.is_finite()) || low > high {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "parameter `{}` has an invalid domain [{low}, {high}]",
+                self.name
+            )));
+        }
+        if matches!(self.scale, Scale::Log) && low <= 0.0 {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "parameter `{}` is log-scaled and needs a strictly positive domain, got [{low}, {high}]",
+                self.name
+            )));
+        }
+        if matches!(self.kind, ParamKind::Bool) && (low != 0.0 || high != 1.0) {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "parameter `{}` is a bool field and needs domain [0, 1], got [{low}, {high}]",
+                self.name
+            )));
+        }
+        self.check(self.default).map_err(|error| {
+            GymnasiumError::InvalidConfigError(format!(
+                "parameter `{}` has an invalid default: {error}",
+                self.name
+            ))
+        })?;
+        let (range_low, range_high) = self.default_range;
+        if !(range_low.is_finite() && range_high.is_finite()) || range_low > range_high {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "parameter `{}` has an invalid default range [{range_low}, {range_high}]",
+                self.name
+            )));
+        }
+        if range_low < low || range_high > high {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "parameter `{}` has a default range [{range_low}, {range_high}] outside its domain [{low}, {high}]",
+                self.name
+            )));
+        }
+        Ok(())
     }
 
     /// Encode a validated `f64` as the [`InfoValue`] variant matching this field's kind.
@@ -634,45 +698,7 @@ impl ParamSchema {
                 seen.push(name);
             }
 
-            let (low, high) = field.domain;
-            if !(low.is_finite() && high.is_finite()) || low > high {
-                return Err(GymnasiumError::InvalidConfigError(format!(
-                    "parameter `{}` has an invalid domain [{low}, {high}]",
-                    field.name
-                )));
-            }
-            if matches!(field.scale, Scale::Log) && low <= 0.0 {
-                return Err(GymnasiumError::InvalidConfigError(format!(
-                    "parameter `{}` is log-scaled and needs a strictly positive domain, got [{low}, {high}]",
-                    field.name
-                )));
-            }
-            if matches!(field.kind, ParamKind::Bool) && (low != 0.0 || high != 1.0) {
-                return Err(GymnasiumError::InvalidConfigError(format!(
-                    "parameter `{}` is a bool field and needs domain [0, 1], got [{low}, {high}]",
-                    field.name
-                )));
-            }
-            field.check(field.default).map_err(|error| {
-                GymnasiumError::InvalidConfigError(format!(
-                    "parameter `{}` has an invalid default: {error}",
-                    field.name
-                ))
-            })?;
-
-            let (range_low, range_high) = field.default_range;
-            if !(range_low.is_finite() && range_high.is_finite()) || range_low > range_high {
-                return Err(GymnasiumError::InvalidConfigError(format!(
-                    "parameter `{}` has an invalid default range [{range_low}, {range_high}]",
-                    field.name
-                )));
-            }
-            if range_low < low || range_high > high {
-                return Err(GymnasiumError::InvalidConfigError(format!(
-                    "parameter `{}` has a default range [{range_low}, {range_high}] outside its domain [{low}, {high}]",
-                    field.name
-                )));
-            }
+            field.validate_definition()?;
         }
         Ok(())
     }
@@ -722,6 +748,8 @@ impl ParamSchema {
     /// Unknown names are rejected with the schema listed, because a silently ignored parameter is
     /// the failure mode this contract exists to prevent. `require_dynamic` refuses writes to
     /// `Static` fields, which is what the between-step and reset-time doors pass.
+    /// Any error leaves `values` unchanged. Aliases assigning the same field retain map iteration
+    /// order (last assignment wins); cross-field validation still belongs to [`EnvParams`].
     pub fn apply_map(
         &self,
         values: &mut [f64],
@@ -735,6 +763,7 @@ impl ParamSchema {
                 self.fields.len()
             )));
         }
+        let mut staged = values.to_vec();
         for (name, value) in map {
             let index = self.index_of(name).ok_or_else(|| {
                 GymnasiumError::ValueError(format!(
@@ -749,8 +778,9 @@ impl ParamSchema {
                     field.name
                 )));
             }
-            values[index] = field.decode(value)?;
+            staged[index] = field.decode(value)?;
         }
+        values.copy_from_slice(&staged);
         Ok(())
     }
 
@@ -768,6 +798,9 @@ impl ParamSchema {
     }
 
     /// Parse `name=value` pairs, separated by `,` or whitespace, onto a flat vector in place.
+    ///
+    /// Any error leaves `values` unchanged. Repeated names and aliases retain text assignment
+    /// order (last assignment wins); cross-field validation still belongs to [`EnvParams`].
     pub fn apply_text(&self, values: &mut [f64], text: &str, require_dynamic: bool) -> Result<()> {
         if values.len() != self.fields.len() {
             return Err(GymnasiumError::ValueError(format!(
@@ -776,6 +809,7 @@ impl ParamSchema {
                 self.fields.len()
             )));
         }
+        let mut staged = values.to_vec();
         for item in text
             .split([',', ' ', '\t', '\n'])
             .map(str::trim)
@@ -800,8 +834,9 @@ impl ParamSchema {
                     field.name
                 )));
             }
-            values[index] = field.parse(literal)?;
+            staged[index] = field.parse(literal)?;
         }
+        values.copy_from_slice(&staged);
         Ok(())
     }
 }

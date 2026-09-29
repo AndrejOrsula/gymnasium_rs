@@ -329,12 +329,7 @@ fn native_text_preview_reports_constructed_static_metadata() {
         Some(Duration::from_millis(100))
     );
     let reward_range = preview.spec().reward_range().unwrap();
-    assert_eq!(
-        reward_range.min,
-        Some(
-            -(std::f64::consts::PI * std::f64::consts::PI + 0.1 * 16.0 * 16.0 + 0.001 * 4.0 * 4.0)
-        )
-    );
+    assert_eq!(reward_range.min, Some(-35.48560333251953));
     assert_eq!(reward_range.max, Some(0.0));
 }
 

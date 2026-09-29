@@ -21,7 +21,8 @@
 //! `v' = v + a·dt - 0.1·v·dt` clamped per component to `±5`; position clamped to the `[-3, 3]²`
 //! arena with an inelastic per-component wall stop; reward `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step
 //! position. f32/wgpu → seed-stable + within-tolerance of an f32 scalar oracle, not bit-exact;
-//! `num_envs` is unbounded (kernels tile across a `CubeCount` grid + length-guard).
+//! constructors check element/byte extents and the u32 index limit. Kernels tile across a
+//! `CubeCount` grid and length-guard each lane; provider memory limits still apply.
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
@@ -238,8 +239,8 @@ fn pack_obs_point_mass(state: &Array<f32>, out: &mut Array<f32>) {
 /// per-dimension-DIFFERING bounds, so a generic actor-critic trainer must consume
 /// `ACTION_LOW_PER_DIM`/`ACTION_HIGH_PER_DIM` (the scalar consts cannot express this env).
 ///
-/// f32/wgpu → seed-stable + within-tolerance, not bit-exact. `num_envs` is unbounded (kernels
-/// tile across a `CubeCount` grid + length-guard every lane).
+/// f32/wgpu → seed-stable + within-tolerance, not bit-exact. Constructors check lane extents
+/// and the u32 index limit; provider memory limits still apply.
 pub struct WgpuResidentPointMass {
     /// Shared resident plumbing: the packed `[N, 4]` lane-major state (lane `i`'s dims at
     /// `state[i*4 + d]`, d = 0:x, 1:y, 2:vx, 3:vy), the `done`/`episode` autoreset flags and the

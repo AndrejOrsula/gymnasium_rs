@@ -68,6 +68,123 @@ fn exhausted_episode_counter_rejects_all_lanes_before_mutating_statistics_or_inf
 }
 
 #[test]
+fn malformed_statistics_steps_preserve_fresh_and_restored_state() {
+    use gymnasium_core::VectorRecordEpisodeStatisticsState;
+
+    for restored in [false, true] {
+        for defect in 0..4 {
+            let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+            env.reset(VectorResetOptions::new()).unwrap();
+            let mut step = env.step(actions(&[0, 0])).unwrap();
+            match defect {
+                0 => {
+                    step.terminations.pop();
+                }
+                1 => {
+                    step.final_observation_mask[1] = true;
+                    step.final_observations = Some(step.observations.clone());
+                }
+                2 => {
+                    let mut other = single_worker_env(10, VectorAutoResetMode::Disabled);
+                    other.reset(VectorResetOptions::new()).unwrap();
+                    step = other.step(actions(&[0])).unwrap();
+                }
+                3 => {
+                    step.auto_reset_mask[1] = true;
+                }
+                _ => unreachable!(),
+            }
+            let mut wrapper = VectorRecordEpisodeStatistics::new();
+            if restored {
+                wrapper
+                    .set_state(VectorRecordEpisodeStatisticsState {
+                        episode_returns: vec![3.0, 6.0],
+                        episode_lengths: vec![2, 3],
+                    })
+                    .unwrap();
+            }
+            let before = wrapper.state();
+            let infos = step.infos.clone();
+            let final_infos = step.final_infos.clone();
+            assert!(
+                wrapper.wrap_step_return(&env, &mut step).is_err(),
+                "defect {defect}, restored {restored}"
+            );
+            assert_eq!(
+                wrapper.state(),
+                before,
+                "defect {defect}, restored {restored}"
+            );
+            assert_eq!(step.infos, infos);
+            assert_eq!(step.final_infos, final_infos);
+        }
+    }
+}
+
+#[test]
+fn malformed_statistics_resets_preserve_fresh_and_restored_state() {
+    use gymnasium_core::VectorRecordEpisodeStatisticsState;
+
+    for restored in [false, true] {
+        for defect in 0..3 {
+            let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+            let mut reset = env.reset(VectorResetOptions::new()).unwrap();
+            match defect {
+                0 => {
+                    reset.reset_mask.pop();
+                }
+                1 => {
+                    reset.infos = VectorInfo::new(1);
+                }
+                2 => {
+                    let mut other = single_worker_env(10, VectorAutoResetMode::Disabled);
+                    reset = other.reset(VectorResetOptions::new()).unwrap();
+                }
+                _ => unreachable!(),
+            }
+            let mut wrapper = VectorRecordEpisodeStatistics::new();
+            if restored {
+                wrapper
+                    .set_state(VectorRecordEpisodeStatisticsState {
+                        episode_returns: vec![3.0, 6.0],
+                        episode_lengths: vec![2, 3],
+                    })
+                    .unwrap();
+            }
+            let before = wrapper.state();
+            let infos = reset.infos.clone();
+            assert!(
+                wrapper.wrap_reset_return(&env, &mut reset).is_err(),
+                "defect {defect}, restored {restored}"
+            );
+            assert_eq!(
+                wrapper.state(),
+                before,
+                "defect {defect}, restored {restored}"
+            );
+            assert_eq!(reset.infos, infos);
+        }
+    }
+}
+
+#[test]
+fn statistics_rejects_terminal_transitions_without_same_step_autoreset() {
+    let mut env = split_env(1, 1, VectorAutoResetMode::SameStep);
+    env.reset(VectorResetOptions::new()).unwrap();
+    let mut step = env.step(actions(&[0, 0])).unwrap();
+    step.auto_reset_mask.fill(false);
+    step.final_observation_mask.fill(false);
+    step.final_observations = None;
+    step.final_infos = VectorInfo::new(2);
+    let mut wrapper = VectorRecordEpisodeStatistics::new();
+    let before = wrapper.state();
+    let infos = step.infos.clone();
+    assert!(wrapper.wrap_step_return(&env, &mut step).is_err());
+    assert_eq!(wrapper.state(), before);
+    assert_eq!(step.infos, infos);
+}
+
+#[test]
 fn vector_record_episode_statistics_matches_the_scalar_wrapper_for_a_single_worker() {
     // A one-lane vector env is exactly the scalar case, so `VectorRecordEpisodeStatistics` must
     // emit the same `"episode"` payload as `RecordEpisodeStatistics` on the same steps.

@@ -801,6 +801,459 @@ fn metadata_and_jsonl_writer_preserve_schema_and_episode_records() {
         .contains("\"type\":\"episode\""));
 }
 
+mod reward_diagnostics {
+    use super::*;
+    use gymnasium_core::{
+        reward::{
+            RewardComponent, RewardComposer, RewardNormalization, RewardShape, RewardTerm,
+            RewardTiming, REWARD_BREAKDOWN_KEY,
+        },
+        WrappedEnv, Wrapper,
+    };
+
+    struct CounterReward(RewardComposer);
+
+    impl Wrapper<CounterEnv> for CounterReward {
+        fn wrap_step_return(
+            &self,
+            _env: &CounterEnv,
+            step: &mut StepReturn<CounterEnv>,
+        ) -> GymnasiumResult<()> {
+            let outcome = self.0.evaluate_detailed(
+                &[f64::from(step.reward), 0.0],
+                step.terminated,
+                step.truncated,
+            )?;
+            outcome.write_info(&mut step.info)?;
+            step.reward = outcome.total() as f32;
+            Ok(())
+        }
+    }
+
+    fn wrapped_counter(worker: usize) -> WrappedEnv<CounterEnv> {
+        let composer = RewardComposer::new(
+            vec![
+                RewardComponent::new(
+                    "dense",
+                    RewardTerm::new(1.0, RewardShape::SignedLinear { limit: 2.0 }).unwrap(),
+                    RewardTiming::EveryStep,
+                )
+                .unwrap(),
+                RewardComponent::new(
+                    "end",
+                    RewardTerm::new(1.0, RewardShape::Constant).unwrap(),
+                    RewardTiming::OnEpisodeEnd,
+                )
+                .unwrap(),
+            ],
+            RewardNormalization::DenseHorizon { max_steps: 2 },
+        )
+        .unwrap();
+        WrappedEnv::new(CounterEnv::with(worker, 2).unwrap()).with_wrapper(CounterReward(composer))
+    }
+
+    pub(super) fn assert_round_trips(batch: &TrajectoryBatch<f32, usize, f32>) {
+        let mut bytes = Vec::new();
+        write_one_batch(&mut JsonlTrajectoryWriter::new(&mut bytes), batch).unwrap();
+        let restored = JsonlTrajectoryReader::new(bytes.as_slice())
+            .next_batch::<f32, usize, f32>()
+            .unwrap()
+            .unwrap();
+        assert_eq!(&restored, batch);
+        assert_eq!(restored.metadata().schema_version(), 1);
+
+        #[cfg(feature = "arrow")]
+        {
+            use arrow_array::StringArray;
+            use arrow_ipc::reader::FileReader;
+            let mut bytes = Vec::new();
+            {
+                let mut writer = ArrowIpcTrajectoryWriter::new(&mut bytes, batch).unwrap();
+                write_one_batch(&mut writer, batch).unwrap();
+            }
+            let mut reader = FileReader::try_new(std::io::Cursor::new(bytes), None).unwrap();
+            let rows = reader.next().unwrap().unwrap();
+            assert!(reader.next().is_none());
+            let infos = rows
+                .column_by_name("info")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap();
+            let reset_infos = rows
+                .column_by_name("reset_info")
+                .unwrap()
+                .as_any()
+                .downcast_ref::<StringArray>()
+                .unwrap();
+            let mut row = 0;
+            for episode in batch {
+                assert_eq!(
+                    &serde_json::from_str::<Info>(reset_infos.value(row)).unwrap(),
+                    episode.reset().info()
+                );
+                row += 1;
+                for transition in episode.transitions() {
+                    assert_eq!(
+                        &serde_json::from_str::<Info>(infos.value(row)).unwrap(),
+                        transition.info()
+                    );
+                    row += 1;
+                }
+            }
+            assert_eq!(row, rows.num_rows());
+        }
+    }
+
+    fn assert_reward_info(info: &Info, raw: f64, total: f64) {
+        let Some(InfoValue::Map(breakdown)) = info.get(REWARD_BREAKDOWN_KEY) else {
+            panic!("missing reward breakdown")
+        };
+        assert_eq!(breakdown.get("raw_total"), Some(&InfoValue::F64(raw)));
+        assert_eq!(breakdown.get("total"), Some(&InfoValue::F64(total)));
+    }
+
+    #[test]
+    fn reward_breakdown_scalar_recording_preserves_selected_and_raw_contributions() {
+        let mut env = wrapped_counter(0);
+        let mut recorder = ScalarTrajectoryRecorder::<WrappedEnv<CounterEnv>>::new(
+            RecorderOptions::new().with_info_filter(InfoFilter::all()),
+        );
+        let reset = env.reset().unwrap();
+        assert!(!reset.info.contains_key(REWARD_BREAKDOWN_KEY));
+        recorder
+            .record_reset(&reset.observation, &reset.info)
+            .unwrap();
+        for expected in [0.5, 2.0] {
+            let action = action(0);
+            let step = env.step(action.clone()).unwrap();
+            assert_eq!(step.reward, expected);
+            recorder
+                .record_step(
+                    &action,
+                    &step.observation,
+                    step.reward,
+                    step.terminated,
+                    step.truncated,
+                    &step.info,
+                )
+                .unwrap();
+        }
+        let batch = recorder.into_trajectory_batch(DatasetMetadata::new("reward", "rs/counter"));
+        let episode = &batch.episodes()[0];
+        assert_reward_info(episode.transitions()[0].info(), 1.0, 0.5);
+        assert_reward_info(episode.transitions()[1].info(), 3.0, 2.0);
+        assert_round_trips(&batch);
+    }
+
+    #[test]
+    fn reward_breakdown_vector_final_info_and_reset_placeholders_round_trip() {
+        for (mode, recorded_mode) in [
+            (VectorAutoResetMode::Disabled, AutoResetMode::None),
+            (VectorAutoResetMode::NextStep, AutoResetMode::NextStep),
+            (VectorAutoResetMode::SameStep, AutoResetMode::SameStep),
+        ] {
+            let mut env =
+                SyncVectorEnv::from_envs(vec![wrapped_counter(0), wrapped_counter(1)], mode)
+                    .unwrap();
+            let mut recorder = VectorTrajectoryRecorder::<f32, usize, f32>::new(
+                2,
+                RecorderOptions::new()
+                    .with_auto_reset_mode(recorded_mode)
+                    .with_info_filter(InfoFilter::all()),
+            );
+            let reset = env.reset(VectorResetOptions::new()).unwrap();
+            recorder.record_reset(&env, &reset).unwrap();
+            for expected in [0.5, 2.0] {
+                let actions = batched_actions(&[0, 1]);
+                let step = env.step(actions.clone()).unwrap();
+                assert_eq!(step.rewards, vec![expected; 2]);
+                if mode == VectorAutoResetMode::SameStep && step.terminations[0] {
+                    assert!(step
+                        .infos
+                        .to_infos()
+                        .iter()
+                        .all(|info| !info.contains_key(REWARD_BREAKDOWN_KEY)));
+                    for info in step.final_infos.to_infos() {
+                        assert_reward_info(&info, 3.0, 2.0);
+                    }
+                }
+                recorder.record_step(&env, &actions, &step).unwrap();
+            }
+            if mode == VectorAutoResetMode::NextStep {
+                let actions = batched_actions(&[0, 1]);
+                let reset = env.step(actions.clone()).unwrap();
+                assert_eq!(reset.rewards, vec![0.0; 2]);
+                assert!(reset
+                    .infos
+                    .to_infos()
+                    .iter()
+                    .all(|info| !info.contains_key(REWARD_BREAKDOWN_KEY)));
+                recorder.record_step(&env, &actions, &reset).unwrap();
+            }
+            let batch =
+                recorder.into_trajectory_batch(DatasetMetadata::new("reward", "rs/counter"));
+            assert_eq!(batch.episodes().iter().map(Episode::len).sum::<usize>(), 4);
+            for episode in &batch {
+                assert!(!episode.reset().info().contains_key(REWARD_BREAKDOWN_KEY));
+                if !episode.is_empty() {
+                    assert_reward_info(episode.transitions()[0].info(), 1.0, 0.5);
+                    assert_reward_info(episode.transitions()[1].info(), 3.0, 2.0);
+                }
+            }
+            assert_round_trips(&batch);
+        }
+    }
+
+    #[test]
+    fn reward_breakdown_filters_select_named_contributions_without_a_schema_change() {
+        let mut env = wrapped_counter(0);
+        env.reset().unwrap();
+        let step = env.step(action(0)).unwrap();
+        let filtered =
+            InfoFilter::key_paths(["reward_breakdown.terms.dense.reward"]).filter(&step.info);
+        let expected = Info::from_map(
+            [(
+                "reward_breakdown".to_owned(),
+                InfoValue::Map(
+                    [(
+                        "terms".to_owned(),
+                        InfoValue::Map(
+                            [(
+                                "dense".to_owned(),
+                                InfoValue::Map(
+                                    [("reward".to_owned(), InfoValue::F64(0.5))]
+                                        .into_iter()
+                                        .collect(),
+                                ),
+                            )]
+                            .into_iter()
+                            .collect(),
+                        ),
+                    )]
+                    .into_iter()
+                    .collect(),
+                ),
+            )]
+            .into_iter()
+            .collect(),
+        );
+        assert_eq!(filtered, expected);
+    }
+}
+
+mod episode_metrics {
+    use super::*;
+    use gymnasium_core::{
+        metrics::{
+            EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource, MissingMetric,
+            VectorEpisodeMetrics, EPISODE_METRICS_KEY,
+        },
+        VectorStepInfoSource,
+    };
+
+    fn definitions() -> Vec<EpisodeMetric> {
+        vec![
+            EpisodeMetric::new(
+                "selected_return",
+                MetricSource::Reward,
+                MetricReduction::Sum,
+            )
+            .unwrap(),
+            EpisodeMetric::new(
+                "raw_return",
+                MetricSource::Info {
+                    path: vec!["raw_reward".to_owned()],
+                    missing: MissingMetric::Error,
+                },
+                MetricReduction::Sum,
+            )
+            .unwrap(),
+            EpisodeMetric::new(
+                "optional",
+                MetricSource::Info {
+                    path: vec!["absent".to_owned()],
+                    missing: MissingMetric::Skip,
+                },
+                MetricReduction::Mean,
+            )
+            .unwrap(),
+        ]
+    }
+
+    fn assert_final(info: &Info) {
+        let Some(InfoValue::Map(payload)) = info.get(EPISODE_METRICS_KEY) else {
+            panic!("missing episode metrics")
+        };
+        assert_eq!(payload.get("version"), Some(&InfoValue::U64(1)));
+        assert_eq!(payload.get("length"), Some(&InfoValue::U64(2)));
+        let Some(InfoValue::Map(metrics)) = payload.get("metrics") else {
+            panic!("missing values")
+        };
+        for (name, expected, count) in [
+            ("selected_return", InfoValue::F64(1.5), 2),
+            ("raw_return", InfoValue::F64(3.0), 2),
+            ("optional", InfoValue::Null, 0),
+        ] {
+            let Some(InfoValue::Map(metric)) = metrics.get(name) else {
+                panic!("missing {name}")
+            };
+            assert_eq!(metric.get("value"), Some(&expected));
+            assert_eq!(metric.get("count"), Some(&InfoValue::U64(count)));
+        }
+    }
+
+    #[test]
+    fn episode_metrics_scalar_raw_and_selected_returns_round_trip() {
+        let mut env = CounterEnv::with(0, 2).unwrap();
+        let mut metrics = EpisodeMetrics::new(definitions()).unwrap();
+        let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(
+            RecorderOptions::new().with_info_filter(InfoFilter::all()),
+        );
+        let reset = env.reset().unwrap();
+        recorder
+            .record_reset(&reset.observation, &reset.info)
+            .unwrap();
+        for _ in 0..2 {
+            let action = action(0);
+            let mut step = env.step(action.clone()).unwrap();
+            step.info.insert("raw_reward", step.reward);
+            step.reward *= 0.5;
+            metrics.record_step(&mut step).unwrap();
+            recorder
+                .record_step(
+                    &action,
+                    &step.observation,
+                    step.reward,
+                    step.terminated,
+                    step.truncated,
+                    &step.info,
+                )
+                .unwrap();
+        }
+        let batch = recorder.into_trajectory_batch(DatasetMetadata::new("scalar", "rs/counter"));
+        let transitions = batch.episodes()[0].transitions();
+        assert!(!transitions[0].info().contains_key(EPISODE_METRICS_KEY));
+        assert_final(transitions[1].info());
+        assert_eq!(*transitions[0].reward(), 0.5);
+        assert_eq!(*transitions[1].reward(), 1.0);
+        reward_diagnostics::assert_round_trips(&batch);
+    }
+
+    #[test]
+    fn episode_metrics_vector_recording_uses_terminal_info_under_every_autoreset_mode() {
+        for (mode, recorded_mode) in [
+            (VectorAutoResetMode::Disabled, AutoResetMode::None),
+            (VectorAutoResetMode::NextStep, AutoResetMode::NextStep),
+            (VectorAutoResetMode::SameStep, AutoResetMode::SameStep),
+        ] {
+            let mut env = counter_vector_env(2, mode);
+            let mut metrics = VectorEpisodeMetrics::new(2, definitions()).unwrap();
+            let mut recorder = VectorTrajectoryRecorder::<f32, usize, f32>::new(
+                2,
+                RecorderOptions::new()
+                    .with_info_filter(InfoFilter::all())
+                    .with_auto_reset_mode(recorded_mode),
+            );
+            let reset = env.reset(VectorResetOptions::new()).unwrap();
+            metrics.record_reset(&env, &reset).unwrap();
+            recorder.record_reset(&env, &reset).unwrap();
+            for _ in 0..2 {
+                let actions = batched_actions(&[0, 1]);
+                let mut step = env.step(actions.clone()).unwrap();
+                for worker in step.worker_steps(2).unwrap() {
+                    let index = worker.worker_index();
+                    let mut raw = Info::new();
+                    raw.insert("raw_reward", step.rewards[index]);
+                    match worker.transition_info_source().unwrap() {
+                        VectorStepInfoSource::Infos => {
+                            step.infos.insert_worker_info(index, raw).unwrap();
+                        }
+                        VectorStepInfoSource::FinalInfos => {
+                            step.final_infos.insert_worker_info(index, raw).unwrap();
+                        }
+                    }
+                    step.rewards[index] *= 0.5;
+                }
+                metrics.record_step(&env, &mut step).unwrap();
+                recorder.record_step(&env, &actions, &step).unwrap();
+            }
+            if mode == VectorAutoResetMode::NextStep {
+                let actions = batched_actions(&[0, 1]);
+                let mut step = env.step(actions.clone()).unwrap();
+                metrics.record_step(&env, &mut step).unwrap();
+                recorder.record_step(&env, &actions, &step).unwrap();
+            }
+            let batch =
+                recorder.into_trajectory_batch(DatasetMetadata::new("vector", "rs/counter"));
+            assert_eq!(batch.episodes().iter().map(Episode::len).sum::<usize>(), 4);
+            for episode in &batch {
+                assert!(!episode.reset().info().contains_key(EPISODE_METRICS_KEY));
+                if !episode.is_empty() {
+                    assert_final(episode.transitions()[1].info());
+                }
+            }
+            reward_diagnostics::assert_round_trips(&batch);
+        }
+    }
+
+    #[test]
+    fn episode_metrics_payload_respects_existing_recorder_byte_budgets() {
+        let mut env = CounterEnv::with(0, 1).unwrap();
+        let reset = env.reset().unwrap();
+        let mut metrics = EpisodeMetrics::new(definitions()).unwrap();
+        let mut step = env.step(action(0)).unwrap();
+        step.info.insert("raw_reward", step.reward);
+        metrics.record_step(&mut step).unwrap();
+        let mut reference = ScalarTrajectoryRecorder::<CounterEnv>::new(
+            RecorderOptions::new().with_info_filter(InfoFilter::all()),
+        );
+        reference
+            .record_reset(&reset.observation, &reset.info)
+            .unwrap();
+        reference
+            .record_step(
+                &action(0),
+                &step.observation,
+                step.reward,
+                true,
+                false,
+                &Info::new(),
+            )
+            .unwrap();
+        let without_metrics = reference.peak_active_episode_bytes();
+        let mut bounded = ScalarTrajectoryRecorder::<CounterEnv>::new(
+            RecorderOptions::new()
+                .with_info_filter(InfoFilter::all())
+                .with_max_bytes_per_episode(without_metrics),
+        );
+        bounded
+            .record_reset(&reset.observation, &reset.info)
+            .unwrap();
+        let before = bounded.active_episode_bytes();
+        let error = bounded
+            .record_step(
+                &action(0),
+                &step.observation,
+                step.reward,
+                true,
+                false,
+                &step.info,
+            )
+            .unwrap_err();
+        assert!(matches!(
+            error,
+            GymnasiumError::ActiveEpisodeLimitExceeded {
+                resource: gymnasium_core::ActiveEpisodeLimit::Bytes,
+                ..
+            }
+        ));
+        assert_eq!(bounded.active_episode_transitions(), 0);
+        assert_eq!(bounded.active_episode_bytes(), before);
+        assert!(bounded.completed_episodes().is_empty());
+    }
+}
+
 fn unsupported_metadata_batch() -> TrajectoryBatch<f32, usize, f32> {
     let mut metadata = serde_json::to_value(DatasetMetadata::new("future", "rs/test")).unwrap();
     metadata["schema_version"] = serde_json::json!(DATASET_SCHEMA_VERSION + 1);

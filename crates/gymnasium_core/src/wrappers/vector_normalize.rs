@@ -197,8 +197,9 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
     /// adopted) — exactly the checkpoint-restore situation. This variant lets the caller declare
     /// the width it knows from its environment (`observation_space().shape()` element product),
     /// so restoring a checkpoint taken with a different observation layout is refused up front
-    /// instead of surfacing later as a normalization mismatch. An empty state (`count == 0`,
-    /// nothing accumulated) declares no width and is accepted against any `expected_dimensions`.
+    /// instead of surfacing later as a normalization mismatch. Empty statistic vectors declare
+    /// no width and are accepted against any `expected_dimensions`. Explicitly sized zero-count
+    /// vectors still establish that width.
     pub fn set_state_checked(
         &mut self,
         state: NormalizeObservationState,
@@ -282,7 +283,7 @@ where
             staged_values.push(converted);
         }
 
-        if num_envs == 0 || values.is_empty() {
+        if num_envs == 0 {
             return Ok((false, None));
         }
         if values.len() % num_envs != 0 {
@@ -293,16 +294,15 @@ where
             )));
         }
         let row_len = values.len() / num_envs;
-        if row_len == 0 {
-            return Ok((false, None));
-        }
-
         let established = self.stats.mean().len();
         if established != 0 && established != row_len {
             return Err(GymnasiumError::ValueError(format!(
                 "VectorNormalizeObservation dimensionality mismatch: expected {established} \
                  element(s) per worker row, got {row_len}"
             )));
+        }
+        if row_len == 0 {
+            return Ok((false, None));
         }
 
         // The primary pass stages the update on a copy of the running statistics. The
@@ -412,7 +412,7 @@ where
         values: &mut [V::DType],
         pass: &Pass<'_>,
     ) -> Result<bool> {
-        if num_envs == 0 || values.is_empty() {
+        if num_envs == 0 {
             return Ok(false);
         }
         if values.len() % num_envs != 0 {
@@ -423,15 +423,15 @@ where
             )));
         }
         let row_len = values.len() / num_envs;
-        if row_len == 0 || self.stats.count() == 0 {
-            return Ok(false);
-        }
         let established = self.stats.mean().len();
-        if established != row_len {
+        if established != 0 && established != row_len {
             return Err(GymnasiumError::ValueError(format!(
                 "VectorNormalizeObservation dimensionality mismatch: expected {established} \
                  element(s) per worker row, got {row_len}"
             )));
+        }
+        if row_len == 0 || self.stats.count() == 0 {
+            return Ok(false);
         }
 
         let count = self.stats.count() as f64;
@@ -608,14 +608,15 @@ mod tests {
 
     /// Minimal [`Env`]; `step`/`reset` are never exercised here, the hooks are driven directly
     /// against hand-built batches.
-    struct ProbeEnv {
+    struct ProbeEnv<T = Obs> {
         action_space: DiscreteSpace,
         observation_space: BoxSpace<f32>,
+        marker: PhantomData<fn() -> T>,
     }
 
-    impl Env for ProbeEnv {
+    impl<T: TensorLike<f32>> Env for ProbeEnv<T> {
         type DType = f32;
-        type TensorLike = Obs;
+        type TensorLike = T;
         type ActionDType = usize;
         type ActionTensorLike = Act;
         type Config = ProbeConfig;
@@ -639,6 +640,7 @@ mod tests {
             Ok(Self {
                 action_space: DiscreteSpace::new(2)?,
                 observation_space: BoxSpace::new_identical_bounds(vec![1], -1_000.0, 1_000.0)?,
+                marker: PhantomData,
             })
         }
 
@@ -657,9 +659,13 @@ mod tests {
         }
     }
 
-    type ProbeVectorEnv = SyncVectorEnv<ProbeEnv>;
+    type ProbeVectorEnv<T = Obs> = SyncVectorEnv<ProbeEnv<T>>;
 
     fn probe_env(num_envs: usize) -> ProbeVectorEnv {
+        probe_env_with_tensor::<Obs>(num_envs)
+    }
+
+    fn probe_env_with_tensor<T: TensorLike<f32>>(num_envs: usize) -> ProbeVectorEnv<T> {
         SyncVectorEnv::from_envs(
             (0..num_envs)
                 .map(|_| ProbeEnv::new(ProbeConfig).expect("probe env"))
@@ -667,6 +673,37 @@ mod tests {
             VectorAutoResetMode::Disabled,
         )
         .expect("probe vector env")
+    }
+
+    /// No borrowed host capability, and any attempted replacement fails. Rejection tests must
+    /// report a dimension error before reaching this backend failure.
+    struct RejectingReplacementTensor {
+        shape: Vec<usize>,
+        values: Vec<f32>,
+    }
+
+    impl TensorLike<f32> for RejectingReplacementTensor {
+        fn shape(&self) -> Cow<'_, [usize]> {
+            Cow::Borrowed(&self.shape)
+        }
+
+        fn from_shape_vec(_shape: &[usize], _values: Vec<f32>) -> Result<Self> {
+            Err(GymnasiumError::ValueError(
+                "replacement deliberately rejected".to_string(),
+            ))
+        }
+
+        fn is_contiguous(&self) -> bool {
+            true
+        }
+
+        fn ensure_contiguous(&mut self) -> Result<()> {
+            Ok(())
+        }
+
+        fn to_vec(&self) -> Result<Vec<f32>> {
+            Ok(self.values.clone())
+        }
     }
 
     fn batch(num_envs: usize, values: Vec<f32>) -> Obs {
@@ -1010,6 +1047,103 @@ mod tests {
         );
         assert_eq!(frozen[1].to_bits(), (-3.5_f32).to_bits());
         assert_eq!(wrapper.count(), 0);
+    }
+
+    #[test]
+    fn restored_vector_width_survives_zero_count_and_empty_input_shortcuts() {
+        let env = probe_env(2);
+        for count in [0, 3] {
+            for update in [false, true] {
+                for finals in [false, true] {
+                    let state = NormalizeObservationState {
+                        mean: vec![0.0; 2],
+                        m2: vec![0.0; 2],
+                        count,
+                    };
+                    for values in [vec![], vec![1.0, 2.0]] {
+                        let mut wrapper = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+                        wrapper.set_state(state.clone()).unwrap();
+                        wrapper.set_update_running_mean(update);
+                        let mut observations = batch(2, values.clone());
+                        let before = observations.clone();
+                        let result = if finals {
+                            wrapper.wrap_final_observations(&env, &mut observations, &[true, false])
+                        } else {
+                            wrapper.wrap_batched_observation(&env, &mut observations)
+                        };
+                        let error = result.unwrap_err();
+                        assert!(error.to_string().contains("dimensionality"), "{error}");
+                        assert_eq!(wrapper.state(), state);
+                        assert_eq!(observations, before);
+
+                        let env = probe_env_with_tensor::<RejectingReplacementTensor>(2);
+                        let mut wrapper = VectorNormalizeObservation::<
+                            ProbeVectorEnv<RejectingReplacementTensor>,
+                        >::new();
+                        wrapper.set_state(state.clone()).unwrap();
+                        wrapper.set_update_running_mean(update);
+                        let mut observations = RejectingReplacementTensor {
+                            shape: vec![2, values.len() / 2],
+                            values: values.clone(),
+                        };
+                        let result = if finals {
+                            wrapper.wrap_final_observations(&env, &mut observations, &[true, false])
+                        } else {
+                            wrapper.wrap_batched_observation(&env, &mut observations)
+                        };
+                        let error = result.unwrap_err();
+                        assert!(error.to_string().contains("dimensionality"), "{error}");
+                        assert_eq!(wrapper.state(), state);
+                        assert_eq!(observations.values, values);
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn empty_vector_statistics_allow_empty_rows_and_matching_zero_count_identity() {
+        let env = probe_env(2);
+        for update in [false, true] {
+            let mut wrapper = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+            wrapper.set_update_running_mean(update);
+            let before = wrapper.state();
+            wrapper
+                .wrap_batched_observation(&env, &mut batch(2, vec![]))
+                .unwrap();
+            wrapper
+                .wrap_final_observations(&env, &mut batch(2, vec![]), &[true, false])
+                .unwrap();
+            assert_eq!(wrapper.state(), before);
+            wrapper
+                .wrap_batched_observation(&env, &mut batch(2, vec![1.0, 2.0, 3.0, 4.0]))
+                .unwrap();
+            assert_eq!(wrapper.count(), if update { 2 } else { 0 });
+        }
+
+        let env = probe_env_with_tensor::<RejectingReplacementTensor>(2);
+        let mut wrapper =
+            VectorNormalizeObservation::<ProbeVectorEnv<RejectingReplacementTensor>>::new();
+        let state = NormalizeObservationState {
+            mean: vec![0.0; 2],
+            m2: vec![0.0; 2],
+            count: 0,
+        };
+        wrapper.set_state(state.clone()).unwrap();
+        wrapper.set_update_running_mean(false);
+        let values = vec![1.0, 2.0, 3.0, 4.0];
+        let mut observations = RejectingReplacementTensor {
+            shape: vec![2, 2],
+            values: values.clone(),
+        };
+        wrapper
+            .wrap_batched_observation(&env, &mut observations)
+            .unwrap();
+        wrapper
+            .wrap_final_observations(&env, &mut observations, &[true, false])
+            .unwrap();
+        assert_eq!(observations.values, values);
+        assert_eq!(wrapper.state(), state);
     }
 
     #[test]

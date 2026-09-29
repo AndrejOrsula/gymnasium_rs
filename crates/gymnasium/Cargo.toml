@@ -36,6 +36,18 @@ serde = ["gymnasium_core/serde"]
 name = "python_env"
 required-features = ["python"]
 
+[[example]]
+name = "reward_composition"
+required-features = ["envs"]
+
+[[example]]
+name = "episode_metrics"
+required-features = ["envs", "dataset"]
+
+[[example]]
+name = "curriculum_inputs"
+required-features = ["envs"]
+
 [package.metadata.docs.rs]
 all-features = true
 

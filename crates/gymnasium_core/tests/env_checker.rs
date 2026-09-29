@@ -2,9 +2,9 @@
 
 use gymnasium_core::{
     check_env,
-    space::{BoxSpace, SpaceSampleUniform},
-    CheckOptions, CheckReport, Env, EnvConfig, EnvExt, EnvLifecycleState, GymnasiumResult,
-    RenderOutput, ResetReturn, StepReturn,
+    space::{BoxSpace, Space, SpaceCheck, SpaceSampleUniform},
+    CheckOptions, CheckReport, Env, EnvCheckMode, EnvConfig, EnvExt, EnvLifecycleState,
+    GymnasiumError, GymnasiumResult, RenderOutput, ResetReturn, StepReturn,
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -14,9 +14,55 @@ fn array(data: Vec<f32>) -> ArrayF32 {
 }
 
 struct LooseTerminalEnv {
-    action_space: BoxSpace<f32>,
+    action_space: TestActionSpace,
     observation_space: BoxSpace<f32>,
     steps: usize,
+    step_calls: usize,
+    close_calls: usize,
+    calls: Vec<&'static str>,
+    fault: ScalarFault,
+    fail_close: bool,
+}
+
+#[derive(Clone, Copy, Debug)]
+enum ScalarFault {
+    None,
+    ResetShape,
+    ResetBounds,
+    ResetFailure,
+    StepShape,
+    StepBounds,
+    StepFailure,
+}
+
+#[derive(Clone)]
+struct TestActionSpace {
+    inner: BoxSpace<f32>,
+    invalid_samples: bool,
+}
+
+impl Space<f32, ArrayF32> for TestActionSpace {
+    fn shape(&self) -> &[usize] {
+        <BoxSpace<f32> as Space<f32, ArrayF32>>::shape(&self.inner)
+    }
+
+    fn contains(&self, value: &ArrayF32) -> bool {
+        self.inner.contains(value)
+    }
+
+    fn check(&self, value: &ArrayF32) -> SpaceCheck {
+        self.inner.check(value)
+    }
+}
+
+impl SpaceSampleUniform<f32, ArrayF32> for TestActionSpace {
+    fn sample(&self, rng: &mut rand::rngs::StdRng) -> GymnasiumResult<ArrayF32> {
+        if self.invalid_samples {
+            Ok(array(vec![2.0]))
+        } else {
+            self.inner.sample(rng)
+        }
+    }
 }
 
 #[derive(Clone, Copy)]
@@ -30,7 +76,7 @@ impl Env for LooseTerminalEnv {
     type ActionDType = f32;
     type ActionTensorLike = ArrayF32;
     type Config = LooseTerminalConfig;
-    type ActionSpace = BoxSpace<f32>;
+    type ActionSpace = TestActionSpace;
     type ObservationSpace = BoxSpace<f32>;
     type RewardType = f32;
     type InfoType = ();
@@ -48,9 +94,17 @@ impl Env for LooseTerminalEnv {
         Self: Sized,
     {
         Ok(Self {
-            action_space: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
+            action_space: TestActionSpace {
+                inner: BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
+                invalid_samples: false,
+            },
             observation_space: BoxSpace::new_identical_bounds(vec![1], -10.0, 10.0)?,
             steps: 0,
+            step_calls: 0,
+            close_calls: 0,
+            calls: Vec::new(),
+            fault: ScalarFault::None,
+            fail_close: false,
         })
     }
 
@@ -59,8 +113,18 @@ impl Env for LooseTerminalEnv {
         Self: Sized,
     {
         self.steps += 1;
+        self.step_calls += 1;
+        self.calls.push("step");
+        let observation = match self.fault {
+            ScalarFault::StepShape => array(vec![0.0, 0.0]),
+            ScalarFault::StepBounds => array(vec![11.0]),
+            ScalarFault::StepFailure => {
+                return Err(GymnasiumError::ValueError("injected step failure".into()));
+            }
+            _ => array(vec![self.steps as f32]),
+        };
         Ok(StepReturn {
-            observation: array(vec![self.steps as f32]),
+            observation,
             reward: 1.0,
             terminated: true,
             truncated: false,
@@ -73,18 +137,34 @@ impl Env for LooseTerminalEnv {
         Self: Sized,
     {
         self.steps = 0;
+        self.calls.push("reset");
+        let observation = match self.fault {
+            ScalarFault::ResetShape => array(vec![0.0, 0.0]),
+            ScalarFault::ResetBounds => array(vec![11.0]),
+            ScalarFault::ResetFailure => {
+                return Err(GymnasiumError::ValueError("injected reset failure".into()));
+            }
+            _ => array(vec![0.0]),
+        };
         Ok(ResetReturn {
-            observation: array(vec![0.0]),
+            observation,
             info: (),
         })
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        self.calls.push("render");
         Ok(RenderOutput::text("frame"))
     }
 
     fn close(&mut self) -> GymnasiumResult<()> {
-        Ok(())
+        self.close_calls += 1;
+        self.calls.push("close");
+        if self.fail_close {
+            Err(GymnasiumError::ValueError("injected close failure".into()))
+        } else {
+            Ok(())
+        }
     }
 }
 
@@ -147,6 +227,10 @@ fn check_env_warning_mode_reports_raw_lifecycle_issues() {
     assert!(has_issue(&report, "reset_after_close"));
     assert!(has_issue(&report, "render_after_close"));
     assert!(has_issue(&report, "step_after_close"));
+    assert_eq!(
+        env.calls,
+        ["step", "reset", "step", "step", "close", "reset", "render", "step"]
+    );
 }
 
 #[test]
@@ -170,4 +254,117 @@ fn check_env_strict_mode_passes_checked_env() {
 
     assert!(report.is_ok());
     assert_eq!(env.state(), EnvLifecycleState::Closed);
+}
+
+#[test]
+fn checker_never_forwards_rejected_sampled_scalar_actions() {
+    for options in [CheckOptions::warning(), CheckOptions::strict()] {
+        let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
+        env.action_space.invalid_samples = true;
+        let result = check_env(&mut env, options);
+        if options.mode == EnvCheckMode::Warn {
+            let report = result.unwrap();
+            for label in [
+                "sample_action_before_reset",
+                "sample_action_after_reset",
+                "sample_action_before_close",
+            ] {
+                assert!(has_issue(&report, label));
+            }
+        } else {
+            assert!(result
+                .unwrap_err()
+                .to_string()
+                .contains("sample_action_before_reset"));
+        }
+        assert_eq!(env.step_calls, 0);
+        assert_eq!(env.close_calls, 1);
+    }
+}
+
+fn assert_checker_issue(result: GymnasiumResult<CheckReport>, mode: EnvCheckMode, label: &str) {
+    if mode == EnvCheckMode::Warn {
+        let report = result.unwrap();
+        assert!(has_issue(&report, label), "{report:?}");
+        assert!(!has_issue(&report, "step_after_done"), "{report:?}");
+    } else {
+        assert!(matches!(result, Err(GymnasiumError::EnvCheckError(_))));
+    }
+}
+
+#[test]
+fn invalid_scalar_reset_skips_normal_step_but_closes() {
+    for fault in [ScalarFault::ResetShape, ScalarFault::ResetBounds] {
+        for options in [CheckOptions::warning(), CheckOptions::strict()] {
+            let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
+            env.fault = fault;
+            let result = check_env(&mut env, options);
+            assert_checker_issue(result, options.mode, "reset_observation_space");
+            assert_eq!(env.step_calls, 2, "{fault:?}");
+            assert_eq!(env.close_calls, 1, "{fault:?}");
+            assert_eq!(
+                env.calls,
+                ["step", "reset", "close", "reset", "render", "step"]
+            );
+        }
+    }
+}
+
+#[test]
+fn invalid_scalar_step_skips_terminal_probe_but_closes() {
+    for fault in [ScalarFault::StepShape, ScalarFault::StepBounds] {
+        for options in [CheckOptions::warning(), CheckOptions::strict()] {
+            let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
+            env.fault = fault;
+            let result = check_env(&mut env, options);
+            assert_checker_issue(result, options.mode, "step_observation_space");
+            assert_eq!(env.step_calls, 3, "{fault:?}");
+            assert_eq!(env.close_calls, 1, "{fault:?}");
+            assert_eq!(
+                env.calls,
+                ["step", "reset", "step", "close", "reset", "render", "step"]
+            );
+        }
+    }
+}
+
+#[test]
+fn scalar_checker_result_failures_still_reach_cleanup() {
+    for (fault, label, step_calls) in [
+        (ScalarFault::ResetFailure, "reset", 2),
+        (ScalarFault::StepFailure, "step_after_reset", 3),
+    ] {
+        for options in [CheckOptions::warning(), CheckOptions::strict()] {
+            let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
+            env.fault = fault;
+            let result = check_env(&mut env, options);
+            assert_checker_issue(result, options.mode, label);
+            assert_eq!(env.step_calls, step_calls, "{fault:?}");
+            assert_eq!(env.close_calls, 1, "{fault:?}");
+        }
+    }
+}
+
+#[test]
+fn scalar_checker_retains_close_failure_and_suppresses_post_close_probes() {
+    for (fault, label, step_calls) in [
+        (ScalarFault::ResetShape, "reset_observation_space", 1),
+        (ScalarFault::ResetFailure, "reset", 1),
+        (ScalarFault::StepShape, "step_observation_space", 2),
+        (ScalarFault::StepFailure, "step_after_reset", 2),
+    ] {
+        for options in [CheckOptions::warning(), CheckOptions::strict()] {
+            let mut env = LooseTerminalEnv::new(LooseTerminalConfig).unwrap();
+            env.fault = fault;
+            env.fail_close = true;
+            let result = check_env(&mut env, options);
+            if options.mode == EnvCheckMode::Warn {
+                assert!(has_issue(result.as_ref().unwrap(), "close"));
+            }
+            assert_checker_issue(result, options.mode, label);
+            assert_eq!(env.step_calls, step_calls, "{fault:?}");
+            assert_eq!(env.close_calls, 1, "{fault:?}");
+            assert_eq!(env.calls.last(), Some(&"close"));
+        }
+    }
 }

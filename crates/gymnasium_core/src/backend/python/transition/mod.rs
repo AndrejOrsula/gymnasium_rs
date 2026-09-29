@@ -54,8 +54,7 @@ pub(crate) fn make_env<'py>(
 ) -> Result<Bound<'py, PyAny>> {
     let span = tracing::debug_span!(
         "gymnasium.python.construct",
-        environment_id = env_id,
-        render_mode = %render_mode,
+        render_mode = python_render_mode_label(render_mode),
     );
     let _entered = span.enter();
     check_gymnasium_version(py)?;
@@ -72,6 +71,17 @@ pub(crate) fn make_env<'py>(
             None,
             Some(kwargs),
         )?)
+    }
+}
+
+fn python_render_mode_label(render_mode: &RenderMode) -> &'static str {
+    match render_mode {
+        RenderMode::None => "none",
+        RenderMode::Human => "human",
+        RenderMode::Image => "rgb_array",
+        RenderMode::Text => "ansi",
+        RenderMode::Scene => "scene",
+        RenderMode::Other(_) => "other",
     }
 }
 
@@ -120,23 +130,21 @@ pub(crate) fn check_gymnasium_version(py: Python<'_>) -> Result<()> {
     let pinned_version = gymnasium_sys::GYMNASIUM_PACKAGE_VERSION;
 
     if gymnasium_major_version_mismatch(&installed_version, pinned_version) {
-        tracing::warn!(
-            installed_version,
-            pinned_version,
-            "Python Gymnasium major version is incompatible with generated bindings"
-        );
-        return Err(GymnasiumError::VersionMismatchError(format!(
+        let message = format!(
             "installed Python Gymnasium package version '{installed_version}' has a different \
              major version than the '{pinned_version}' the gymnasium_sys bindings were \
              generated against; install a matching `gymnasium` release or regenerate \
 gymnasium_sys (see crates/gymnasium_sys/README.md)"
-        )));
+        );
+        tracing::warn!(
+            "Python Gymnasium major version is incompatible with generated bindings: {message}"
+        );
+        return Err(GymnasiumError::VersionMismatchError(message));
     }
 
     tracing::debug!(
-        installed_version,
-        pinned_version,
-        "validated Python Gymnasium binding version"
+        "validated installed Python Gymnasium package version '{installed_version}' against \
+         generated bindings version '{pinned_version}'"
     );
 
     Ok(())

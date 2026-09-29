@@ -604,8 +604,7 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
         )
         .unwrap();
     assert_eq!(pendulum.render_fps(), Some(10));
-    let expected_pendulum_min_reward =
-        -(std::f64::consts::PI * std::f64::consts::PI + 0.1 * 16.0 * 16.0 + 0.001 * 4.0 * 4.0);
+    let expected_pendulum_min_reward = -35.48560333251953;
     let expected_pendulum_spec = catalog
         .descriptor("rs/classic_control/pendulum")
         .unwrap()
@@ -667,7 +666,7 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
         .unwrap()
         .spec()
         .clone()
-        .with_reward_range(Some(-0.4), Some(100.0))
+        .with_reward_range(Some(f64::from(-0.4_f32)), Some(100.0))
         .unwrap();
     assert_eq!(
         mountain_car_continuous.spec(),
@@ -710,8 +709,7 @@ fn custom_catalog_instances_publish_instance_spec_metadata() {
         )
         .unwrap();
     assert_eq!(point_mass.render_fps(), Some(10));
-    let expected_point_mass_min_reward =
-        -((2.0_f64 * 4.0 * 4.0).sqrt() + 0.05 * (2.0 * 2.0 + 3.0 * 3.0));
+    let expected_point_mass_min_reward = -6.306854248046875;
     let expected_point_mass_spec = catalog
         .descriptor("rs/classic_control/point_mass")
         .unwrap()

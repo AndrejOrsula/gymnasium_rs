@@ -20,8 +20,8 @@
 //! but in f32 (WGSL has no f64): the force is clipped to `[-1, 1]` before the dynamics while the
 //! `-0.1·a²` reward penalty uses the RAW action, and the left-wall inelastic stop zeroes a
 //! still-negative velocity at `position == -1.2`. f32/wgpu → seed-stable + within-tolerance of an
-//! f32 scalar oracle, not bit-exact; `num_envs` is unbounded (kernels tile across a `CubeCount`
-//! grid + length-guard).
+//! f32 scalar oracle, not bit-exact. Constructors check element/byte extents and the u32 index
+//! limit; kernels tile across a `CubeCount` grid, and provider memory limits still apply.
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
@@ -249,8 +249,8 @@ fn classify_mcc_boundary(
 /// [`ResidentContinuousEnv`], so oniro's resident SAC/PPO/TD-MPC2 trainers are monomorphised over it
 /// exactly as over [`super::pendulum_cubecl::WgpuResidentPendulum`].
 ///
-/// f32/wgpu → seed-stable + within-tolerance, not bit-exact. `num_envs` is unbounded (kernels tile
-/// across a `CubeCount` grid + length-guard every lane).
+/// f32/wgpu → seed-stable + within-tolerance, not bit-exact. Constructors check lane extents
+/// and the u32 index limit; provider memory limits still apply.
 pub struct WgpuResidentMountainCarContinuous {
     /// Shared resident plumbing: the packed `[N, 2]` lane-major state (lane `i`'s dims at
     /// `state[i*2 + d]`, d = 0:position, 1:velocity), the `done`/`episode` autoreset flags and the

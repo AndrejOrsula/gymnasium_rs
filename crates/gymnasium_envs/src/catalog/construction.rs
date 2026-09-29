@@ -375,12 +375,13 @@ impl NativeEnvCatalog {
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
-            environment_id = cfg.env_id(),
+            environment_id = tracing::field::Empty,
             action_kind = "discrete",
             execution = "scalar",
         );
         let _entered = span.enter();
         let registered_spec = self.spec(cfg.env_id())?.clone();
+        span.record("environment_id", registered_spec.id());
         let adapter = adapter_for_id(registered_spec.id()).ok_or_else(|| {
             unsupported_capability(registered_spec.id(), "discrete-action scalar construction")
         })?;
@@ -394,12 +395,13 @@ impl NativeEnvCatalog {
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
-            environment_id = cfg.env_id(),
+            environment_id = tracing::field::Empty,
             action_kind = "continuous",
             execution = "scalar",
         );
         let _entered = span.enter();
         let registered_spec = self.spec(cfg.env_id())?.clone();
+        span.record("environment_id", registered_spec.id());
         let adapter = continuous_adapter_for_id(registered_spec.id()).ok_or_else(|| {
             unsupported_capability(
                 registered_spec.id(),
@@ -416,6 +418,19 @@ impl NativeEnvCatalog {
         self.make_discrete_vector(cfg)
     }
 
+    /// Preserve host/size rejection before a recorder admits parameter provenance.
+    /// Construction repeats this admission at its own boundary; neither check
+    /// constructs a provider or resolves a caller's parameter map.
+    #[cfg(feature = "dataset")]
+    pub(crate) fn validate_host_vector_size(
+        &self,
+        env_id: &str,
+        num_envs: usize,
+    ) -> GymnasiumResult<()> {
+        self.reject_resident_only(env_id)?;
+        validate_vector_count(num_envs)
+    }
+
     pub fn make_discrete_vector(
         &self,
         cfg: NativeVectorEnvConfig,
@@ -423,15 +438,16 @@ impl NativeEnvCatalog {
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
-            environment_id = cfg.env_id(),
+            environment_id = tracing::field::Empty,
             action_kind = "discrete",
             execution = "vector",
             num_envs = cfg.num_envs(),
             auto_reset_mode = cfg.auto_reset_mode().as_str(),
         );
         let _entered = span.enter();
-        validate_vector_config(&cfg)?;
+        validate_vector_count(cfg.num_envs())?;
         let registered_spec = self.spec(cfg.env_id())?.clone();
+        span.record("environment_id", registered_spec.id());
         let seeds = cfg.seeds()?;
         let adapter = adapter_for_id(registered_spec.id()).ok_or_else(|| {
             unsupported_capability(registered_spec.id(), "discrete-action vector construction")
@@ -449,15 +465,16 @@ impl NativeEnvCatalog {
         self.reject_resident_only(cfg.env_id())?;
         let span = tracing::debug_span!(
             "gymnasium.native.construct",
-            environment_id = cfg.env_id(),
+            environment_id = tracing::field::Empty,
             action_kind = "continuous",
             execution = "vector",
             num_envs = cfg.num_envs(),
             auto_reset_mode = cfg.auto_reset_mode().as_str(),
         );
         let _entered = span.enter();
-        validate_vector_config(&cfg)?;
+        validate_vector_count(cfg.num_envs())?;
         let registered_spec = self.spec(cfg.env_id())?.clone();
+        span.record("environment_id", registered_spec.id());
         let seeds = cfg.seeds()?;
         let adapter = continuous_adapter_for_id(registered_spec.id()).ok_or_else(|| {
             unsupported_capability(
@@ -471,8 +488,8 @@ impl NativeEnvCatalog {
     }
 }
 
-fn validate_vector_config(cfg: &NativeVectorEnvConfig) -> GymnasiumResult<()> {
-    if cfg.num_envs() == 0 {
+fn validate_vector_count(num_envs: usize) -> GymnasiumResult<()> {
+    if num_envs == 0 {
         return Err(GymnasiumError::InvalidConfigError(
             "Native vector env requires num_envs to be greater than zero".to_string(),
         ));

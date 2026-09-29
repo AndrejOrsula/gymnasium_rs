@@ -40,6 +40,90 @@ fn torque(client: &ComputeClient<WgpuRuntime>, n: usize, value: f32) -> CubeClWg
     .expect("typed continuous action")
 }
 
+fn assert_reward_matches_observed_angle(env: &mut WgpuResidentPendulum) -> Vec<u32> {
+    let observations = env.lane_observations().expect("observations before step");
+    let step = env
+        .step_host_actions(&vec![0.0; env.num_envs()])
+        .expect("zero-torque step");
+    let client = WgpuRuntime::client(env.device());
+    let rewards = f32::from_bytes(
+        &client
+            .read_one(step.reward_buffer().unwrap().into_handle())
+            .unwrap(),
+    )
+    .to_vec();
+    let first = u32::from_bytes(
+        &client
+            .read_one(step.first_buffer().unwrap().into_handle())
+            .unwrap(),
+    )
+    .to_vec();
+    for (lane, obs) in observations.iter().enumerate() {
+        let theta = f64::from(obs[1]).atan2(f64::from(obs[0]));
+        let omega = f64::from(obs[2]);
+        let expected = if first[lane] == 1 {
+            0.0
+        } else {
+            -(theta * theta + 0.1 * omega * omega)
+        };
+        assert!(
+            (f64::from(rewards[lane]) - expected).abs() < 1.0e-4,
+            "lane {lane}: observation {obs:?} implies reward {expected}, got {}",
+            rewards[lane]
+        );
+    }
+    first
+}
+
+#[test]
+fn wide_pendulum_reset_angles_preserve_reward_geometry() {
+    use gymnasium_core::EnvParams;
+    use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
+
+    for bound in [0.0, std::f64::consts::PI, 4.0 * std::f64::consts::PI, 1.0e6] {
+        let params = PendulumParams {
+            gravity: 0.0,
+            reset_theta_bound: bound,
+            reset_thetadot_bound: 0.0,
+            ..PendulumParams::defaults()
+        };
+        let mut env =
+            WgpuResidentPendulum::try_new_with_params_on(8, 42, params, Default::default())
+                .expect("every declared reset-angle bound is admitted");
+        env.try_reset_device().expect("explicit reset");
+        if bound != 0.0 {
+            let observations = env.lane_observations().unwrap();
+            assert!(observations.iter().any(|obs| obs[1] > 0.0));
+            assert!(observations.iter().any(|obs| obs[1] < 0.0));
+        }
+        for step in 0..203 {
+            let first = assert_reward_matches_observed_angle(&mut env);
+            assert!(first.iter().all(|value| *value == u32::from(step == 200)));
+        }
+        env.set_lanes_params(&[
+            (
+                1,
+                PendulumParams {
+                    reset_theta_bound: 1.0e6,
+                    ..params
+                },
+            ),
+            (
+                2,
+                PendulumParams {
+                    reset_theta_bound: 0.0,
+                    ..params
+                },
+            ),
+        ])
+        .expect("retarget selected reset ranges");
+        env.try_reset_device()
+            .expect("reset after lane retargeting");
+        assert_reward_matches_observed_angle(&mut env);
+        assert_eq!(env.lane_observations().unwrap()[2], [1.0, 0.0, 0.0]);
+    }
+}
+
 #[test]
 fn wgpu_resident_pendulum_steps_and_autoresets() {
     let n = 16usize;

@@ -157,7 +157,6 @@ where
     fn write_record_batch(
         &mut self,
         batch: &RecordBatch,
-        env_id: &str,
         episode_count: usize,
     ) -> GymnasiumResult<()> {
         if batch.schema().as_ref() != self.schema.as_ref() {
@@ -176,7 +175,6 @@ where
         })?;
         tracing::debug!(
             format = "arrow",
-            env_id,
             episode_count,
             "trajectory batch write completed"
         );
@@ -252,7 +250,7 @@ where
                 ));
             }
             let record_batch = batch.to_arrow_record_batch_with_schema(Arc::clone(&self.schema))?;
-            self.write_record_batch(&record_batch, batch.metadata().env_id(), batch.len())
+            self.write_record_batch(&record_batch, batch.len())
         })();
         match result {
             Ok(()) => Ok(()),
@@ -362,14 +360,8 @@ pub fn summarize_arrow_ipc_with_limits(
             catch_arrow_dependency(&format!("validating Arrow batch {batch_index}"), || {
                 count_rows(&batch, &mut summary, &limits, batch_index)
             })??;
-        let env_id = schema
-            .metadata()
-            .get("gymnasium_rs.env_id")
-            .map(String::as_str)
-            .unwrap_or("");
         tracing::debug!(
             format = "arrow",
-            env_id,
             episode_count,
             "trajectory batch read completed"
         );

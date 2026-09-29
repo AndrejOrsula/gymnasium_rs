@@ -27,14 +27,31 @@ where
         self.data
     }
 
-    /// Absorb a ranked Burn tensor on ANY backend `B` into the dynamic-rank host
-    /// [`BurnTensor`] (`into_data` reads the tensor to host `TensorData`; a no-op move on
-    /// CPU/NdArray, a device→host read on a GPU backend).
+    /// Absorb a ranked Burn tensor into dynamic-rank host storage without
+    /// validating its dtype against `T`.
+    ///
+    /// This compatibility constructor reads device data to the host. A mismatched
+    /// dtype is rejected by later typed reads or ranked export. Prefer
+    /// [`Self::try_from_ranked`] to validate the imported data immediately.
     pub fn from_ranked<B: Backend, const D: usize>(tensor: ::burn::tensor::Tensor<B, D>) -> Self {
         Self {
             data: tensor.into_data(),
             _dtype: PhantomData,
         }
+    }
+
+    /// Read a ranked Burn tensor into validated dynamic-rank host storage.
+    ///
+    /// # Errors
+    ///
+    /// Returns an error if the host data cannot be interpreted as `T`, its shape
+    /// overflows, or its storage length does not match its shape.
+    pub fn try_from_ranked<B: Backend, const D: usize>(
+        tensor: ::burn::tensor::Tensor<B, D>,
+    ) -> Result<Self> {
+        let tensor = Self::from_ranked(tensor);
+        tensor.validate_data()?;
+        Ok(tensor)
     }
 
     /// Materialise the stored data as a ranked Burn tensor on backend `B`'s default device.
@@ -51,19 +68,26 @@ where
     ///
     /// # Errors
     ///
-    /// Returns an error when the stored dynamic rank does not match `D`.
+    /// Returns an error when `D` is zero, the stored rank does not match `D`,
+    /// `T` is not a floating element type, or the stored dtype/shape is invalid.
     pub fn into_ranked_on<B: Backend, const D: usize>(
         self,
         device: &B::Device,
     ) -> Result<::burn::tensor::Tensor<B, D>> {
-        if self.data.shape.len() != D {
-            return Err(GymnasiumError::ValueError(format!(
-                "Burn Tensor rank {D} cannot represent dynamic shape {:?}",
-                self.data.shape
-            )));
-        }
+        validate_ranked_shape::<D>(&self.data.shape)?;
+        let dtype = ranked_float_dtype::<T>()?;
+        self.validate_data()?;
+        Ok(::burn::tensor::Tensor::from_data(
+            self.data,
+            (device, dtype),
+        ))
+    }
 
-        Ok(::burn::tensor::Tensor::from_data(self.data, device))
+    fn validate_data(&self) -> Result<()> {
+        let values = self.data.as_slice::<T>().map_err(|err| {
+            GymnasiumError::TypeError(format!("failed to read Burn tensor values: {err:?}"))
+        })?;
+        validate_shape_data_len(&self.data.shape, values.len())
     }
 }
 
@@ -177,11 +201,18 @@ where
     }
 
     fn replace_from_vec(&mut self, data: Vec<T>) -> Result<()> {
+        let dtype = ranked_float_dtype::<T>()?;
+        if self.dtype() != dtype {
+            return Err(GymnasiumError::TypeError(format!(
+                "Burn tensor dtype {:?} does not match replacement dtype {dtype:?}",
+                self.dtype()
+            )));
+        }
         let shape = ::burn::tensor::Tensor::shape(self).dims::<D>().to_vec();
         validate_shape_data_len(&shape, data.len())?;
         let device = ::burn::tensor::Tensor::device(self);
         let data = ::burn::tensor::TensorData::new(data, shape);
-        *self = Self::from_data(data, &device);
+        *self = Self::from_data(data, (&device, dtype));
         Ok(())
     }
 }
@@ -193,8 +224,9 @@ where
 ///
 /// # Errors
 ///
-/// Returns an error when `shape` has the wrong rank, its element count
-/// overflows, or it does not match `data.len()`.
+/// Returns an error when `D` is zero, `shape` has the wrong rank, its element
+/// count overflows, it does not match `data.len()`, or `T` is not a floating
+/// element type. The tensor uses `T`'s dtype rather than the device default.
 pub fn burn_tensor_from_shape_vec_on<T, B, const D: usize>(
     shape: &[usize],
     data: Vec<T>,
@@ -204,15 +236,36 @@ where
     T: DType + ::burn::tensor::Element,
     B: Backend,
 {
+    validate_ranked_shape::<D>(shape)?;
+    let dtype = ranked_float_dtype::<T>()?;
+    validate_shape_data_len(shape, data.len())?;
+    let data = ::burn::tensor::TensorData::new(data, shape.to_vec());
+    Ok(::burn::tensor::Tensor::from_data(data, (device, dtype)))
+}
+
+fn validate_ranked_shape<const D: usize>(shape: &[usize]) -> Result<()> {
+    if D == 0 {
+        return Err(GymnasiumError::ValueError(
+            "Burn ranked tensors require at least one dimension".to_owned(),
+        ));
+    }
     if shape.len() != D {
         return Err(GymnasiumError::ValueError(format!(
             "Burn Tensor rank {D} cannot represent dynamic shape {shape:?}"
         )));
     }
 
-    validate_shape_data_len(shape, data.len())?;
-    let data = ::burn::tensor::TensorData::new(data, shape.to_vec());
-    Ok(::burn::tensor::Tensor::from_data(data, device))
+    Ok(())
+}
+
+fn ranked_float_dtype<T: ::burn::tensor::Element>() -> Result<::burn::tensor::DType> {
+    let dtype = T::dtype();
+    if !dtype.is_float() {
+        return Err(GymnasiumError::TypeError(format!(
+            "Burn floating tensor cannot store element dtype {dtype:?}"
+        )));
+    }
+    Ok(dtype)
 }
 
 fn validate_shape_data_len(shape: &[usize], data_len: usize) -> Result<()> {

@@ -673,6 +673,57 @@ def test_rust_vector_same_step_terminal_info_matches_latest_gymnasium_contract()
         envs.close()
 
 
+@pytest.mark.parametrize("num_envs", [1, 2])
+def test_same_step_simultaneous_terminal_observations_keep_worker_shape(num_envs):
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    envs = gymnasium_rs.make_vec(
+        "rs/classic_control/cart_pole",
+        num_envs=num_envs,
+        seed=[11] * num_envs,
+        auto_reset_mode=gym.vector.AutoresetMode.SAME_STEP,
+    )
+    reference = gymnasium_rs.make_vec(
+        "rs/classic_control/cart_pole",
+        num_envs=num_envs,
+        seed=[11] * num_envs,
+        auto_reset_mode=gym.vector.AutoresetMode.DISABLED,
+    )
+    try:
+        envs.reset()
+        reference.reset()
+        actions = np.ones(num_envs, dtype=np.int64)
+        for _ in range(1_000):
+            observations, rewards, terminated, truncated, infos = envs.step(actions)
+            terminal, ref_rewards, ref_terminated, ref_truncated, _ = reference.step(
+                actions
+            )
+            np.testing.assert_array_equal(rewards, ref_rewards)
+            np.testing.assert_array_equal(terminated, ref_terminated)
+            np.testing.assert_array_equal(truncated, ref_truncated)
+            done = np.logical_or(terminated, truncated)
+            if np.any(done):
+                break
+        else:
+            pytest.fail("CartPole did not terminate under repeated action 1")
+
+        assert np.all(done), "identically seeded lanes must finish together"
+        assert infos["final_obs"].shape == (num_envs,)
+        assert infos["final_obs"].dtype == object
+        np.testing.assert_array_equal(infos["_final_obs"], done)
+        np.testing.assert_array_equal(infos["_final_info"], done)
+        for lane, final_observation in enumerate(infos["final_obs"]):
+            assert final_observation.shape == (4,)
+            assert final_observation.dtype == np.float32
+            np.testing.assert_array_equal(final_observation, terminal[lane])
+        expected_reset, _ = reference.reset()
+        np.testing.assert_array_equal(observations, expected_reset)
+    finally:
+        envs.close()
+        reference.close()
+
+
 def test_vector_invalid_action_shape_becomes_python_value_error():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")

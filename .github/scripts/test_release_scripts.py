@@ -3,13 +3,18 @@
 
 from __future__ import annotations
 
+import base64
+import csv
+import hashlib
 import io
+import json
 import os
 import shutil
 import subprocess
 import tarfile
 import tempfile
 import unittest
+import zipfile
 from pathlib import Path
 from unittest.mock import patch
 
@@ -17,6 +22,7 @@ from cargo_test_hook import isolated_environment
 from check_release_artifacts import (
     _target_for_platform,
     validate_sdist,
+    validate_wheel,
 )
 from check_release_version import (
     WORKSPACE_CRATES,
@@ -33,6 +39,9 @@ REQUIRED_SDIST_MEMBERS = (
     f"{ROOT_NAME}/pyproject.toml",
     f"{ROOT_NAME}/crates/gymnasium_py/python/gymnasium_rs/__init__.py",
 )
+WHEEL_NAME = f"gymnasium_rs-{VERSION}-cp310-cp310-manylinux_2_28_x86_64.whl"
+WHEEL_INFO_DIR = f"gymnasium_rs-{VERSION}.dist-info"
+WHEEL_RECORD_NAME = f"{WHEEL_INFO_DIR}/RECORD"
 
 
 def _regular(name: str, data: bytes = b"payload") -> tuple[tarfile.TarInfo, bytes]:
@@ -82,6 +91,73 @@ def _copy_workspace_metadata(source_root: Path, destination: Path) -> Path:
             encoding="utf-8",
         )
     return root
+
+
+def _wheel_payloads() -> dict[str, bytes]:
+    return {
+        "gymnasium_rs/__init__.py": b"__version__ = '0.1.0'\n",
+        "gymnasium_rs/_gymnasium_rs.so": b"native extension\n",
+        "gymnasium_rs/empty.dat": b"",
+        f"{WHEEL_INFO_DIR}/METADATA": (
+            b"Metadata-Version: 2.1\n"
+            b"Name: gymnasium_rs\n"
+            b"Version: 0.1.0\n"
+            b"Requires-Python: >=3.10\n"
+            b"Requires-Dist: gymnasium>=1.3.0,<2.0\n"
+        ),
+        f"{WHEEL_INFO_DIR}/WHEEL": (
+            b"Wheel-Version: 1.0\n"
+            b"Generator: release-script-test\n"
+            b"Root-Is-Purelib: false\n"
+            b"Tag: cp310-cp310-manylinux_2_28_x86_64\n"
+        ),
+        f"{WHEEL_INFO_DIR}/licenses/LICENSE-APACHE": b"Apache\n",
+        f"{WHEEL_INFO_DIR}/licenses/LICENSE-MIT": b"MIT\n",
+        f"{WHEEL_INFO_DIR}/sboms/gymnasium_py.cyclonedx.json": json.dumps(
+            {"metadata": {"component": {"name": "gymnasium_py", "version": VERSION}}}
+        ).encode("utf-8"),
+    }
+
+
+def _wheel_record_rows(
+    payloads: dict[str, bytes], algorithms: dict[str, str] | None = None
+) -> list[list[str]]:
+    algorithms = algorithms or {}
+    rows = []
+    for name, data in payloads.items():
+        algorithm = algorithms.get(name, "sha256")
+        digest = hashlib.new(algorithm, data).digest()
+        encoded = base64.urlsafe_b64encode(digest).decode("ascii").rstrip("=")
+        rows.append([name, f"{algorithm}={encoded}", str(len(data))])
+    rows.append([WHEEL_RECORD_NAME, "", ""])
+    return rows
+
+
+def _csv_bytes(rows: list[list[str]]) -> bytes:
+    contents = io.StringIO(newline="")
+    csv.writer(contents, lineterminator="\n").writerows(rows)
+    return contents.getvalue().encode("utf-8")
+
+
+def _write_wheel(
+    path: Path,
+    *,
+    record_rows: list[list[str]] | None = None,
+    record_bytes: bytes | None = None,
+    algorithms: dict[str, str] | None = None,
+) -> None:
+    payloads = _wheel_payloads()
+    if record_bytes is None:
+        rows = (
+            _wheel_record_rows(payloads, algorithms)
+            if record_rows is None
+            else record_rows
+        )
+        record_bytes = _csv_bytes(rows)
+    with zipfile.ZipFile(path, mode="w", compression=zipfile.ZIP_DEFLATED) as archive:
+        for name, data in payloads.items():
+            archive.writestr(name, data)
+        archive.writestr(WHEEL_RECORD_NAME, record_bytes)
 
 
 class ReleaseScriptTests(unittest.TestCase):
@@ -153,6 +229,115 @@ class ReleaseScriptTests(unittest.TestCase):
             with self.subTest(platform_tag=platform_tag):
                 with self.assertRaises(ValueError):
                     _target_for_platform(platform_tag)
+
+    def test_wheel_record_accepts_strong_hashes_and_empty_payload(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            path = Path(temp) / WHEEL_NAME
+            payloads = _wheel_payloads()
+            algorithms = {
+                "gymnasium_rs/__init__.py": "sha3_256",
+                "gymnasium_rs/_gymnasium_rs.so": "sha512",
+                "gymnasium_rs/empty.dat": "blake2s",
+                f"{WHEEL_INFO_DIR}/METADATA": "sha384",
+                f"{WHEEL_INFO_DIR}/WHEEL": "blake2b",
+            }
+            _write_wheel(path, algorithms=algorithms)
+            self.assertEqual(
+                validate_wheel(path, VERSION, "linux-x86_64"), "linux-x86_64"
+            )
+
+    def test_wheel_record_rejects_duplicate_missing_and_extra_rows(self) -> None:
+        payloads = _wheel_payloads()
+        valid_rows = _wheel_record_rows(payloads)
+        cases = {
+            "duplicate": valid_rows + [valid_rows[0][:]],
+            "missing": valid_rows[1:],
+            "extra": valid_rows + [["gymnasium_rs/ghost", "sha256=AAAA", "0"]],
+        }
+        for case, rows in cases.items():
+            with self.subTest(case=case):
+                with tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_release_test_"
+                ) as temp:
+                    path = Path(temp) / WHEEL_NAME
+                    _write_wheel(path, record_rows=rows)
+                    with self.assertRaisesRegex(ValueError, "RECORD"):
+                        validate_wheel(path, VERSION, "linux-x86_64")
+
+    def test_wheel_record_rejects_malformed_rows_encoding_and_hashes(self) -> None:
+        payloads = _wheel_payloads()
+        valid_rows = _wheel_record_rows(payloads)
+        malformed = {
+            "short-row": _csv_bytes([valid_rows[0][:2]] + valid_rows[1:]),
+            "long-row": _csv_bytes([valid_rows[0] + ["extra"]] + valid_rows[1:]),
+            "weak-algorithm": _csv_bytes(
+                [[valid_rows[0][0], "sha1=AAAA", valid_rows[0][2]]] + valid_rows[1:]
+            ),
+            "padded-digest": _csv_bytes(
+                [
+                    [
+                        valid_rows[0][0],
+                        f"sha256={valid_rows[0][1].split('=', 1)[1]}=",
+                        valid_rows[0][2],
+                    ]
+                ]
+                + valid_rows[1:]
+            ),
+            "negative-size": _csv_bytes(
+                [[valid_rows[0][0], valid_rows[0][1], "-1"]] + valid_rows[1:]
+            ),
+            "signed-size": _csv_bytes(
+                [[valid_rows[0][0], valid_rows[0][1], "+1"]] + valid_rows[1:]
+            ),
+            "nondigit-size": _csv_bytes(
+                [[valid_rows[0][0], valid_rows[0][1], "1.0"]] + valid_rows[1:]
+            ),
+            "empty-hash": _csv_bytes(
+                [[valid_rows[0][0], "", valid_rows[0][2]]] + valid_rows[1:]
+            ),
+            "malformed-quote": b'"unterminated\n' + _csv_bytes(valid_rows),
+            "invalid-encoding": b"\xff\n",
+        }
+        for case, record_bytes in malformed.items():
+            with self.subTest(case=case):
+                with tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_release_test_"
+                ) as temp:
+                    path = Path(temp) / WHEEL_NAME
+                    _write_wheel(path, record_bytes=record_bytes)
+                    with self.assertRaises(ValueError):
+                        validate_wheel(path, VERSION, "linux-x86_64")
+
+    def test_wheel_record_rejects_wrong_digest_and_size(self) -> None:
+        payloads = _wheel_payloads()
+        for field in ("digest", "size"):
+            with self.subTest(field=field):
+                rows = _wheel_record_rows(payloads)
+                if field == "digest":
+                    wrong = (
+                        base64.urlsafe_b64encode(b"\x00" * 32)
+                        .decode("ascii")
+                        .rstrip("=")
+                    )
+                    rows[0][1] = f"sha256={wrong}"
+                else:
+                    rows[0][2] = str(len(payloads[rows[0][0]]) + 1)
+                with tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_release_test_"
+                ) as temp:
+                    path = Path(temp) / WHEEL_NAME
+                    _write_wheel(path, record_rows=rows)
+                    with self.assertRaisesRegex(ValueError, "RECORD"):
+                        validate_wheel(path, VERSION, "linux-x86_64")
+
+    def test_wheel_record_requires_empty_self_record_fields(self) -> None:
+        rows = _wheel_record_rows(_wheel_payloads())
+        rows[-1] = [WHEEL_RECORD_NAME, "sha256=AAAA", "0"]
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            path = Path(temp) / WHEEL_NAME
+            _write_wheel(path, record_rows=rows)
+            with self.assertRaisesRegex(ValueError, "RECORD"):
+                validate_wheel(path, VERSION, "linux-x86_64")
 
     def test_valid_sdist_passes_without_extraction(self) -> None:
         with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:

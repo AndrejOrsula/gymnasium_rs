@@ -6,14 +6,16 @@ use std::{
     fmt::Debug,
     future::Future,
     pin::Pin,
-    sync::Arc,
+    sync::{Arc, OnceLock},
     task::{Context, Poll, Wake, Waker},
     thread,
     time::{Duration, Instant},
 };
 
 use cubecl::prelude::*;
-use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+use cubecl::wgpu::{
+    init_device, init_setup, AutoGraphicsApi, RuntimeOptions, WgpuDevice, WgpuRuntime,
+};
 use gymnasium_core::{
     CubeClWgpuBuffer, DeviceDType, EnvironmentOperation, GymnasiumError, GymnasiumResult,
     MutationDisposition,
@@ -26,6 +28,17 @@ use gymnasium_envs::{
 
 struct ThreadWaker {
     thread: thread::Thread,
+}
+
+/// Every test initializes this before constructing environments. The two registered clients
+/// share one selected physical setup, so mismatch coverage needs no second adapter or CPU ICD.
+fn init_test_clients() -> &'static WgpuDevice {
+    static FOREIGN_DEVICE: OnceLock<WgpuDevice> = OnceLock::new();
+    FOREIGN_DEVICE.get_or_init(|| {
+        let setup =
+            init_setup::<AutoGraphicsApi>(&WgpuDevice::default(), RuntimeOptions::default());
+        init_device(setup, RuntimeOptions::default())
+    })
 }
 
 impl Wake for ThreadWaker {
@@ -97,20 +110,13 @@ fn raw_lease(
     bytes: &[u8],
     shape: Vec<usize>,
     dtype: DeviceDType,
-    metadata_device: WgpuDevice,
+    device: WgpuDevice,
 ) -> CubeClWgpuBuffer {
-    let allocation_device = WgpuDevice::default();
-    let client = WgpuRuntime::client(&allocation_device);
-    // SAFETY: the handle is allocated by the default WGPU client. Tests intentionally vary the
-    // recorded dtype, shape, and device to exercise the producer-side admission checks before
-    // any provider kernel can bind this metadata.
+    let client = WgpuRuntime::client(&device);
+    // SAFETY: the handle is allocated by the client for the recorded `device`. Shape/dtype
+    // mismatches describe valid byte extents; foreign-device cases use the actual other client.
     unsafe {
-        CubeClWgpuBuffer::try_from_handle(
-            client.create_from_slice(bytes),
-            shape,
-            dtype,
-            metadata_device,
-        )
+        CubeClWgpuBuffer::try_from_handle(client.create_from_slice(bytes), shape, dtype, device)
     }
     .expect("test action lease byte extent")
 }
@@ -677,7 +683,7 @@ fn pixel_invalid_actions<E: ResidentPixelEnv>(
                 u32::as_bytes(&valid),
                 vec![lanes],
                 DeviceDType::U32,
-                WgpuDevice::Cpu,
+                init_test_clients().clone(),
             ),
         ),
         (
@@ -775,7 +781,7 @@ fn continuous_invalid_actions<E: ResidentContinuousEnv>(
                 f32::as_bytes(&valid),
                 shape.clone(),
                 DeviceDType::F32,
-                WgpuDevice::Cpu,
+                init_test_clients().clone(),
             ),
         ),
         ("NaN", f32_lease(&nan, shape.clone())),
@@ -887,6 +893,7 @@ fn drop_before_poll_continuous<E: ResidentContinuousEnv>(label: &str, seed: u64,
 
 #[test]
 fn native_sync_async_parity_covers_all_resident_families_and_shapes() {
+    init_test_clients();
     for &seed in &[7_u64, 71_u64] {
         for &lanes in &[1_usize, 3_usize] {
             pixel_parity::<WgpuResidentCartPole, _>("CartPole", seed, lanes, cartpole_state);
@@ -904,6 +911,7 @@ fn native_sync_async_parity_covers_all_resident_families_and_shapes() {
 
 #[test]
 fn native_sync_async_validation_preserves_state_and_rng_for_all_families() {
+    init_test_clients();
     pixel_validation::<WgpuResidentCartPole, _>("CartPole", 101, 3, cartpole_state);
     pixel_validation::<WgpuResidentFlappy, _>("Flappy", 103, 3, flappy_state);
     continuous_validation::<WgpuResidentPendulum>("Pendulum", 107, 3);
@@ -913,6 +921,7 @@ fn native_sync_async_validation_preserves_state_and_rng_for_all_families() {
 
 #[test]
 fn native_async_terminal_and_horizon_reset_parity() {
+    init_test_clients();
     pixel_terminal_parity::<WgpuResidentCartPole, _>(
         "CartPole",
         121,
@@ -934,6 +943,7 @@ fn native_async_terminal_and_horizon_reset_parity() {
 
 #[test]
 fn native_async_cancellation_and_default_capability_are_safe() {
+    init_test_clients();
     drop_before_poll_pixel::<WgpuResidentCartPole, _>("CartPole", 127, 2, cartpole_state);
     drop_before_poll_pixel::<WgpuResidentFlappy, _>("Flappy", 127, 2, flappy_state);
     drop_before_poll_continuous::<WgpuResidentPendulum>("Pendulum", 127, 2);

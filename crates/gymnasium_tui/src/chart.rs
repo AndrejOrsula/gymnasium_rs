@@ -135,6 +135,18 @@ impl<'a> TrendChart<'a> {
             raw_series.push((name, points));
         }
 
+        let finite_threshold = self
+            .threshold
+            .as_ref()
+            .filter(|threshold| threshold.value.is_finite());
+        if let Some(threshold) = finite_threshold {
+            extend_extrema(&mut y_extrema, threshold.value);
+        }
+        let raw_y_bounds = padded_bounds(y_extrema);
+        let y_labels = axis_labels(raw_y_bounds);
+        let y_scale = plot_scale(raw_y_bounds);
+        let y_bounds = raw_y_bounds.map(|value| value / y_scale);
+
         let x_origin = exact_x_extrema.map_or(0, |(minimum, _)| minimum);
         let mut x_extrema = None;
         let series = raw_series
@@ -145,29 +157,20 @@ impl<'a> TrendChart<'a> {
                     .map(|point| {
                         let x = point.x.saturating_sub(x_origin) as f64;
                         extend_extrema(&mut x_extrema, x);
-                        (x, point.value)
+                        (x, point.value / y_scale)
                     })
                     .collect();
                 PreparedSeries { name, points }
             })
             .collect();
 
-        let finite_threshold = self
-            .threshold
-            .as_ref()
-            .filter(|threshold| threshold.value.is_finite());
-        if let Some(threshold) = finite_threshold {
-            extend_extrema(&mut y_extrema, threshold.value);
-        }
-
         let x_bounds = padded_bounds(x_extrema);
         let x_labels = exact_x_axis_labels(exact_x_extrema, x_bounds);
-        let y_bounds = padded_bounds(y_extrema);
         let threshold = finite_threshold.map(|threshold| PreparedThreshold {
             name: format!("threshold: {}", threshold.label),
             points: [
-                (x_bounds[0], threshold.value),
-                (x_bounds[1], threshold.value),
+                (x_bounds[0], threshold.value / y_scale),
+                (x_bounds[1], threshold.value / y_scale),
             ],
         });
 
@@ -177,6 +180,7 @@ impl<'a> TrendChart<'a> {
             x_bounds,
             x_labels,
             y_bounds,
+            y_labels,
             warnings: self.warning_count(),
         }
     }
@@ -237,7 +241,7 @@ impl Widget for &TrendChart<'_> {
         let y_axis = Axis::default()
             .title("value")
             .bounds(prepared.y_bounds)
-            .labels(axis_labels(prepared.y_bounds));
+            .labels(prepared.y_labels.clone());
         Chart::new(datasets)
             .block(Block::default().title(title).borders(Borders::ALL))
             .x_axis(x_axis)
@@ -266,6 +270,7 @@ struct PreparedChart {
     x_bounds: [f64; 2],
     x_labels: [String; 3],
     y_bounds: [f64; 2],
+    y_labels: [String; 3],
     warnings: u64,
 }
 
@@ -305,6 +310,22 @@ fn finite_ordered_bounds(lower: f64, upper: f64) -> [f64; 2] {
         [lower, upper]
     } else {
         [0.0, 1.0]
+    }
+}
+
+fn plot_scale(bounds: [f64; 2]) -> f64 {
+    let magnitude = bounds[0].abs().max(bounds[1].abs());
+    // Ratatui multiplies a coordinate difference by the raster extent before
+    // dividing by the span. Braille uses up to four dots per u16-sized cell
+    // axis, and a difference can reach twice the largest coordinate magnitude.
+    // Normalize unsafe ranges only, retaining ordinary plots' exact geometry.
+    // Subnormal spans also need normalization to avoid underflow in mapping.
+    if magnitude > f64::MAX / (8.0 * f64::from(u16::MAX))
+        || bounds[1] - bounds[0] < f64::MIN_POSITIVE
+    {
+        magnitude
+    } else {
+        1.0
     }
 }
 
@@ -508,5 +529,79 @@ mod tests {
         ] {
             assert_eq!(render(&chart, area), render(&chart, area));
         }
+    }
+
+    #[test]
+    fn finite_extreme_charts_keep_a_visible_vertical_range() {
+        for (name, samples) in [
+            ("opposite", [-f64::MAX, 0.0, f64::MAX]),
+            ("positive", [f64::MAX / 8.0, f64::MAX / 4.0, f64::MAX / 2.0]),
+            (
+                "negative",
+                [-f64::MAX / 2.0, -f64::MAX / 4.0, -f64::MAX / 8.0],
+            ),
+            ("subnormal", [0.0, f64::from_bits(1), f64::from_bits(2)]),
+        ] {
+            let values = scalar(
+                &[name],
+                name,
+                &[(0, samples[0]), (1, samples[1]), (2, samples[2])],
+            );
+            let area = Rect::new(0, 0, 80, 20);
+            let buffer = render(&TrendChart::new([&values]), area);
+            println!(
+                "CAPTURE chart_{name}\n{}END_CAPTURE",
+                buffer_to_string(&buffer)
+            );
+            let plotted_rows = (area.top()..area.bottom())
+                .filter(|&y| {
+                    (area.left()..area.right()).any(|x| {
+                        let cell = &buffer[(x, y)];
+                        cell.fg == Color::Cyan
+                            && cell
+                                .symbol()
+                                .chars()
+                                .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))
+                    })
+                })
+                .collect::<Vec<_>>();
+            let (Some(first), Some(last)) = (plotted_rows.first(), plotted_rows.last()) else {
+                panic!("{name} chart lost every plotted point");
+            };
+            assert!(
+                last - first >= area.height / 2,
+                "{name} plotted rows collapsed: {plotted_rows:?}"
+            );
+            assert_eq!(values.latest().unwrap().value, samples[2]);
+        }
+    }
+
+    #[test]
+    fn extreme_threshold_and_series_share_plot_coordinates_and_original_labels() {
+        let values = scalar(&["metric"], "metric", &[(0, -f64::MAX), (1, 0.0)]);
+        let chart = TrendChart::new([&values]).threshold("limit", f64::MAX);
+        let buffer = render(&chart, Rect::new(0, 0, 80, 20));
+        let text = buffer_to_string(&buffer);
+        println!("CAPTURE chart_threshold\n{text}END_CAPTURE");
+        assert!(text.contains("-1.8e308"), "original lower label missing");
+        assert!(text.contains("1.8e308"), "original upper label missing");
+        let plotted = |y: u16, color| {
+            (0..80).any(|x| {
+                let cell = &buffer[(x, y)];
+                cell.fg == color
+                    && cell
+                        .symbol()
+                        .chars()
+                        .any(|ch| ('\u{2801}'..='\u{28ff}').contains(&ch))
+            })
+        };
+        assert!(
+            (12..18).any(|y| plotted(y, Color::Cyan)),
+            "negative series lost lower-half geometry"
+        );
+        assert!(
+            (1..7).any(|y| plotted(y, Color::Yellow)),
+            "threshold lost upper-half geometry"
+        );
     }
 }

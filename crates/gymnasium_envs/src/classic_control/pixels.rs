@@ -27,6 +27,54 @@
 
 use gymnasium_core::{GymnasiumError, GymnasiumResult, RenderFrame};
 
+/// Pure layout admission shared with resident helpers before they ask a provider to render.
+pub(crate) struct LeaseLayout {
+    plane: usize,
+    per_lane: usize,
+    elements: usize,
+    rgb_bytes: usize,
+}
+
+impl LeaseLayout {
+    pub(crate) fn try_new(
+        num_envs: usize,
+        channels: usize,
+        height: usize,
+        width: usize,
+    ) -> GymnasiumResult<Self> {
+        if num_envs == 0 || channels == 0 || height == 0 || width == 0 {
+            return Err(GymnasiumError::ValueError(format!(
+                "resident pixel lease needs a non-degenerate [N, C, H, W] shape, got \
+                 [{num_envs}, {channels}, {height}, {width}]"
+            )));
+        }
+        if !matches!(channels, 1..=3) {
+            return Err(GymnasiumError::ValueError(format!(
+                "resident pixel lease has no component mapping for {channels} channels; 1 \
+                 (grayscale), 2 (luminance plus tint), and 3 (rgb) are defined"
+            )));
+        }
+        let plane = height.checked_mul(width).ok_or_else(|| {
+            GymnasiumError::ValueError("resident pixel lease plane size overflows".to_string())
+        })?;
+        let per_lane = plane.checked_mul(channels).ok_or_else(|| {
+            GymnasiumError::ValueError("resident pixel lease lane size overflows".to_string())
+        })?;
+        let elements = per_lane.checked_mul(num_envs).ok_or_else(|| {
+            GymnasiumError::ValueError("resident pixel lease length overflows".to_string())
+        })?;
+        let rgb_bytes = plane.checked_mul(3).ok_or_else(|| {
+            GymnasiumError::ValueError("resident pixel RGB frame size overflows".to_string())
+        })?;
+        Ok(Self {
+            plane,
+            per_lane,
+            elements,
+            rgb_bytes,
+        })
+    }
+}
+
 /// Convert one already-read `[N, C, H, W]` pixel lease into one frame per lane.
 ///
 /// # Errors
@@ -41,27 +89,12 @@ pub fn lease_frames(
     height: usize,
     width: usize,
 ) -> GymnasiumResult<Vec<RenderFrame>> {
-    if num_envs == 0 || channels == 0 || height == 0 || width == 0 {
-        return Err(GymnasiumError::ValueError(format!(
-            "resident pixel lease needs a non-degenerate [N, C, H, W] shape, got \
-             [{num_envs}, {channels}, {height}, {width}]"
-        )));
-    }
-    if !matches!(channels, 1..=3) {
-        return Err(GymnasiumError::ValueError(format!(
-            "resident pixel lease has no component mapping for {channels} channels; 1 \
-             (grayscale), 2 (luminance plus tint), and 3 (rgb) are defined"
-        )));
-    }
-    let plane = height.checked_mul(width).ok_or_else(|| {
-        GymnasiumError::ValueError("resident pixel lease plane size overflows".to_string())
-    })?;
-    let per_lane = plane.checked_mul(channels).ok_or_else(|| {
-        GymnasiumError::ValueError("resident pixel lease lane size overflows".to_string())
-    })?;
-    let expected = per_lane.checked_mul(num_envs).ok_or_else(|| {
-        GymnasiumError::ValueError("resident pixel lease length overflows".to_string())
-    })?;
+    let LeaseLayout {
+        plane,
+        per_lane,
+        elements: expected,
+        rgb_bytes,
+    } = LeaseLayout::try_new(num_envs, channels, height, width)?;
     if values.len() != expected {
         return Err(GymnasiumError::ValueError(format!(
             "resident pixel lease length mismatch: expected {expected} values for \
@@ -73,7 +106,7 @@ pub fn lease_frames(
     let mut frames = Vec::with_capacity(num_envs);
     for lane in 0..num_envs {
         let lane_values = &values[lane * per_lane..(lane + 1) * per_lane];
-        let mut data = Vec::with_capacity(plane * 3);
+        let mut data = Vec::with_capacity(rgb_bytes);
         for pixel in 0..plane {
             let first = lane_values[pixel];
             let (r, g, b) = match channels {

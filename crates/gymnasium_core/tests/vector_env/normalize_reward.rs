@@ -1,6 +1,6 @@
 //! `VectorNormalizeReward`: shared reward statistics with per-lane discounted-return accumulators — scalar equivalence, autoreset skip policy, width guards, non-finite rejection, and state round-trips.
 
-use gymnasium_core::wrappers::normalize_reward::NormalizeReward;
+use gymnasium_core::wrappers::normalize_reward::{NormalizeReward, NormalizeRewardState};
 use gymnasium_core::wrappers::vector::{VectorWrapper, WrappedVectorEnv};
 use gymnasium_core::wrappers::vector_normalize_reward::{
     VectorNormalizeReward, VectorNormalizeRewardState,
@@ -15,6 +15,334 @@ use crate::{
     actions, error_string, scalar_action, single_worker_env, split_env, CounterEnv,
     NativeCounterVectorEnv,
 };
+
+#[test]
+fn malformed_reward_steps_preserve_fresh_and_restored_state_in_both_modes() {
+    for update in [false, true] {
+        for restored in [false, true] {
+            for defect in 0..3 {
+                let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+                env.reset(VectorResetOptions::new()).unwrap();
+                let mut step = env.step(actions(&[0, 0])).unwrap();
+                match defect {
+                    0 => {
+                        let mut other = single_worker_env(10, VectorAutoResetMode::Disabled);
+                        other.reset(VectorResetOptions::new()).unwrap();
+                        step = other.step(actions(&[0])).unwrap();
+                    }
+                    1 => {
+                        step.auto_reset_mask[1] = true;
+                    }
+                    2 => {
+                        step.terminations.pop();
+                    }
+                    _ => unreachable!(),
+                }
+                let mut wrapper = VectorNormalizeReward::new();
+                wrapper.set_update_running_mean(update);
+                if restored {
+                    wrapper
+                        .set_state(VectorNormalizeRewardState {
+                            discounted_returns: vec![3.0, 6.0],
+                            mean: 0.0,
+                            m2: 4.0,
+                            count: 2,
+                        })
+                        .unwrap();
+                }
+                let before = wrapper.state();
+                let rewards = step.rewards.clone();
+                let infos = step.infos.clone();
+                assert!(
+                    wrapper.wrap_step_return(&env, &mut step).is_err(),
+                    "defect {defect}, restored {restored}, update {update}"
+                );
+                assert_eq!(wrapper.state(), before);
+                assert_eq!(step.rewards, rewards);
+                assert_eq!(step.infos, infos);
+            }
+        }
+    }
+}
+
+#[test]
+fn malformed_reward_resets_preserve_fresh_and_restored_state_in_both_modes() {
+    for update in [false, true] {
+        for restored in [false, true] {
+            for defect in 0..2 {
+                let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+                let mut reset = env.reset(VectorResetOptions::new()).unwrap();
+                match defect {
+                    0 => {
+                        reset.infos = VectorInfo::new(1);
+                    }
+                    1 => {
+                        let mut other = single_worker_env(10, VectorAutoResetMode::Disabled);
+                        reset = other.reset(VectorResetOptions::new()).unwrap();
+                    }
+                    _ => unreachable!(),
+                }
+                let mut wrapper = VectorNormalizeReward::new();
+                wrapper.set_update_running_mean(update);
+                if restored {
+                    wrapper
+                        .set_state(VectorNormalizeRewardState {
+                            discounted_returns: vec![3.0, 6.0],
+                            mean: 0.0,
+                            m2: 4.0,
+                            count: 2,
+                        })
+                        .unwrap();
+                }
+                let before = wrapper.state();
+                let infos = reset.infos.clone();
+                assert!(
+                    wrapper.wrap_reset_return(&env, &mut reset).is_err(),
+                    "defect {defect}, restored {restored}, update {update}"
+                );
+                assert_eq!(wrapper.state(), before);
+                assert_eq!(reset.infos, infos);
+            }
+        }
+    }
+}
+
+#[test]
+fn next_step_reset_clears_restored_reward_accumulator_only_after_batch_admission() {
+    for update in [false, true] {
+        let mut env = split_env(1, 10, VectorAutoResetMode::NextStep);
+        env.reset(VectorResetOptions::new()).unwrap();
+        env.step(actions(&[0, 0])).unwrap();
+        let mut step = env.step(actions(&[0, 0])).unwrap();
+        assert_eq!(step.auto_reset_mask, vec![true, false]);
+        step.rewards = vec![9.0, f32::NAN];
+
+        let mut wrapper = VectorNormalizeReward::new();
+        wrapper.set_update_running_mean(update);
+        wrapper
+            .set_state(VectorNormalizeRewardState {
+                discounted_returns: vec![3.0, 6.0],
+                mean: 0.0,
+                m2: 4.0,
+                count: 2,
+            })
+            .unwrap();
+        let before = wrapper.state();
+        assert!(wrapper.wrap_step_return(&env, &mut step).is_err());
+        assert_eq!(wrapper.state(), before);
+        assert_eq!(step.rewards[0], 9.0);
+        assert!(step.rewards[1].is_nan());
+
+        step.rewards[1] = 2.0;
+        wrapper.wrap_step_return(&env, &mut step).unwrap();
+        assert_eq!(step.rewards[0], 9.0, "synthetic rewards stay unscaled");
+        assert_eq!(wrapper.discounted_returns()[0], 0.0);
+        if update {
+            assert_eq!(wrapper.discounted_returns()[1], 6.0 * 0.99 + 2.0);
+            assert_eq!(wrapper.count(), 3);
+        } else {
+            assert_eq!(
+                wrapper.state(),
+                VectorNormalizeRewardState {
+                    discounted_returns: vec![0.0, 6.0],
+                    ..before
+                }
+            );
+        }
+    }
+}
+
+#[test]
+fn frozen_vector_reward_matches_scalar_scale_across_all_autoreset_modes() {
+    for mode in [
+        VectorAutoResetMode::Disabled,
+        VectorAutoResetMode::NextStep,
+        VectorAutoResetMode::SameStep,
+    ] {
+        let mut normalizer = VectorNormalizeReward::new()
+            .with_gamma(0.5)
+            .with_epsilon(1.0);
+        normalizer
+            .set_state(VectorNormalizeRewardState {
+                discounted_returns: vec![9.0, 8.0],
+                mean: 7.0,
+                m2: 6.0,
+                count: 2,
+            })
+            .unwrap();
+        assert!(normalizer.update_running_mean());
+        let initial = normalizer.state();
+        normalizer.set_update_running_mean(true);
+        assert_eq!(normalizer.state(), initial);
+        normalizer.set_update_running_mean(false);
+        let frozen = normalizer.state();
+        assert_eq!(frozen.discounted_returns, vec![0.0; 2]);
+        let mut vector = WrappedVectorEnv::new(split_env(2, 10, mode), normalizer);
+        let scalar_env = CounterEnv::with(0, 10).unwrap();
+        let mut scalar = NormalizeReward::<CounterEnv>::new().with_epsilon(1.0);
+        scalar
+            .set_state(NormalizeRewardState {
+                discounted_return: 9.0,
+                mean: 7.0,
+                m2: 6.0,
+                count: 2,
+            })
+            .unwrap();
+        scalar.set_update_running_mean(false);
+        vector.reset(VectorResetOptions::new()).unwrap();
+        for index in 1..=3 {
+            if index == 3 && mode == VectorAutoResetMode::Disabled {
+                vector
+                    .reset(VectorResetOptions::new().with_reset_mask(vec![true, false]))
+                    .unwrap();
+            }
+            let step = vector.step(actions(&[0, 0])).unwrap();
+            let first_raw = if index < 3 {
+                index as f32
+            } else if mode == VectorAutoResetMode::NextStep {
+                0.0
+            } else {
+                1.0
+            };
+            let mut scalar_reward = first_raw;
+            scalar.wrap_reward(&scalar_env, &mut scalar_reward).unwrap();
+            assert_eq!(step.rewards[0].to_bits(), scalar_reward.to_bits());
+            assert_eq!(step.rewards[1], index as f32 / 2.0);
+            assert_eq!(vector.wrapper.state(), frozen);
+            assert!(!vector.wrapper.update_running_mean());
+        }
+        vector.wrapper.set_update_running_mean(true);
+        let step = vector.step(actions(&[0, 0])).unwrap();
+        assert!(step.rewards.iter().all(|value| value.is_finite()));
+        assert_eq!(vector.wrapper.count(), 4);
+        assert_eq!(
+            vector.wrapper.discounted_returns()[1],
+            4.0,
+            "training must start a new return segment after evaluation"
+        );
+    }
+}
+
+#[test]
+fn frozen_vector_reward_partial_resets_clear_only_selected_restored_accumulators() {
+    let mut vector = WrappedVectorEnv::new(
+        split_env(10, 10, VectorAutoResetMode::Disabled),
+        VectorNormalizeReward::new(),
+    );
+    vector.reset(VectorResetOptions::new()).unwrap();
+    vector.wrapper.set_update_running_mean(false);
+    let state = VectorNormalizeRewardState {
+        discounted_returns: vec![9.0, 8.0],
+        mean: 7.0,
+        m2: 6.0,
+        count: 2,
+    };
+    vector.wrapper.set_state(state.clone()).unwrap();
+    assert!(!vector.wrapper.update_running_mean());
+    vector.wrapper.set_update_running_mean(false);
+    assert_eq!(vector.wrapper.state(), state);
+    vector
+        .reset(VectorResetOptions::new().with_reset_mask(vec![true, false]))
+        .unwrap();
+    let expected = VectorNormalizeRewardState {
+        discounted_returns: vec![0.0, 8.0],
+        ..state
+    };
+    assert_eq!(vector.wrapper.state(), expected);
+    let mut step = vector.env.step(actions(&[0, 0])).unwrap();
+    step.truncations[1] = true;
+    vector
+        .wrapper
+        .wrap_step_return(&vector.env, &mut step)
+        .unwrap();
+    assert_eq!(
+        vector.wrapper.state(),
+        VectorNormalizeRewardState {
+            discounted_returns: vec![0.0, 0.0],
+            ..expected
+        }
+    );
+}
+
+#[test]
+fn frozen_vector_reward_fresh_identity_preserves_restorable_state_and_width() {
+    let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    env.reset(VectorResetOptions::new()).unwrap();
+    let mut normalizer = VectorNormalizeReward::new();
+    normalizer.set_update_running_mean(false);
+    let mut step = env.step(actions(&[0, 0])).unwrap();
+    step.rewards = vec![f32::MAX, -0.0];
+    normalizer.wrap_step_return(&env, &mut step).unwrap();
+    assert_eq!(step.rewards[0], f32::MAX);
+    assert_eq!(step.rewards[1].to_bits(), (-0.0_f32).to_bits());
+    assert_eq!(
+        normalizer.state(),
+        VectorNormalizeRewardState {
+            discounted_returns: vec![0.0, 0.0],
+            mean: 0.0,
+            m2: 0.0,
+            count: 0
+        }
+    );
+    normalizer.set_state_checked(normalizer.state(), 2).unwrap();
+    assert!(normalizer.set_state_checked(normalizer.state(), 3).is_err());
+    assert!(!normalizer.update_running_mean());
+}
+
+#[test]
+fn frozen_vector_reward_late_input_or_cast_failure_preserves_entire_batch() {
+    let mut env = split_env(10, 10, VectorAutoResetMode::Disabled);
+    env.reset(VectorResetOptions::new()).unwrap();
+    let mut normalizer = VectorNormalizeReward::new().with_epsilon(1e-12);
+    normalizer
+        .set_state(VectorNormalizeRewardState {
+            discounted_returns: vec![0.0; 2],
+            mean: 0.0,
+            m2: 0.0,
+            count: 2,
+        })
+        .unwrap();
+    normalizer.set_update_running_mean(false);
+    let before = normalizer.state();
+    for invalid in [f32::NAN, f32::INFINITY, f32::NEG_INFINITY, f32::MAX] {
+        let mut step = env.step(actions(&[0, 0])).unwrap();
+        step.rewards = vec![1.0, invalid];
+        assert!(normalizer.wrap_step_return(&env, &mut step).is_err());
+        assert_eq!(step.rewards[0], 1.0);
+        assert_eq!(step.rewards[1].to_bits(), invalid.to_bits());
+        assert_eq!(normalizer.state(), before);
+    }
+}
+
+#[test]
+fn frozen_vector_reward_validates_synthetic_rows_without_counting_them() {
+    let mut env = single_worker_env(1, VectorAutoResetMode::NextStep);
+    env.reset(VectorResetOptions::new()).unwrap();
+    let mut normalizer = VectorNormalizeReward::new();
+    normalizer
+        .set_state(VectorNormalizeRewardState {
+            discounted_returns: vec![0.0],
+            mean: 0.0,
+            m2: 0.0,
+            count: u64::MAX,
+        })
+        .unwrap();
+    normalizer.set_update_running_mean(false);
+    let mut terminal = env.step(actions(&[0])).unwrap();
+    normalizer.wrap_step_return(&env, &mut terminal).unwrap();
+    assert_eq!(terminal.rewards, vec![10_000.0]);
+    let before = normalizer.state();
+    let mut synthetic = env.step(actions(&[0])).unwrap();
+    assert_eq!(synthetic.auto_reset_mask, vec![true]);
+    synthetic.rewards[0] = f32::NAN;
+    assert!(normalizer.wrap_step_return(&env, &mut synthetic).is_err());
+    assert!(synthetic.rewards[0].is_nan());
+    assert_eq!(normalizer.state(), before);
+    synthetic.rewards[0] = 3.0;
+    normalizer.wrap_step_return(&env, &mut synthetic).unwrap();
+    assert_eq!(synthetic.rewards[0], 3.0, "synthetic rows stay unscaled");
+    assert_eq!(normalizer.state(), before);
+}
 
 #[test]
 fn vector_normalize_reward_matches_the_scalar_wrapper_for_a_single_worker() {
@@ -570,7 +898,7 @@ fn vector_normalize_reward_rejects_a_step_return_whose_lane_count_changed() {
         &mut mismatched,
     ));
     assert!(
-        message.contains("established for 2 vector worker(s)") && message.contains("got 3"),
+        message.contains("rewards must have 2 worker entries, got 3"),
         "unexpected error message: {message}"
     );
     assert_eq!(
@@ -623,6 +951,98 @@ fn vector_normalize_reward_rejects_non_finite_restored_state_before_mutation() {
 
     assert!(matches!(error, GymnasiumError::ValueError(_)));
     assert_eq!(vector.wrapper.state(), before);
+}
+
+#[test]
+fn vector_normalize_reward_rejects_non_finite_restored_discounted_return_without_mutation() {
+    let mut vector = WrappedVectorEnv::new(
+        split_env(10, 10, VectorAutoResetMode::Disabled),
+        VectorNormalizeReward::new(),
+    );
+    vector.reset(VectorResetOptions::new()).unwrap();
+    let valid = VectorNormalizeRewardState {
+        discounted_returns: vec![3.0, 6.0],
+        mean: 1.0,
+        m2: 4.0,
+        count: 2,
+    };
+    vector
+        .wrapper
+        .set_state(valid.clone())
+        .expect("a finite restored state must be accepted");
+
+    for discounted_return in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let mut invalid = valid.clone();
+        invalid.discounted_returns[1] = discounted_return;
+        let error = vector
+            .wrapper
+            .set_state(invalid)
+            .expect_err("a non-finite lane return must be rejected");
+
+        assert!(matches!(error, GymnasiumError::ValueError(_)));
+        assert_eq!(
+            vector.wrapper.state(),
+            valid,
+            "rejected lane return must preserve the prior valid state"
+        );
+    }
+}
+
+#[test]
+fn vector_normalize_reward_all_synthetic_next_step_batch_preserves_zero_statistics() {
+    let mut fresh_env = split_env(1, 1, VectorAutoResetMode::NextStep);
+    fresh_env.reset(VectorResetOptions::new()).unwrap();
+    fresh_env.step(actions(&[0, 0])).unwrap();
+    let mut fresh_synthetic = fresh_env.step(actions(&[0, 0])).unwrap();
+    assert_eq!(fresh_synthetic.auto_reset_mask, vec![true, true]);
+    let fresh_rewards = fresh_synthetic.rewards.clone();
+
+    let mut fresh = VectorNormalizeReward::new();
+    fresh
+        .wrap_step_return(&fresh_env, &mut fresh_synthetic)
+        .unwrap();
+    assert_eq!(fresh_synthetic.rewards, fresh_rewards);
+    assert_eq!(fresh.discounted_returns(), &[0.0, 0.0]);
+    assert_eq!(
+        fresh.state(),
+        VectorNormalizeRewardState {
+            discounted_returns: vec![0.0, 0.0],
+            mean: 0.0,
+            m2: 0.0,
+            count: 0,
+        }
+    );
+
+    let mut restored_env = single_worker_env(1, VectorAutoResetMode::NextStep);
+    restored_env.reset(VectorResetOptions::new()).unwrap();
+    restored_env.step(actions(&[0])).unwrap();
+    let mut restored_synthetic = restored_env.step(actions(&[0])).unwrap();
+    assert_eq!(restored_synthetic.auto_reset_mask, vec![true]);
+    let restored_rewards = restored_synthetic.rewards.clone();
+
+    let mut restored = VectorNormalizeReward::new();
+    restored
+        .set_state(VectorNormalizeRewardState {
+            discounted_returns: vec![0.0],
+            mean: 0.0,
+            m2: 0.0,
+            count: 0,
+        })
+        .expect("a zero-count dim-1 state must be accepted");
+    restored
+        .wrap_step_return(&restored_env, &mut restored_synthetic)
+        .unwrap();
+    assert_eq!(restored_synthetic.rewards, restored_rewards);
+    assert_eq!(restored.discounted_returns(), &[0.0]);
+    assert_eq!(
+        restored.state(),
+        VectorNormalizeRewardState {
+            discounted_returns: vec![0.0],
+            mean: 0.0,
+            m2: 0.0,
+            count: 0,
+        }
+    );
 }
 
 #[test]

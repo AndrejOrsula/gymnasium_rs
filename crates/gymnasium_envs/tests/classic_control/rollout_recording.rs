@@ -1,8 +1,7 @@
 //! Dataset-gated rollout recording smokes: the native rollout recorder and the
 //! catalog convenience surface capture scalar and vector rollouts (trajectory
 //! batches, worker-step semantics, render-text capture rules) for every
-//! discrete-action catalog env. Continuous recording remains explicitly
-//! unsupported by the catalog.
+//! discrete and continuous-action catalog env.
 #![cfg(feature = "dataset")]
 
 use gymnasium_core::{
@@ -65,17 +64,304 @@ fn native_nonfinite_reward_is_preserved_by_recorder_and_rejected_by_jsonl() {
 struct StreamingCapabilityWriter {
     writes: usize,
     episodes: usize,
+    metadata: Vec<gymnasium_core::DatasetMetadata>,
+    finished: bool,
 }
 
 impl<A> TrajectoryWriter<f32, A, f32> for StreamingCapabilityWriter {
     fn write_batch(&mut self, batch: &TrajectoryBatch<f32, A, f32>) -> GymnasiumResult<()> {
         self.writes += 1;
         self.episodes += batch.len();
+        self.metadata.push(batch.metadata().clone());
         Ok(())
     }
 
     fn finish(&mut self) -> GymnasiumResult<()> {
+        self.finished = true;
         Ok(())
+    }
+}
+
+fn assert_parameter_provenance(metadata: &gymnasium_core::DatasetMetadata, expected: &str) {
+    assert_eq!(
+        metadata.tags().get("env_params").map(String::as_str),
+        Some(expected)
+    );
+}
+
+#[test]
+fn parameter_provenance_materialized_scalar_and_vector_canonicalize_applied_overrides() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    // BTreeMap iteration applies `gravity` after alias `g`; the emitted tag must record
+    // the winning value, in schema order, including an explicitly supplied default tau.
+    let params = BTreeMap::from([
+        ("g".to_string(), InfoValue::F64(3.0)),
+        ("gravity".to_string(), InfoValue::I64(7)),
+        ("masscart".to_string(), InfoValue::U64(2)),
+        ("sutton_barto_reward".to_string(), InfoValue::U64(1)),
+        ("tau".to_string(), InfoValue::F64(0.02)),
+    ]);
+    let expected = "gravity=7,mass_cart=2,sutton_barto_reward=true,tau=0.02";
+    let scalar = recorder
+        .record_rollout(
+            NativeRolloutConfig::new(CART_POLE_ID, 1)
+                .with_seed(7)
+                .with_params_map(params.clone())
+                .with_tag("source", "Rust caller"),
+        )
+        .unwrap();
+    assert_parameter_provenance(scalar.trajectory_batch().metadata(), expected);
+    assert_eq!(
+        scalar.trajectory_batch().metadata().tags()["source"],
+        "Rust caller"
+    );
+    let vector = recorder
+        .record_vector_rollout(
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 1)
+                .with_seed(7)
+                .with_params_map(params),
+        )
+        .unwrap();
+    assert_parameter_provenance(vector.trajectory_batch().metadata(), expected);
+
+    let params = BTreeMap::from([
+        ("gravity".to_string(), InfoValue::F64(5.0)),
+        ("dt".to_string(), InfoValue::F64(0.1)),
+    ]);
+    let scalar = recorder
+        .record_continuous_rollout(
+            NativeRolloutConfig::new(PENDULUM_ID, 1).with_params_map(params.clone()),
+        )
+        .unwrap();
+    assert_parameter_provenance(scalar.trajectory_batch().metadata(), "gravity=5,dt=0.1");
+    let vector = recorder
+        .record_continuous_vector_rollout(
+            NativeVectorRolloutConfig::new(PENDULUM_ID, 2, 1).with_params_map(params),
+        )
+        .unwrap();
+    assert_parameter_provenance(vector.trajectory_batch().metadata(), "gravity=5,dt=0.1");
+}
+
+#[test]
+fn parameter_provenance_streamed_scalar_and_vector_covers_empty_rollouts_and_every_chunk() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let params = BTreeMap::from([("g".to_string(), InfoValue::F64(5.0))]);
+    let mut writer = StreamingCapabilityWriter::default();
+    recorder
+        .record_rollout_to(
+            NativeRolloutConfig::new(CART_POLE_ID, 0).with_params_map(params.clone()),
+            NativeRolloutChunking::new(1).unwrap(),
+            &mut writer,
+        )
+        .unwrap();
+    assert_eq!(writer.writes, 1);
+    assert_parameter_provenance(&writer.metadata[0], "gravity=5");
+
+    let mut writer = StreamingCapabilityWriter::default();
+    recorder
+        .record_vector_rollout_to_with_step_observer(
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 500)
+                .with_seed(11)
+                .with_params_map(params.clone()),
+            NativeRolloutChunking::new(1).unwrap(),
+            &mut writer,
+            |_, _| Ok(()),
+        )
+        .unwrap();
+    assert!(writer.writes > 1);
+    for metadata in &writer.metadata {
+        assert_parameter_provenance(metadata, "gravity=5");
+    }
+    assert!(!writer.finished);
+
+    let mut writer = StreamingCapabilityWriter::default();
+    recorder
+        .record_continuous_rollout_to_with_observer(
+            NativeRolloutConfig::new(PENDULUM_ID, 0).with_params_map(params.clone()),
+            NativeRolloutChunking::new(1).unwrap(),
+            &mut writer,
+            |_, _| Ok(()),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(writer.writes, 1);
+    assert_parameter_provenance(&writer.metadata[0], "gravity=5");
+
+    let mut writer = StreamingCapabilityWriter::default();
+    recorder
+        .record_continuous_vector_rollout_to_with_observer(
+            NativeVectorRolloutConfig::new(PENDULUM_ID, 2, 0).with_params_map(params),
+            NativeRolloutChunking::new(1).unwrap(),
+            &mut writer,
+            |_, _| Ok(()),
+            |_| Ok(()),
+        )
+        .unwrap();
+    assert_eq!(writer.writes, 1);
+    assert_parameter_provenance(&writer.metadata[0], "gravity=5");
+    assert!(!writer.finished);
+}
+
+#[test]
+fn parameter_provenance_empty_maps_replacements_and_matching_tags_remain_compatible() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    let base = NativeRolloutConfig::new(CART_POLE_ID, 0).with_params_map(BTreeMap::from([(
+        "gravity".to_string(),
+        InfoValue::F64(5.0),
+    )]));
+    let replaced = recorder
+        .record_rollout(base.clone().with_params_map(BTreeMap::new()))
+        .unwrap();
+    assert!(!replaced
+        .trajectory_batch()
+        .metadata()
+        .tags()
+        .contains_key("env_params"));
+    let matched = recorder
+        .record_rollout(
+            base.with_tag("env_params", "earlier tag overwritten by the caller")
+                .with_tag("env_params", "gravity=5"),
+        )
+        .unwrap();
+    assert_parameter_provenance(matched.trajectory_batch().metadata(), "gravity=5");
+    let empty_tag = recorder
+        .record_rollout(NativeRolloutConfig::new(CART_POLE_ID, 0).with_tag("env_params", ""))
+        .unwrap();
+    assert_parameter_provenance(empty_tag.trajectory_batch().metadata(), "");
+}
+
+#[test]
+fn parameter_provenance_conflicts_reject_before_recording_or_callbacks() {
+    use std::cell::Cell;
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let recorder = NativeRolloutRecorder::new(&catalog);
+    for params in [
+        BTreeMap::new(),
+        BTreeMap::from([("gravity".to_string(), InfoValue::F64(5.0))]),
+    ] {
+        for id in [CART_POLE_ID, PENDULUM_ID] {
+            let scalar = NativeRolloutConfig::new(id, 1)
+                .with_params_map(params.clone())
+                .with_tag("env_params", "gravity=99");
+            let vector = NativeVectorRolloutConfig::new(id, 2, 1)
+                .with_params_map(params.clone())
+                .with_tag("env_params", "gravity=99");
+            let error = if id == CART_POLE_ID {
+                recorder.record_rollout(scalar.clone()).unwrap_err()
+            } else {
+                recorder
+                    .record_continuous_rollout(scalar.clone())
+                    .unwrap_err()
+            };
+            assert!(error.to_string().contains("env_params"), "{error}");
+            let error = if id == CART_POLE_ID {
+                recorder.record_vector_rollout(vector.clone()).unwrap_err()
+            } else {
+                recorder
+                    .record_continuous_vector_rollout(vector.clone())
+                    .unwrap_err()
+            };
+            assert!(error.to_string().contains("env_params"), "{error}");
+
+            let callbacks = Cell::new(0);
+            let mut writer = StreamingCapabilityWriter::default();
+            let chunking = NativeRolloutChunking::new(1).unwrap();
+            let error = if id == CART_POLE_ID {
+                recorder
+                    .record_rollout_to_with_observer(
+                        scalar,
+                        chunking,
+                        &mut writer,
+                        |_, _| {
+                            callbacks.set(callbacks.get() + 1);
+                            Ok(())
+                        },
+                        |_| {
+                            callbacks.set(callbacks.get() + 1);
+                            Ok(())
+                        },
+                    )
+                    .unwrap_err()
+            } else {
+                recorder
+                    .record_continuous_rollout_to_with_observer(
+                        scalar,
+                        chunking,
+                        &mut writer,
+                        |_, _| {
+                            callbacks.set(callbacks.get() + 1);
+                            Ok(())
+                        },
+                        |_| {
+                            callbacks.set(callbacks.get() + 1);
+                            Ok(())
+                        },
+                    )
+                    .unwrap_err()
+            };
+            assert!(
+                matches!(
+                    error,
+                    GymnasiumError::StreamedRolloutError {
+                        chunks_written: 0,
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+            assert!(error.to_string().contains("env_params"), "{error}");
+            let chunking = NativeRolloutChunking::new(1).unwrap();
+            let error = if id == CART_POLE_ID {
+                recorder
+                    .record_vector_rollout_to_with_observer(
+                        vector,
+                        chunking,
+                        &mut writer,
+                        |_, _| {
+                            callbacks.set(callbacks.get() + 1);
+                            Ok(())
+                        },
+                        |_| {
+                            callbacks.set(callbacks.get() + 1);
+                            Ok(())
+                        },
+                    )
+                    .unwrap_err()
+            } else {
+                recorder
+                    .record_continuous_vector_rollout_to_with_observer(
+                        vector,
+                        chunking,
+                        &mut writer,
+                        |_, _| {
+                            callbacks.set(callbacks.get() + 1);
+                            Ok(())
+                        },
+                        |_| {
+                            callbacks.set(callbacks.get() + 1);
+                            Ok(())
+                        },
+                    )
+                    .unwrap_err()
+            };
+            assert!(
+                matches!(
+                    error,
+                    GymnasiumError::StreamedRolloutError {
+                        chunks_written: 0,
+                        ..
+                    }
+                ),
+                "{error}"
+            );
+            assert!(error.to_string().contains("env_params"), "{error}");
+            assert_eq!(callbacks.get(), 0);
+            assert_eq!(writer.writes, 0);
+            assert!(!writer.finished);
+        }
     }
 }
 
@@ -430,8 +716,8 @@ fn rollout_reports_publish_constructed_static_metadata() {
         ("max_speed".to_string(), InfoValue::F64(16.0)),
         ("max_torque".to_string(), InfoValue::F64(4.0)),
     ]);
-    let expected_min_reward =
-        -(std::f64::consts::PI * std::f64::consts::PI + 0.1 * 16.0 * 16.0 + 0.001 * 4.0 * 4.0);
+    // Emitted f32 minimum at theta = pi, speed = 16 and torque = 4.
+    let expected_min_reward = -35.48560333251953;
 
     let scalar_cfg = NativeRolloutConfig::new(PENDULUM_ID, 1).with_params_map(params.clone());
     let scalar = recorder

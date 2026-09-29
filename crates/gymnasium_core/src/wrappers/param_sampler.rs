@@ -23,6 +23,13 @@ use crate::{EnvParams, GymnasiumError, ParamKind, ParamSchema, Result, Scale};
 /// staged before a reset or parameter write crosses into provider code.
 pub type SamplerRng = ChaCha12Rng;
 
+// An implementation limit on materialized defaults, not on supported integer ranges. Wider
+// ranges retain just two ranks in a pure callback. Explicit caller-owned Choice vectors remain
+// unchanged.
+const MAX_ENUMERATED_DEFAULT_CHOICES: u64 = 4_096;
+const EXACT_INTEGER_PREFIX: u64 = 1 << 53;
+const EXACT_INTEGER_PREFIX_BITS: u64 = (EXACT_INTEGER_PREFIX as f64).to_bits();
+
 /// The distribution one parameter is drawn from.
 #[derive(Clone)]
 pub enum ParamDistribution {
@@ -69,24 +76,88 @@ impl std::fmt::Debug for ParamDistribution {
 impl ParamDistribution {
     /// The distribution a field's own declaration implies: its default range, on its own scale.
     ///
-    /// This is what "randomize this environment" means without further instruction, and it is
-    /// why every field carries a default range and a scale.
+    /// This source-compatible constructor defers invalid declarations to sampling by returning
+    /// an empty Choice. Prefer [`Self::try_from_field`] for an immediate, descriptive error.
+    /// Wide integer ranges use a bounded representation rather than a vector of every value.
     #[must_use]
     pub fn from_field(field: &crate::ParamField) -> Self {
+        Self::try_from_field(field).unwrap_or_else(|_| Self::Choice(Vec::new()))
+    }
+
+    /// Build a validated default distribution without allocating an unbounded list of values.
+    ///
+    /// Singleton float ranges are Fixed; other floats use the usual half-open Uniform or
+    /// LogUniform range. Bool and I64 support is the set of exactly representable values inside
+    /// the closed default range, with equal probability per distinct value. Fractional integer
+    /// endpoints round inward. This can reject a range containing no value of the declared kind.
+    ///
+    /// Integer ranges enumerate at most 4,096 choices; larger ones use an equivalent indexed
+    /// draw in a pure Custom callback. The usize index stream is preserved when the count fits
+    /// usize; wider counts use u64 indices. Large integers are never silently rounded into
+    /// duplicate choices. No callback runs or randomness is consumed during construction.
+    pub fn try_from_field(field: &crate::ParamField) -> Result<Self> {
+        field.validate_definition()?;
         let (low, high) = field.default_range;
-        match field.kind {
-            ParamKind::F64 if matches!(field.scale, Scale::Log) && low > 0.0 => {
-                Self::LogUniform { low, high }
-            }
+        let distribution = match field.kind {
+            ParamKind::F64 if low == high => Self::Fixed(low),
+            ParamKind::F64 if matches!(field.scale, Scale::Log) => Self::LogUniform { low, high },
             ParamKind::F64 => Self::Uniform { low, high },
             ParamKind::I64 => {
-                let values = (low.round() as i64..=high.round() as i64)
-                    .map(|value| value as f64)
-                    .collect();
-                Self::Choice(values)
+                // 2^63 itself is outside i64, although `i64::MAX as f64` rounds to it.
+                let low = low.ceil().max(i64::MIN as f64);
+                let high = high.floor().min((-(i64::MIN as f64)).next_down());
+                if low > high {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "parameter `{}` default range contains no exactly representable i64 value",
+                        field.name
+                    )));
+                }
+                field.check(low)?;
+                field.check(high)?;
+                let first = integer_rank(low);
+                let last = integer_rank(high);
+                // All valid ranks lie within ±(2^53 + 10 * 2^52), so this cannot overflow i64.
+                let count = (last - first + 1) as u64;
+                if count <= MAX_ENUMERATED_DEFAULT_CHOICES {
+                    Self::Choice(
+                        (0..count)
+                            .map(|offset| {
+                                integer_from_rank(
+                                    first
+                                        + i64::try_from(offset)
+                                            .expect("enumerated default offset fits i64"),
+                                )
+                            })
+                            .collect(),
+                    )
+                } else if let Ok(count) = usize::try_from(count) {
+                    Self::Custom(Arc::new(move |rng| {
+                        let offset = i64::try_from(rng.random_range(0..count))
+                            .expect("admitted integer rank span fits i64");
+                        integer_from_rank(first + offset)
+                    }))
+                } else {
+                    Self::Custom(Arc::new(move |rng| {
+                        let offset = i64::try_from(rng.random_range(0..count))
+                            .expect("admitted integer rank span fits i64");
+                        integer_from_rank(first + offset)
+                    }))
+                }
             }
-            ParamKind::Bool => Self::Choice(vec![0.0, 1.0]),
-        }
+            ParamKind::Bool => Self::Choice(
+                [0.0, 1.0]
+                    .into_iter()
+                    .filter(|value| (low..=high).contains(value))
+                    .collect(),
+            ),
+        };
+        distribution.validate_distribution().map_err(|error| {
+            GymnasiumError::ValueError(format!(
+                "parameter `{}` has an unusable default distribution: {error}",
+                field.name
+            ))
+        })?;
+        Ok(distribution)
     }
 
     fn validate_distribution(&self) -> Result<()> {
@@ -137,6 +208,38 @@ impl ParamDistribution {
             }
         }
         Ok(value)
+    }
+}
+
+/// Rank exactly representable integer f64 values without gaps. Above 2^53 every successive f64
+/// bit pattern is integral; below it the integers themselves are consecutive. Reflection makes
+/// the mapping monotone across negative values and zero. Callers first enforce the i64 domain.
+fn integer_rank(value: f64) -> i64 {
+    let magnitude = value.abs();
+    let rank = if magnitude <= EXACT_INTEGER_PREFIX as f64 {
+        magnitude as u64
+    } else {
+        EXACT_INTEGER_PREFIX + magnitude.to_bits() - EXACT_INTEGER_PREFIX_BITS
+    };
+    let rank = i64::try_from(rank).expect("admitted integer rank fits i64");
+    if value < 0.0 {
+        -rank
+    } else {
+        rank
+    }
+}
+
+fn integer_from_rank(rank: i64) -> f64 {
+    let magnitude = rank.unsigned_abs();
+    let value = if magnitude <= EXACT_INTEGER_PREFIX {
+        magnitude as f64
+    } else {
+        f64::from_bits(EXACT_INTEGER_PREFIX_BITS + magnitude - EXACT_INTEGER_PREFIX)
+    };
+    if rank < 0 {
+        -value
+    } else {
+        value
     }
 }
 
@@ -214,10 +317,11 @@ impl<P: EnvParams> ParamSampler<P> {
     /// Randomize every dynamic field over its own declared default range.
     pub fn over_default_ranges() -> Result<Self> {
         let schema = P::schema();
+        schema.validate_schema()?;
         let mut sampler = Self::new();
         for field in schema.fields() {
             if field.mutability.is_dynamic() {
-                sampler = sampler.with(field.name, ParamDistribution::from_field(field))?;
+                sampler = sampler.with(field.name, ParamDistribution::try_from_field(field)?)?;
             }
         }
         Ok(sampler)

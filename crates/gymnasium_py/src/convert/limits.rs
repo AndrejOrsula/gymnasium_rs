@@ -79,6 +79,10 @@ impl PythonConversionBudget {
         self.limits
     }
 
+    pub(crate) const fn remaining_string_bytes(&self) -> usize {
+        self.limits.max_string_bytes() - self.string_bytes
+    }
+
     pub(crate) fn with_object<T>(
         &mut self,
         object: &Bound<'_, PyAny>,
