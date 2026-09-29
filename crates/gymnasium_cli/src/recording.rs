@@ -12,13 +12,13 @@ use gymnasium::{RenderMode, VectorAutoResetMode};
 use gymnasium::GymnasiumError;
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
-use gymnasium::envs::NativeRolloutChunking;
-#[cfg(all(feature = "envs", feature = "dataset"))]
 use gymnasium::TrajectoryWriter;
+#[cfg(all(feature = "envs", feature = "dataset"))]
+use gymnasium::envs::NativeRolloutChunking;
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
 use crate::formatting::escape_terminal_text_preserving_newlines;
-use crate::{formatting::escape_terminal_text, CliError, CliResult};
+use crate::{CliError, CliResult, formatting::escape_terminal_text};
 
 #[derive(Clone, Debug)]
 #[cfg_attr(not(all(feature = "envs", feature = "dataset")), allow(dead_code))]

@@ -163,9 +163,11 @@ fn invalid_default_ranges_fail_early_and_legacy_construction_rejects_without_rng
             .unwrap();
         let mut rng = SamplerRng::seed_from_u64(11);
         let before = rng.serialize_state();
-        assert!(sampler
-            .sample(&IntegerParams::defaults(), &mut rng)
-            .is_err());
+        assert!(
+            sampler
+                .sample(&IntegerParams::defaults(), &mut rng)
+                .is_err()
+        );
         assert_eq!(rng.serialize_state(), before);
     }
 }

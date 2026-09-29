@@ -3,10 +3,10 @@
 //! already draws — while alive lanes report the full count in `infos`.
 
 use gymnasium_core::{
-    ActionRepeat, InfoValue, VectorAutoResetMode, VectorEnv, VectorResetOptions, ELAPSED_STEPS_KEY,
+    ActionRepeat, ELAPSED_STEPS_KEY, InfoValue, VectorAutoResetMode, VectorEnv, VectorResetOptions,
 };
 
-use crate::{actions, CounterEnv};
+use crate::{CounterEnv, actions};
 
 #[test]
 fn action_repeat_elapsed_count_rides_final_infos_when_a_lane_ends_mid_repeat() {

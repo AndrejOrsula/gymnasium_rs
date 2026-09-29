@@ -1,6 +1,6 @@
 use std::collections::{BTreeMap, BTreeSet};
 
-use super::{finite, RewardTerm};
+use super::{RewardTerm, finite};
 use crate::{GymnasiumError, Info, InfoValue, Result, RewardRange};
 
 /// Maximum components in one immutable reward catalog.

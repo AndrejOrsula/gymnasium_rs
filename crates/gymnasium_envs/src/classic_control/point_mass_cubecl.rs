@@ -30,7 +30,7 @@ use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, EnvParams, GymnasiumResult};
 
 use super::point_mass_params as param_layout;
-use super::point_mass_params::{PointMassParams, POINT_MASS_PARAM_COUNT};
+use super::point_mass_params::{POINT_MASS_PARAM_COUNT, PointMassParams};
 
 /// PointMass's per-lane scene: the arena and the mass, sized by the lane's own arena bound.
 impl super::resident::ResidentSceneEnv for WgpuResidentPointMass {
@@ -57,10 +57,10 @@ impl super::resident::ResidentSceneEnv for WgpuResidentPointMass {
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
 use super::resident::{
-    catch_provider_panic, check_resident_params, hash_draw, launch_dims, resident_lease,
-    validate_buffer_bytes, validate_device_continuous_action_buffer,
-    validate_device_continuous_action_buffer_async, validate_launch_elements, ActionValidationSpec,
-    DeviceStep, ResidentContinuousEnv, ResidentCore,
+    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, catch_provider_panic,
+    check_resident_params, hash_draw, launch_dims, resident_lease, validate_buffer_bytes,
+    validate_device_continuous_action_buffer, validate_device_continuous_action_buffer_async,
+    validate_launch_elements,
 };
 
 /// Units per cube (mirrors the resident Pendulum block); bounds the cubecl thread count.

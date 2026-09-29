@@ -574,9 +574,10 @@ mod tests {
         );
         assert_eq!(pane.throughput(), None);
         assert_eq!(pane.eta(), None);
-        assert!(pane
-            .warnings()
-            .contains(&ProgressWarning::CounterRegression));
+        assert!(
+            pane.warnings()
+                .contains(&ProgressWarning::CounterRegression)
+        );
         let text = buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 6)));
         assert!(text.contains("warning: counter regressed"));
         assert!(text.contains("eta --"));
@@ -601,9 +602,11 @@ mod tests {
         let reversed = ProgressPane::new(Some(reversed), "steps");
         assert_eq!(reversed.throughput(), None);
         assert_eq!(reversed.eta(), None);
-        assert!(reversed
-            .warnings()
-            .contains(&ProgressWarning::ProducerClockReversed));
+        assert!(
+            reversed
+                .warnings()
+                .contains(&ProgressWarning::ProducerClockReversed)
+        );
 
         let identical = ProgressWindow {
             first: ProgressSnapshot {
@@ -620,9 +623,11 @@ mod tests {
         let identical = ProgressPane::new(Some(identical), "steps");
         assert_eq!(identical.throughput(), None);
         assert_eq!(identical.eta(), None);
-        assert!(identical
-            .warnings()
-            .contains(&ProgressWarning::ZeroProducerElapsed));
+        assert!(
+            identical
+                .warnings()
+                .contains(&ProgressWarning::ZeroProducerElapsed)
+        );
     }
 
     #[test]

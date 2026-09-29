@@ -8,6 +8,8 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
         .parent()
         .and_then(std::path::Path::parent)
         .ok_or("gymnasium_py manifest does not have a crates directory and workspace parent")?;
+    // Build and test with the same interpreter, including explicitly selected virtualenvs.
+    let python = std::env::var_os("PYO3_PYTHON").unwrap_or_else(|| "python3".into());
 
     let mut build_features = String::from("python,pyo3/extension-module");
     if cfg!(feature = "envs") {
@@ -33,6 +35,7 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
             &build_features,
         ])
         .current_dir(workspace_dir)
+        .env("PYO3_PYTHON", &python)
         .env("CARGO_TARGET_DIR", build_target_dir.path())
         .output()?;
     println!("{}", std::str::from_utf8(&build_output.stdout)?);
@@ -60,7 +63,7 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
         pythonpath.push(existing);
     }
 
-    let output = std::process::Command::new("python3")
+    let output = std::process::Command::new(&python)
         .arg("-m")
         .arg("pytest")
         .arg(manifest_dir.join("tests"))

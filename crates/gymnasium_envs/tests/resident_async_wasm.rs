@@ -12,7 +12,7 @@ use std::task::{Context, Poll, Waker};
 
 use cubecl::{
     prelude::*,
-    wgpu::{init_device, init_setup_async, RuntimeOptions, WebGpu, WgpuDevice, WgpuRuntime},
+    wgpu::{RuntimeOptions, WebGpu, WgpuDevice, WgpuRuntime, init_device, init_setup_async},
 };
 use gymnasium_core::{
     CubeClWgpuBuffer, DeviceDType, EnvironmentOperation, GymnasiumError, MutationDisposition,

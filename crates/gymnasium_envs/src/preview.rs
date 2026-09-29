@@ -207,13 +207,13 @@ impl NativeTextPreviewConfig {
             ));
         }
 
-        if let Some(focus) = self.focus {
-            if focus >= self.count {
-                return Err(GymnasiumError::InvalidConfigError(format!(
-                    "Native text preview focus {focus} is outside the rendered grid of {} tile(s)",
-                    self.count,
-                )));
-            }
+        if let Some(focus) = self.focus
+            && focus >= self.count
+        {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "Native text preview focus {focus} is outside the rendered grid of {} tile(s)",
+                self.count,
+            )));
         }
 
         Ok(())

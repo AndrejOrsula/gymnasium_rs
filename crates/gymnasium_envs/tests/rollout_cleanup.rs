@@ -1,6 +1,6 @@
 #![cfg(feature = "ndarray")]
 
-use gymnasium_envs::{NativeEnvCatalog, NativeTextPreview, NativeTextPreviewConfig, CART_POLE_ID};
+use gymnasium_envs::{CART_POLE_ID, NativeEnvCatalog, NativeTextPreview, NativeTextPreviewConfig};
 
 #[test]
 fn text_preview_closes_each_constructed_environment_on_success() {

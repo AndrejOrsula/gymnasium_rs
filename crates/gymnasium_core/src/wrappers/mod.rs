@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 
 use crate::{
+    EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
     env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn},
     utils::error::catch_provider_call,
-    EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
 };
 
 fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {

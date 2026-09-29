@@ -10,22 +10,22 @@ use std::{
 };
 
 use ratatui::{
+    Terminal,
     backend::TestBackend,
     buffer::Buffer,
     crossterm::event::{Event, KeyCode, KeyEvent},
     layout::Rect,
     widgets::{Paragraph, Widget},
-    Terminal,
 };
 
-use crate::buffer_to_string;
 #[cfg(feature = "graphics")]
 use crate::GraphicsContext;
+use crate::buffer_to_string;
 
 use super::{
-    drive::{run_loop, Clock, EventSource},
-    session::{lock_recover, FailureInjection, OutputTarget, RestoreSession, TerminalOps},
     RunnerConfig, RunnerMode, RunnerState, TerminalApp,
+    drive::{Clock, EventSource, run_loop},
+    session::{FailureInjection, OutputTarget, RestoreSession, TerminalOps, lock_recover},
 };
 
 #[derive(Clone)]

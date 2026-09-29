@@ -136,9 +136,11 @@ fn rollout_writes_both_recording_outputs_with_default_bounds() {
     assert!(stdout.contains("arrow:"), "stdout: {stdout}");
     assert!(jsonl_path.exists());
     assert!(arrow_path.exists());
-    assert!(std::fs::read_to_string(&jsonl_path)
-        .unwrap()
-        .contains("\"type\":\"metadata\""));
+    assert!(
+        std::fs::read_to_string(&jsonl_path)
+            .unwrap()
+            .contains("\"type\":\"metadata\"")
+    );
     assert!(std::fs::read(&arrow_path).unwrap().starts_with(b"ARROW1"));
     std::fs::remove_file(jsonl_path).unwrap();
     std::fs::remove_file(arrow_path).unwrap();

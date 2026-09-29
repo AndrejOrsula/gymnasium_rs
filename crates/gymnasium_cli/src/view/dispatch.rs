@@ -7,20 +7,19 @@
 use std::{num::NonZeroU32, time::Duration};
 
 use gymnasium_tui::{
-    render_text_grid,
+    HeadlessTextTile, render_text_grid,
     rendering::{Buffer, Rect},
     runner::{
-        run_stdout, validate_stdout_terminal, RunnerConfig, RunnerMode, RunnerState, TerminalApp,
+        RunnerConfig, RunnerMode, RunnerState, TerminalApp, run_stdout, validate_stdout_terminal,
     },
-    HeadlessTextTile,
 };
 
+use super::ViewState;
 use super::scalar::ScalarLiveApp;
 use super::vector::VectorLiveApp;
-use super::ViewState;
 use crate::{
-    formatting::{escape_terminal_text, escape_terminal_text_preserving_newlines},
     CliError, CliResult,
+    formatting::{escape_terminal_text, escape_terminal_text_preserving_newlines},
 };
 
 /// Both variants are boxed: each live model owns per-tile or per-lane state whose size is

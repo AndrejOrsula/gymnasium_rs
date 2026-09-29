@@ -4,8 +4,8 @@ use std::io::{self, Write};
 
 use gymnasium::RenderFrame;
 use gymnasium_tui::{
-    rendering::{Buffer, Rect, Widget},
     FrameWidget,
+    rendering::{Buffer, Rect, Widget},
 };
 use ratatui_core::style::Color;
 
@@ -40,7 +40,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
                     return Err(io::Error::other(
                         "portable frame demo expected truecolor RGB cells",
                     )
-                    .into())
+                    .into());
                 }
             };
             write!(

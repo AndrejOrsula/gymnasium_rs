@@ -7,10 +7,10 @@ use std::{
 };
 
 use gymnasium_core::{
-    backend::TensorLike, space::BoxSpace, ActionRepeat, Env, EnvConfig, EnvExt, EnvLifecycleState,
-    EnvironmentOperation, GymnasiumError, GymnasiumResult, Info, MutationDisposition, RenderOutput,
-    ResetOptions, ResetReturn, StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorResetOptions,
-    VectorResetReturn, VectorWrapper, WrappedEnv, WrappedVectorEnv, Wrapper,
+    ActionRepeat, Env, EnvConfig, EnvExt, EnvLifecycleState, EnvironmentOperation, GymnasiumError,
+    GymnasiumResult, Info, MutationDisposition, RenderOutput, ResetOptions, ResetReturn,
+    StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorResetOptions, VectorResetReturn,
+    VectorWrapper, WrappedEnv, WrappedVectorEnv, Wrapper, backend::TensorLike, space::BoxSpace,
 };
 
 type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
@@ -556,9 +556,11 @@ fn vector_post_reset_unsupported_hook_requires_full_recovery() {
         assert_eq!(wrapped.disposition(), MutationDisposition::ProviderUnknown);
         assert!(wrapped.step(actions()).is_err());
         enabled.set(false);
-        assert!(wrapped
-            .reset(VectorResetOptions::new().with_reset_mask(vec![true, false]))
-            .is_err());
+        assert!(
+            wrapped
+                .reset(VectorResetOptions::new().with_reset_mask(vec![true, false]))
+                .is_err()
+        );
         assert_eq!(
             control.borrow().resets,
             4,

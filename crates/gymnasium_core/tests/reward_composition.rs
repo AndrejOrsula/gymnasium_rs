@@ -1,6 +1,6 @@
 use gymnasium_core::reward::{
-    RewardComponent, RewardComposer, RewardInput, RewardNormalization, RewardShape, RewardTerm,
-    RewardTiming, MAX_REWARD_COMPONENTS, MAX_REWARD_NAME_BYTES, REWARD_BREAKDOWN_KEY,
+    MAX_REWARD_COMPONENTS, MAX_REWARD_NAME_BYTES, REWARD_BREAKDOWN_KEY, RewardComponent,
+    RewardComposer, RewardInput, RewardNormalization, RewardShape, RewardTerm, RewardTiming,
 };
 use gymnasium_core::{GymnasiumError, Info, InfoValue};
 
@@ -225,24 +225,30 @@ fn composition_rejects_invalid_catalogs_and_horizons() {
             "{name:?}"
         );
     }
-    assert!(RewardComponent::new(
-        "a".repeat(MAX_REWARD_NAME_BYTES),
-        term,
-        RewardTiming::EveryStep
-    )
-    .is_ok());
-    assert!(RewardComponent::new(
-        "a".repeat(MAX_REWARD_NAME_BYTES + 1),
-        term,
-        RewardTiming::EveryStep
-    )
-    .is_err());
+    assert!(
+        RewardComponent::new(
+            "a".repeat(MAX_REWARD_NAME_BYTES),
+            term,
+            RewardTiming::EveryStep
+        )
+        .is_ok()
+    );
+    assert!(
+        RewardComponent::new(
+            "a".repeat(MAX_REWARD_NAME_BYTES + 1),
+            term,
+            RewardTiming::EveryStep
+        )
+        .is_err()
+    );
     assert!(RewardComposer::new(vec![], RewardNormalization::None).is_err());
-    assert!(RewardComposer::new(
-        vec![constant("same", 1.0, RewardTiming::EveryStep); 2],
-        RewardNormalization::None
-    )
-    .is_err());
+    assert!(
+        RewardComposer::new(
+            vec![constant("same", 1.0, RewardTiming::EveryStep); 2],
+            RewardNormalization::None
+        )
+        .is_err()
+    );
     let components = (0..MAX_REWARD_COMPONENTS)
         .map(|index| constant(&format!("term_{index}"), 1.0, RewardTiming::EveryStep))
         .collect::<Vec<_>>();
@@ -254,29 +260,35 @@ fn composition_rejects_invalid_catalogs_and_horizons() {
         RewardNormalization::EpisodeBound { max_steps: 0 },
         RewardNormalization::DenseHorizon { max_steps: 0 },
     ] {
-        assert!(RewardComposer::new(
-            vec![constant("one", 1.0, RewardTiming::EveryStep)],
-            normalization
-        )
-        .is_err());
+        assert!(
+            RewardComposer::new(
+                vec![constant("one", 1.0, RewardTiming::EveryStep)],
+                normalization
+            )
+            .is_err()
+        );
     }
 }
 
 #[test]
 fn composition_rejects_unrepresentable_bounds_even_when_terms_could_cancel() {
-    assert!(RewardComposer::new(
-        vec![
-            constant("positive", f64::MAX, RewardTiming::EveryStep),
-            constant("negative", -f64::MAX, RewardTiming::EveryStep)
-        ],
-        RewardNormalization::None,
-    )
-    .is_err());
-    assert!(RewardComposer::new(
-        vec![constant("large", f64::MAX, RewardTiming::EveryStep)],
-        RewardNormalization::EpisodeBound { max_steps: 2 }
-    )
-    .is_err());
+    assert!(
+        RewardComposer::new(
+            vec![
+                constant("positive", f64::MAX, RewardTiming::EveryStep),
+                constant("negative", -f64::MAX, RewardTiming::EveryStep)
+            ],
+            RewardNormalization::None,
+        )
+        .is_err()
+    );
+    assert!(
+        RewardComposer::new(
+            vec![constant("large", f64::MAX, RewardTiming::EveryStep)],
+            RewardNormalization::EpisodeBound { max_steps: 2 }
+        )
+        .is_err()
+    );
     let only_event = RewardComposer::new(
         vec![constant("large", f64::MAX, RewardTiming::OnEpisodeEnd)],
         RewardNormalization::EpisodeBound {
@@ -297,12 +309,16 @@ fn composition_rejects_nonfinite_and_wrong_length_inputs_even_if_inactive() {
         ));
     }
     for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert!(composer
-            .evaluate(&[0.0, 1.0, 0.0, invalid], false, false)
-            .is_err());
-        assert!(composer
-            .evaluate_detailed(&[0.0, 1.0, 0.0, invalid], false, false)
-            .is_err());
+        assert!(
+            composer
+                .evaluate(&[0.0, 1.0, 0.0, invalid], false, false)
+                .is_err()
+        );
+        assert!(
+            composer
+                .evaluate_detailed(&[0.0, 1.0, 0.0, invalid], false, false)
+                .is_err()
+        );
     }
     let off = RewardComposer::new(
         vec![constant("off", 0.0, RewardTiming::EveryStep)],
@@ -327,9 +343,11 @@ fn composition_skips_only_inactive_transforms_and_keeps_catalog_reusable_after_e
     )
     .unwrap();
     assert_eq!(composer.evaluate(&[f64::MAX], false, true).unwrap(), 0.0);
-    assert!(composer
-        .evaluate_detailed(&[f64::MAX], true, false)
-        .is_err());
+    assert!(
+        composer
+            .evaluate_detailed(&[f64::MAX], true, false)
+            .is_err()
+    );
     assert_eq!(composer.evaluate(&[-f64::MAX], true, false).unwrap(), 1.0);
 }
 

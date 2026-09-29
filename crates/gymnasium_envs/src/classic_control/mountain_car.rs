@@ -1,15 +1,15 @@
 use gymnasium_core::{
-    space::{BoxSpace, DiscreteSpace},
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
     RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    space::{BoxSpace, DiscreteSpace},
 };
-use rand::{rngs::StdRng, RngExt};
+use rand::{RngExt, rngs::StdRng};
 
-use super::mountain_car_params::{MountainCarParams, MOUNTAIN_CAR_PARAM_SCHEMA};
+use super::mountain_car_params::{MOUNTAIN_CAR_PARAM_SCHEMA, MountainCarParams};
 use super::{
-    discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
-    render_frame, seeded_rng, validate_finite_config, validate_reset_range, validate_state_field,
-    DiscreteAction, Observation,
+    DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
+    impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
+    validate_reset_range, validate_state_field,
 };
 
 pub const MOUNTAIN_CAR_ID: &str = "rs/classic_control/mountain_car";

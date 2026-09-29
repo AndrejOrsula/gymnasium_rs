@@ -196,8 +196,8 @@ fn capture_records_later_span_field_updates_by_span_id() {
 mod registration_values {
     use super::*;
     use gymnasium_core::{
-        space::BoxSpace, Env, EnvConfig, EnvSpec, GymnasiumResult, Registry, ResetReturn,
-        StepReturn,
+        Env, EnvConfig, EnvSpec, GymnasiumResult, Registry, ResetReturn, StepReturn,
+        space::BoxSpace,
     };
 
     type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
@@ -326,7 +326,7 @@ mod dataset_values {
     #[cfg(feature = "arrow")]
     #[test]
     fn arrow_metadata_round_trip_keeps_env_id_in_data_only() {
-        use gymnasium_core::{summarize_arrow_ipc, ArrowIpcTrajectoryWriter, TrajectoryWriter};
+        use gymnasium_core::{ArrowIpcTrajectoryWriter, TrajectoryWriter, summarize_arrow_ipc};
         use std::{
             path::PathBuf,
             sync::atomic::{AtomicU64, Ordering},

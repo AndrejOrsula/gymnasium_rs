@@ -10,17 +10,17 @@
 use std::collections::BTreeMap;
 
 use gymnasium_core::{
-    space::{BoxSpace, DiscreteSpace},
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, InfoValue, ParamSchema,
     ParameterizedEnv, RenderOutput, ResetOptions, ResetReturn, StepReturn, VectorAutoResetMode,
     VectorEnv, VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    space::{BoxSpace, DiscreteSpace},
 };
 
 use super::adapters::{
     AnyNativeContinuousEnvInner, AnyNativeContinuousVectorEnvInner, AnyNativeEnvInner,
     AnyNativeVectorEnvInner,
 };
-use super::{unsupported_capability, NativeEnvCatalog, NativeEnvConfig, NativeEnvKind};
+use super::{NativeEnvCatalog, NativeEnvConfig, NativeEnvKind, unsupported_capability};
 use crate::classic_control::{
     AcrobotEnv, CartPoleEnv, ContinuousAction, DiscreteAction, MountainCarContinuousEnv,
     MountainCarEnv, Observation, PendulumEnv, PointMassEnv,
@@ -1063,18 +1063,18 @@ where
 fn vector_reset_return<V>(reset: VectorResetReturn<V>) -> VectorResetReturn<AnyNativeVectorEnv>
 where
     V: VectorEnv<
-        DType = f32,
-        TensorLike = Observation,
-        BatchedTensorLike = Observation,
-        ActionDType = usize,
-        ActionTensorLike = DiscreteAction,
-        BatchedActionTensorLike = DiscreteAction,
-        ActionSpace = DiscreteSpace,
-        ObservationSpace = BoxSpace<f32>,
-        BatchedActionSpace = gymnasium_core::BatchSpace<DiscreteSpace>,
-        BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
-        RewardType = f32,
-    >,
+            DType = f32,
+            TensorLike = Observation,
+            BatchedTensorLike = Observation,
+            ActionDType = usize,
+            ActionTensorLike = DiscreteAction,
+            BatchedActionTensorLike = DiscreteAction,
+            ActionSpace = DiscreteSpace,
+            ObservationSpace = BoxSpace<f32>,
+            BatchedActionSpace = gymnasium_core::BatchSpace<DiscreteSpace>,
+            BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
+            RewardType = f32,
+        >,
 {
     VectorResetReturn {
         observations: reset.observations,
@@ -1086,18 +1086,18 @@ where
 fn vector_step_return<V>(step: VectorStepReturn<V>) -> VectorStepReturn<AnyNativeVectorEnv>
 where
     V: VectorEnv<
-        DType = f32,
-        TensorLike = Observation,
-        BatchedTensorLike = Observation,
-        ActionDType = usize,
-        ActionTensorLike = DiscreteAction,
-        BatchedActionTensorLike = DiscreteAction,
-        ActionSpace = DiscreteSpace,
-        ObservationSpace = BoxSpace<f32>,
-        BatchedActionSpace = gymnasium_core::BatchSpace<DiscreteSpace>,
-        BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
-        RewardType = f32,
-    >,
+            DType = f32,
+            TensorLike = Observation,
+            BatchedTensorLike = Observation,
+            ActionDType = usize,
+            ActionTensorLike = DiscreteAction,
+            BatchedActionTensorLike = DiscreteAction,
+            ActionSpace = DiscreteSpace,
+            ObservationSpace = BoxSpace<f32>,
+            BatchedActionSpace = gymnasium_core::BatchSpace<DiscreteSpace>,
+            BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
+            RewardType = f32,
+        >,
 {
     VectorStepReturn {
         observations: step.observations,
@@ -1140,18 +1140,18 @@ fn continuous_vector_reset_return<V>(
 ) -> VectorResetReturn<AnyNativeContinuousVectorEnv>
 where
     V: VectorEnv<
-        DType = f32,
-        TensorLike = Observation,
-        BatchedTensorLike = Observation,
-        ActionDType = f32,
-        ActionTensorLike = ContinuousAction,
-        BatchedActionTensorLike = ContinuousAction,
-        ActionSpace = BoxSpace<f32>,
-        ObservationSpace = BoxSpace<f32>,
-        BatchedActionSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
-        BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
-        RewardType = f32,
-    >,
+            DType = f32,
+            TensorLike = Observation,
+            BatchedTensorLike = Observation,
+            ActionDType = f32,
+            ActionTensorLike = ContinuousAction,
+            BatchedActionTensorLike = ContinuousAction,
+            ActionSpace = BoxSpace<f32>,
+            ObservationSpace = BoxSpace<f32>,
+            BatchedActionSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
+            BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
+            RewardType = f32,
+        >,
 {
     VectorResetReturn {
         observations: reset.observations,
@@ -1165,18 +1165,18 @@ fn continuous_vector_step_return<V>(
 ) -> VectorStepReturn<AnyNativeContinuousVectorEnv>
 where
     V: VectorEnv<
-        DType = f32,
-        TensorLike = Observation,
-        BatchedTensorLike = Observation,
-        ActionDType = f32,
-        ActionTensorLike = ContinuousAction,
-        BatchedActionTensorLike = ContinuousAction,
-        ActionSpace = BoxSpace<f32>,
-        ObservationSpace = BoxSpace<f32>,
-        BatchedActionSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
-        BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
-        RewardType = f32,
-    >,
+            DType = f32,
+            TensorLike = Observation,
+            BatchedTensorLike = Observation,
+            ActionDType = f32,
+            ActionTensorLike = ContinuousAction,
+            BatchedActionTensorLike = ContinuousAction,
+            ActionSpace = BoxSpace<f32>,
+            ObservationSpace = BoxSpace<f32>,
+            BatchedActionSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
+            BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>,
+            RewardType = f32,
+        >,
 {
     VectorStepReturn {
         observations: step.observations,

@@ -10,10 +10,10 @@
 
 use gymnasium_core::Env;
 use gymnasium_envs::{
-    AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, CartPoleState, MountainCarConfig,
-    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv, MountainCarState,
-    ACROBOT_MAX_EPISODE_STEPS, CART_POLE_MAX_EPISODE_STEPS,
-    MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_MAX_EPISODE_STEPS,
+    ACROBOT_MAX_EPISODE_STEPS, AcrobotConfig, AcrobotEnv, CART_POLE_MAX_EPISODE_STEPS,
+    CartPoleConfig, CartPoleEnv, CartPoleState, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS,
+    MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarContinuousConfig,
+    MountainCarContinuousEnv, MountainCarEnv, MountainCarState,
 };
 
 #[test]

@@ -9,16 +9,16 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicUsize, Ordering},
         Arc,
+        atomic::{AtomicUsize, Ordering},
     },
 };
 
 use gymnasium_core::{
-    batch_tensors, DomainRandomization, Env, EnvParams, Info, InfoValue, ParamDistribution,
-    ParamSampler, ParameterizedEnv, ResetOptions, SyncVectorEnv, TimeLimit, VectorAutoResetMode,
-    VectorDomainRandomization, VectorEnv, VectorResetOptions, WrappedEnv, INITIAL_STATE_KEY,
-    PARAMS_KEY,
+    DomainRandomization, Env, EnvParams, INITIAL_STATE_KEY, Info, InfoValue, PARAMS_KEY,
+    ParamDistribution, ParamSampler, ParameterizedEnv, ResetOptions, SyncVectorEnv, TimeLimit,
+    VectorAutoResetMode, VectorDomainRandomization, VectorEnv, VectorResetOptions, WrappedEnv,
+    batch_tensors,
 };
 use gymnasium_envs::classic_control::{
     cart_pole_params::CartPoleParams, pendulum_params::PendulumParams,
@@ -287,16 +287,18 @@ fn reset_masks_are_transactional_and_all_false_draws_nothing() {
         .collect::<Vec<_>>();
     let before_draws = counter.load(Ordering::SeqCst);
 
-    assert!(env
-        .reset(VectorResetOptions::new().with_reset_mask([true]))
-        .is_err());
-    assert!(env
-        .reset(
+    assert!(
+        env.reset(VectorResetOptions::new().with_reset_mask([true]))
+            .is_err()
+    );
+    assert!(
+        env.reset(
             VectorResetOptions::new()
                 .with_reset_mask([true, false])
                 .with_worker_seeds([None, Some(99)]),
         )
-        .is_err());
+        .is_err()
+    );
     assert_eq!(counter.load(Ordering::SeqCst), before_draws);
     assert_eq!(
         (0..2)
@@ -330,13 +332,15 @@ fn selected_seed_wins_and_a_seed_on_an_excluded_lane_is_rejected_unchanged() {
     let before = (0..2)
         .map(|lane| *first.worker_params(lane).unwrap())
         .collect::<Vec<_>>();
-    assert!(first
-        .reset(
-            VectorResetOptions::new()
-                .with_reset_mask([true, false])
-                .with_worker_seeds([None, Some(99)]),
-        )
-        .is_err());
+    assert!(
+        first
+            .reset(
+                VectorResetOptions::new()
+                    .with_reset_mask([true, false])
+                    .with_worker_seeds([None, Some(99)]),
+            )
+            .is_err()
+    );
     assert_eq!(
         (0..2)
             .map(|lane| *first.worker_params(lane).unwrap())
@@ -533,13 +537,15 @@ fn invalid_vector_reset_leaves_params_and_sampler_stream_unchanged() {
             InfoValue::List(vec![InfoValue::F64(0.0)]),
         ),
     ]));
-    assert!(subject
-        .reset(
-            VectorResetOptions::new()
-                .with_reset_mask([true, false])
-                .with_worker_options([invalid, ResetOptions::new()]),
-        )
-        .is_err());
+    assert!(
+        subject
+            .reset(
+                VectorResetOptions::new()
+                    .with_reset_mask([true, false])
+                    .with_worker_options([invalid, ResetOptions::new()]),
+            )
+            .is_err()
+    );
     assert_eq!(
         (0..2)
             .map(|lane| *subject.worker_params(lane).unwrap())

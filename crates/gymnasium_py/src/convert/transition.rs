@@ -8,7 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
 use super::info::{info_to_py, vector_info_to_py, vector_step_info_to_py};
-use crate::{gymnasium_error_to_py, numpy_array_bool, numpy_array_f32, ClassicObservation};
+use crate::{ClassicObservation, gymnasium_error_to_py, numpy_array_bool, numpy_array_f32};
 
 pub(crate) fn reset_to_py(
     py: Python<'_>,

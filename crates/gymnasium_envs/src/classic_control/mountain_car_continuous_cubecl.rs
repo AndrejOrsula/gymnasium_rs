@@ -30,7 +30,7 @@ use gymnasium_core::{CubeClWgpuBuffer, EnvParams, GymnasiumResult};
 
 use super::mountain_car_continuous_params as param_layout;
 use super::mountain_car_continuous_params::{
-    MountainCarContinuousParams, MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT,
+    MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT, MountainCarContinuousParams,
 };
 
 /// MountainCarContinuous's per-lane scene: the hill, the car, and the lane's own goal position.
@@ -57,10 +57,10 @@ impl super::resident::ResidentSceneEnv for WgpuResidentMountainCarContinuous {
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
 use super::resident::{
-    catch_provider_panic, check_resident_params, hash_draw, launch_dims, resident_lease,
-    validate_buffer_bytes, validate_device_continuous_action_buffer,
-    validate_device_continuous_action_buffer_async, validate_launch_elements, ActionValidationSpec,
-    DeviceStep, ResidentContinuousEnv, ResidentCore,
+    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, catch_provider_panic,
+    check_resident_params, hash_draw, launch_dims, resident_lease, validate_buffer_bytes,
+    validate_device_continuous_action_buffer, validate_device_continuous_action_buffer_async,
+    validate_launch_elements,
 };
 
 /// Units per cube (mirrors the resident Pendulum block); bounds the cubecl thread count.

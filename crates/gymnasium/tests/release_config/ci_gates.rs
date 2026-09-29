@@ -290,7 +290,9 @@ fn rust_ci_runs_the_declared_gymnasium_py_feature_profiles() {
         "cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features ndarray --lib --bins --tests --examples",
     ] {
         assert!(
-            run_commands.iter().any(|command| command.contains(required)),
+            run_commands
+                .iter()
+                .any(|command| command.contains(required)),
             "rust CI must run the declared gymnasium_py feature profiles, including the \
              standalone `envs` implication proof: {required}"
         );

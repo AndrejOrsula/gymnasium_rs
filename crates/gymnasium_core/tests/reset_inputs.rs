@@ -3,8 +3,8 @@
 use std::collections::BTreeMap;
 
 use gymnasium_core::{
-    InfoValue, ParamField, ParamKind, ParamSchema, ResetOptions, SplitLevel, INITIAL_STATE_KEY,
-    PARAMS_KEY, TAG_KEY,
+    INITIAL_STATE_KEY, InfoValue, PARAMS_KEY, ParamField, ParamKind, ParamSchema, ResetOptions,
+    SplitLevel, TAG_KEY,
 };
 
 fn params(value: f64) -> BTreeMap<String, InfoValue> {

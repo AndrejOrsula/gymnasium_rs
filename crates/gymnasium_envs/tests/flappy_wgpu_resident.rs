@@ -178,5 +178,7 @@ fn wgpu_resident_flappy_tiles_beyond_one_workgroup() {
         reward.iter().all(|&r| r == 1.0),
         "all {n} tiled lanes must step live on step 0"
     );
-    println!("WgpuResidentFlappy tiled: {n} lanes (> 1 workgroup) rendered + stepped across a CubeCount grid");
+    println!(
+        "WgpuResidentFlappy tiled: {n} lanes (> 1 workgroup) rendered + stepped across a CubeCount grid"
+    );
 }

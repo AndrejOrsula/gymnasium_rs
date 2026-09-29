@@ -152,9 +152,11 @@ fn the_host_cube_vector_environment_renders_one_output_per_lane_in_the_requested
     // Before any reset, no lane has a state to draw, and an empty tile is honest.
     let unreset = VectorEnv::render(&mut env).expect("render before reset");
     assert_eq!(unreset.len(), LANES);
-    assert!(unreset
-        .iter()
-        .all(|output| matches!(output, RenderOutput::None)));
+    assert!(
+        unreset
+            .iter()
+            .all(|output| matches!(output, RenderOutput::None))
+    );
 
     VectorEnv::reset(&mut env, gymnasium_core::VectorResetOptions::default()).expect("reset");
     let rendered = VectorEnv::render(&mut env).expect("render after reset");
@@ -268,10 +270,12 @@ fn cart_pixels_follow_lane_lengths_and_preserve_old_leases() {
         WgpuResidentCartPole::try_new_with_params_on(2, 17, params, WgpuDevice::default())
             .expect("fixed-state CartPole");
     let states = env.try_reset().expect("reset");
-    assert!(states
-        .iter()
-        .flatten()
-        .all(|value| (0.0..=1.0e-20).contains(value)));
+    assert!(
+        states
+            .iter()
+            .flatten()
+            .all(|value| (0.0..=1.0e-20).contains(value))
+    );
     let (old_lease, before) = read_cart_pixels(&env);
     let expected_default = cart_pixel_oracle(&states[0], 0.5);
     // Existing default raster: vertical pole at columns 7..=9 in every row, both channels.

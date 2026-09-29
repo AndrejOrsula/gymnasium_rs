@@ -15,12 +15,12 @@
 
 mod copy_spy {
     use gymnasium_core::{
+        GymnasiumError, GymnasiumResult, TensorLike,
         env::{
             Env, EnvConfig, ResetReturn, StepReturn, VectorAutoResetMode, VectorEnv,
             VectorResetOptions, VectorResetReturn, VectorStepReturn,
         },
         space::BoxSpace,
-        GymnasiumError, GymnasiumResult, TensorLike,
     };
     use std::borrow::Cow;
     use std::cell::Cell;
@@ -275,7 +275,7 @@ mod copy_spy {
 #[test]
 fn vector_normalization_adopts_borrowed_writes_and_preserves_the_fallback_contract() {
     use copy_spy::{
-        copies, reset_counters, CopySpyTensor, SpyVectorEnv, ABSENT, BORROWED, CONFLICT, ERRORING,
+        ABSENT, BORROWED, CONFLICT, CopySpyTensor, ERRORING, SpyVectorEnv, copies, reset_counters,
     };
     use gymnasium_core::{GymnasiumError, VectorNormalizeObservation, VectorWrapper};
 
@@ -349,10 +349,10 @@ fn vector_normalization_adopts_borrowed_writes_and_preserves_the_fallback_contra
 /// the backend offers borrowed host views.
 #[test]
 fn borrowed_host_views_eliminate_owned_copies_in_hot_paths() {
-    use copy_spy::{copies, replace_calls, reset_counters, to_vec_calls, CopySpyTensor, SpyEnv};
+    use copy_spy::{CopySpyTensor, SpyEnv, copies, replace_calls, reset_counters, to_vec_calls};
     use gymnasium_core::{
-        env::Env, space::BoxSpace, wrappers::normalize::NormalizeObservation, ActionClipping,
-        Space, Wrapper,
+        ActionClipping, Space, Wrapper, env::Env, space::BoxSpace,
+        wrappers::normalize::NormalizeObservation,
     };
 
     type Spy = CopySpyTensor<{ copy_spy::BORROWED }>;
@@ -415,10 +415,10 @@ fn borrowed_host_views_eliminate_owned_copies_in_hot_paths() {
 /// falling back.
 #[test]
 fn absent_host_views_still_drive_hot_paths_through_owned_copies() {
-    use copy_spy::{copies, reset_counters, CopySpyTensor, SpyEnv};
+    use copy_spy::{CopySpyTensor, SpyEnv, copies, reset_counters};
     use gymnasium_core::{
-        env::Env, space::BoxSpace, wrappers::normalize::NormalizeObservation, ActionClipping,
-        Space, Wrapper,
+        ActionClipping, Space, Wrapper, env::Env, space::BoxSpace,
+        wrappers::normalize::NormalizeObservation,
     };
 
     type Spy = CopySpyTensor<{ copy_spy::ABSENT }>;
@@ -469,10 +469,10 @@ fn absent_host_views_still_drive_hot_paths_through_owned_copies() {
 /// silent retry through the owned copy path.
 #[test]
 fn detected_conflicts_propagate_from_hot_paths_without_falling_back_to_copies() {
-    use copy_spy::{copies, replace_calls, reset_counters, to_vec_calls, CopySpyTensor, SpyEnv};
+    use copy_spy::{CopySpyTensor, SpyEnv, copies, replace_calls, reset_counters, to_vec_calls};
     use gymnasium_core::{
-        env::Env, space::BoxSpace, wrappers::normalize::NormalizeObservation, ActionClipping,
-        GymnasiumError, Space, SpaceCheck, SpaceCheckIssue, Wrapper,
+        ActionClipping, GymnasiumError, Space, SpaceCheck, SpaceCheckIssue, Wrapper, env::Env,
+        space::BoxSpace, wrappers::normalize::NormalizeObservation,
     };
 
     type Spy = CopySpyTensor<{ copy_spy::ERRORING }>;

@@ -7,8 +7,8 @@ use gymnasium_core::wrappers::vector_record_episode_statistics::VectorRecordEpis
 use gymnasium_core::{VectorAutoResetMode, VectorEnv, VectorResetOptions};
 
 use crate::{
-    actions, split_env, values, vector_record_episode_entry, vector_record_episode_expected,
-    CounterEnv, CounterVectorEnv,
+    CounterEnv, CounterVectorEnv, actions, split_env, values, vector_record_episode_entry,
+    vector_record_episode_expected,
 };
 
 // ---------------------------------------------------------------------------

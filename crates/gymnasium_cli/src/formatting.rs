@@ -110,10 +110,10 @@ use gymnasium::{Env, GymnasiumResult, TensorLike};
 #[cfg(any(feature = "envs", feature = "python"))]
 pub(super) fn render_text_if_available<E: Env>(env: &mut E) -> GymnasiumResult<()> {
     let output = env.render()?;
-    if let Some(text) = output.as_text() {
-        if !text.is_empty() {
-            println!("{}", escape_terminal_text_preserving_newlines(text));
-        }
+    if let Some(text) = output.as_text()
+        && !text.is_empty()
+    {
+        println!("{}", escape_terminal_text_preserving_newlines(text));
     }
     Ok(())
 }

@@ -8,7 +8,7 @@ use std::{
 };
 
 use portable_pty::{
-    native_pty_system, Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize,
+    Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize, native_pty_system,
 };
 
 #[path = "../examples/dashboard.rs"]
@@ -97,10 +97,9 @@ impl Capture {
                 && contains_bytes(&state.bytes, TILE_STATUS)
                 && contains_bytes(&state.bytes, METRIC_HISTORY)
                 && has_episode_history(&state.bytes)
+                && let Some(dropped) = positive_drop_count(&state.bytes)
             {
-                if let Some(dropped) = positive_drop_count(&state.bytes) {
-                    return dropped;
-                }
+                return dropped;
             }
             capture_must_continue(&state, "waiting for dashboard readiness");
             let now = Instant::now();

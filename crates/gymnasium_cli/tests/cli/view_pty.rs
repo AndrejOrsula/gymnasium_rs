@@ -2,7 +2,7 @@
 
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 use portable_pty::{
-    native_pty_system, Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize,
+    Child, CommandBuilder, ExitStatus as PtyExitStatus, MasterPty, PtySize, native_pty_system,
 };
 #[cfg(all(feature = "envs", feature = "ratatui"))]
 use std::time::{Duration, Instant};

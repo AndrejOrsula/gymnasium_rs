@@ -1,6 +1,6 @@
 use std::path::Path;
 
-use crate::{formatting::escape_terminal_text, CliError, CliResult};
+use crate::{CliError, CliResult, formatting::escape_terminal_text};
 
 #[cfg(feature = "arrow")]
 pub(super) fn inspect_dataset(path: &Path) -> CliResult<()> {

@@ -1,10 +1,10 @@
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{SeedableRng, rngs::StdRng};
 
 use super::{Env, EnvParams, InfoValue, ParameterizedEnv, ResetOptions};
 use crate::{
+    GymnasiumError, Result, Space,
     backend::TensorLike,
     space::{SpaceSampleUniform, SpaceSemantics},
-    GymnasiumError, Result, Space,
 };
 
 /// Controls whether [`check_env`] only reports issues or fails on the first completed report.
@@ -129,13 +129,13 @@ where
     let mut report = CheckReport::default();
     let mut rng = StdRng::seed_from_u64(options.seed);
 
-    if let Ok(action) = sample_action(env, &mut rng, &mut report, "sample_action_before_reset") {
-        if env.step(action).is_ok() {
-            report.push(
-                "step_before_reset",
-                "step succeeded before reset; call reset before the first step",
-            );
-        }
+    if let Ok(action) = sample_action(env, &mut rng, &mut report, "sample_action_before_reset")
+        && env.step(action).is_ok()
+    {
+        report.push(
+            "step_before_reset",
+            "step succeeded before reset; call reset before the first step",
+        );
     }
 
     let reset_valid = match env.reset() {
@@ -173,18 +173,17 @@ where
                         true
                     };
 
-                    if observation_valid && (step.terminated || step.truncated) {
-                        if let Ok(action_after_done) =
+                    if observation_valid
+                        && (step.terminated || step.truncated)
+                        && let Ok(action_after_done) =
                             sample_action(env, &mut rng, &mut report, "sample_action_after_done")
-                        {
-                            if env.step(action_after_done).is_ok() {
-                                report.push(
-                                    "step_after_done",
-                                    "step succeeded after terminated/truncated episode; call reset \
+                        && env.step(action_after_done).is_ok()
+                    {
+                        report.push(
+                            "step_after_done",
+                            "step succeeded after terminated/truncated episode; call reset \
                                      first",
-                                );
-                            }
-                        }
+                        );
                     }
                 }
                 Err(err) => report.push("step_after_reset", format!("step failed: {err}")),
@@ -193,19 +192,22 @@ where
     }
 
     let close_action = sample_action(env, &mut rng, &mut report, "sample_action_before_close");
-    if let Err(err) = env.close() {
-        report.push("close", format!("close failed: {err}"));
-    } else {
-        if env.reset().is_ok() {
-            report.push("reset_after_close", "reset succeeded after close");
+    match env.close() {
+        Err(err) => {
+            report.push("close", format!("close failed: {err}"));
         }
+        Ok(()) => {
+            if env.reset().is_ok() {
+                report.push("reset_after_close", "reset succeeded after close");
+            }
 
-        if env.render().is_ok() {
-            report.push("render_after_close", "render succeeded after close");
-        }
+            if env.render().is_ok() {
+                report.push("render_after_close", "render succeeded after close");
+            }
 
-        if let Ok(action) = close_action {
-            if env.step(action).is_ok() {
+            if let Ok(action) = close_action
+                && env.step(action).is_ok()
+            {
                 report.push("step_after_close", "step succeeded after close");
             }
         }
@@ -425,16 +427,21 @@ where
         ),
         render_fps: env.render_fps(),
     };
-    if let Err(error) = env.set_params(current.clone()) {
-        report.push(
-            "params_identity_write",
-            format!("writing the current parameters back was refused: {error}"),
-        );
-    } else if env.params().to_values() != current_values {
-        report.push(
-            "params_identity_write",
-            "writing the current parameters back changed them",
-        );
+    match env.set_params(current.clone()) {
+        Err(error) => {
+            report.push(
+                "params_identity_write",
+                format!("writing the current parameters back was refused: {error}"),
+            );
+        }
+        Ok(()) => {
+            if env.params().to_values() != current_values {
+                report.push(
+                    "params_identity_write",
+                    "writing the current parameters back changed them",
+                );
+            }
+        }
     }
 
     'probes: {
@@ -751,7 +758,7 @@ where
                 return Err(GymnasiumError::PrimaryAndCleanupError {
                     primary: Box::new(primary),
                     cleanup: Box::new(cleanup),
-                })
+                });
             }
             (Err(error), _) | (_, Err(error)) => return Err(error),
             (Ok(()), Ok(())) => {}

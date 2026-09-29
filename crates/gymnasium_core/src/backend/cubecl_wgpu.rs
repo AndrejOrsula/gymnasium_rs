@@ -6,7 +6,7 @@
 
 use cubecl::{server::Handle, wgpu::WgpuDevice};
 
-use super::{common::num_elements, BackendKind, DeviceKind, TensorMetadata};
+use super::{BackendKind, DeviceKind, TensorMetadata, common::num_elements};
 use crate::{GymnasiumError, Result};
 
 /// Element representation of a resident device buffer.

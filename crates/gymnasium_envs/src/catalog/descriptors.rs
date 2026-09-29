@@ -11,7 +11,7 @@ use super::adapters::{
     action_kind_for_id, adapter_for_id, registration_for_id, registration_ids,
     resident_registration_for_id,
 };
-use super::{unsupported_capability, NativeEnvCatalog, NativeEnvKind};
+use super::{NativeEnvCatalog, NativeEnvKind, unsupported_capability};
 
 /// One discrete domain in a native catalog schema.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]

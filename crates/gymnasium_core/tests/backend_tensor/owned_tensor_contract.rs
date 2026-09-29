@@ -3,11 +3,11 @@
 use std::borrow::Cow;
 use std::cell::Cell;
 
-use gymnasium_core::space::BoxSpace;
 use gymnasium_core::Space;
-use gymnasium_core::{batch_tensors, split_batched_tensor, TensorLike};
+use gymnasium_core::space::BoxSpace;
 #[cfg(any(feature = "burn", feature = "ndarray"))]
 use gymnasium_core::{BackendKind, DeviceKind};
+use gymnasium_core::{TensorLike, batch_tensors, split_batched_tensor};
 
 #[derive(Clone, Copy, Debug)]
 enum HugeTensorAccess {
@@ -318,7 +318,7 @@ fn ndarray_to_vec_exports_noncontiguous_views_without_mutating() {
 #[cfg(feature = "burn")]
 #[test]
 fn ranked_burn_conversions_preserve_float_dtype_and_f64_precision() {
-    use gymnasium_core::{burn_tensor_from_shape_vec_on, BurnTensor};
+    use gymnasium_core::{BurnTensor, burn_tensor_from_shape_vec_on};
     type Backend = burn_ndarray::NdArray<f32>;
     type Ranked = burn::tensor::Tensor<Backend, 1>;
     let device = burn_ndarray::NdArrayDevice::Cpu;
@@ -382,15 +382,17 @@ fn ranked_burn_replacement_preserves_dtype_and_rejects_mismatched_elements() {
 #[cfg(feature = "burn")]
 #[test]
 fn ranked_burn_admission_rejects_rank_zero_and_nonfloat_requests() {
-    use gymnasium_core::{burn_tensor_from_shape_vec_on, BurnTensor};
+    use gymnasium_core::{BurnTensor, burn_tensor_from_shape_vec_on};
     type Backend = burn_ndarray::NdArray<f32>;
     let device = burn_ndarray::NdArrayDevice::Cpu;
     let scalar = std::panic::catch_unwind(|| {
         burn_tensor_from_shape_vec_on::<f32, Backend, 0>(&[], vec![1.0], &device)
     });
-    assert!(scalar
-        .expect("rank zero must be rejected before Burn panics")
-        .is_err());
+    assert!(
+        scalar
+            .expect("rank zero must be rejected before Burn panics")
+            .is_err()
+    );
     let scalar = BurnTensor::<f32>::from_shape_vec(&[], vec![1.0]).unwrap();
     assert!(scalar.into_ranked_on::<Backend, 0>(&device).is_err());
     assert!(matches!(

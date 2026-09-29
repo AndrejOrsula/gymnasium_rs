@@ -8,9 +8,9 @@
 use std::collections::BTreeMap;
 
 use gymnasium_core::{
-    EnvParams, GymnasiumError, GymnasiumResult, InfoValue, ParamDistribution, ParamField,
-    ParamKind, ParamMutability, ParamSampler, ParamSchema, SamplerRng, Scale, INITIAL_STATE_KEY,
-    IS_SUCCESS_KEY, PARAMS_KEY, TAG_KEY,
+    EnvParams, GymnasiumError, GymnasiumResult, INITIAL_STATE_KEY, IS_SUCCESS_KEY, InfoValue,
+    PARAMS_KEY, ParamDistribution, ParamField, ParamKind, ParamMutability, ParamSampler,
+    ParamSchema, SamplerRng, Scale, TAG_KEY,
 };
 use rand::{RngExt, SeedableRng};
 use std::sync::Arc;
@@ -389,9 +389,11 @@ fn schema_edits_preserve_alias_assignment_order_and_untouched_fields() {
     schema.apply_text(&mut values, "power=2,p=1", true).unwrap();
     assert_eq!(values, [1.0, 4.0]); // Text retains assignment order.
     let before = values.clone();
-    assert!(schema
-        .apply_text(&mut values, "p=3,power=invalid", true)
-        .is_err());
+    assert!(
+        schema
+            .apply_text(&mut values, "p=3,power=invalid", true)
+            .is_err()
+    );
     assert_eq!(values, before);
 }
 
@@ -590,12 +592,16 @@ fn sampler_admission_covers_bounds_kinds_and_rejection_without_rng_consumption()
         let sampler = ParamSampler::<CodecParams>::new()
             .with(field, distribution)
             .unwrap();
-        assert!(sampler
-            .sample(&base, &mut SamplerRng::seed_from_u64(29))
-            .is_err());
+        assert!(
+            sampler
+                .sample(&base, &mut SamplerRng::seed_from_u64(29))
+                .is_err()
+        );
     }
 
-    assert!(ParamSampler::<CodecParams>::new()
-        .with("lanes", ParamDistribution::Fixed(2.0))
-        .is_err());
+    assert!(
+        ParamSampler::<CodecParams>::new()
+            .with("lanes", ParamDistribution::Fixed(2.0))
+            .is_err()
+    );
 }

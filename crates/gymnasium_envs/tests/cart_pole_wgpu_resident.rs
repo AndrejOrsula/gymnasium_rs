@@ -436,7 +436,9 @@ fn wgpu_resident_step_k_tiles_beyond_one_workgroup() {
     // Constant push terminates + autoresets somewhere across the tiles.
     assert!(roll.terminated.iter().flatten().any(|&t| t));
     assert!(roll.first.iter().flatten().any(|&f| f));
-    println!("WgpuResidentCartPole tiled: {n} lanes (> 1 workgroup) x {k} steps ran across a CubeCount grid");
+    println!(
+        "WgpuResidentCartPole tiled: {n} lanes (> 1 workgroup) x {k} steps ran across a CubeCount grid"
+    );
 }
 
 /// `render_packed_buffer` draws each lane's state to an on-device `[N, C, H, W]` image: it must
@@ -490,7 +492,9 @@ fn wgpu_resident_render_encodes_cart_position() {
         after > before,
         "pushing right must shift the cart's brightness rightward: before={before} after={after}"
     );
-    println!("WgpuResidentCartPole render: {n}x{c}x{h}x{w} on-device; cart right-mass {before} -> {after} after pushing right");
+    println!(
+        "WgpuResidentCartPole render: {n}x{c}x{h}x{w} on-device; cart right-mass {before} -> {after} after pushing right"
+    );
 }
 
 /// The render's element count (`N·C·H·W`) overflows a 1D cube grid's 65535-per-dim limit at

@@ -3,10 +3,10 @@
 use std::{cell::RefCell, panic::AssertUnwindSafe, rc::Rc};
 
 use gymnasium_core::{
-    space::{BoxSpace, DiscreteSpace, TextSpace},
     Env, EnvConfig, GymnasiumError, GymnasiumResult, MutationDisposition, ResetReturn, StepReturn,
     SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorWrapper, WrappedEnv, WrappedVectorEnv,
     Wrapper,
+    space::{BoxSpace, DiscreteSpace, TextSpace},
 };
 use ndarray::{Array, IxDyn};
 

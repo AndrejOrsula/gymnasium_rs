@@ -4,7 +4,7 @@ use core::cmp::Ordering;
 
 use ratatui_core::{buffer::Buffer, layout::Rect, widgets::Widget};
 
-use crate::{tile::tile_content_area, EnvTile};
+use crate::{EnvTile, tile::tile_content_area};
 
 /// A reusable grid of borrowed environment tiles.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -77,11 +77,11 @@ impl Widget for &EnvGrid<'_> {
         clear(area, buf);
 
         let effective_focus = self.effective_focus();
-        if self.zoom_to_focused {
-            if let Some(index) = effective_focus {
-                self.tiles[index].render_with_focus(area, buf, true);
-                return;
-            }
+        if self.zoom_to_focused
+            && let Some(index) = effective_focus
+        {
+            self.tiles[index].render_with_focus(area, buf, true);
+            return;
         }
 
         let visible = visible_range(self.tiles.len(), area, effective_focus);
@@ -530,10 +530,12 @@ mod tests {
         let area = Rect::new(4, 5, 2, 2);
         let mut empty_buffer = Buffer::empty(area);
         empty.render(Rect::new(0, 0, u16::MAX, u16::MAX), &mut empty_buffer);
-        assert!(empty_buffer
-            .content()
-            .iter()
-            .all(|cell| cell.symbol() == " "));
+        assert!(
+            empty_buffer
+                .content()
+                .iter()
+                .all(|cell| cell.symbol() == " ")
+        );
 
         let one_tile = [EnvTile::text("one", "content")];
         let one = EnvGrid::new(&one_tile);

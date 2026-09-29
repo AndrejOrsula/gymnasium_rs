@@ -27,7 +27,7 @@ mod raster;
 
 use color::terminal_color;
 use gymnasium::Scene;
-use primitives::{letterboxed_area, SceneShape};
+use primitives::{SceneShape, letterboxed_area};
 use raster::RasterTransform;
 use ratatui_core::{buffer::Buffer, layout::Rect, symbols::Marker, widgets::Widget};
 use ratatui_widgets::canvas::Canvas;
@@ -37,7 +37,7 @@ use color::nearest_xterm;
 #[cfg(test)]
 use gymnasium::Primitive;
 #[cfg(test)]
-use raster::{polygon_scanline_spans, ScanlineSpan};
+use raster::{ScanlineSpan, polygon_scanline_spans};
 #[cfg(test)]
 use ratatui_core::style::Color;
 
@@ -380,10 +380,12 @@ mod tests {
         let transparent = scene(vec![rect([220, 140, 60, 0])], 1.0);
         let transparent_buffer = render(&transparent, 4, 2, options);
         assert_eq!(visible_cell_count(&transparent_buffer), 0);
-        assert!(transparent_buffer
-            .content()
-            .iter()
-            .all(|cell| cell.bg == Color::Rgb(20, 40, 60)));
+        assert!(
+            transparent_buffer
+                .content()
+                .iter()
+                .all(|cell| cell.bg == Color::Rgb(20, 40, 60))
+        );
     }
 
     #[test]
@@ -403,10 +405,12 @@ mod tests {
                 .color_mode(ColorMode::Indexed),
         );
         assert_eq!(first_visible_cell(&buffer).fg, Color::Indexed(244));
-        assert!(buffer
-            .content()
-            .iter()
-            .all(|cell| matches!(cell.bg, Color::Indexed(index) if index >= 16)));
+        assert!(
+            buffer
+                .content()
+                .iter()
+                .all(|cell| matches!(cell.bg, Color::Indexed(index) if index >= 16))
+        );
     }
 
     #[test]
@@ -810,10 +814,12 @@ mod tests {
             10,
             SceneOptions::default().background(background),
         );
-        assert!(rendered
-            .content()
-            .iter()
-            .all(|cell| cell.bg == Color::Rgb(12, 34, 56)));
+        assert!(
+            rendered
+                .content()
+                .iter()
+                .all(|cell| cell.bg == Color::Rgb(12, 34, 56))
+        );
         assert_eq!(rendered[(0, 0)].symbol(), " ");
         assert_ne!(rendered[(0, 4)].symbol(), " ");
     }
@@ -1036,17 +1042,17 @@ mod tests {
     #[test]
     fn scene_snapshots_cover_all_classic_control_scenes_at_two_sizes() {
         use gymnasium::{
+            Env,
             backend::TensorLike,
             envs::classic_control::{
                 AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig,
                 MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv,
                 PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv,
             },
-            Env,
         };
 
         macro_rules! snapshot_seeded_reset {
-            ($env:ty, $config:ty, $name:literal, $seed:expr) => {{
+            ($env:ty, $config:ty, $name:literal, $seed:expr_2021) => {{
                 let mut env = <$env>::new(<$config>::default().with_seed($seed))
                     .expect("seeded config must construct");
                 let reset = env.reset().expect("seeded env must reset");

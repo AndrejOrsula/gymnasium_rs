@@ -1,11 +1,11 @@
 use crate::{BackendKind, DType, DeviceKind, GymnasiumError, Result, TensorLike};
 use pyo3::{
-    types::{PyAnyMethods, PyList, PyListMethods, PyTuple, PyTupleMethods},
     Bound, FromPyObject, IntoPyObject, IntoPyObjectExt, Py, PyAny, Python,
+    types::{PyAnyMethods, PyList, PyListMethods, PyTuple, PyTupleMethods},
 };
 use std::{borrow::Cow, marker::PhantomData};
 
-use super::limits::{optional_shape, PythonConversionBudget};
+use super::limits::{PythonConversionBudget, optional_shape};
 
 pub struct PyTensor<T: DType> {
     object: Py<PyAny>,

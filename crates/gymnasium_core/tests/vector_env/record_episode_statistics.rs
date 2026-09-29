@@ -10,9 +10,8 @@ use gymnasium_core::{
 use ndarray::{Array, IxDyn};
 
 use crate::{
-    actions, error_string, scalar_action, single_worker_env, split_env,
-    vector_record_episode_entry, vector_record_episode_expected, CounterEnv, CounterVectorEnv,
-    NativeCounterVectorEnv,
+    CounterEnv, CounterVectorEnv, NativeCounterVectorEnv, actions, error_string, scalar_action,
+    single_worker_env, split_env, vector_record_episode_entry, vector_record_episode_expected,
 };
 
 /// Three-worker [`SyncVectorEnv`] whose lanes end at three *different* steps, so per-lane episode

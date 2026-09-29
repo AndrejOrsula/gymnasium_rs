@@ -22,14 +22,14 @@
 //! space, the [`check_vector_env`] conformance checker, and the
 //! [`batch_tensors`]/[`split_batched_tensor`] tensor layout owners.
 
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{SeedableRng, rngs::StdRng};
 use std::collections::BTreeMap;
 
 use super::{CheckOptions, CheckReport, EnvCheckMode, RenderOutput, ResetOptions};
 use crate::{
-    backend::{DType, TensorLike},
-    space::{try_reserve_space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics},
     GymnasiumError, Info, InfoValue, Result, Space,
+    backend::{DType, TensorLike},
+    space::{SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, try_reserve_space},
 };
 
 mod autoreset;
@@ -394,36 +394,35 @@ where
         // `split_batched_tensor` rejects a non-contiguous batch outright, so the
         // borrowed route must refuse one too rather than validating elements in
         // memory order.
-        if value.is_contiguous() {
-            if let Ok(single_len) = num_elements(single_shape) {
-                if single_len != 0 {
-                    let expected_total = self.num_envs.checked_mul(single_len);
-                    let borrowed = value.with_host_read(|values| {
-                        if Some(values.len()) != expected_total {
-                            return None;
-                        }
-                        Some(
-                            values
-                                .chunks(single_len)
-                                .enumerate()
-                                .find_map(|(worker_index, chunk)| {
-                                    self.single.check_batched_values(chunk).issue().map(|_| {
-                                        SpaceCheck::Invalid(SpaceCheckIssue::InvalidValue {
-                                            index: worker_index,
-                                        })
-                                    })
-                                })
-                                .unwrap_or(SpaceCheck::Valid),
-                        )
-                    });
-                    match borrowed {
-                        Ok(Some(Some(check))) => return check,
-                        Ok(Some(None)) | Err(_) => {
-                            return SpaceCheck::Invalid(SpaceCheckIssue::Rejected);
-                        }
-                        Ok(None) => {}
-                    }
+        if value.is_contiguous()
+            && let Ok(single_len) = num_elements(single_shape)
+            && single_len != 0
+        {
+            let expected_total = self.num_envs.checked_mul(single_len);
+            let borrowed = value.with_host_read(|values| {
+                if Some(values.len()) != expected_total {
+                    return None;
                 }
+                Some(
+                    values
+                        .chunks(single_len)
+                        .enumerate()
+                        .find_map(|(worker_index, chunk)| {
+                            self.single.check_batched_values(chunk).issue().map(|_| {
+                                SpaceCheck::Invalid(SpaceCheckIssue::InvalidValue {
+                                    index: worker_index,
+                                })
+                            })
+                        })
+                        .unwrap_or(SpaceCheck::Valid),
+                )
+            });
+            match borrowed {
+                Ok(Some(Some(check))) => return check,
+                Ok(Some(None)) | Err(_) => {
+                    return SpaceCheck::Invalid(SpaceCheckIssue::Rejected);
+                }
+                Ok(None) => {}
             }
         }
 
@@ -699,13 +698,13 @@ where
         );
     }
 
-    if let Ok(action) = sample_vector_action(env, &mut rng, &mut report, "sample_before_reset") {
-        if env.step(action).is_ok() {
-            report.push(
-                "step_before_reset",
-                "step succeeded before vector reset; call reset before the first step",
-            );
-        }
+    if let Ok(action) = sample_vector_action(env, &mut rng, &mut report, "sample_before_reset")
+        && env.step(action).is_ok()
+    {
+        report.push(
+            "step_before_reset",
+            "step succeeded before vector reset; call reset before the first step",
+        );
     }
 
     let reset_valid = match env.reset(VectorResetOptions::new()) {
@@ -737,53 +736,52 @@ where
     };
 
     let mut can_render = reset_valid;
-    if reset_valid {
-        if let Ok(action) = sample_vector_action(env, &mut rng, &mut report, "sample_after_reset") {
-            match env.step(action) {
-                Ok(step) => {
-                    if let Err(error) =
-                        step.validate_with_diagnostics(env, env.batched_observation_space())
-                    {
-                        let check = match &error {
-                            VectorReturnValidationError::Lengths(_) => "step_lengths",
-                            VectorReturnValidationError::Observations(_) => {
-                                "step_observation_space"
-                            }
-                            VectorReturnValidationError::Contract(_) => "step_contract",
-                        };
-                        report.push(
-                            check,
-                            format!("invalid step return: {}", error.into_error()),
-                        );
-                        can_render = false;
-                    }
-                }
-                Err(err) => {
-                    report.push("step_after_reset", format!("step failed: {err}"));
+    if reset_valid
+        && let Ok(action) = sample_vector_action(env, &mut rng, &mut report, "sample_after_reset")
+    {
+        match env.step(action) {
+            Ok(step) => {
+                if let Err(error) =
+                    step.validate_with_diagnostics(env, env.batched_observation_space())
+                {
+                    let check = match &error {
+                        VectorReturnValidationError::Lengths(_) => "step_lengths",
+                        VectorReturnValidationError::Observations(_) => "step_observation_space",
+                        VectorReturnValidationError::Contract(_) => "step_contract",
+                    };
+                    report.push(
+                        check,
+                        format!("invalid step return: {}", error.into_error()),
+                    );
                     can_render = false;
                 }
+            }
+            Err(err) => {
+                report.push("step_after_reset", format!("step failed: {err}"));
+                can_render = false;
             }
         }
     }
 
-    if can_render {
-        if let Err(err) = env.render() {
-            report.push("render", format!("render failed: {err}"));
-        }
+    if can_render && let Err(err) = env.render() {
+        report.push("render", format!("render failed: {err}"));
     }
 
     let close_action = sample_vector_action(env, &mut rng, &mut report, "sample_before_close");
-    if let Err(err) = env.close() {
-        report.push("close", format!("close failed: {err}"));
-    } else {
-        if env.reset(VectorResetOptions::new()).is_ok() {
-            report.push("reset_after_close", "reset succeeded after close");
+    match env.close() {
+        Err(err) => {
+            report.push("close", format!("close failed: {err}"));
         }
-        if env.render().is_ok() {
-            report.push("render_after_close", "render succeeded after close");
-        }
-        if let Ok(action) = close_action {
-            if env.step(action).is_ok() {
+        Ok(()) => {
+            if env.reset(VectorResetOptions::new()).is_ok() {
+                report.push("reset_after_close", "reset succeeded after close");
+            }
+            if env.render().is_ok() {
+                report.push("render_after_close", "render succeeded after close");
+            }
+            if let Ok(action) = close_action
+                && env.step(action).is_ok()
+            {
                 report.push("step_after_close", "step succeeded after close");
             }
         }

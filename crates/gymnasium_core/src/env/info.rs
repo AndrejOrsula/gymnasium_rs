@@ -303,12 +303,12 @@ mod python {
     use crate::{GymnasiumError, Result};
 
     use pyo3::{
+        Bound,
         types::{
             PyAny, PyAnyMethods, PyBool, PyBoolMethods, PyDict, PyDictMethods, PyFloat, PyInt,
             PyList, PyListMethods, PyString, PyStringMethods, PyTuple, PyTupleMethods,
             PyTypeMethods,
         },
-        Bound,
     };
 
     impl IntoInfo for pyo3::Py<PyDict> {

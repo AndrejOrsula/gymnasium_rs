@@ -1,19 +1,19 @@
 #![cfg(feature = "ndarray")]
 
 use gymnasium_core::{
+    BatchSpace, Env, EnvConfig, GymnasiumError, GymnasiumResult, Info, ResetReturn, Space,
+    StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
     space::{
         BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform, SpaceSampleUniform,
         SpaceSemantics, TextSpace, TupleSpace,
     },
     wrappers::{
+        WrappedEnv, Wrapper,
         clipping::ActionClipping,
         normalize::NormalizeObservation,
         vector::{VectorWrapper, WrappedVectorEnv},
         vector_normalize::VectorNormalizeObservation,
-        WrappedEnv, Wrapper,
     },
-    BatchSpace, Env, EnvConfig, GymnasiumError, GymnasiumResult, Info, ResetReturn, Space,
-    StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
 };
 use ndarray::{Array, IxDyn};
 use std::borrow::Cow;
@@ -123,18 +123,20 @@ fn composites_compare_child_shapes_before_shape_only_semantic_hooks() {
             );
             assert!(left.compatibility(&right).is_incompatible());
             assert!(right.compatibility(&left).is_incompatible());
-            assert!(left
-                .compatibility(&TupleSpace::new(vec![equal_member.clone()]).unwrap())
-                .is_compatible());
+            assert!(
+                left.compatibility(&TupleSpace::new(vec![equal_member.clone()]).unwrap())
+                    .is_compatible()
+            );
 
             let left = DictSpace::new(vec![("value".into(), left_member)]).unwrap();
             let right = DictSpace::new(vec![("value".into(), right_member)]).unwrap();
             assert_eq!(left.shape(), right.shape());
             assert!(left.compatibility(&right).is_incompatible());
             assert!(right.compatibility(&left).is_incompatible());
-            assert!(left
-                .compatibility(&DictSpace::new(vec![("value".into(), equal_member)]).unwrap())
-                .is_compatible());
+            assert!(
+                left.compatibility(&DictSpace::new(vec![("value".into(), equal_member)]).unwrap())
+                    .is_compatible()
+            );
         }
     }
 }
@@ -320,12 +322,16 @@ fn nested_batches_and_composites_keep_child_domains_and_layouts() {
         let different = batch_member(child_shape, 2.0, 2);
         let left_nested = BatchSpace::new::<f32, Tensor>(left.clone(), 3).unwrap();
         let different_nested = BatchSpace::new::<f32, Tensor>(different.clone(), 3).unwrap();
-        assert!(left_nested
-            .compatibility(&different_nested)
-            .is_incompatible());
-        assert!(different_nested
-            .compatibility(&left_nested)
-            .is_incompatible());
+        assert!(
+            left_nested
+                .compatibility(&different_nested)
+                .is_incompatible()
+        );
+        assert!(
+            different_nested
+                .compatibility(&left_nested)
+                .is_incompatible()
+        );
 
         let left_tuple = TupleSpace::new(vec![left.clone()]).unwrap();
         let different_tuple = TupleSpace::new(vec![different.clone()]).unwrap();
@@ -377,9 +383,11 @@ fn sync_vector_rejects_different_batched_worker_domains() {
     let error = result
         .err()
         .expect("different child domains must reject construction");
-    assert!(error
-        .to_string()
-        .contains("observation space is semantically incompatible"));
+    assert!(
+        error
+            .to_string()
+            .contains("observation space is semantically incompatible")
+    );
 }
 
 #[test]
@@ -441,14 +449,18 @@ fn batch_witness_preserves_realized_layout_and_external_declared_capacity() {
     assert!(batch.compatibility(&different).is_incompatible());
     assert!(different.compatibility(&batch).is_incompatible());
     let realized = batch.sample_seeded(13).unwrap();
-    assert!(batch
-        .single_space()
-        .check_batched_values(&[0.0; 3])
-        .is_valid());
-    assert!(batch
-        .single_space()
-        .check_batched_values(&[0.0; 2])
-        .is_invalid());
+    assert!(
+        batch
+            .single_space()
+            .check_batched_values(&[0.0; 3])
+            .is_valid()
+    );
+    assert!(
+        batch
+            .single_space()
+            .check_batched_values(&[0.0; 2])
+            .is_invalid()
+    );
     assert!(batch.contains(&realized));
 
     let nested = TupleSpace::new(vec![DynSpace::new(batch)]).unwrap();
@@ -533,13 +545,17 @@ fn scalar_wrappers_publish_transformed_spaces_without_mutating_inner_metadata() 
         <BoxSpace<f32> as Space<f32, Tensor>>::semantics(normalized.observation_space()),
         unbounded_semantics()
     );
-    assert!(normalized
-        .observation_space()
-        .contains(&tensor(&[1], vec![100.0])));
-    assert!(!normalized
-        .inner()
-        .observation_space()
-        .contains(&tensor(&[1], vec![100.0])));
+    assert!(
+        normalized
+            .observation_space()
+            .contains(&tensor(&[1], vec![100.0]))
+    );
+    assert!(
+        !normalized
+            .inner()
+            .observation_space()
+            .contains(&tensor(&[1], vec![100.0]))
+    );
 
     let env = MetadataEnv::new_fixture(bounded_space());
     let original_action = <BoxSpace<f32> as Space<f32, Tensor>>::semantics(env.action_space());
@@ -553,10 +569,12 @@ fn scalar_wrappers_publish_transformed_spaces_without_mutating_inner_metadata() 
         unbounded_semantics()
     );
     assert!(clipped.action_space().contains(&tensor(&[1], vec![100.0])));
-    assert!(!clipped
-        .inner()
-        .action_space()
-        .contains(&tensor(&[1], vec![100.0])));
+    assert!(
+        !clipped
+            .inner()
+            .action_space()
+            .contains(&tensor(&[1], vec![100.0]))
+    );
 }
 
 #[test]
@@ -587,13 +605,17 @@ fn scalar_normalization_publishes_recursive_tuple_and_dict_spaces() {
         normalized.observation_space().semantics(),
         tuple_unbounded_semantics()
     );
-    assert!(normalized
-        .observation_space()
-        .contains(&tensor(&[2], vec![100.0, -100.0])));
-    assert!(!normalized
-        .inner()
-        .observation_space()
-        .contains(&tensor(&[2], vec![100.0, -100.0])));
+    assert!(
+        normalized
+            .observation_space()
+            .contains(&tensor(&[2], vec![100.0, -100.0]))
+    );
+    assert!(
+        !normalized
+            .inner()
+            .observation_space()
+            .contains(&tensor(&[2], vec![100.0, -100.0]))
+    );
 
     let dict = bounded_dict_space();
     let original_dict = dict.semantics();
@@ -607,13 +629,17 @@ fn scalar_normalization_publishes_recursive_tuple_and_dict_spaces() {
         normalized.observation_space().semantics(),
         dict_unbounded_semantics()
     );
-    assert!(normalized
-        .observation_space()
-        .contains(&tensor(&[2], vec![100.0, -100.0])));
-    assert!(!normalized
-        .inner()
-        .observation_space()
-        .contains(&tensor(&[2], vec![100.0, -100.0])));
+    assert!(
+        normalized
+            .observation_space()
+            .contains(&tensor(&[2], vec![100.0, -100.0]))
+    );
+    assert!(
+        !normalized
+            .inner()
+            .observation_space()
+            .contains(&tensor(&[2], vec![100.0, -100.0]))
+    );
 
     let fallback = TupleSpace::new(vec![DynSpace::new(bounded_space()), shape_only_dyn_space()])
         .expect("valid tuple fallback space");
@@ -659,9 +685,11 @@ fn vector_normalization_publishes_dyn_and_batched_unbounded_spaces() {
             .semantics(),
         unbounded_semantics()
     );
-    assert!(wrapped
-        .batched_observation_space()
-        .contains(&tensor(&[2, 1], vec![100.0, -100.0])));
+    assert!(
+        wrapped
+            .batched_observation_space()
+            .contains(&tensor(&[2, 1], vec![100.0, -100.0]))
+    );
 }
 
 #[test]
@@ -698,9 +726,11 @@ fn vector_normalization_publishes_recursive_tuple_and_dict_spaces() {
             .semantics(),
         tuple_unbounded_semantics()
     );
-    assert!(wrapped
-        .batched_observation_space()
-        .contains(&tensor(&[2, 2], vec![100.0, -100.0, 100.0, -100.0])));
+    assert!(
+        wrapped
+            .batched_observation_space()
+            .contains(&tensor(&[2, 2], vec![100.0, -100.0, 100.0, -100.0]))
+    );
 
     let dict = bounded_dict_space();
     let original_dict = dict.semantics();
@@ -727,9 +757,11 @@ fn vector_normalization_publishes_recursive_tuple_and_dict_spaces() {
         dict_unbounded_semantics()
     );
     assert_eq!(wrapped.batched_observation_space().shape(), &[2, 2]);
-    assert!(wrapped
-        .batched_observation_space()
-        .contains(&tensor(&[2, 2], vec![100.0, -100.0, 100.0, -100.0])));
+    assert!(
+        wrapped
+            .batched_observation_space()
+            .contains(&tensor(&[2, 2], vec![100.0, -100.0, 100.0, -100.0]))
+    );
 
     let fallback = DictSpace::new(vec![
         ("bounded".to_string(), DynSpace::new(bounded_space())),

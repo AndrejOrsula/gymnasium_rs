@@ -2,9 +2,9 @@
 
 use std::{
     sync::{
+        Arc, Mutex, MutexGuard,
         atomic::{AtomicU64, Ordering},
         mpsc::{self, Receiver, RecvTimeoutError, SyncSender, TryRecvError, TrySendError},
-        Arc, Mutex, MutexGuard,
     },
     time::{Duration, Instant},
 };
@@ -338,8 +338,8 @@ fn lock_recover<T>(mutex: &Mutex<T>) -> MutexGuard<'_, T> {
 mod tests {
     use std::{
         sync::{
-            atomic::{AtomicBool, AtomicUsize},
             Weak,
+            atomic::{AtomicBool, AtomicUsize},
         },
         thread,
     };
@@ -488,12 +488,14 @@ mod tests {
     fn frame_slot_recovers_from_poison_and_clear_is_unlocked() {
         let slot = FrameSlot::new();
         let poison = slot.clone();
-        assert!(thread::spawn(move || {
-            let _guard = poison.inner.lock().unwrap();
-            panic!("poison frame slot");
-        })
-        .join()
-        .is_err());
+        assert!(
+            thread::spawn(move || {
+                let _guard = poison.inner.lock().unwrap();
+                panic!("poison frame slot");
+            })
+            .join()
+            .is_err()
+        );
         slot.store(7);
         assert_eq!(*slot.latest().unwrap(), 7);
         slot.clear();
@@ -519,12 +521,14 @@ mod tests {
         assert_eq!(slot.latest(), Some(ProgressWindow { first, latest }));
 
         let poison = slot.clone();
-        assert!(thread::spawn(move || {
-            let _guard = poison.inner.lock().unwrap();
-            panic!("poison progress slot");
-        })
-        .join()
-        .is_err());
+        assert!(
+            thread::spawn(move || {
+                let _guard = poison.inner.lock().unwrap();
+                panic!("poison progress slot");
+            })
+            .join()
+            .is_err()
+        );
         let final_snapshot = ProgressSnapshot {
             completed: 100,
             target: 100,

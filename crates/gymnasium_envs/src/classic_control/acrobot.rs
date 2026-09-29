@@ -1,17 +1,17 @@
 use std::{f64::consts::PI, time::Duration};
 
 use gymnasium_core::{
-    space::{BoxSpace, DiscreteSpace},
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
     RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    space::{BoxSpace, DiscreteSpace},
 };
-use rand::{rngs::StdRng, RngExt};
+use rand::{RngExt, rngs::StdRng};
 
-use super::acrobot_params::{AcrobotParams, ACROBOT_PARAM_SCHEMA};
+use super::acrobot_params::{ACROBOT_PARAM_SCHEMA, AcrobotParams};
 use super::{
-    discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
-    render_frame, seeded_rng, validate_finite_config, validate_state_field, DiscreteAction,
-    Observation,
+    DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
+    impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
+    validate_state_field,
 };
 
 pub const ACROBOT_ID: &str = "rs/classic_control/acrobot";

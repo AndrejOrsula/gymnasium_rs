@@ -138,7 +138,7 @@ where
                 Err(err) => {
                     return Err(GymnasiumError::ValueError(format!(
                         "NumPy array cannot be borrowed for writing: {err}"
-                    )))
+                    )));
                 }
             };
             Ok(guard.as_slice_mut().ok().map(f))

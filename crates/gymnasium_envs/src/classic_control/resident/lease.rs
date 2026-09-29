@@ -8,8 +8,8 @@ use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult};
 
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::host::{read_device_values, read_device_values_async};
 use super::runtime::{catch_provider_panic, launch_dims, runtime_client, validate_buffer_bytes};
@@ -744,9 +744,9 @@ pub(crate) async fn validate_device_continuous_action_buffer_async(
 #[cfg(test)]
 mod tests {
     use super::{
-        validate_device_continuous_action_buffer, validate_device_discrete_action_buffer,
-        validate_host_continuous_action_row, validate_host_discrete_action_row,
-        validation_provider_allocations, ActionValidationCache, ActionValidationSpec,
+        ActionValidationCache, ActionValidationSpec, validate_device_continuous_action_buffer,
+        validate_device_discrete_action_buffer, validate_host_continuous_action_row,
+        validate_host_discrete_action_row, validation_provider_allocations,
     };
     use cubecl::prelude::*;
     use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
@@ -794,13 +794,15 @@ mod tests {
         }
         .expect("typed test action");
         let hot_before = validation_provider_allocations();
-        assert!(validate_device_continuous_action_buffer(
-            &action,
-            &[2, 2],
-            &WgpuDevice::default(),
-            &cache,
-        )
-        .is_err());
+        assert!(
+            validate_device_continuous_action_buffer(
+                &action,
+                &[2, 2],
+                &WgpuDevice::default(),
+                &cache,
+            )
+            .is_err()
+        );
         assert_eq!(
             validation_provider_allocations(),
             hot_before,
@@ -816,13 +818,15 @@ mod tests {
             )
         }
         .expect("typed valid test action");
-        assert!(validate_device_continuous_action_buffer(
-            &action,
-            &[2, 2],
-            &WgpuDevice::default(),
-            &cache,
-        )
-        .is_ok());
+        assert!(
+            validate_device_continuous_action_buffer(
+                &action,
+                &[2, 2],
+                &WgpuDevice::default(),
+                &cache,
+            )
+            .is_ok()
+        );
         assert_eq!(
             validation_provider_allocations(),
             hot_before,
@@ -852,13 +856,15 @@ mod tests {
         }
         .expect("typed discrete test action");
         let discrete_hot_before = validation_provider_allocations();
-        assert!(validate_device_discrete_action_buffer(
-            &discrete_action,
-            &[2],
-            &WgpuDevice::default(),
-            &discrete,
-        )
-        .is_err());
+        assert!(
+            validate_device_discrete_action_buffer(
+                &discrete_action,
+                &[2],
+                &WgpuDevice::default(),
+                &discrete,
+            )
+            .is_err()
+        );
         assert_eq!(
             validation_provider_allocations(),
             discrete_hot_before,

@@ -20,18 +20,18 @@
 //! `arrow_schema_pins_exact_column_names_types_nullability_and_metadata_keys`
 //! schema test; the metadata key vocabulary is owned by [`arrow_metadata`].
 
-use super::writer::{preflight_output_paths, AtomicFilePublisher, TrajectoryWriter};
+use super::writer::{AtomicFilePublisher, TrajectoryWriter, preflight_output_paths};
 use super::{
-    validate_dataset_metadata_version, validate_final_observation_rule,
-    validate_tensor_element_count, AutoResetMode, DatasetLimits, DatasetMetadata,
-    EpisodeContinuity, TrajectoryBatch, DATASET_SCHEMA_VERSION,
+    AutoResetMode, DATASET_SCHEMA_VERSION, DatasetLimits, DatasetMetadata, EpisodeContinuity,
+    TrajectoryBatch, validate_dataset_metadata_version, validate_final_observation_rule,
+    validate_tensor_element_count,
 };
 use crate::backend::DType;
 use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult, Info};
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array,
 };
-use arrow_ipc::reader::{read_footer_length, FileReader};
+use arrow_ipc::reader::{FileReader, read_footer_length};
 use arrow_ipc::writer::FileWriter;
 use arrow_schema::{DataType, Field, Schema};
 use std::{
@@ -564,13 +564,13 @@ fn preflight_arrow_file(data: &[u8], limits: &DatasetLimits) -> GymnasiumResult<
                 "record-batch block duplicates a previous block offset",
             ));
         }
-        if let Some(previous_end) = previous_end {
-            if span.offset < previous_end {
-                return Err(arrow_block_error(
-                    batch_index,
-                    "record-batch span overlaps or is out of order with a previous block",
-                ));
-            }
+        if let Some(previous_end) = previous_end
+            && span.offset < previous_end
+        {
+            return Err(arrow_block_error(
+                batch_index,
+                "record-batch span overlaps or is out of order with a previous block",
+            ));
         }
         previous_offset = Some(span.offset);
         previous_end = Some(span.end);
@@ -1162,13 +1162,13 @@ fn validate_buffer_descriptor(
             ),
         ));
     }
-    if let Some(previous_end) = *previous_end {
-        if offset < previous_end {
-            return Err(arrow_block_error(
-                batch_index,
-                format!("field `{field_name}` {buffer_kind} buffer overlaps or is out of order"),
-            ));
-        }
+    if let Some(previous_end) = *previous_end
+        && offset < previous_end
+    {
+        return Err(arrow_block_error(
+            batch_index,
+            format!("field `{field_name}` {buffer_kind} buffer overlaps or is out of order"),
+        ));
     }
     *previous_end = Some(end);
     Ok((offset, length))
@@ -1593,8 +1593,8 @@ fn validate_arrow_schema(schema: &Schema, batch_index: Option<usize>) -> Gymnasi
         return Err(arrow_schema_error(
             batch_index,
             format!(
-            "Unsupported dataset schema version {schema_version}; expected {DATASET_SCHEMA_VERSION}"
-        ),
+                "Unsupported dataset schema version {schema_version}; expected {DATASET_SCHEMA_VERSION}"
+            ),
         ));
     }
 
@@ -1957,9 +1957,12 @@ fn validate_arrow_metadata_consistency(
             .get(key)
             .ok_or_else(|| arrow_schema_error(batch_index, format!("Missing {key} metadata")))?;
         if actual != &expected {
-            return Err(arrow_schema_error(batch_index, format!(
-                "Arrow metadata `{key}` value `{actual}` does not match `{expected}` from the complete gymnasium_rs.dataset_metadata record"
-            )));
+            return Err(arrow_schema_error(
+                batch_index,
+                format!(
+                    "Arrow metadata `{key}` value `{actual}` does not match `{expected}` from the complete gymnasium_rs.dataset_metadata record"
+                ),
+            ));
         }
     }
     Ok(())
@@ -2647,18 +2650,17 @@ fn scan_json_payload(
     if scanner.position != scanner.bytes.len() {
         return Err(scanner.syntax_error("trailing characters after the JSON value"));
     }
-    if tensor_values {
-        if let Some(element_count) = root_array_elements {
-            if element_count > limits.max_tensor_elements() {
-                return Err(arrow_limit_error(
-                    DatasetLimit::TensorElements,
-                    u64::try_from(limits.max_tensor_elements()).unwrap_or(u64::MAX),
-                    u64::try_from(element_count).unwrap_or(u64::MAX),
-                    batch_index,
-                    row_index,
-                ));
-            }
-        }
+    if tensor_values
+        && let Some(element_count) = root_array_elements
+        && element_count > limits.max_tensor_elements()
+    {
+        return Err(arrow_limit_error(
+            DatasetLimit::TensorElements,
+            u64::try_from(limits.max_tensor_elements()).unwrap_or(u64::MAX),
+            u64::try_from(element_count).unwrap_or(u64::MAX),
+            batch_index,
+            row_index,
+        ));
     }
     json_budget.elements = scanner.elements;
     Ok(())

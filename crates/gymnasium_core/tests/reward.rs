@@ -1,5 +1,5 @@
-use gymnasium_core::reward::{Comparison, Direction, RewardInput, RewardShape, RewardTerm};
 use gymnasium_core::GymnasiumError;
+use gymnasium_core::reward::{Comparison, Direction, RewardInput, RewardShape, RewardTerm};
 
 fn close(actual: f64, expected: f64) {
     let tolerance = (2e-14 * expected.abs()).max(4.0 * f64::from_bits(1));
@@ -323,23 +323,27 @@ fn reward_kernels_are_symmetric_monotone_and_bounded() {
 fn reward_configuration_rejects_non_finite_and_invalid_parameters() {
     for bad in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         assert!(RewardTerm::new(bad, RewardShape::Constant).is_err());
-        assert!(RewardTerm::new(
-            1.0,
-            RewardShape::Threshold {
-                threshold: bad,
-                comparison: Comparison::Less
-            }
-        )
-        .is_err());
-        assert!(RewardTerm::new(
-            1.0,
-            RewardShape::SoftThreshold {
-                threshold: bad,
-                sharpness: 1.0,
-                direction: Direction::Increasing
-            }
-        )
-        .is_err());
+        assert!(
+            RewardTerm::new(
+                1.0,
+                RewardShape::Threshold {
+                    threshold: bad,
+                    comparison: Comparison::Less
+                }
+            )
+            .is_err()
+        );
+        assert!(
+            RewardTerm::new(
+                1.0,
+                RewardShape::SoftThreshold {
+                    threshold: bad,
+                    sharpness: 1.0,
+                    direction: Direction::Increasing
+                }
+            )
+            .is_err()
+        );
     }
     for bad in [0.0, -1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
         for shape in [
@@ -360,15 +364,17 @@ fn reward_configuration_rejects_non_finite_and_invalid_parameters() {
         }
     }
     for bad in [-1.0, f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
-        assert!(RewardTerm::new(
-            1.0,
-            RewardShape::SoftThreshold {
-                threshold: 0.0,
-                sharpness: bad,
-                direction: Direction::Increasing
-            }
-        )
-        .is_err());
+        assert!(
+            RewardTerm::new(
+                1.0,
+                RewardShape::SoftThreshold {
+                    threshold: 0.0,
+                    sharpness: bad,
+                    direction: Direction::Increasing
+                }
+            )
+            .is_err()
+        );
     }
 }
 
@@ -391,12 +397,13 @@ fn reward_input_configuration_and_overflow_are_rejected() {
             assert!(term.with_input(input).is_err());
         }
     }
-    assert!(term
-        .with_input(RewardInput::Distance {
+    assert!(
+        term.with_input(RewardInput::Distance {
             target: 0.0,
             tolerance: -1.0
         })
-        .is_err());
+        .is_err()
+    );
     for (input, value) in [
         (
             RewardInput::Above {
@@ -455,9 +462,10 @@ fn reward_disabled_terms_do_not_hide_invalid_samples() {
 fn reward_batch_is_atomic_for_late_errors_and_length_mismatch() {
     let term = RewardTerm::new(1.0, RewardShape::Gaussian { scale: 1.0 }).unwrap();
     let mut output = [7.0, 8.0, 9.0];
-    assert!(term
-        .evaluate_batch(&[0.0, 1.0, f64::NAN], &mut output)
-        .is_err());
+    assert!(
+        term.evaluate_batch(&[0.0, 1.0, f64::NAN], &mut output)
+            .is_err()
+    );
     assert_eq!(output, [7.0, 8.0, 9.0]);
     assert!(term.evaluate_batch(&[0.0], &mut output).is_err());
     assert_eq!(output, [7.0, 8.0, 9.0]);
@@ -467,9 +475,10 @@ fn reward_batch_is_atomic_for_late_errors_and_length_mismatch() {
             tolerance: 0.0,
         })
         .unwrap();
-    assert!(term
-        .evaluate_batch(&[-f64::MAX, -f64::MAX, f64::MAX], &mut output)
-        .is_err());
+    assert!(
+        term.evaluate_batch(&[-f64::MAX, -f64::MAX, f64::MAX], &mut output)
+            .is_err()
+    );
     assert_eq!(output, [7.0, 8.0, 9.0]);
 }
 

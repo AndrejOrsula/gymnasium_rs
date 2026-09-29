@@ -15,13 +15,13 @@ members = [
     # Rust FFI bindings
     "crates/gymnasium_sys",
 ]
-resolver = "2"
+resolver = "3"
 
 [workspace.package]
 authors = ["Andrej Orsula <orsula.andrej@gmail.com>"]
 categories = ["api-bindings", "science"]
 description = "Gymnasium API for Reinforcement Learning"
-edition = "2021"
+edition = "2024"
 keywords = ["gym", "ml", "rl"]
 license = "MIT OR Apache-2.0"
 readme = "README.md"

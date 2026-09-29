@@ -5,12 +5,12 @@
 //! retains its default reward; this application chooses the composed reward for its consumer.
 
 use gymnasium::{
+    Env, GymnasiumError, GymnasiumResult, WrappedEnv,
     envs::{PointMassConfig, PointMassEnv, PointMassState},
     reward::{
         RewardComponent, RewardComposer, RewardNormalization, RewardShape, RewardTerm, RewardTiming,
     },
     wrappers::time_limit::TimeLimit,
-    Env, GymnasiumError, GymnasiumResult, WrappedEnv,
 };
 
 fn main() -> GymnasiumResult<()> {

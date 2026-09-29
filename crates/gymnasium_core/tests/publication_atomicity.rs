@@ -203,10 +203,12 @@ fn jsonl_create_rejects_symlink_destination_without_following_or_staging() {
     };
 
     assert!(error.to_string().contains("symlink"), "{error}");
-    assert!(fs::symlink_metadata(&destination)
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    assert!(
+        fs::symlink_metadata(&destination)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(fs::read(&target).unwrap(), b"target contents");
     assert!(temporary_outputs(&destination).is_empty());
     fs::remove_file(destination).unwrap();
@@ -339,10 +341,12 @@ fn jsonl_append_rejects_symlink_destination_without_following() {
     };
 
     assert!(error.to_string().contains("symlink"), "{error}");
-    assert!(fs::symlink_metadata(&destination)
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    assert!(
+        fs::symlink_metadata(&destination)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(fs::read(&target).unwrap(), b"target contents");
     fs::remove_file(destination).unwrap();
     fs::remove_file(target).unwrap();
@@ -553,10 +557,12 @@ fn target_symlink_created_during_write_is_rejected_without_replacement() {
 
     let error = writer.finish().unwrap_err();
     assert!(error.to_string().contains("symlink"), "{error}");
-    assert!(fs::symlink_metadata(&destination)
-        .unwrap()
-        .file_type()
-        .is_symlink());
+    assert!(
+        fs::symlink_metadata(&destination)
+            .unwrap()
+            .file_type()
+            .is_symlink()
+    );
     assert_eq!(fs::read(&target).unwrap(), b"target contents");
     assert!(temporary_outputs(&destination).is_empty());
     fs::remove_file(destination).unwrap();

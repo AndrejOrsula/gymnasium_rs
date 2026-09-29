@@ -42,42 +42,42 @@ pub mod utils;
 pub mod wrappers;
 
 #[cfg(feature = "burn")]
-pub use backend::burn::{burn_tensor_from_shape_vec_on, BurnTensor};
+pub use backend::burn::{BurnTensor, burn_tensor_from_shape_vec_on};
 pub use backend::{BackendKind, DType, DeviceKind, TensorLike, TensorMetadata};
 #[cfg(feature = "cubecl-wgpu")]
 pub use backend::{CubeClWgpuBuffer, DeviceDType};
 #[cfg(feature = "dataset")]
 pub use dataset::{
-    pin_output_paths, preflight_output_paths, ActiveEpisodeLimit, AutoResetMode, DatasetLimits,
-    DatasetMetadata, Episode, EpisodeView, InfoFilter, InfoValueKind, JsonlRecordLocation,
-    JsonlTrajectoryReader, JsonlTrajectoryRecord, JsonlTrajectoryWriter, RecorderOptions,
-    ResetRecord, ScalarTrajectoryRecorder, StepRecordRef, TensorRecord, TrajectoryBatch,
-    TrajectoryWriter, Transition, TransitionView, TransitionViewIter, VectorTrajectoryRecorder,
-    DATASET_SCHEMA_VERSION,
+    ActiveEpisodeLimit, AutoResetMode, DATASET_SCHEMA_VERSION, DatasetLimits, DatasetMetadata,
+    Episode, EpisodeView, InfoFilter, InfoValueKind, JsonlRecordLocation, JsonlTrajectoryReader,
+    JsonlTrajectoryRecord, JsonlTrajectoryWriter, RecorderOptions, ResetRecord,
+    ScalarTrajectoryRecorder, StepRecordRef, TensorRecord, TrajectoryBatch, TrajectoryWriter,
+    Transition, TransitionView, TransitionViewIter, VectorTrajectoryRecorder, pin_output_paths,
+    preflight_output_paths,
 };
 #[cfg(all(feature = "dataset", feature = "arrow"))]
 pub use dataset::{
-    summarize_arrow_ipc, summarize_arrow_ipc_with_limits, ArrowColumnSummary, ArrowIpcSummary,
-    ArrowIpcTrajectoryWriter,
+    ArrowColumnSummary, ArrowIpcSummary, ArrowIpcTrajectoryWriter, summarize_arrow_ipc,
+    summarize_arrow_ipc_with_limits,
 };
 pub use env::{
-    batch_tensors, check_env, check_parameterized_env, check_parameterized_env_with_probes,
-    check_params_reset_stability, check_vector_env, split_batched_tensor, BatchSpace, BoxDynEnv,
-    BoxDynEnvFor, CheckIssue, CheckOptions, CheckReport, CheckedEnv, DynEnv, DynEnvExt,
-    DynResetReturn, DynStepReturn, Env, EnvCheckMode, EnvConfig, EnvExt, EnvLifecycleState,
-    EnvParams, Info, InfoValue, IntoInfo, NativeResetRequest, OpaqueRenderOutput, ParamField,
-    ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, Primitive, RenderFrame, RenderMode,
+    BatchSpace, BoxDynEnv, BoxDynEnvFor, CheckIssue, CheckOptions, CheckReport, CheckedEnv, DynEnv,
+    DynEnvExt, DynResetReturn, DynStepReturn, ELAPSED_STEPS_KEY, Env, EnvCheckMode, EnvConfig,
+    EnvExt, EnvLifecycleState, EnvParams, INIT_PREFIX, INITIAL_STATE_KEY, IS_SUCCESS_KEY, Info,
+    InfoValue, IntoInfo, NativeResetRequest, OpaqueRenderOutput, PARAMS_KEY, ParamField, ParamKind,
+    ParamMutability, ParamSchema, ParameterizedEnv, Primitive, RenderFrame, RenderMode,
     RenderOutput, ResetOptions, ResetReturn, Scale, Scene, SplitLevel, StepReturn, SyncVectorEnv,
-    VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetPlan,
+    TAG_KEY, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetPlan,
     VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
-    VectorWorkerStep, VectorWorkerStepKind, ELAPSED_STEPS_KEY, INITIAL_STATE_KEY, INIT_PREFIX,
-    IS_SUCCESS_KEY, PARAMS_KEY, TAG_KEY,
+    VectorWorkerStep, VectorWorkerStepKind, batch_tensors, check_env, check_parameterized_env,
+    check_parameterized_env_with_probes, check_params_reset_stability, check_vector_env,
+    split_batched_tensor,
 };
 pub use pacing::Pacer;
 pub use registration::{
-    global_registry, make, make_dyn, make_raw, register, register_with_factory, register_with_spec,
-    spec, validate_rust_env_id, EnvFactory, EnvSource, EnvSpec, Registry, RewardRange,
-    RewardSemantics,
+    EnvFactory, EnvSource, EnvSpec, Registry, RewardRange, RewardSemantics, global_registry, make,
+    make_dyn, make_raw, register, register_with_factory, register_with_spec, spec,
+    validate_rust_env_id,
 };
 pub use space::{
     DictSpace, DynSpaceSampleUniform, MultiBinarySpace, MultiDiscreteSpace, Space, SpaceCheck,
@@ -92,6 +92,7 @@ pub use utils::{
     result::GymnasiumResult,
 };
 pub use wrappers::{
+    WrappedEnv, Wrapper,
     action_repeat::ActionRepeat,
     clipping::ActionClipping,
     domain_randomization::DomainRandomization,
@@ -107,7 +108,6 @@ pub use wrappers::{
     vector_record_episode_statistics::{
         VectorRecordEpisodeStatistics, VectorRecordEpisodeStatisticsState,
     },
-    WrappedEnv, Wrapper,
 };
 
 #[cfg(feature = "python")]

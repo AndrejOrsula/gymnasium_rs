@@ -14,7 +14,7 @@ use std::{
 
 use cubecl::prelude::*;
 use cubecl::wgpu::{
-    init_device, init_setup, AutoGraphicsApi, RuntimeOptions, WgpuDevice, WgpuRuntime,
+    AutoGraphicsApi, RuntimeOptions, WgpuDevice, WgpuRuntime, init_device, init_setup,
 };
 use gymnasium_core::{
     CubeClWgpuBuffer, DeviceDType, EnvironmentOperation, GymnasiumError, GymnasiumResult,

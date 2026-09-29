@@ -29,16 +29,16 @@ use gymnasium::{
     Scene, TensorRecord,
 };
 use gymnasium_tui::{
+    PushOutcome, ScalarSeries, SceneWidget, SeriesKey, TrendChart,
     rendering::{Buffer, Rect, Widget},
     runner::{
-        run_stdout, validate_stdout_terminal, RunnerAction, RunnerConfig, RunnerMode, RunnerState,
-        TerminalApp,
+        RunnerAction, RunnerConfig, RunnerMode, RunnerState, TerminalApp, run_stdout,
+        validate_stdout_terminal,
     },
-    PushOutcome, ScalarSeries, SceneWidget, SeriesKey, TrendChart,
 };
 use serde_json::Value;
 
-use crate::{formatting::escape_terminal_text, CliError, CliResult, WatchFormat, WatchRequest};
+use crate::{CliError, CliResult, WatchFormat, WatchRequest, formatting::escape_terminal_text};
 
 const FORMAT_GUIDANCE: &str = "use --format trajectory|metrics|arrow to select it explicitly";
 const REPLAY_INTERVAL: Duration = Duration::from_millis(250);
@@ -1677,10 +1677,12 @@ mod tests {
             trajectory.episode_loads, 1,
             "construction decodes only the first frame's episode"
         );
-        assert!(trajectory
-            .decoded
-            .as_ref()
-            .is_some_and(|(slot, _)| *slot == 0));
+        assert!(
+            trajectory
+                .decoded
+                .as_ref()
+                .is_some_and(|(slot, _)| *slot == 0)
+        );
 
         trajectory.advance().unwrap();
         assert_eq!(

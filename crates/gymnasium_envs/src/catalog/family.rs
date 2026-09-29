@@ -11,9 +11,9 @@
 use std::collections::BTreeMap;
 
 use gymnasium_core::{
-    space::SpaceSampleUniform, DynResetReturn, DynStepReturn, Env, EnvSpec, GymnasiumResult,
-    InfoValue, ParamSchema, RenderOutput, VectorAutoResetMode, VectorEnv, VectorResetOptions,
-    VectorResetReturn, VectorStepReturn, VectorWorkerStep,
+    DynResetReturn, DynStepReturn, Env, EnvSpec, GymnasiumResult, InfoValue, ParamSchema,
+    RenderOutput, VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn,
+    VectorStepReturn, VectorWorkerStep, space::SpaceSampleUniform,
 };
 use rand::rngs::StdRng;
 

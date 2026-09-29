@@ -337,7 +337,7 @@ fn python_info_rejects_cycles_depth_and_string_budget() {
 #[cfg(feature = "python")]
 #[test]
 fn python_string_admission_rejects_info_before_utf8_cache_growth() {
-    use gymnasium_core::{backend::python::PYTHON_CONVERSION_MAX_STRING_BYTES, IntoInfo};
+    use gymnasium_core::{IntoInfo, backend::python::PYTHON_CONVERSION_MAX_STRING_BYTES};
     use pyo3::{
         ffi::c_str,
         types::{PyAnyMethods, PyDict, PyDictMethods},
@@ -405,7 +405,10 @@ before = str.__sizeof__(text)
                         .unwrap()
                         .extract::<bool>()
                         .unwrap();
-                    assert!(unchanged, "UTF-8 cache grew: key={as_key}, aggregate={aggregate}, subclass={subclass}");
+                    assert!(
+                        unchanged,
+                        "UTF-8 cache grew: key={as_key}, aggregate={aggregate}, subclass={subclass}"
+                    );
                 }
             }
         }
@@ -416,7 +419,7 @@ before = str.__sizeof__(text)
 #[test]
 fn python_string_admission_preserves_exact_utf8_boundaries() {
     use gymnasium_core::{
-        backend::python::PYTHON_CONVERSION_MAX_STRING_BYTES, InfoValue, IntoInfo,
+        InfoValue, IntoInfo, backend::python::PYTHON_CONVERSION_MAX_STRING_BYTES,
     };
     use pyo3::types::{PyDict, PyDictMethods};
 

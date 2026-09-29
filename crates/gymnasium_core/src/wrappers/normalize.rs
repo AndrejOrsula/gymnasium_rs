@@ -6,12 +6,12 @@ use std::borrow::Cow;
 use num_traits::{Float, ToPrimitive};
 
 use crate::{
+    GymnasiumError, Result,
     backend::TensorLike,
     env::Env,
     space::Space,
-    wrappers::stats::{validate_epsilon, RunningMeanStd},
     wrappers::Wrapper,
-    GymnasiumError, Result,
+    wrappers::stats::{RunningMeanStd, validate_epsilon},
 };
 
 /// A [`Wrapper`] that rescales each observation to (approximately) zero mean and unit variance

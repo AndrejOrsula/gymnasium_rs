@@ -1,10 +1,10 @@
 use crate::{
-    env::{BoxDynEnvFor, DynEnvExt, IntoInfo, RenderMode},
-    wrappers::{time_limit::TimeLimit, WrappedEnv},
     Env, GymnasiumError, GymnasiumResult, Result,
+    env::{BoxDynEnvFor, DynEnvExt, IntoInfo, RenderMode},
+    wrappers::{WrappedEnv, time_limit::TimeLimit},
 };
 use std::{
-    any::{type_name, Any},
+    any::{Any, type_name},
     collections::HashMap,
     num::NonZeroU32,
     sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
@@ -42,12 +42,12 @@ impl RewardRange {
                 )));
             }
         }
-        if let (Some(min), Some(max)) = (min, max) {
-            if min > max {
-                return Err(GymnasiumError::ValueError(format!(
-                    "Invalid reward range: minimum {min} is greater than maximum {max}",
-                )));
-            }
+        if let (Some(min), Some(max)) = (min, max)
+            && min > max
+        {
+            return Err(GymnasiumError::ValueError(format!(
+                "Invalid reward range: minimum {min} is greater than maximum {max}",
+            )));
         }
         Ok(Self { min, max })
     }
@@ -629,6 +629,8 @@ fn invoke_constructor<E>(
 where
     E: Env + 'static,
 {
+    // Preserve the rejected output's lifetime beyond the constructor's tracing span.
+    let result;
     let span = tracing::debug_span!(
         "gymnasium.registry.construct",
         environment_id = spec.id(),
@@ -636,7 +638,8 @@ where
     );
     let _entered = span.enter();
     let output = constructor(cfg);
-    match output.downcast::<Result<E>>() {
+    result = output.downcast::<Result<E>>();
+    match result {
         Ok(env) => match *env {
             Ok(env) => {
                 tracing::debug!("environment construction completed");
@@ -769,10 +772,10 @@ pub fn spec(id_or_alias: &str) -> Result<EnvSpec> {
 
 #[cfg(test)]
 mod tests {
-    use super::{registry_read, registry_write, Registry};
+    use super::{Registry, registry_read, registry_write};
     use crate::GymnasiumError;
     use std::{
-        panic::{catch_unwind, AssertUnwindSafe},
+        panic::{AssertUnwindSafe, catch_unwind},
         sync::RwLock,
     };
 

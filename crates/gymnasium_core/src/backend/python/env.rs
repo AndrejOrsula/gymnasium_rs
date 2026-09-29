@@ -5,8 +5,8 @@
 #![allow(private_bounds)]
 
 use super::env_backend::{
-    action_to_py, extract_box_bounds, extract_obs, render_output, snapshot_action, validate_obs,
-    wrap_action_err, ObsElement, ObsTensor,
+    ObsElement, ObsTensor, action_to_py, extract_box_bounds, extract_obs, render_output,
+    snapshot_action, validate_obs, wrap_action_err,
 };
 use super::space_extract::{
     extract_box_space, extract_discrete_space, extract_multibinary_space,
@@ -18,10 +18,10 @@ use super::transition::{
     validate_python_action,
 };
 use crate::{
-    backend::TensorLike,
-    space::{DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace},
     DynSpaceSampleUniform, Env, EnvConfig, EnvironmentOperation, GymnasiumError, InfoValue,
     MutationDisposition, RenderMode, RenderOutput, ResetOptions, ResetReturn, Result, StepReturn,
+    backend::TensorLike,
+    space::{DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace},
 };
 use pyo3::types::PyAnyMethods;
 use std::collections::BTreeMap;
@@ -270,15 +270,15 @@ fn python_env_ctor_fields<T>(
 }
 
 impl<
-        T: Copy
-            + num_traits::FromPrimitive
-            + crate::DType
-            + ObsElement
-            + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
-            + std::fmt::Debug
-            + 'static,
-    > Env for PythonEnv<T>
+    T: Copy
+        + num_traits::FromPrimitive
+        + crate::DType
+        + ObsElement
+        + rand::distr::uniform::SampleUniform
+        + std::cmp::PartialOrd
+        + std::fmt::Debug
+        + 'static,
+> Env for PythonEnv<T>
 where
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
@@ -384,15 +384,15 @@ where
 }
 
 impl<
-        T: Copy
-            + num_traits::FromPrimitive
-            + crate::DType
-            + ObsElement
-            + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
-            + std::fmt::Debug
-            + 'static,
-    > Env for PythonMultiBinaryActionEnv<T>
+    T: Copy
+        + num_traits::FromPrimitive
+        + crate::DType
+        + ObsElement
+        + rand::distr::uniform::SampleUniform
+        + std::cmp::PartialOrd
+        + std::fmt::Debug
+        + 'static,
+> Env for PythonMultiBinaryActionEnv<T>
 where
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
@@ -508,15 +508,15 @@ where
 }
 
 impl<
-        T: Copy
-            + num_traits::FromPrimitive
-            + crate::DType
-            + ObsElement
-            + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
-            + std::fmt::Debug
-            + 'static,
-    > Env for PythonDiscreteActionEnv<T>
+    T: Copy
+        + num_traits::FromPrimitive
+        + crate::DType
+        + ObsElement
+        + rand::distr::uniform::SampleUniform
+        + std::cmp::PartialOrd
+        + std::fmt::Debug
+        + 'static,
+> Env for PythonDiscreteActionEnv<T>
 where
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
@@ -644,15 +644,15 @@ where
 }
 
 impl<
-        T: Copy
-            + num_traits::FromPrimitive
-            + crate::DType
-            + ObsElement
-            + rand::distr::uniform::SampleUniform
-            + std::cmp::PartialOrd
-            + std::fmt::Debug
-            + 'static,
-    > Env for PythonMultiDiscreteActionEnv<T>
+    T: Copy
+        + num_traits::FromPrimitive
+        + crate::DType
+        + ObsElement
+        + rand::distr::uniform::SampleUniform
+        + std::cmp::PartialOrd
+        + std::fmt::Debug
+        + 'static,
+> Env for PythonMultiDiscreteActionEnv<T>
 where
     <T as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {

@@ -9,8 +9,8 @@ use gymnasium_core::{
     VectorWorkerStepKind,
 };
 use gymnasium_envs::{
-    NativeCapability, NativeEnvCatalog, NativeRolloutChunking, NativeRolloutConfig,
-    NativeRolloutRecorder, NativeVectorRolloutConfig, CART_POLE_ID, PENDULUM_ID,
+    CART_POLE_ID, NativeCapability, NativeEnvCatalog, NativeRolloutChunking, NativeRolloutConfig,
+    NativeRolloutRecorder, NativeVectorRolloutConfig, PENDULUM_ID,
 };
 use std::{collections::BTreeMap, time::Duration};
 
@@ -215,11 +215,13 @@ fn parameter_provenance_empty_maps_replacements_and_matching_tags_remain_compati
     let replaced = recorder
         .record_rollout(base.clone().with_params_map(BTreeMap::new()))
         .unwrap();
-    assert!(!replaced
-        .trajectory_batch()
-        .metadata()
-        .tags()
-        .contains_key("env_params"));
+    assert!(
+        !replaced
+            .trajectory_batch()
+            .metadata()
+            .tags()
+            .contains_key("env_params")
+    );
     let matched = recorder
         .record_rollout(
             base.with_tag("env_params", "earlier tag overwritten by the caller")
@@ -421,10 +423,11 @@ fn native_vector_rollout_steps_expose_worker_step_semantics_for_summaries() {
     assert_eq!(step.worker_steps().len(), 2);
     assert_eq!(step.worker_steps()[0].worker_index(), 0);
     assert_eq!(step.worker_steps()[1].worker_index(), 1);
-    assert!(step
-        .worker_steps()
-        .iter()
-        .all(|worker| worker.kind() == VectorWorkerStepKind::Transition));
+    assert!(
+        step.worker_steps()
+            .iter()
+            .all(|worker| worker.kind() == VectorWorkerStepKind::Transition)
+    );
 }
 
 #[test]
@@ -466,11 +469,13 @@ fn native_dataset_smokes_cover_every_discrete_catalog_env() {
         assert_eq!(vector.steps().len(), 2);
         assert_eq!(vector.trajectory_batch().metadata().env_id(), env_id);
         assert_eq!(vector.trajectory_batch().len(), 2);
-        assert!(vector
-            .trajectory_batch()
-            .episodes()
-            .iter()
-            .all(|episode| episode.transitions().len() == 2),);
+        assert!(
+            vector
+                .trajectory_batch()
+                .episodes()
+                .iter()
+                .all(|episode| episode.transitions().len() == 2),
+        );
     }
 }
 
@@ -523,12 +528,16 @@ fn typed_recording_doors_reject_the_other_action_family() {
     }
 
     for env_id in catalog.discrete_ids() {
-        assert!(catalog
-            .record_continuous_rollout(NativeRolloutConfig::new(env_id, 2))
-            .is_err());
-        assert!(catalog
-            .record_continuous_vector_rollout(NativeVectorRolloutConfig::new(env_id, 2, 2))
-            .is_err());
+        assert!(
+            catalog
+                .record_continuous_rollout(NativeRolloutConfig::new(env_id, 2))
+                .is_err()
+        );
+        assert!(
+            catalog
+                .record_continuous_vector_rollout(NativeVectorRolloutConfig::new(env_id, 2, 2))
+                .is_err()
+        );
     }
 }
 
@@ -634,14 +643,18 @@ fn native_catalog_records_scalar_rollouts_without_callers_matching_env_ids() {
     assert_eq!(rollout.spec().id(), CART_POLE_ID);
     assert_eq!(rollout.reset_observation().shape(), &[4]);
     assert_eq!(rollout.steps().len(), 2);
-    assert!(rollout
-        .steps()
-        .iter()
-        .all(|step| step.observation().shape() == [4]),);
-    assert!(rollout
-        .steps()
-        .iter()
-        .all(|step| step.render_text().contains("CartPole x=")),);
+    assert!(
+        rollout
+            .steps()
+            .iter()
+            .all(|step| step.observation().shape() == [4]),
+    );
+    assert!(
+        rollout
+            .steps()
+            .iter()
+            .all(|step| step.render_text().contains("CartPole x=")),
+    );
 
     let batch = rollout.into_trajectory_batch();
     assert_eq!(batch.metadata().name(), "native_catalog_rollout");
@@ -673,24 +686,32 @@ fn native_catalog_records_vector_rollouts_without_callers_matching_env_ids() {
     assert_eq!(rollout.num_envs(), 2);
     assert_eq!(rollout.reset_observations().shape(), &[2, 4]);
     assert_eq!(rollout.reset_render_texts().len(), 2);
-    assert!(rollout
-        .reset_render_texts()
-        .iter()
-        .all(|text| text.contains("CartPole x=")),);
+    assert!(
+        rollout
+            .reset_render_texts()
+            .iter()
+            .all(|text| text.contains("CartPole x=")),
+    );
     assert_eq!(rollout.steps().len(), 3);
-    assert!(rollout
-        .steps()
-        .iter()
-        .all(|step| step.actions().shape() == [2, 1]),);
-    assert!(rollout
-        .steps()
-        .iter()
-        .all(|step| step.observations().shape() == [2, 4]),);
+    assert!(
+        rollout
+            .steps()
+            .iter()
+            .all(|step| step.actions().shape() == [2, 1]),
+    );
+    assert!(
+        rollout
+            .steps()
+            .iter()
+            .all(|step| step.observations().shape() == [2, 4]),
+    );
     assert!(rollout.steps().iter().all(|step| step.rewards().len() == 2),);
-    assert!(rollout
-        .steps()
-        .iter()
-        .all(|step| step.render_texts().len() == 2),);
+    assert!(
+        rollout
+            .steps()
+            .iter()
+            .all(|step| step.render_texts().len() == 2),
+    );
 
     let batch = rollout.into_trajectory_batch();
     assert_eq!(batch.metadata().name(), "native_catalog_vector_rollout");
@@ -700,10 +721,12 @@ fn native_catalog_records_vector_rollouts_without_callers_matching_env_ids() {
         "native_catalog_vector_test",
     );
     assert_eq!(batch.len(), 2);
-    assert!(batch
-        .episodes()
-        .iter()
-        .all(|episode| episode.transitions().len() == 3),);
+    assert!(
+        batch
+            .episodes()
+            .iter()
+            .all(|episode| episode.transitions().len() == 3),
+    );
 }
 
 #[test]
@@ -848,10 +871,11 @@ fn rollout_summaries_capture_render_text_only_under_text_producing_modes() {
     };
 
     let text = vector_for(RenderMode::Text);
-    assert!(text
-        .reset_render_texts()
-        .iter()
-        .all(|frame| frame.contains("CartPole x=")));
+    assert!(
+        text.reset_render_texts()
+            .iter()
+            .all(|frame| frame.contains("CartPole x="))
+    );
     for mode in [RenderMode::None, RenderMode::Scene] {
         let rollout = vector_for(mode.clone());
         // Per-worker shape is preserved even when no frame is captured.

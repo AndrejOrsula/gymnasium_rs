@@ -36,7 +36,7 @@ use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, EnvParams, GymnasiumResult};
 
 use super::pendulum_params as param_layout;
-use super::pendulum_params::{PendulumParams, PENDULUM_PARAM_COUNT};
+use super::pendulum_params::{PENDULUM_PARAM_COUNT, PendulumParams};
 
 /// Pendulum's per-lane scene: the rod length comes from the lane's own parameters, so a lane
 /// retargeted to a longer rod is drawn with one.
@@ -62,10 +62,10 @@ impl super::resident::ResidentSceneEnv for WgpuResidentPendulum {
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
 use super::resident::{
-    catch_provider_panic, check_resident_params, hash_draw, launch_dims, resident_lease,
-    validate_buffer_bytes, validate_device_continuous_action_buffer,
-    validate_device_continuous_action_buffer_async, validate_launch_elements, ActionValidationSpec,
-    DeviceStep, ResidentContinuousEnv, ResidentCore,
+    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, catch_provider_panic,
+    check_resident_params, hash_draw, launch_dims, resident_lease, validate_buffer_bytes,
+    validate_device_continuous_action_buffer, validate_device_continuous_action_buffer_async,
+    validate_launch_elements,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count.

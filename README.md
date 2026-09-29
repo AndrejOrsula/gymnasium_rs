@@ -23,7 +23,8 @@ Generated artifacts follow the [generator guide](crates/gymnasium_sys/README.md)
 
 ## Rust and Python
 
-Rust requires 1.92 or newer. The release dependency spelling is:
+The workspace uses Rust edition 2024 and requires Rust 1.92 or newer. The release
+dependency spelling is:
 
 ```toml
 [dependencies]

@@ -1,7 +1,7 @@
 use super::{Env, Info, IntoInfo, RenderOutput, ResetOptions};
 use crate::{
-    backend::{DType, TensorLike},
     EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Space,
+    backend::{DType, TensorLike},
 };
 
 fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {

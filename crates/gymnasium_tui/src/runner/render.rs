@@ -2,12 +2,12 @@
 //! around the app's own rendering, and the loop's one terminal-draw door.
 
 use ratatui::{
+    Terminal,
     backend::Backend,
     buffer::Buffer,
     layout::Rect,
     style::{Color, Style},
     widgets::{Block, Borders, Clear, Paragraph, Widget},
-    Terminal,
 };
 
 use super::{RunnerState, TerminalApp};
@@ -86,8 +86,8 @@ mod tests {
 
     use super::{
         super::{
-            test_support::{FakeApp, ManualClock},
             RunnerAction,
+            test_support::{FakeApp, ManualClock},
         },
         *,
     };

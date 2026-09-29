@@ -107,15 +107,16 @@ impl EpisodeMetric {
     ) -> Result<Self> {
         let name = name.into();
         crate::env::validate_diagnostic_name(&name)?;
-        if let MetricSource::Info { path, .. } = &source {
-            if path.is_empty()
+        if let MetricSource::Info { path, .. } = &source
+            && (path.is_empty()
                 || path.len() > MAX_METRIC_PATH_SEGMENTS
                 || path.iter().any(|segment| {
                     segment.is_empty() || segment.len() > MAX_METRIC_PATH_SEGMENT_BYTES
-                })
-            {
-                return Err(invalid("metric Info path must contain 1–8 nonempty segments of at most 64 UTF-8 bytes each"));
-            }
+                }))
+        {
+            return Err(invalid(
+                "metric Info path must contain 1–8 nonempty segments of at most 64 UTF-8 bytes each",
+            ));
         }
         Ok(Self {
             name,
@@ -151,7 +152,7 @@ impl EpisodeMetric {
                         None | Some(InfoValue::Null) => None,
                         Some(InfoValue::Map(values)) => values.get(segment),
                         Some(_) => {
-                            return Err(invalid("metric Info path traverses a non-map value"))
+                            return Err(invalid("metric Info path traverses a non-map value"));
                         }
                     };
                 }
@@ -638,11 +639,13 @@ mod tests {
         ] {
             assert!(accumulator.observed(1.0, reduction).is_err());
         }
-        assert!(Lane {
-            length: u64::MAX,
-            complete: false
-        }
-        .next(false)
-        .is_err());
+        assert!(
+            Lane {
+                length: u64::MAX,
+                complete: false
+            }
+            .next(false)
+            .is_err()
+        );
     }
 }

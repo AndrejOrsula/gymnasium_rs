@@ -5,9 +5,9 @@ use core::marker::PhantomData;
 use num_traits::ToPrimitive;
 
 use crate::{
+    GymnasiumError, Result,
     env::{Env, Info, StepReturn},
     wrappers::Wrapper,
-    GymnasiumError, Result,
 };
 
 /// A [`Wrapper`] that accumulates the per-episode return and length, injecting them into the

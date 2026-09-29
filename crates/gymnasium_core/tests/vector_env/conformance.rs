@@ -1,15 +1,15 @@
 //! `check_vector_env` acceptance plus the `VectorResetReturn`/`VectorStepReturn` validator: malformed lengths, payloads, shapes, and per-autoreset-mode mask rules.
 
 use gymnasium_core::{
-    check_vector_env,
-    space::{BoxSpace, DiscreteSpace, Space, SpaceCheck, SpaceSampleUniform},
     BatchSpace, CheckOptions, EnvCheckMode, GymnasiumError, GymnasiumResult, RenderOutput,
     VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    check_vector_env,
+    space::{BoxSpace, DiscreteSpace, Space, SpaceCheck, SpaceSampleUniform},
 };
 use ndarray::{Array, IxDyn};
 use std::cell::Cell;
 
-use crate::{actions, sync_env, Act, NativeCounterVectorEnv, Obs};
+use crate::{Act, NativeCounterVectorEnv, Obs, actions, sync_env};
 
 #[test]
 fn check_vector_env_accepts_sync_and_native_implementations() {
@@ -476,10 +476,12 @@ fn checker_never_forwards_rejected_sampled_vector_actions() {
                 ]
             );
         } else {
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains("sample_before_reset"));
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("sample_before_reset")
+            );
         }
         assert_eq!(env.step_calls, 0);
         assert_eq!(env.close_calls, 1);

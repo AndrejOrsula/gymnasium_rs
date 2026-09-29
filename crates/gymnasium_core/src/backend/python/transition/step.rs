@@ -4,8 +4,8 @@
 
 use crate::{GymnasiumError, Result};
 use pyo3::{
-    types::{PyAnyMethods, PyDict, PyTuple},
     Bound, Py, PyAny,
+    types::{PyAnyMethods, PyDict, PyTuple},
 };
 
 use super::info::extract_info;

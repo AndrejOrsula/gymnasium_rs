@@ -4,8 +4,8 @@ use std::{
     fmt::{self, Display},
     panic::{self, AssertUnwindSafe},
     sync::{
-        atomic::{AtomicBool, AtomicU64, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicU64, Ordering},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -14,18 +14,19 @@ use std::{
 #[cfg(test)]
 use gymnasium::envs::scene_from_obs;
 use gymnasium::{
-    envs::{AnyNativeEnv, NativeEnvCatalog, NativeEnvConfig, CART_POLE_ID},
-    space::SpaceSampleUniform,
     Env, RenderMode, RenderOutput, Scene,
+    envs::{AnyNativeEnv, CART_POLE_ID, NativeEnvCatalog, NativeEnvConfig},
+    space::SpaceSampleUniform,
 };
 use gymnasium_tui::{
+    EnvGrid, EnvTile, EpisodeLog, EpisodeOutcome, EpisodeSummary, FrameSlot, ProgressPane,
+    ProgressSlot, ProgressSnapshot, ProgressWindow, RunnerConfig, RunnerMode, RunnerState,
+    ScalarSeries, SeriesKey, SparklineStrip, TerminalApp, TileStatus, TrendChart, ViewerEvent,
+    ViewerReceiver, ViewerSink,
     rendering::{Buffer, Rect, Widget},
-    run_stdout, viewer_channel, EnvGrid, EnvTile, EpisodeLog, EpisodeOutcome, EpisodeSummary,
-    FrameSlot, ProgressPane, ProgressSlot, ProgressSnapshot, ProgressWindow, RunnerConfig,
-    RunnerMode, RunnerState, ScalarSeries, SeriesKey, SparklineStrip, TerminalApp, TileStatus,
-    TrendChart, ViewerEvent, ViewerReceiver, ViewerSink,
+    run_stdout, viewer_channel,
 };
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{SeedableRng, rngs::StdRng};
 use ratatui_core::{
     layout::{Constraint, Direction, Layout},
     style::{Color, Style},
@@ -834,9 +835,9 @@ pub(crate) fn run_pty_fixture() -> Result<(), Box<dyn Error>> {
 #[cfg(test)]
 #[allow(dead_code, unused_imports)]
 mod tests {
-    use std::sync::{atomic::AtomicUsize, mpsc, Barrier};
+    use std::sync::{Barrier, atomic::AtomicUsize, mpsc};
 
-    use gymnasium_tui::{buffer_to_string, PublishOutcome, RunnerAction};
+    use gymnasium_tui::{PublishOutcome, RunnerAction, buffer_to_string};
 
     use super::*;
 
@@ -1435,14 +1436,18 @@ mod tests {
 
         let error = app.shutdown().expect_err("producer errors must surface");
         assert_eq!(error.primary, "mock step error");
-        assert!(error
-            .cleanup
-            .iter()
-            .any(|message| message == "environment close: mock close error"));
-        assert!(error
-            .cleanup
-            .iter()
-            .any(|message| message == "producer did not verify environment close"));
+        assert!(
+            error
+                .cleanup
+                .iter()
+                .any(|message| message == "environment close: mock close error")
+        );
+        assert!(
+            error
+                .cleanup
+                .iter()
+                .any(|message| message == "producer did not verify environment close")
+        );
         assert_eq!(state.close_calls.load(Ordering::Acquire), 1);
         assert!(!state.closed.load(Ordering::Acquire));
         assert_eq!(
@@ -1464,9 +1469,11 @@ mod tests {
         .expect("spawn panicking loop");
         wait_for_worker(&loop_app);
         let loop_error = loop_app.shutdown().expect_err("loop panic must surface");
-        assert!(loop_error
-            .primary
-            .contains("producer loop panicked: mock step panic"));
+        assert!(
+            loop_error
+                .primary
+                .contains("producer loop panicked: mock step panic")
+        );
         assert!(loop_state.closed.load(Ordering::Acquire));
 
         let close_state = Arc::new(MockState::default());
@@ -1486,9 +1493,11 @@ mod tests {
         .expect("spawn panicking close");
         wait_for_worker(&close_app);
         let close_error = close_app.shutdown().expect_err("close panic must surface");
-        assert!(close_error
-            .primary
-            .contains("environment close panicked: mock close panic"));
+        assert!(
+            close_error
+                .primary
+                .contains("environment close panicked: mock close panic")
+        );
         assert_eq!(close_state.close_calls.load(Ordering::Acquire), 1);
 
         let mut factory_app = DashboardApp::new_with_factory(
@@ -1504,9 +1513,11 @@ mod tests {
         let factory_error = factory_app
             .service_telemetry()
             .expect_err("factory panic must surface through service");
-        assert!(factory_error
-            .primary
-            .contains("producer factory panicked: mock factory panic"));
+        assert!(
+            factory_error
+                .primary
+                .contains("producer factory panicked: mock factory panic")
+        );
         assert!(!factory_app.environment_created.load(Ordering::Acquire));
         factory_app
             .shutdown()
@@ -1520,9 +1531,11 @@ mod tests {
             panic!("orphan worker panic")
         }));
         let error = panic_app.shutdown().expect_err("join panic must surface");
-        assert!(error
-            .primary
-            .contains("producer thread panicked: orphan worker panic"));
+        assert!(
+            error
+                .primary
+                .contains("producer thread panicked: orphan worker panic")
+        );
 
         let (mut unverified, _sink, _frames, _progress) = fixture_app(1);
         unverified

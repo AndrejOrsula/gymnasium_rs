@@ -91,10 +91,12 @@ fn native_config_validation_rejects_invalid_values_before_construction() {
         CartPoleEnv::new(CartPoleConfig::default().with_reset_bounds(-0.05, f64::INFINITY))
             .is_err()
     );
-    assert!(MountainCarContinuousEnv::new(
-        MountainCarContinuousConfig::default().with_reset_bounds(f64::NAN, -0.4)
-    )
-    .is_err());
+    assert!(
+        MountainCarContinuousEnv::new(
+            MountainCarContinuousConfig::default().with_reset_bounds(f64::NAN, -0.4)
+        )
+        .is_err()
+    );
 
     // The reset draw feeds state fields directly, so the range must stay inside the
     // state domain that the declared observation space bounds.
@@ -107,10 +109,12 @@ fn native_config_validation_rejects_invalid_values_before_construction() {
     assert!(
         MountainCarEnv::new(MountainCarConfig::default().with_goal_velocity(f64::NAN)).is_err()
     );
-    assert!(MountainCarContinuousEnv::new(
-        MountainCarContinuousConfig::default().with_goal_velocity(f64::INFINITY)
-    )
-    .is_err());
+    assert!(
+        MountainCarContinuousEnv::new(
+            MountainCarContinuousConfig::default().with_goal_velocity(f64::INFINITY)
+        )
+        .is_err()
+    );
     assert!(PendulumEnv::new(PendulumConfig::default().with_gravity(f64::NAN)).is_err());
     assert!(PendulumEnv::new(PendulumConfig::default().with_gravity(f64::INFINITY)).is_err());
 
@@ -124,52 +128,82 @@ fn native_config_validation_rejects_invalid_values_before_construction() {
 
     // Initial states must be finite and inside the state domain the observation
     // space declares, so that every accepted configuration resets in-space.
-    assert!(CartPoleEnv::new(
-        CartPoleConfig::default().with_initial_state(CartPoleState::new(f64::NAN, 0.0, 0.0, 0.0))
-    )
-    .is_err());
-    assert!(CartPoleEnv::new(
-        CartPoleConfig::default().with_initial_state(CartPoleState::new(10.0, 0.0, 0.0, 0.0))
-    )
-    .is_err());
-    assert!(MountainCarEnv::new(
-        MountainCarConfig::default().with_initial_state(MountainCarState::new(2.0, 0.0))
-    )
-    .is_err());
-    assert!(MountainCarContinuousEnv::new(
-        MountainCarContinuousConfig::default()
-            .with_initial_state(MountainCarContinuousState::new(-0.5, 1.0))
-    )
-    .is_err());
-    assert!(PendulumEnv::new(
-        PendulumConfig::default().with_initial_state(PendulumState::new(0.0, 100.0))
-    )
-    .is_err());
-    assert!(AcrobotEnv::new(
-        AcrobotConfig::default().with_initial_state(AcrobotState::new(0.0, 0.0, 100.0, 0.0))
-    )
-    .is_err());
-    assert!(AcrobotEnv::new(
-        AcrobotConfig::default().with_initial_state(AcrobotState::new(
-            f64::INFINITY,
-            0.0,
-            0.0,
-            0.0
-        ))
-    )
-    .is_err());
-    assert!(PointMassEnv::new(
-        PointMassConfig::default().with_initial_state(PointMassState::new(4.0, 0.0, 0.0, 0.0))
-    )
-    .is_err());
-    assert!(PointMassEnv::new(
-        PointMassConfig::default().with_initial_state(PointMassState::new(0.0, 0.0, 0.0, 6.0))
-    )
-    .is_err());
-    assert!(PointMassEnv::new(
-        PointMassConfig::default().with_initial_state(PointMassState::new(f64::NAN, 0.0, 0.0, 0.0))
-    )
-    .is_err());
+    assert!(
+        CartPoleEnv::new(
+            CartPoleConfig::default().with_initial_state(CartPoleState::new(
+                f64::NAN,
+                0.0,
+                0.0,
+                0.0
+            ))
+        )
+        .is_err()
+    );
+    assert!(
+        CartPoleEnv::new(
+            CartPoleConfig::default().with_initial_state(CartPoleState::new(10.0, 0.0, 0.0, 0.0))
+        )
+        .is_err()
+    );
+    assert!(
+        MountainCarEnv::new(
+            MountainCarConfig::default().with_initial_state(MountainCarState::new(2.0, 0.0))
+        )
+        .is_err()
+    );
+    assert!(
+        MountainCarContinuousEnv::new(
+            MountainCarContinuousConfig::default()
+                .with_initial_state(MountainCarContinuousState::new(-0.5, 1.0))
+        )
+        .is_err()
+    );
+    assert!(
+        PendulumEnv::new(
+            PendulumConfig::default().with_initial_state(PendulumState::new(0.0, 100.0))
+        )
+        .is_err()
+    );
+    assert!(
+        AcrobotEnv::new(
+            AcrobotConfig::default().with_initial_state(AcrobotState::new(0.0, 0.0, 100.0, 0.0))
+        )
+        .is_err()
+    );
+    assert!(
+        AcrobotEnv::new(
+            AcrobotConfig::default().with_initial_state(AcrobotState::new(
+                f64::INFINITY,
+                0.0,
+                0.0,
+                0.0
+            ))
+        )
+        .is_err()
+    );
+    assert!(
+        PointMassEnv::new(
+            PointMassConfig::default().with_initial_state(PointMassState::new(4.0, 0.0, 0.0, 0.0))
+        )
+        .is_err()
+    );
+    assert!(
+        PointMassEnv::new(
+            PointMassConfig::default().with_initial_state(PointMassState::new(0.0, 0.0, 0.0, 6.0))
+        )
+        .is_err()
+    );
+    assert!(
+        PointMassEnv::new(
+            PointMassConfig::default().with_initial_state(PointMassState::new(
+                f64::NAN,
+                0.0,
+                0.0,
+                0.0
+            ))
+        )
+        .is_err()
+    );
 }
 
 #[test]
@@ -213,9 +247,11 @@ fn accepted_configs_reset_inside_the_declared_observation_space() {
     )
     .unwrap();
     let reset = mountain_car.reset().unwrap();
-    assert!(mountain_car
-        .observation_space()
-        .contains(&reset.observation));
+    assert!(
+        mountain_car
+            .observation_space()
+            .contains(&reset.observation)
+    );
 
     // Edge-of-domain initial states stay accepted and reset in-space.
     let mut cart_pole = CartPoleEnv::new(

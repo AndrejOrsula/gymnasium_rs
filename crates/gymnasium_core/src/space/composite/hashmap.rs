@@ -1,11 +1,12 @@
 use crate::{
+    GymnasiumError, Result, Space,
     backend::{DType, TensorLike},
     space::{
+        DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue,
+        SpaceSampleUniform, SpaceSemantics,
         composite::vec::{member_offsets, snapshot_member_shapes, validate_ordered_members},
-        try_reserve_space, DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck,
-        SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics,
+        try_reserve_space,
     },
-    GymnasiumError, Result, Space,
 };
 use std::collections::HashSet;
 
@@ -127,7 +128,7 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for DictSpace<A, T> {
             Err(err) => {
                 return SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
                     reason: err.to_string(),
-                })
+                });
             }
         };
         if member_shapes != self.member_shapes {

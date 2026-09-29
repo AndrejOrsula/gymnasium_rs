@@ -1,14 +1,14 @@
 use gymnasium::{
-    space::SpaceSampleUniform, CheckOptions, Env, EnvExt, GymnasiumResult, RenderMode,
+    CheckOptions, Env, EnvExt, GymnasiumResult, RenderMode, space::SpaceSampleUniform,
 };
 
 use crate::{
+    CliResult,
     availability::python_envs_unavailable,
     cleanup::run_with_cleanup,
     formatting::{escape_terminal_text, render_text_if_available, summarize_tensor},
-    pacing::{frame_interval, Pacer},
+    pacing::{Pacer, frame_interval},
     params::{self, ParamAssignment},
-    CliResult,
 };
 
 pub(super) fn catalog() -> CliResult<gymnasium::envs::NativeEnvCatalog> {

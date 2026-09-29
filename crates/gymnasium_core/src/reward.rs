@@ -38,8 +38,8 @@ use crate::{GymnasiumError, Result, RewardRange};
 
 mod composition;
 pub use composition::{
-    RewardComponent, RewardComposer, RewardContribution, RewardNormalization, RewardOutcome,
-    RewardTiming, MAX_REWARD_COMPONENTS, MAX_REWARD_NAME_BYTES, REWARD_BREAKDOWN_KEY,
+    MAX_REWARD_COMPONENTS, MAX_REWARD_NAME_BYTES, REWARD_BREAKDOWN_KEY, RewardComponent,
+    RewardComposer, RewardContribution, RewardNormalization, RewardOutcome, RewardTiming,
 };
 
 /// Comparison used by a hard threshold. Equality is always an explicit choice.
@@ -252,11 +252,7 @@ impl RewardShape {
                     Comparison::Greater => value > threshold,
                     Comparison::GreaterEqual => value >= threshold,
                 };
-                if matches {
-                    weight
-                } else {
-                    0.0
-                }
+                if matches { weight } else { 0.0 }
             }
             Self::SoftThreshold {
                 threshold,

@@ -3,10 +3,10 @@
 use std::{borrow::Cow, cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use gymnasium_core::{
-    space::{BoxBounds, BoxSpace},
     ActionClipping, Env, EnvConfig, GymnasiumError, GymnasiumResult, RenderFrame, RenderMode,
     RenderOutput, ResetOptions, ResetReturn, StepReturn, TensorLike, TimeLimit, WrappedEnv,
     Wrapper,
+    space::{BoxBounds, BoxSpace},
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -304,11 +304,13 @@ fn wrapped_env_wrapper_errors_propagate_before_env_step() {
     let result = wrapped.step(array(vec![0.5]));
 
     assert!(result.is_err());
-    assert!(result
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("wrapper pre_step failed"));
+    assert!(
+        result
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("wrapper pre_step failed")
+    );
 }
 
 #[test]
@@ -331,30 +333,36 @@ fn wrapped_env_step_error_skips_post_step_wrappers() {
 fn wrapped_env_reset_render_and_close_propagate_errors() {
     let reset_env = TestEnv::new_with_failures(false, true, false, false);
     let mut reset_wrapped = WrappedEnv::new(reset_env);
-    assert!(reset_wrapped
-        .reset()
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("reset failed"));
+    assert!(
+        reset_wrapped
+            .reset()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("reset failed")
+    );
 
     let render_env = TestEnv::new_with_failures(false, false, true, false);
     let mut render_wrapped = WrappedEnv::new(render_env);
-    assert!(render_wrapped
-        .render()
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("render failed"));
+    assert!(
+        render_wrapped
+            .render()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("render failed")
+    );
 
     let close_env = TestEnv::new_with_failures(false, false, false, true);
     let mut close_wrapped = WrappedEnv::new(close_env);
-    assert!(close_wrapped
-        .close()
-        .err()
-        .unwrap()
-        .to_string()
-        .contains("close failed"));
+    assert!(
+        close_wrapped
+            .close()
+            .err()
+            .unwrap()
+            .to_string()
+            .contains("close failed")
+    );
 }
 
 fn identical_bounds(space: &BoxSpace<f32>) -> (f32, f32) {

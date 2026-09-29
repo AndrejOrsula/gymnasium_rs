@@ -12,8 +12,8 @@ use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult};
-use std::sync::atomic::{AtomicBool, Ordering};
 use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::runtime::catch_provider_panic;
 
@@ -278,13 +278,13 @@ pub(crate) fn read_lease_f32(
 
 #[cfg(test)]
 mod tests {
-    use super::{provider_read_error, ObserveProviderRead, ReadDrainGuard};
+    use super::{ObserveProviderRead, ReadDrainGuard, provider_read_error};
     use core::future::Future;
     use core::pin::Pin;
     use core::task::{Context, Poll, Waker};
     use gymnasium_core::GymnasiumError;
     use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
-    use std::sync::{mpsc, Arc, Mutex};
+    use std::sync::{Arc, Mutex, mpsc};
     use std::time::Duration;
 
     #[derive(Clone, Copy)]

@@ -150,13 +150,12 @@ fn normalize_name(env: &str) -> String {
 /// `<name>-v<n>` id instead of a `/`-separated path segment.
 fn strip_version_suffix(name: &str) -> &str {
     for sep in ['-', '_'] {
-        if let Some((head, number)) = name.rsplit_once(sep) {
-            if number.starts_with('v')
-                && number.len() > 1
-                && number[1..].chars().all(|c| c.is_ascii_digit())
-            {
-                return head;
-            }
+        if let Some((head, number)) = name.rsplit_once(sep)
+            && number.starts_with('v')
+            && number.len() > 1
+            && number[1..].chars().all(|c| c.is_ascii_digit())
+        {
+            return head;
         }
     }
     name

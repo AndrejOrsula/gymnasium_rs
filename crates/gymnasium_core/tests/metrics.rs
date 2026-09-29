@@ -1,8 +1,7 @@
 use gymnasium_core::metrics::{
-    EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource, MissingMetric,
-    VectorEpisodeMetrics, EPISODE_METRICS_KEY, MAX_EPISODE_METRICS,
-    MAX_EPISODE_METRIC_ACCUMULATORS, MAX_METRIC_NAME_BYTES, MAX_METRIC_PATH_SEGMENTS,
-    MAX_METRIC_PATH_SEGMENT_BYTES,
+    EPISODE_METRICS_KEY, EpisodeMetric, EpisodeMetrics, MAX_EPISODE_METRIC_ACCUMULATORS,
+    MAX_EPISODE_METRICS, MAX_METRIC_NAME_BYTES, MAX_METRIC_PATH_SEGMENT_BYTES,
+    MAX_METRIC_PATH_SEGMENTS, MetricReduction, MetricSource, MissingMetric, VectorEpisodeMetrics,
 };
 use gymnasium_core::{Info, InfoValue};
 
@@ -223,9 +222,11 @@ fn episode_metric_integer_and_boolean_inputs_are_explicit_and_exact() {
         InfoValue::I64(i64::MAX),
     ] {
         let before = metrics.clone();
-        assert!(metrics
-            .record(0.0, false, false, &mut measurement(value))
-            .is_err());
+        assert!(
+            metrics
+                .record(0.0, false, false, &mut measurement(value))
+                .is_err()
+        );
         assert_eq!(metrics, before);
     }
 }
@@ -316,18 +317,22 @@ fn episode_metric_catalog_and_paths_enforce_exact_boundaries() {
     for name in ["", "1bad", "Upper", "a.b", "é"] {
         assert!(EpisodeMetric::new(name, MetricSource::Reward, MetricReduction::Sum).is_err());
     }
-    assert!(EpisodeMetric::new(
-        "a".repeat(MAX_METRIC_NAME_BYTES),
-        MetricSource::Reward,
-        MetricReduction::Sum
-    )
-    .is_ok());
-    assert!(EpisodeMetric::new(
-        "a".repeat(MAX_METRIC_NAME_BYTES + 1),
-        MetricSource::Reward,
-        MetricReduction::Sum
-    )
-    .is_err());
+    assert!(
+        EpisodeMetric::new(
+            "a".repeat(MAX_METRIC_NAME_BYTES),
+            MetricSource::Reward,
+            MetricReduction::Sum
+        )
+        .is_ok()
+    );
+    assert!(
+        EpisodeMetric::new(
+            "a".repeat(MAX_METRIC_NAME_BYTES + 1),
+            MetricSource::Reward,
+            MetricReduction::Sum
+        )
+        .is_err()
+    );
     let valid_path = vec!["a".repeat(MAX_METRIC_PATH_SEGMENT_BYTES); MAX_METRIC_PATH_SEGMENTS];
     for (path, valid) in [
         (valid_path, true),
@@ -366,27 +371,33 @@ fn vector_episode_metric_budget_rejects_empty_overflowing_or_oversized_allocatio
     assert!(VectorEpisodeMetrics::new(0, definitions.clone()).is_err());
     assert!(VectorEpisodeMetrics::new(usize::MAX, definitions.clone()).is_err());
     assert!(VectorEpisodeMetrics::new(MAX_EPISODE_METRIC_ACCUMULATORS + 1, definitions).is_err());
-    assert!(VectorEpisodeMetrics::new(
-        usize::MAX,
-        vec![
-            reward("sum", MetricReduction::Sum),
-            reward("mean", MetricReduction::Mean)
-        ]
-    )
-    .unwrap_err()
-    .to_string()
-    .contains("overflow"));
+    assert!(
+        VectorEpisodeMetrics::new(
+            usize::MAX,
+            vec![
+                reward("sum", MetricReduction::Sum),
+                reward("mean", MetricReduction::Mean)
+            ]
+        )
+        .unwrap_err()
+        .to_string()
+        .contains("overflow")
+    );
     let definitions = (0..MAX_EPISODE_METRICS)
         .map(|index| reward(&format!("metric_{index}"), MetricReduction::Sum))
         .collect::<Vec<_>>();
-    assert!(VectorEpisodeMetrics::new(
-        MAX_EPISODE_METRIC_ACCUMULATORS / MAX_EPISODE_METRICS,
-        definitions.clone()
-    )
-    .is_ok());
-    assert!(VectorEpisodeMetrics::new(
-        MAX_EPISODE_METRIC_ACCUMULATORS / MAX_EPISODE_METRICS + 1,
-        definitions
-    )
-    .is_err());
+    assert!(
+        VectorEpisodeMetrics::new(
+            MAX_EPISODE_METRIC_ACCUMULATORS / MAX_EPISODE_METRICS,
+            definitions.clone()
+        )
+        .is_ok()
+    );
+    assert!(
+        VectorEpisodeMetrics::new(
+            MAX_EPISODE_METRIC_ACCUMULATORS / MAX_EPISODE_METRICS + 1,
+            definitions
+        )
+        .is_err()
+    );
 }

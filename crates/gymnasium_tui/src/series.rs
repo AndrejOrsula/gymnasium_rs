@@ -188,11 +188,11 @@ impl ScalarSeries {
             self.non_finite_warnings = self.non_finite_warnings.saturating_add(1);
             return PushOutcome::RejectedNonFinite;
         }
-        if let Some(last_x) = self.latest().map(|point| point.x) {
-            if x <= last_x {
-                self.monotonic_warnings = self.monotonic_warnings.saturating_add(1);
-                return PushOutcome::RejectedNonMonotone { last_x };
-            }
+        if let Some(last_x) = self.latest().map(|point| point.x)
+            && x <= last_x
+        {
+            self.monotonic_warnings = self.monotonic_warnings.saturating_add(1);
+            return PushOutcome::RejectedNonMonotone { last_x };
         }
 
         let sample = HistoryPoint {
@@ -232,10 +232,10 @@ impl ScalarSeries {
     }
 
     fn push_history(&mut self, newest: HistoryPoint) {
-        if let Some(previous_endpoint) = self.history.pop() {
-            if self.history.is_empty() || previous_endpoint.ordinal % self.history_stride == 0 {
-                self.history.push(previous_endpoint);
-            }
+        if let Some(previous_endpoint) = self.history.pop()
+            && (self.history.is_empty() || previous_endpoint.ordinal % self.history_stride == 0)
+        {
+            self.history.push(previous_endpoint);
         }
         self.history.push(newest);
 

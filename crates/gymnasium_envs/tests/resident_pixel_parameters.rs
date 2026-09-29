@@ -10,12 +10,12 @@ use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, EnvParams};
 use gymnasium_envs::classic_control::cart_pole_params::{
-    CartPoleParams, CART_POLE_PARAM_COUNT, IDX_FORCE_MAG, IDX_GRAVITY, IDX_LENGTH, IDX_MASS_CART,
+    CART_POLE_PARAM_COUNT, CartPoleParams, IDX_FORCE_MAG, IDX_GRAVITY, IDX_LENGTH, IDX_MASS_CART,
     IDX_MASS_POLE, IDX_RESET_HIGH, IDX_RESET_LOW, IDX_SUTTON_BARTO_REWARD, IDX_TAU,
     IDX_THETA_THRESHOLD_RADIANS, IDX_X_THRESHOLD,
 };
 use gymnasium_envs::classic_control::flappy_params::{
-    FlappyParams, FLAPPY_PARAM_COUNT, IDX_FLAP_VELOCITY, IDX_GAP_DRAW_LOW, IDX_GAP_DRAW_SPAN,
+    FLAPPY_PARAM_COUNT, FlappyParams, IDX_FLAP_VELOCITY, IDX_GAP_DRAW_LOW, IDX_GAP_DRAW_SPAN,
     IDX_GAP_HALF_HEIGHT, IDX_GRAVITY as FLAPPY_IDX_GRAVITY, IDX_SCROLL_SPEED,
 };
 use gymnasium_envs::{DeviceStep, ResidentPixelEnv, WgpuResidentCartPole, WgpuResidentFlappy};

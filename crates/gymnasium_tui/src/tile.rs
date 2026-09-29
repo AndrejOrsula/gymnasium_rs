@@ -347,11 +347,10 @@ mod tests {
         EnvTile::scene("scene", &scene).render(area, &mut vector);
 
         assert!(glyphs(&text).contains("hello"));
-        assert!(vector
-            .content()
-            .iter()
-            .any(|cell| cell.symbol() != " "
-                && !["┌", "─", "┐", "│", "└", "┘"].contains(&cell.symbol())));
+        assert!(
+            vector.content().iter().any(|cell| cell.symbol() != " "
+                && !["┌", "─", "┐", "│", "└", "┘"].contains(&cell.symbol()))
+        );
     }
 
     #[test]

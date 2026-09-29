@@ -12,7 +12,7 @@
 
 use std::sync::Arc;
 
-use rand::{rngs::ChaCha12Rng, RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng, rngs::ChaCha12Rng};
 
 use crate::{EnvParams, GymnasiumError, ParamKind, ParamSchema, Result, Scale};
 
@@ -200,12 +200,12 @@ impl ParamDistribution {
                 "parameter distribution produced a non-finite value".to_string(),
             ));
         }
-        if let Self::Uniform { low, high } | Self::LogUniform { low, high } = self {
-            if !(*low..*high).contains(&value) {
-                return Err(GymnasiumError::ValueError(format!(
-                    "parameter distribution produced {value} outside its interval [{low}, {high})"
-                )));
-            }
+        if let Self::Uniform { low, high } | Self::LogUniform { low, high } = self
+            && !(*low..*high).contains(&value)
+        {
+            return Err(GymnasiumError::ValueError(format!(
+                "parameter distribution produced {value} outside its interval [{low}, {high})"
+            )));
         }
         Ok(value)
     }
@@ -222,11 +222,7 @@ fn integer_rank(value: f64) -> i64 {
         EXACT_INTEGER_PREFIX + magnitude.to_bits() - EXACT_INTEGER_PREFIX_BITS
     };
     let rank = i64::try_from(rank).expect("admitted integer rank fits i64");
-    if value < 0.0 {
-        -rank
-    } else {
-        rank
-    }
+    if value < 0.0 { -rank } else { rank }
 }
 
 fn integer_from_rank(rank: i64) -> f64 {
@@ -236,11 +232,7 @@ fn integer_from_rank(rank: i64) -> f64 {
     } else {
         f64::from_bits(EXACT_INTEGER_PREFIX_BITS + magnitude - EXACT_INTEGER_PREFIX)
     };
-    if rank < 0 {
-        -value
-    } else {
-        value
-    }
+    if rank < 0 { -value } else { value }
 }
 
 /// Draws whole parameter sets for one environment type.

@@ -3,12 +3,12 @@
 //! erased, and CheckedEnv surfaces agree), and one-shot reset seeds reproduce
 //! construction-time seeding.
 
-use gymnasium_core::{check_env, CheckOptions, Env, EnvExt, ResetOptions};
+use gymnasium_core::{CheckOptions, Env, EnvExt, ResetOptions, check_env};
 use gymnasium_envs::{
-    AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig,
-    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv, NativeEnvCatalog,
-    NativeEnvConfig, PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv, ACROBOT_ID,
-    CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
+    ACROBOT_ID, AcrobotConfig, AcrobotEnv, CART_POLE_ID, CartPoleConfig, CartPoleEnv,
+    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarConfig, MountainCarContinuousConfig,
+    MountainCarContinuousEnv, MountainCarEnv, NativeEnvCatalog, NativeEnvConfig, PENDULUM_ID,
+    POINT_MASS_ID, PendulumConfig, PendulumEnv, PointMassConfig, PointMassEnv,
 };
 
 use crate::support::{assert_reset_info_rejected, reset_info_options};

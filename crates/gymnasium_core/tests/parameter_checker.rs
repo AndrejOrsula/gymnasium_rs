@@ -3,11 +3,10 @@
 use std::{cell::Cell, collections::BTreeMap, panic::AssertUnwindSafe, rc::Rc};
 
 use gymnasium_core::{
-    check_parameterized_env, check_parameterized_env_with_probes,
-    space::{BoxSpace, SpaceSemantics},
     CheckOptions, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info, InfoValue,
     ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, ResetReturn, Space,
-    StepReturn,
+    StepReturn, check_parameterized_env, check_parameterized_env_with_probes,
+    space::{BoxSpace, SpaceSemantics},
 };
 
 #[derive(Clone, Debug)]
@@ -264,10 +263,12 @@ fn parameter_checker_reports_render_rate_mutation() {
     let mut env = ProbeEnv::<true>::new(Config).unwrap();
     env.fault = Fault::ChangeFps;
     let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
-    assert!(report
-        .issues()
-        .iter()
-        .any(|issue| issue.check == "params_render_fps_stability"));
+    assert!(
+        report
+            .issues()
+            .iter()
+            .any(|issue| issue.check == "params_render_fps_stability")
+    );
 }
 
 #[test]
@@ -290,10 +291,12 @@ fn automatic_checker_exercises_both_invalid_codec_doors_including_bool() {
             messages.iter().any(|message| message.contains("`flag`")),
             "{messages:?}"
         );
-        assert!(report
-            .issues()
-            .iter()
-            .any(|issue| issue.check == "params_static_write"));
+        assert!(
+            report
+                .issues()
+                .iter()
+                .any(|issue| issue.check == "params_static_write")
+        );
         assert_eq!(
             env.params.to_values(),
             ProbeParams::<false>::defaults().to_values()
@@ -307,14 +310,18 @@ fn rejected_codec_mutation_is_restored_before_later_probes() {
     let mut env = ProbeEnv::<false>::new(Config).unwrap();
     env.fault = Fault::MutateRejectedMap;
     let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
-    assert!(report
-        .issues()
-        .iter()
-        .any(|issue| issue.check == "params_rejection"));
-    assert!(!report
-        .issues()
-        .iter()
-        .any(|issue| issue.check == "params_restore"));
+    assert!(
+        report
+            .issues()
+            .iter()
+            .any(|issue| issue.check == "params_rejection")
+    );
+    assert!(
+        !report
+            .issues()
+            .iter()
+            .any(|issue| issue.check == "params_restore")
+    );
     assert_eq!(
         env.params.to_values(),
         ProbeParams::<false>::defaults().to_values()
@@ -337,22 +344,23 @@ fn failed_restoration_preserves_both_diagnostics_and_stops_later_probes() {
             &[ProbeParams(vec![11.0, 0.0])],
         )
         .unwrap();
-        assert!(report
-            .issues()
-            .iter()
-            .any(|issue| issue.check == "params_rejection"
-                && issue.message.contains("outside its domain")));
-        assert!(report
-            .issues()
-            .iter()
-            .any(|issue| issue.check == "params_restore"
+        assert!(
+            report
+                .issues()
+                .iter()
+                .any(|issue| issue.check == "params_rejection"
+                    && issue.message.contains("outside its domain"))
+        );
+        assert!(report.issues().iter().any(|issue| {
+            issue.check == "params_restore"
                 && issue
                     .message
                     .contains(if fault == Fault::RefuseRestoration {
                         "injected restoration failure"
                     } else {
                         "without restoring"
-                    })));
+                    })
+        }));
         assert_eq!((env.writes, env.maps, env.texts), (2, 1, 0));
         assert_eq!(
             env.params.0[0], 0.0,
@@ -386,14 +394,18 @@ fn explicit_typed_candidates_detect_clamping_and_preserve_construction_invariant
         std::slice::from_ref(&invalid),
     )
     .unwrap();
-    assert!(report
-        .issues()
-        .iter()
-        .any(|issue| issue.check == "params_domain"));
-    assert!(report
-        .issues()
-        .iter()
-        .any(|issue| issue.check == "params_rejection"));
+    assert!(
+        report
+            .issues()
+            .iter()
+            .any(|issue| issue.check == "params_domain")
+    );
+    assert!(
+        report
+            .issues()
+            .iter()
+            .any(|issue| issue.check == "params_rejection")
+    );
     assert_eq!(faulty.params.0, vec![5.0, 0.0]);
     assert!(
         check_parameterized_env_with_probes(&mut faulty, CheckOptions::strict(), &[invalid])
@@ -410,10 +422,12 @@ fn valid_typed_candidates_are_reported_without_sending_them_to_the_setter() {
         &[ProbeParams(vec![4.0, 0.0])],
     )
     .unwrap();
-    assert!(report
-        .issues()
-        .iter()
-        .any(|issue| issue.check == "params_probe"));
+    assert!(
+        report
+            .issues()
+            .iter()
+            .any(|issue| issue.check == "params_probe")
+    );
     assert_eq!(
         env.writes, 1,
         "only the automatic identity write is expected"

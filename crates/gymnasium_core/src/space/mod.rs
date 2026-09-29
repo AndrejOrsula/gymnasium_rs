@@ -1,6 +1,6 @@
 use crate::{
-    backend::{DType, TensorLike},
     GymnasiumError, Result,
+    backend::{DType, TensorLike},
 };
 use std::borrow::Cow;
 
@@ -9,11 +9,11 @@ mod r#dyn;
 pub mod fundamental;
 
 pub use composite::{DictSpace, TupleSpace};
+pub use r#dyn::DynSpaceSampleUniform;
 pub use fundamental::{
     AlphanumericSpace, BoxBounds, BoxSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace,
     TextSpace,
 };
-pub use r#dyn::DynSpaceSampleUniform;
 
 pub(crate) fn tensor_values<A, T>(value: &T) -> std::result::Result<Cow<'_, [A]>, String>
 where

@@ -4,14 +4,14 @@
 use gymnasium_core::batch_tensors;
 use gymnasium_core::wrappers::vector::{VectorWrapper, WrappedVectorEnv};
 use gymnasium_core::{
-    space::{BoxSpace, DiscreteSpace},
     Env, EnvConfig, GymnasiumError, GymnasiumResult, Info, ResetReturn, StepReturn, SyncVectorEnv,
     VectorAutoResetMode, VectorEnv, VectorResetOptions, WrappedEnv, Wrapper,
+    space::{BoxSpace, DiscreteSpace},
 };
 use ndarray::{Array, IxDyn};
 
 use crate::{
-    actions, split_env, values, Act, CounterEnv, CounterVectorEnv, NativeCounterVectorEnv, Obs,
+    Act, CounterEnv, CounterVectorEnv, NativeCounterVectorEnv, Obs, actions, split_env, values,
 };
 
 // ---------------------------------------------------------------------------

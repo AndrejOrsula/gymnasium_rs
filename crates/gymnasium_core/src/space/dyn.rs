@@ -1,7 +1,7 @@
 use crate::{
+    Result, Space,
     backend::{DType, TensorLike},
     space::{SpaceBatchabilityIssue, SpaceCheck, SpaceSampleUniform, SpaceSemantics},
-    Result, Space,
 };
 use std::sync::Arc;
 

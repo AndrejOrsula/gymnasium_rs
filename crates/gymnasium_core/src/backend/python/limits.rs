@@ -11,8 +11,8 @@
 
 use crate::{GymnasiumError, Result};
 use pyo3::{
-    types::{PyAnyMethods, PyList, PyListMethods, PyString, PyTuple, PyTupleMethods},
     Bound, PyAny,
+    types::{PyAnyMethods, PyList, PyListMethods, PyString, PyTuple, PyTupleMethods},
 };
 
 /// Finite defaults for one Python conversion operation.

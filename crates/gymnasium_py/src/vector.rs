@@ -18,7 +18,7 @@ use pyo3::types::PyAny;
 use pyo3::types::{PyAnyMethods, PyBool, PyList, PyListMethods, PyTuple, PyTupleMethods};
 
 #[cfg(feature = "envs")]
-use crate::convert::limits::{optional_shape, PythonConversionBudget};
+use crate::convert::limits::{PythonConversionBudget, optional_shape};
 #[cfg(feature = "envs")]
 use crate::convert::{
     batched_box_space_f32_to_py, batched_continuous_actions, batched_discrete_actions,
@@ -925,9 +925,11 @@ mod parameter_budget_tests {
                 parse_worker_params_bounded(Some(empty.as_any()), 3, &mut remaining_budget(3, 0))
                     .unwrap()
                     .unwrap();
-            assert!(broadcast
-                .iter()
-                .all(|lane| lane.as_ref().unwrap().is_empty()));
+            assert!(
+                broadcast
+                    .iter()
+                    .all(|lane| lane.as_ref().unwrap().is_empty())
+            );
             let error = parse_worker_params(Some(lanes.as_any()), 2).unwrap_err();
             assert!(error.to_string().contains("exactly 2 entries"), "{error}");
         });

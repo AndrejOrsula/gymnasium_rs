@@ -5,13 +5,13 @@ use core::marker::PhantomData;
 use num_traits::{Float, ToPrimitive};
 
 use crate::{
-    env::Env,
-    wrappers::stats::{
-        checked_discounted_return, checked_next_count, checked_scale_value, checked_welford_update,
-        validate_epsilon, validate_gamma, RunningMeanStd,
-    },
-    wrappers::Wrapper,
     GymnasiumError, Result,
+    env::Env,
+    wrappers::Wrapper,
+    wrappers::stats::{
+        RunningMeanStd, checked_discounted_return, checked_next_count, checked_scale_value,
+        checked_welford_update, validate_epsilon, validate_gamma,
+    },
 };
 
 /// A [`Wrapper`] that rescales each reward by the running standard deviation of the
@@ -580,12 +580,16 @@ mod tests {
                 "gamma {gamma} must be rejected by try_with_gamma"
             );
         }
-        assert!(NormalizeReward::<TestEnv>::new()
-            .try_with_gamma(0.0)
-            .is_ok());
-        assert!(NormalizeReward::<TestEnv>::new()
-            .try_with_gamma(0.99)
-            .is_ok());
+        assert!(
+            NormalizeReward::<TestEnv>::new()
+                .try_with_gamma(0.0)
+                .is_ok()
+        );
+        assert!(
+            NormalizeReward::<TestEnv>::new()
+                .try_with_gamma(0.99)
+                .is_ok()
+        );
 
         let env = TestEnv::new(TestEnvConfig).expect("env construction");
         let mut wrapper = NormalizeReward::<TestEnv>::new().with_gamma(1.0);

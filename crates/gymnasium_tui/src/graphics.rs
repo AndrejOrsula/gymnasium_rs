@@ -20,8 +20,8 @@ use std::{
     fmt,
     panic::{self, AssertUnwindSafe},
     sync::{
-        mpsc::{self, Receiver, SyncSender, TryRecvError},
         Arc, Mutex, MutexGuard, Weak,
+        mpsc::{self, Receiver, SyncSender, TryRecvError},
     },
     thread::{self, JoinHandle},
     time::{Duration, Instant},
@@ -35,10 +35,10 @@ use ratatui_core::{
     widgets::{StatefulWidget, Widget},
 };
 use ratatui_image::{
+    StatefulImage,
     picker::Picker,
     protocol::StatefulProtocol,
     thread::{ResizeRequest, ResizeResponse, ThreadProtocol},
-    StatefulImage,
 };
 use thiserror::Error;
 
@@ -228,13 +228,12 @@ impl GraphicsSession {
         let states = {
             let mut registry = lock_recover(&self.inner.states);
             let mut states = Vec::with_capacity(registry.len());
-            registry.retain(|weak| {
-                if let Some(state) = weak.upgrade() {
+            registry.retain(|weak| match weak.upgrade() {
+                Some(state) => {
                     states.push(state);
                     true
-                } else {
-                    false
                 }
+                None => false,
             });
             states
         };
@@ -373,10 +372,13 @@ impl GraphicsFrameInner {
         }
 
         self.in_flight = false;
-        if let Some(pending) = self.pending.take() {
-            protocol.replace_protocol(pending);
-        } else {
-            self.last_error = None;
+        match self.pending.take() {
+            Some(pending) => {
+                protocol.replace_protocol(pending);
+            }
+            None => {
+                self.last_error = None;
+            }
         }
         true
     }
@@ -386,12 +388,15 @@ impl GraphicsFrameInner {
             return false;
         }
         self.in_flight = false;
-        if let Some(pending) = self.pending.take() {
-            if let Some(protocol) = self.protocol.as_mut() {
-                protocol.replace_protocol(pending);
+        match self.pending.take() {
+            Some(pending) => {
+                if let Some(protocol) = self.protocol.as_mut() {
+                    protocol.replace_protocol(pending);
+                }
             }
-        } else {
-            self.last_error = Some(error);
+            None => {
+                self.last_error = Some(error);
+            }
         }
         true
     }

@@ -1,8 +1,8 @@
 #![cfg(feature = "ndarray")]
 
 use gymnasium_core::{
-    registration, space::BoxSpace, BoxDynEnv, Env, EnvConfig, EnvFactory, EnvSource, EnvSpec,
-    GymnasiumResult, Registry, ResetReturn, RewardRange, RewardSemantics, StepReturn,
+    BoxDynEnv, Env, EnvConfig, EnvFactory, EnvSource, EnvSpec, GymnasiumResult, Registry,
+    ResetReturn, RewardRange, RewardSemantics, StepReturn, registration, space::BoxSpace,
 };
 use std::{num::NonZeroU32, sync::Mutex, time::Duration};
 
@@ -345,9 +345,11 @@ fn owned_and_global_registries_are_isolated() {
     registration::register_with_spec::<CounterEnv>(rust_spec("rs/registration/global_only"))
         .unwrap();
 
-    assert!(owned
-        .make_raw::<CounterEnv>("rs/registration/global_only", CounterConfig)
-        .is_err());
+    assert!(
+        owned
+            .make_raw::<CounterEnv>("rs/registration/global_only", CounterConfig)
+            .is_err()
+    );
 
     let mut global_env =
         registration::make_raw::<CounterEnv>("rs/registration/global_only", CounterConfig).unwrap();

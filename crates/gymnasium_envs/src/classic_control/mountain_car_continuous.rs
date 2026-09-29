@@ -1,16 +1,16 @@
 use gymnasium_core::{
-    space::BoxSpace, Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info,
-    ParameterizedEnv, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
+    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn, space::BoxSpace,
 };
-use rand::{rngs::StdRng, RngExt};
+use rand::{RngExt, rngs::StdRng};
 
 use super::mountain_car_continuous_params::{
-    MountainCarContinuousParams, MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA,
+    MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA, MountainCarContinuousParams,
 };
 use super::{
-    continuous_action, extract_continuous_action, finish_spec, impl_classic_config, observation,
-    render_frame, seeded_rng, validate_finite_config, validate_reset_range, validate_state_field,
-    ContinuousAction, Observation,
+    ContinuousAction, Observation, continuous_action, extract_continuous_action, finish_spec,
+    impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
+    validate_reset_range, validate_state_field,
 };
 
 pub const MOUNTAIN_CAR_CONTINUOUS_ID: &str = "rs/classic_control/mountain_car_continuous";

@@ -208,10 +208,12 @@ fn recorded_parameter_provenance_round_trips_for_every_recording_branch() {
                         .map(String::as_str),
                     Some(expected)
                 );
-                assert!(reader
-                    .next_batch::<f32, serde_json::Value, f32>()
-                    .unwrap()
-                    .is_none());
+                assert!(
+                    reader
+                        .next_batch::<f32, serde_json::Value, f32>()
+                        .unwrap()
+                        .is_none()
+                );
                 drop(reader);
 
                 #[cfg(feature = "arrow")]

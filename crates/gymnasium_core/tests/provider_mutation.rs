@@ -3,12 +3,12 @@
 use gymnasium_core::wrappers::{
     normalize::NormalizeObservation, normalize_reward::NormalizeReward, time_limit::TimeLimit,
 };
-use gymnasium_core::{space::BoxSpace, space::DiscreteSpace};
 use gymnasium_core::{
     DynEnv, Env, EnvConfig, EnvironmentOperation, GymnasiumError, GymnasiumResult, Info, IntoInfo,
     MutationDisposition, RenderOutput, ResetReturn, StepReturn, WrappedEnv, Wrapper,
 };
-use ndarray::{arr0, Array, IxDyn};
+use gymnasium_core::{space::BoxSpace, space::DiscreteSpace};
+use ndarray::{Array, IxDyn, arr0};
 
 type Observation = Array<f32, IxDyn>;
 type Action = Array<usize, IxDyn>;

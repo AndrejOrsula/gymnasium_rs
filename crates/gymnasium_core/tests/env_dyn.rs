@@ -3,9 +3,9 @@
 use std::{cell::RefCell, collections::BTreeMap, rc::Rc};
 
 use gymnasium_core::{
-    space::BoxSpace, BoxDynEnv, DynEnvExt, Env, EnvConfig, EnvExt, EnvironmentOperation,
-    GymnasiumError, GymnasiumResult, Info, InfoValue, IntoInfo, MutationDisposition, RenderOutput,
-    ResetOptions, ResetReturn, StepReturn,
+    BoxDynEnv, DynEnvExt, Env, EnvConfig, EnvExt, EnvironmentOperation, GymnasiumError,
+    GymnasiumResult, Info, InfoValue, IntoInfo, MutationDisposition, RenderOutput, ResetOptions,
+    ResetReturn, StepReturn, space::BoxSpace,
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;

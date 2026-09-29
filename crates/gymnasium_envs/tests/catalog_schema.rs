@@ -5,8 +5,8 @@
 use std::{collections::BTreeMap, time::Duration};
 
 use gymnasium_core::{
-    space::{BoxBounds, BoxSpace, DiscreteSpace},
     Env, InfoValue, RenderMode, RenderOutput, Space, TensorLike, VectorEnv, VectorResetOptions,
+    space::{BoxBounds, BoxSpace, DiscreteSpace},
 };
 use gymnasium_envs::{
     NativeActionKind, NativeBoxBounds, NativeCapability, NativeEnvCatalog, NativeEnvConfig,
@@ -782,9 +782,11 @@ fn every_catalog_descriptor_advertises_generic_host_capabilities() {
         );
         assert!(capabilities.render_mode(&RenderMode::None).is_supported());
         assert!(capabilities.render_mode(&RenderMode::Text).is_supported());
-        assert!(capabilities
-            .render_mode(&RenderMode::Other("ansi".to_string()))
-            .is_supported());
+        assert!(
+            capabilities
+                .render_mode(&RenderMode::Other("ansi".to_string()))
+                .is_supported()
+        );
         assert!(capabilities.render_mode(&RenderMode::Scene).is_supported());
         assert!(!capabilities.render_mode(&RenderMode::Image).is_supported());
 

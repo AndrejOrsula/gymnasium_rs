@@ -91,14 +91,14 @@
 
 use std::borrow::Cow;
 
-use super::{close_already_attempted, finish_close, CloseState};
+use super::{CloseState, close_already_attempted, finish_close};
 use crate::{
+    EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
     env::{
         RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
         VectorResetReturn, VectorStepReturn,
     },
     utils::error::catch_provider_call,
-    EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
 };
 
 fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {

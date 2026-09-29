@@ -4,7 +4,7 @@
 
 use gymnasium_core::backend::TensorLike;
 use gymnasium_core::env::{Env, ResetOptions};
-use gymnasium_core::wrappers::{normalize::NormalizeObservation, WrappedEnv};
+use gymnasium_core::wrappers::{WrappedEnv, normalize::NormalizeObservation};
 use gymnasium_envs::{CartPoleConfig, CartPoleEnv};
 
 fn cartpole() -> WrappedEnv<CartPoleEnv> {

@@ -7,15 +7,15 @@
 use std::time::Duration;
 
 use gymnasium_core::{
-    space::BoxSpace, Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info,
-    ParameterizedEnv, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
+    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn, space::BoxSpace,
 };
-use rand::{rngs::StdRng, RngExt};
+use rand::{RngExt, rngs::StdRng};
 
-use super::point_mass_params::{PointMassParams, POINT_MASS_PARAM_SCHEMA};
+use super::point_mass_params::{POINT_MASS_PARAM_SCHEMA, PointMassParams};
 use super::{
-    finish_spec, impl_classic_config, observation, render_frame, seeded_rng,
-    validate_finite_config, validate_state_field, ContinuousAction, Observation,
+    ContinuousAction, Observation, finish_spec, impl_classic_config, observation, render_frame,
+    seeded_rng, validate_finite_config, validate_state_field,
 };
 
 pub const POINT_MASS_ID: &str = "rs/classic_control/point_mass";

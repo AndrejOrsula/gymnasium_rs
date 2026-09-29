@@ -29,8 +29,8 @@
 //! Recorders retain the environment's original values; format admission belongs to writers.
 
 use crate::{
-    backend::{DType, TensorLike},
     GymnasiumError, GymnasiumResult, Info, InfoValue,
+    backend::{DType, TensorLike},
 };
 use std::{
     collections::{BTreeMap, BTreeSet},
@@ -50,8 +50,8 @@ mod writer;
 pub use crate::utils::error::{ActiveEpisodeLimit, DatasetLimit, DatasetLimitLocation};
 #[cfg(feature = "arrow")]
 pub use arrow::{
-    summarize_arrow_ipc, summarize_arrow_ipc_with_limits, ArrowColumnSummary, ArrowIpcSummary,
-    ArrowIpcTrajectoryWriter,
+    ArrowColumnSummary, ArrowIpcSummary, ArrowIpcTrajectoryWriter, summarize_arrow_ipc,
+    summarize_arrow_ipc_with_limits,
 };
 pub use jsonl::{
     JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord, JsonlTrajectoryWriter,
@@ -60,7 +60,7 @@ pub use limits::DatasetLimits;
 pub use recorder::{ScalarTrajectoryRecorder, VectorTrajectoryRecorder};
 pub(crate) use validation::validate_tensor_element_count;
 #[cfg(feature = "arrow")]
-pub(crate) use validation::{validate_final_observation_rule, EpisodeContinuity};
+pub(crate) use validation::{EpisodeContinuity, validate_final_observation_rule};
 pub use writer::TrajectoryWriter;
 
 /// Validates a set of dataset output paths before any writer opens them.

@@ -3,10 +3,10 @@
 use std::borrow::Cow;
 
 use gymnasium_core::{
-    backend::TensorLike, space::BoxSpace, AutoResetMode, DatasetMetadata, Env, EnvConfig,
-    GymnasiumError, GymnasiumResult, Info, RecorderOptions, RenderOutput, ResetReturn,
-    ScalarTrajectoryRecorder, StepReturn, VectorAutoResetMode, VectorEnv, VectorInfo,
-    VectorResetOptions, VectorResetReturn, VectorStepReturn, VectorTrajectoryRecorder,
+    AutoResetMode, DatasetMetadata, Env, EnvConfig, GymnasiumError, GymnasiumResult, Info,
+    RecorderOptions, RenderOutput, ResetReturn, ScalarTrajectoryRecorder, StepReturn,
+    VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn,
+    VectorStepReturn, VectorTrajectoryRecorder, backend::TensorLike, space::BoxSpace,
 };
 
 const FAILURE: f32 = -999.0;
@@ -277,9 +277,11 @@ fn scalar_reset_conversion_failure_keeps_active_episode() {
     let error = recorder
         .record_reset(&FailingTensor::single(FAILURE), &Info::new())
         .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("injected tensor conversion failure"));
+    assert!(
+        error
+            .to_string()
+            .contains("injected tensor conversion failure")
+    );
 
     recorder
         .record_step(
@@ -325,9 +327,11 @@ fn scalar_step_conversion_failure_does_not_append_transition() {
             &Info::new(),
         )
         .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("injected tensor conversion failure"));
+    assert!(
+        error
+            .to_string()
+            .contains("injected tensor conversion failure")
+    );
 
     recorder
         .record_step(
@@ -360,9 +364,11 @@ fn vector_reset_conversion_failure_keeps_all_workers_unchanged() {
     let error = recorder
         .record_reset(&env, &reset_return(FailingTensor::batch([20.0, FAILURE])))
         .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("injected tensor conversion failure"));
+    assert!(
+        error
+            .to_string()
+            .contains("injected tensor conversion failure")
+    );
 
     let step = step_return(
         FailingTensor::batch([1.0, 11.0]),
@@ -448,9 +454,11 @@ fn vector_same_step_conversion_failure_keeps_terminal_and_reset_atomic() {
             ),
         )
         .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("injected tensor conversion failure"));
+    assert!(
+        error
+            .to_string()
+            .contains("injected tensor conversion failure")
+    );
 
     let valid_step = step_return(
         FailingTensor::batch([2.0, 12.0]),

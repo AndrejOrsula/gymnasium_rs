@@ -1,7 +1,7 @@
 use crate::space::{
-    checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics,
+    Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, checked_tensor_values,
 };
-use crate::{backend::TensorLike, GymnasiumError, Result};
+use crate::{GymnasiumError, Result, backend::TensorLike};
 
 #[derive(Clone)]
 pub struct DiscreteSpace {

@@ -1,22 +1,22 @@
 #![cfg(all(feature = "dataset", feature = "ndarray"))]
 
+use gymnasium_core::DATASET_SCHEMA_VERSION;
 #[cfg(feature = "arrow")]
 use gymnasium_core::dataset::ArrowIpcTrajectoryWriter;
 use gymnasium_core::dataset::{TrajectoryBatch, TrajectoryWriter};
-use gymnasium_core::DATASET_SCHEMA_VERSION;
 use gymnasium_core::{
-    space::{BoxSpace, DiscreteSpace},
     AutoResetMode, DatasetMetadata, Env, EnvConfig, Episode, GymnasiumError, GymnasiumResult, Info,
     InfoFilter, InfoValue, InfoValueKind, JsonlTrajectoryReader, JsonlTrajectoryWriter,
     RecorderOptions, RenderOutput, ScalarTrajectoryRecorder, StepRecordRef, StepReturn,
     SyncVectorEnv, TensorRecord, Transition, VectorAutoResetMode, VectorEnv, VectorResetOptions,
     VectorTrajectoryRecorder,
+    space::{BoxSpace, DiscreteSpace},
 };
 #[cfg(feature = "arrow")]
-use gymnasium_core::{summarize_arrow_ipc, summarize_arrow_ipc_with_limits};
-#[cfg(feature = "arrow")]
 use gymnasium_core::{DatasetLimit, DatasetLimits};
-use ndarray::{arr1, Array, IxDyn};
+#[cfg(feature = "arrow")]
+use gymnasium_core::{summarize_arrow_ipc, summarize_arrow_ipc_with_limits};
+use ndarray::{Array, IxDyn, arr1};
 
 type F32Tensor = Array<f32, IxDyn>;
 type UsizeTensor = Array<usize, IxDyn>;
@@ -789,26 +789,30 @@ fn metadata_and_jsonl_writer_preserve_schema_and_episode_records() {
         write_one_batch(&mut writer, &batch).unwrap();
     }
     let output = String::from_utf8(buffer).unwrap();
-    assert!(output
-        .lines()
-        .next()
-        .unwrap()
-        .contains("\"type\":\"metadata\""));
-    assert!(output
-        .lines()
-        .nth(1)
-        .unwrap()
-        .contains("\"type\":\"episode\""));
+    assert!(
+        output
+            .lines()
+            .next()
+            .unwrap()
+            .contains("\"type\":\"metadata\"")
+    );
+    assert!(
+        output
+            .lines()
+            .nth(1)
+            .unwrap()
+            .contains("\"type\":\"episode\"")
+    );
 }
 
 mod reward_diagnostics {
     use super::*;
     use gymnasium_core::{
-        reward::{
-            RewardComponent, RewardComposer, RewardNormalization, RewardShape, RewardTerm,
-            RewardTiming, REWARD_BREAKDOWN_KEY,
-        },
         WrappedEnv, Wrapper,
+        reward::{
+            REWARD_BREAKDOWN_KEY, RewardComponent, RewardComposer, RewardNormalization,
+            RewardShape, RewardTerm, RewardTiming,
+        },
     };
 
     struct CounterReward(RewardComposer);
@@ -969,11 +973,12 @@ mod reward_diagnostics {
                 let step = env.step(actions.clone()).unwrap();
                 assert_eq!(step.rewards, vec![expected; 2]);
                 if mode == VectorAutoResetMode::SameStep && step.terminations[0] {
-                    assert!(step
-                        .infos
-                        .to_infos()
-                        .iter()
-                        .all(|info| !info.contains_key(REWARD_BREAKDOWN_KEY)));
+                    assert!(
+                        step.infos
+                            .to_infos()
+                            .iter()
+                            .all(|info| !info.contains_key(REWARD_BREAKDOWN_KEY))
+                    );
                     for info in step.final_infos.to_infos() {
                         assert_reward_info(&info, 3.0, 2.0);
                     }
@@ -984,11 +989,13 @@ mod reward_diagnostics {
                 let actions = batched_actions(&[0, 1]);
                 let reset = env.step(actions.clone()).unwrap();
                 assert_eq!(reset.rewards, vec![0.0; 2]);
-                assert!(reset
-                    .infos
-                    .to_infos()
-                    .iter()
-                    .all(|info| !info.contains_key(REWARD_BREAKDOWN_KEY)));
+                assert!(
+                    reset
+                        .infos
+                        .to_infos()
+                        .iter()
+                        .all(|info| !info.contains_key(REWARD_BREAKDOWN_KEY))
+                );
                 recorder.record_step(&env, &actions, &reset).unwrap();
             }
             let batch =
@@ -1045,11 +1052,11 @@ mod reward_diagnostics {
 mod episode_metrics {
     use super::*;
     use gymnasium_core::{
-        metrics::{
-            EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource, MissingMetric,
-            VectorEpisodeMetrics, EPISODE_METRICS_KEY,
-        },
         VectorStepInfoSource,
+        metrics::{
+            EPISODE_METRICS_KEY, EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource,
+            MissingMetric, VectorEpisodeMetrics,
+        },
     };
 
     fn definitions() -> Vec<EpisodeMetric> {
@@ -1313,16 +1320,20 @@ fn dataset_writers_reject_unsupported_metadata_before_output() {
             let mut arrow_writer =
                 ArrowIpcTrajectoryWriter::new(&mut arrow_stream, &valid_batch).unwrap();
             let error = arrow_writer.write_batch(&batch).unwrap_err();
-            assert!(error
-                .to_string()
-                .contains("Unsupported dataset schema version"));
+            assert!(
+                error
+                    .to_string()
+                    .contains("Unsupported dataset schema version")
+            );
         }
         assert_eq!(arrow_stream, expected_header);
 
         let error = batch.to_arrow_record_batch().unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("Unsupported dataset schema version"));
+        assert!(
+            error
+                .to_string()
+                .contains("Unsupported dataset schema version")
+        );
 
         let jsonl_path = temp_path("gymnasium_dataset_future_metadata", "jsonl");
         let arrow_path = temp_path("gymnasium_dataset_future_metadata", "arrow");
@@ -1333,16 +1344,20 @@ fn dataset_writers_reject_unsupported_metadata_before_output() {
         let error = batch
             .write_jsonl_and_arrow(Some(&jsonl_path), Some(&arrow_path))
             .unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("Unsupported dataset schema version"));
+        assert!(
+            error
+                .to_string()
+                .contains("Unsupported dataset schema version")
+        );
         assert_eq!(std::fs::read(&jsonl_path).unwrap(), sentinel);
         assert_eq!(std::fs::read(&arrow_path).unwrap(), sentinel);
 
         let error = batch.write_arrow_ipc(&arrow_path).unwrap_err();
-        assert!(error
-            .to_string()
-            .contains("Unsupported dataset schema version"));
+        assert!(
+            error
+                .to_string()
+                .contains("Unsupported dataset schema version")
+        );
         assert_eq!(std::fs::read(&arrow_path).unwrap(), sentinel);
 
         std::fs::remove_file(jsonl_path).unwrap();
@@ -1354,9 +1369,11 @@ fn dataset_writers_reject_unsupported_metadata_before_output() {
             let mut writer = JsonlTrajectoryWriter::append(&append_path).unwrap();
             writer.write_batch(&batch).unwrap_err()
         };
-        assert!(error
-            .to_string()
-            .contains("Unsupported dataset schema version"));
+        assert!(
+            error
+                .to_string()
+                .contains("Unsupported dataset schema version")
+        );
         assert_eq!(std::fs::read(&append_path).unwrap(), sentinel);
         std::fs::remove_file(append_path).unwrap();
     }
@@ -1597,10 +1614,12 @@ fn arrow_ipc_summary_validates_schema_metadata_and_counts_rows() {
         summary.metadata().get("gymnasium_rs.env_id").unwrap(),
         "rs/test"
     );
-    assert!(summary
-        .columns()
-        .iter()
-        .any(|column| column.name() == "final_observation_values" && column.nullable()));
+    assert!(
+        summary
+            .columns()
+            .iter()
+            .any(|column| column.name() == "final_observation_values" && column.nullable())
+    );
 
     std::fs::remove_file(path).unwrap();
 }

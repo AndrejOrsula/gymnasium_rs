@@ -4,8 +4,8 @@
 #[test]
 fn python_gymnasium_env_runs_without_numpy_rust_feature() {
     use gymnasium_core::{
-        space::SpaceSampleUniform, BackendKind, Env, PythonEnv, PythonEnvConfig, RenderMode, Space,
-        TensorLike,
+        BackendKind, Env, PythonEnv, PythonEnvConfig, RenderMode, Space, TensorLike,
+        space::SpaceSampleUniform,
     };
 
     pyo3::Python::initialize();
@@ -363,7 +363,9 @@ fn python_object_integer_action_envs_accept_real_gymnasium_spaces() {
 
     pyo3::Python::attach(|py| {
         if py.import("gymnasium").is_err() || py.import("numpy").is_err() {
-            eprintln!("Skipping Python object integer action smoke because gymnasium/numpy is not installed");
+            eprintln!(
+                "Skipping Python object integer action smoke because gymnasium/numpy is not installed"
+            );
             return;
         }
 
@@ -735,9 +737,10 @@ bad_env = DiscreteActionEnv()
             Ok(_) => panic!("Discrete action space should be rejected"),
             Err(err) => err,
         };
-        assert!(err
-            .to_string()
-            .contains("Discrete Python spaces need typed integer action support"));
+        assert!(
+            err.to_string()
+                .contains("Discrete Python spaces need typed integer action support")
+        );
     });
 }
 

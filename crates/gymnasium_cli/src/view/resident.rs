@@ -19,13 +19,13 @@ use gymnasium::envs::{
 };
 use gymnasium::{RenderFrame, Scene};
 use gymnasium_tui::{
+    EnvGrid, EnvTile, TileContent,
     rendering::{Buffer, Rect, Widget},
     runner::{RunnerMode, RunnerState, TerminalApp},
-    EnvGrid, EnvTile, TileContent,
 };
-use rand::{rngs::StdRng, RngExt, SeedableRng};
+use rand::{RngExt, SeedableRng, rngs::StdRng};
 
-use crate::{formatting::escape_terminal_text, CliError, CliResult};
+use crate::{CliError, CliResult, formatting::escape_terminal_text};
 
 use super::support::{render_interval, tile_seed};
 

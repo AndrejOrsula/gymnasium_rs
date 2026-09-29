@@ -1,17 +1,17 @@
 use crate::{
+    GymnasiumError, PythonSpaceKind, Result,
     backend::common::num_elements,
     space::{BoxSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace},
-    GymnasiumError, PythonSpaceKind, Result,
 };
 use pyo3::{
+    Bound, PyAny,
     exceptions::PyAttributeError,
     types::{
         PyAnyMethods, PyList, PyListMethods, PyString, PyStringMethods, PyTuple, PyTupleMethods,
     },
-    Bound, PyAny,
 };
 
-use super::limits::{extract_shape, optional_shape, PythonConversionBudget};
+use super::limits::{PythonConversionBudget, extract_shape, optional_shape};
 
 pub(crate) struct PythonSpaceClass {
     pub(crate) name: String,
@@ -127,21 +127,27 @@ pub(crate) fn extract_multibinary_space(
 
     match space_class.kind {
         Some(PythonSpaceKind::MultiBinary) => {
+            // Keep an extraction error alive until the Python attribute has been released.
+            let scalar_n;
             let n = get_python_space_attr(space, space_label, PythonSpaceKind::MultiBinary, "n")?;
-            if let Ok(n) = n.extract::<usize>() {
-                let budget = PythonConversionBudget::default();
-                budget
-                    .validate_shape(&[n], "MultiBinary.n")
-                    .map_err(|err| with_python_space_context(err, space_label))?;
-                MultiBinarySpace::flat(n)
-            } else {
-                let n = extract_usize_array(&n, "MultiBinary.n")
-                    .map_err(|err| with_python_space_context(err, space_label))?;
-                let budget = PythonConversionBudget::default();
-                budget
-                    .validate_shape(&n.values, "MultiBinary.n")
-                    .map_err(|err| with_python_space_context(err, space_label))?;
-                MultiBinarySpace::new(n.values)
+            scalar_n = n.extract::<usize>();
+            match scalar_n {
+                Ok(n) => {
+                    let budget = PythonConversionBudget::default();
+                    budget
+                        .validate_shape(&[n], "MultiBinary.n")
+                        .map_err(|err| with_python_space_context(err, space_label))?;
+                    MultiBinarySpace::flat(n)
+                }
+                Err(_) => {
+                    let n = extract_usize_array(&n, "MultiBinary.n")
+                        .map_err(|err| with_python_space_context(err, space_label))?;
+                    let budget = PythonConversionBudget::default();
+                    budget
+                        .validate_shape(&n.values, "MultiBinary.n")
+                        .map_err(|err| with_python_space_context(err, space_label))?;
+                    MultiBinarySpace::new(n.values)
+                }
             }
         }
         _ => Err(GymnasiumError::SpaceError(format!(

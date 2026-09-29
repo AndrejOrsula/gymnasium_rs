@@ -27,25 +27,26 @@ pub use classic_control::cart_pole_cubecl::{
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::{
-    acrobot::{AcrobotConfig, AcrobotEnv, AcrobotState, ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS},
+    ContinuousAction, DiscreteAction, Observation,
+    acrobot::{ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, AcrobotConfig, AcrobotEnv, AcrobotState},
     cart_pole::{
-        CartPoleConfig, CartPoleEnv, CartPoleState, CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS,
+        CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
     },
     mountain_car::{
-        MountainCarConfig, MountainCarEnv, MountainCarState, MOUNTAIN_CAR_ID,
-        MOUNTAIN_CAR_MAX_EPISODE_STEPS,
+        MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarEnv,
+        MountainCarState,
     },
     mountain_car_continuous::{
-        MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarContinuousState,
         MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS,
+        MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarContinuousState,
     },
     pendulum::{
-        PendulumConfig, PendulumEnv, PendulumState, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS,
+        PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS, PendulumConfig, PendulumEnv, PendulumState,
     },
     point_mass::{
-        PointMassConfig, PointMassEnv, PointMassState, POINT_MASS_ID, POINT_MASS_MAX_EPISODE_STEPS,
+        POINT_MASS_ID, POINT_MASS_MAX_EPISODE_STEPS, PointMassConfig, PointMassEnv, PointMassState,
     },
-    scene_from_obs, ContinuousAction, DiscreteAction, Observation,
+    scene_from_obs,
 };
 #[cfg(feature = "cubecl-wgpu")]
 pub use classic_control::{

@@ -6,15 +6,15 @@ use core::marker::PhantomData;
 use num_traits::Float;
 
 use crate::{
+    GymnasiumError, Result,
     env::{VectorEnv, VectorResetReturn, VectorStepReturn},
     wrappers::{
         stats::{
-            checked_discounted_return, checked_next_count, checked_scale_value,
-            checked_welford_update, validate_epsilon, validate_gamma, RunningMeanStd,
+            RunningMeanStd, checked_discounted_return, checked_next_count, checked_scale_value,
+            checked_welford_update, validate_epsilon, validate_gamma,
         },
         vector::VectorWrapper,
     },
-    GymnasiumError, Result,
 };
 
 /// A [`VectorWrapper`] that rescales every worker's reward by the running standard deviation of

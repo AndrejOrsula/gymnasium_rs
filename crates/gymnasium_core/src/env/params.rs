@@ -36,7 +36,7 @@
 use std::collections::BTreeMap;
 use std::fmt::Write as _;
 
-use crate::{env::InfoValue, GymnasiumError, Result};
+use crate::{GymnasiumError, Result, env::InfoValue};
 
 /// Reserved [`crate::ResetOptions`] info key carrying a partial parameter map.
 pub const PARAMS_KEY: &str = "params";
@@ -337,7 +337,7 @@ impl ParamField {
                     "parameter `{}` expects a {} value, got {other:?}",
                     self.name,
                     self.kind.as_str()
-                )))
+                )));
             }
         };
         self.check(raw)?;
@@ -915,7 +915,7 @@ impl<'a> NativeResetRequest<'a> {
             Some(other) => {
                 return Err(GymnasiumError::ValueError(format!(
                     "reset option `{PARAMS_KEY}` must be a map of parameter names to values, got {other:?}"
-                )))
+                )));
             }
         };
 
@@ -947,7 +947,7 @@ impl<'a> NativeResetRequest<'a> {
             Some(other) => {
                 return Err(GymnasiumError::ValueError(format!(
                     "reset option `{TAG_KEY}` must be a string, got {other:?}"
-                )))
+                )));
             }
         };
 
@@ -1495,9 +1495,11 @@ mod tests {
             assert!(field.decode(&InfoValue::I64(value)).is_err(), "{value}");
             assert!(field.parse(&value.to_string()).is_err(), "{value}");
         }
-        assert!(field
-            .decode(&InfoValue::U64(9_007_199_254_740_993))
-            .is_err());
+        assert!(
+            field
+                .decode(&InfoValue::U64(9_007_199_254_740_993))
+                .is_err()
+        );
         assert!(field.decode(&InfoValue::U64(u64::MAX)).is_err());
         for text in [
             "9007199254740993.0",

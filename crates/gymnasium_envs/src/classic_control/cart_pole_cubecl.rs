@@ -39,17 +39,17 @@ use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 #[cfg(feature = "cubecl-wgpu")]
 use gymnasium_core::CubeClWgpuBuffer;
 use gymnasium_core::{
-    batch_tensors,
+    BatchSpace, EnvParams, EnvironmentOperation, GymnasiumError, GymnasiumResult, Info,
+    MutationDisposition, RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo,
+    VectorResetOptions, VectorResetReturn, VectorStepReturn, batch_tensors,
     space::{BoxSpace, DiscreteSpace, Space},
-    split_batched_tensor, BatchSpace, EnvParams, EnvironmentOperation, GymnasiumError,
-    GymnasiumResult, Info, MutationDisposition, RenderOutput, VectorAutoResetMode, VectorEnv,
-    VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    split_batched_tensor,
 };
-use rand::{rngs::StdRng, RngExt};
+use rand::{RngExt, rngs::StdRng};
 
-use super::cart_pole::{validate_cart_pole_config, CartPoleConfig, CartPoleState};
+use super::cart_pole::{CartPoleConfig, CartPoleState, validate_cart_pole_config};
 use super::cart_pole_params as param_layout;
-use super::cart_pole_params::{CartPoleParams, CART_POLE_PARAM_COUNT};
+use super::cart_pole_params::{CART_POLE_PARAM_COUNT, CartPoleParams};
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 use super::resident::catch_provider_panic;
 /// Resident CartPole's per-lane scene, drawn from the packed state lease.
@@ -88,13 +88,13 @@ impl super::resident::ResidentSceneEnv for WgpuResidentCartPole {
 use super::resident::ResidentFailureStage;
 #[cfg(feature = "cubecl-wgpu")]
 use super::resident::{
-    check_resident_params, hash_draw, read_device_values, resident_lease, runtime_client,
-    validate_buffer_bytes, validate_device_discrete_action_buffer,
+    ActionValidationSpec, ResidentCore, check_resident_params, hash_draw, read_device_values,
+    resident_lease, runtime_client, validate_buffer_bytes, validate_device_discrete_action_buffer,
     validate_device_discrete_action_buffer_async, validate_host_discrete_action_row,
-    validate_host_discrete_action_rows, ActionValidationSpec, ResidentCore,
+    validate_host_discrete_action_rows,
 };
 use super::resident::{launch_dims, validate_launch_elements};
-use super::{observation, seeded_rng, DiscreteAction, Observation};
+use super::{DiscreteAction, Observation, observation, seeded_rng};
 
 /// Units per cube. cubecl-cpu maps one OS thread per unit, so a fixed block
 /// bounds the thread count regardless of `num_envs`; <=1024 keeps it valid on
@@ -1065,18 +1065,10 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
             // terminating step always sees `None`; kept for scalar fidelity.
             if let Some(steps) = &mut self.steps_beyond_terminated[worker] {
                 *steps += 1;
-                if sutton_barto {
-                    -1.0
-                } else {
-                    0.0
-                }
+                if sutton_barto { -1.0 } else { 0.0 }
             } else {
                 self.steps_beyond_terminated[worker] = Some(0);
-                if sutton_barto {
-                    -1.0
-                } else {
-                    1.0
-                }
+                if sutton_barto { -1.0 } else { 1.0 }
             }
         } else if sutton_barto {
             0.0
@@ -1246,7 +1238,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
             match validate_physics_output(output, num_envs) {
                 Ok(output) => output,
                 Err(source) => {
-                    return Err(self.host_provider_failure(host_step_postcondition_error(source)))
+                    return Err(self.host_provider_failure(host_step_postcondition_error(source)));
                 }
             };
 
@@ -2040,9 +2032,10 @@ mod physics_output_tests {
     };
     use crate::classic_control::cart_pole::CartPoleState;
     use gymnasium_core::{
+        EnvironmentOperation, GymnasiumError, MutationDisposition, VectorAutoResetMode, VectorEnv,
+        VectorResetOptions,
         space::{BoxBounds, Space},
-        split_batched_tensor, EnvironmentOperation, GymnasiumError, MutationDisposition,
-        VectorAutoResetMode, VectorEnv, VectorResetOptions,
+        split_batched_tensor,
     };
     use std::sync::atomic::{AtomicUsize, Ordering};
 

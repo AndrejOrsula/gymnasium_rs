@@ -11,7 +11,7 @@ use gymnasium_envs::{
 };
 
 use crate::support::{
-    assert_close, assert_observation_close, python_gymnasium_trace, TraceActions,
+    TraceActions, assert_close, assert_observation_close, python_gymnasium_trace,
 };
 
 #[test]

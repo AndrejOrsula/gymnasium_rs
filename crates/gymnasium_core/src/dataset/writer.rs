@@ -201,17 +201,17 @@ fn create_temporary_file(
 }
 
 fn remove_temporary_file(path: &Path) {
-    if let Err(error) = fs::remove_file(path) {
-        if error.kind() != std::io::ErrorKind::NotFound {
-            tracing::debug!(path = ?path, ?error, "failed to clean up temporary dataset output");
-        }
+    if let Err(error) = fs::remove_file(path)
+        && error.kind() != std::io::ErrorKind::NotFound
+    {
+        tracing::debug!(path = ?path, ?error, "failed to clean up temporary dataset output");
     }
 }
 
 fn replace_destination(temporary: &Path, destination: &Path) -> std::io::Result<()> {
     #[cfg(windows)]
     {
-        use windows_sys::Win32::Storage::FileSystem::{MoveFileExW, MOVEFILE_REPLACE_EXISTING};
+        use windows_sys::Win32::Storage::FileSystem::{MOVEFILE_REPLACE_EXISTING, MoveFileExW};
 
         let temporary = windows_wide_path(temporary)?;
         let destination = windows_wide_path(destination)?;
@@ -442,7 +442,7 @@ impl PathIdentity {
 
 #[cfg(windows)]
 fn windows_paths_same_target(left: &Path, right: &Path) -> bool {
-    use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
+    use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 
     let Ok(left_wide) = windows_wide_path(left) else {
         return left == right;
@@ -466,7 +466,7 @@ fn windows_paths_same_target(left: &Path, right: &Path) -> bool {
 
 #[cfg(windows)]
 fn missing_names_same_target(left: &[u16], right: &[u16]) -> bool {
-    use windows_sys::Win32::Globalization::{CompareStringOrdinal, CSTR_EQUAL};
+    use windows_sys::Win32::Globalization::{CSTR_EQUAL, CompareStringOrdinal};
 
     // SAFETY: both slices are owned UTF-16 strings without interior NULs.
     unsafe {
@@ -605,7 +605,7 @@ fn path_identity(path: &Path) -> GymnasiumResult<PathIdentity> {
 fn windows_file_identity(path: &Path) -> GymnasiumResult<(u32, u64)> {
     use std::os::windows::io::AsRawHandle;
     use windows_sys::Win32::Storage::FileSystem::{
-        GetFileInformationByHandle, BY_HANDLE_FILE_INFORMATION,
+        BY_HANDLE_FILE_INFORMATION, GetFileInformationByHandle,
     };
 
     let file = File::open(path).map_err(|error| {

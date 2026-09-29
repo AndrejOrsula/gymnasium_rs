@@ -5,15 +5,15 @@
 //! the recorder while preserving original rewards in Info; observer placement chooses the source.
 
 use gymnasium::{
+    DatasetMetadata, Env, GymnasiumResult, Info, InfoFilter, JsonlTrajectoryWriter,
+    RecorderOptions, ScalarTrajectoryRecorder, SyncVectorEnv, TrajectoryBatch, VectorAutoResetMode,
+    VectorEnv, VectorResetOptions, VectorStepInfoSource, VectorTrajectoryRecorder, WrappedEnv,
     envs::{PointMassConfig, PointMassEnv, PointMassState},
     metrics::{
         EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource, MissingMetric,
         VectorEpisodeMetrics,
     },
     wrappers::time_limit::TimeLimit,
-    DatasetMetadata, Env, GymnasiumResult, Info, InfoFilter, JsonlTrajectoryWriter,
-    RecorderOptions, ScalarTrajectoryRecorder, SyncVectorEnv, TrajectoryBatch, VectorAutoResetMode,
-    VectorEnv, VectorResetOptions, VectorStepInfoSource, VectorTrajectoryRecorder, WrappedEnv,
 };
 
 const HORIZON: u64 = 3;

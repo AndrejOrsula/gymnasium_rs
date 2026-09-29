@@ -1,9 +1,9 @@
 use std::borrow::Cow;
 
 use crate::{
+    Env, GymnasiumError, Result, Wrapper,
     backend::{DType, TensorLike},
     space::Space,
-    Env, GymnasiumError, Result, Wrapper,
 };
 
 /// Wrapper that clips actions to a fixed range.

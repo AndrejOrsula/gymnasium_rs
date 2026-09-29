@@ -8,23 +8,23 @@ use std::{
     io::{self, BufWriter, IsTerminal, Write},
     panic,
     sync::{
-        atomic::{AtomicU8, Ordering},
         Arc, Mutex, MutexGuard, OnceLock,
+        atomic::{AtomicU8, Ordering},
     },
     thread::{self, ThreadId},
 };
 
 use ratatui::{
+    Terminal,
     backend::CrosstermBackend,
     crossterm::{
+        ExecutableCommand,
         cursor::{Hide, Show},
         terminal::{
-            disable_raw_mode, enable_raw_mode, is_raw_mode_enabled, EnterAlternateScreen,
-            LeaveAlternateScreen,
+            EnterAlternateScreen, LeaveAlternateScreen, disable_raw_mode, enable_raw_mode,
+            is_raw_mode_enabled,
         },
-        ExecutableCommand,
     },
-    Terminal,
 };
 
 use super::RunnerError;
@@ -485,7 +485,7 @@ mod tests {
     use std::sync::atomic::{AtomicUsize, Ordering as AtomicOrdering};
 
     use super::{
-        super::test_support::{restore_session, FakeTerminalOps},
+        super::test_support::{FakeTerminalOps, restore_session},
         *,
     };
 
@@ -618,12 +618,16 @@ mod tests {
             let calls = ops.calls();
             assert!(!calls.iter().any(|call| call == "enable_raw"));
             assert!(!calls.iter().any(|call| call == "disable_raw"));
-            assert!(calls
-                .iter()
-                .any(|call| call == &format!("enter_alternate:{}", target.as_str())));
-            assert!(calls
-                .iter()
-                .any(|call| call == &format!("show_cursor:{}", target.as_str())));
+            assert!(
+                calls
+                    .iter()
+                    .any(|call| call == &format!("enter_alternate:{}", target.as_str()))
+            );
+            assert!(
+                calls
+                    .iter()
+                    .any(|call| call == &format!("show_cursor:{}", target.as_str()))
+            );
             assert!(!calls.iter().any(|call| {
                 (target == OutputTarget::Stdout && call.contains("stderr"))
                     || (target == OutputTarget::Stderr && call.contains("stdout"))
@@ -785,9 +789,11 @@ mod tests {
         let second = Arc::new(restore_session(OutputTarget::Stderr, &ops));
         let registry = Mutex::new(Some(Arc::clone(&second)));
         unregister_session(&registry, &first);
-        assert!(lock_recover(&registry)
-            .as_ref()
-            .is_some_and(|active| Arc::ptr_eq(active, &second)));
+        assert!(
+            lock_recover(&registry)
+                .as_ref()
+                .is_some_and(|active| Arc::ptr_eq(active, &second))
+        );
         unregister_session(&registry, &second);
         assert!(lock_recover(&registry).is_none());
 

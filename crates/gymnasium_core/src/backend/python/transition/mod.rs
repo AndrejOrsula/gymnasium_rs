@@ -20,12 +20,12 @@
 //! action validation.
 
 use crate::{
-    backend::TensorLike, DType, EnvironmentOperation, GymnasiumError, MutationDisposition,
-    RenderMode, RenderOutput, Result, Space,
+    DType, EnvironmentOperation, GymnasiumError, MutationDisposition, RenderMode, RenderOutput,
+    Result, Space, backend::TensorLike,
 };
 use pyo3::{
-    types::{IntoPyDict, PyAnyMethods},
     Bound, Py, PyAny, Python,
+    types::{IntoPyDict, PyAnyMethods},
 };
 
 mod info;

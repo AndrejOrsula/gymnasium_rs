@@ -1,4 +1,4 @@
-use super::{common::num_elements, BackendKind, DType, DeviceKind, Result, TensorLike};
+use super::{BackendKind, DType, DeviceKind, Result, TensorLike, common::num_elements};
 use crate::GymnasiumError;
 use ::burn::tensor::backend::Backend;
 use ::std::borrow::Cow;

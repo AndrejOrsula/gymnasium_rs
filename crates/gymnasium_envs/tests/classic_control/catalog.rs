@@ -7,9 +7,9 @@ use gymnasium_core::{
     VectorResetOptions,
 };
 use gymnasium_envs::{
-    classic_control::register_all, NativeActionKind, NativeEnvCatalog, NativeEnvConfig,
-    NativeEnvKind, NativeTextPreview, NativeTextPreviewConfig, NativeVectorEnvConfig, CART_POLE_ID,
-    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
+    CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, NativeActionKind, NativeEnvCatalog,
+    NativeEnvConfig, NativeEnvKind, NativeTextPreview, NativeTextPreviewConfig,
+    NativeVectorEnvConfig, PENDULUM_ID, POINT_MASS_ID, classic_control::register_all,
 };
 use rand::SeedableRng;
 use std::{collections::BTreeMap, time::Duration};
@@ -66,9 +66,11 @@ fn mountaincarcontinuous_catalog_descriptor_and_typed_factories_are_truthful() {
         NativeActionKind::Continuous
     );
     assert!(catalog.kind(MOUNTAIN_CAR_CONTINUOUS_ID).is_err());
-    assert!(catalog
-        .make(NativeEnvConfig::new(MOUNTAIN_CAR_CONTINUOUS_ID))
-        .is_err());
+    assert!(
+        catalog
+            .make(NativeEnvConfig::new(MOUNTAIN_CAR_CONTINUOUS_ID))
+            .is_err()
+    );
 
     let mut env = catalog
         .make_continuous(NativeEnvConfig::new(MOUNTAIN_CAR_CONTINUOUS_ID).with_seed(7))
@@ -306,9 +308,11 @@ fn native_text_preview_builds_titled_focused_frames_without_cli_assembly() {
     assert!(!frames[0].focused());
     assert!(frames[1].focused());
     assert!(!frames[2].focused());
-    assert!(frames
-        .iter()
-        .all(|frame| frame.text().contains("MountainCar position=")),);
+    assert!(
+        frames
+            .iter()
+            .all(|frame| frame.text().contains("MountainCar position=")),
+    );
 }
 
 #[test]

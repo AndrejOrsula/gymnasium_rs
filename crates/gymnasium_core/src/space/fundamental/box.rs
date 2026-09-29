@@ -1,10 +1,10 @@
 use crate::space::{
-    try_reserve_space, with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue,
-    SpaceSampleUniform, SpaceSemantics,
+    Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, try_reserve_space,
+    with_checked_tensor_values,
 };
 use crate::{
-    backend::{DType, TensorLike},
     GymnasiumError, Result,
+    backend::{DType, TensorLike},
 };
 use std::any::Any;
 
@@ -182,7 +182,7 @@ where
                     BoundSampler::Unsampleable(err) => {
                         return Err(GymnasiumError::SpaceError(format!(
                             "Box space cannot be sampled: {err}"
-                        )))
+                        )));
                     }
                 };
                 T::from_shape_vec(self.shape.as_slice(), data)
@@ -196,7 +196,7 @@ where
                         BoundSampler::Unsampleable(err) => {
                             return Err(GymnasiumError::SpaceError(format!(
                                 "Box space cannot be sampled: {err}"
-                            )))
+                            )));
                         }
                     };
                     data.push(value);

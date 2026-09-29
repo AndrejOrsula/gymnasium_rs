@@ -4,8 +4,8 @@
 
 use crate::{EnvironmentOperation, GymnasiumError, InfoValue, MutationDisposition, Result};
 use pyo3::{
-    types::{PyAnyMethods, PyDict, PyDictMethods, PyTuple},
     Bound, Py, PyAny,
+    types::{PyAnyMethods, PyDict, PyDictMethods, PyTuple},
 };
 use std::collections::BTreeMap;
 

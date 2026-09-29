@@ -6,9 +6,9 @@ use core::marker::PhantomData;
 use num_traits::ToPrimitive;
 
 use crate::{
+    GymnasiumError, Result,
     env::{Info, VectorEnv, VectorResetReturn, VectorStepReturn, VectorWorkerStepKind},
     wrappers::vector::VectorWrapper,
-    GymnasiumError, Result,
 };
 
 /// A [`VectorWrapper`] that accumulates each lane's episode return and length, injecting them into

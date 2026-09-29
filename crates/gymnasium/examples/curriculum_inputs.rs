@@ -9,10 +9,10 @@
 use std::collections::BTreeMap;
 
 use gymnasium::{
-    envs::{classic_control::point_mass_params::PointMassParams, PointMassConfig, PointMassEnv},
     DomainRandomization, Env, GymnasiumError, GymnasiumResult, Info, InfoValue, ParamDistribution,
-    ParamSampler, ParameterizedEnv, ResetOptions, SyncVectorEnv, TimeLimit, VectorAutoResetMode,
-    VectorDomainRandomization, VectorEnv, VectorResetOptions, WrappedEnv, TAG_KEY,
+    ParamSampler, ParameterizedEnv, ResetOptions, SyncVectorEnv, TAG_KEY, TimeLimit,
+    VectorAutoResetMode, VectorDomainRandomization, VectorEnv, VectorResetOptions, WrappedEnv,
+    envs::{PointMassConfig, PointMassEnv, classic_control::point_mass_params::PointMassParams},
 };
 
 const EPISODES: usize = 4;
@@ -53,11 +53,7 @@ fn sampler() -> GymnasiumResult<ParamSampler<PointMassParams>> {
 }
 
 fn phase(episode: usize) -> &'static str {
-    if episode < 2 {
-        "easy"
-    } else {
-        "hard"
-    }
+    if episode < 2 { "easy" } else { "hard" }
 }
 
 fn training_reset(episode: usize, worker: usize) -> ResetOptions {
@@ -260,7 +256,9 @@ fn main() -> GymnasiumResult<()> {
     traces.push(scalar_evaluation()?);
     traces.extend(vector_training(true)?);
     traces.extend(vector_evaluation()?);
-    println!("mode\tphase\tepisode\tworker\treset_seed\ttag\tdrag\tradius_low\tradius_high\tinitial\trewards\tfinal_observation");
+    println!(
+        "mode\tphase\tepisode\tworker\treset_seed\ttag\tdrag\tradius_low\tradius_high\tinitial\trewards\tfinal_observation"
+    );
     for trace in traces {
         println!(
             "{}\t{}\t{}\t{}\t{:?}\t{}\t{}\t{}\t{}\t{:?}\t{:?}\t{:?}",

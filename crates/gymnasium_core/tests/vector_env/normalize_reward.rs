@@ -12,8 +12,8 @@ use gymnasium_core::{
 use ndarray::{Array, IxDyn};
 
 use crate::{
-    actions, error_string, scalar_action, single_worker_env, split_env, CounterEnv,
-    NativeCounterVectorEnv,
+    CounterEnv, NativeCounterVectorEnv, actions, error_string, scalar_action, single_worker_env,
+    split_env,
 };
 
 #[test]

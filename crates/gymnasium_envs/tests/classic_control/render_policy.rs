@@ -7,11 +7,11 @@ use gymnasium_core::{
     Env, GymnasiumError, RenderMode, RenderOutput, VectorEnv, VectorResetOptions,
 };
 use gymnasium_envs::{
-    AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv, MountainCarConfig,
-    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarEnv, NativeActionKind,
-    NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig, PendulumConfig, PendulumEnv,
-    PointMassConfig, PointMassEnv, ACROBOT_ID, CART_POLE_ID, MOUNTAIN_CAR_CONTINUOUS_ID,
-    MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
+    ACROBOT_ID, AcrobotConfig, AcrobotEnv, CART_POLE_ID, CartPoleConfig, CartPoleEnv,
+    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarConfig, MountainCarContinuousConfig,
+    MountainCarContinuousEnv, MountainCarEnv, NativeActionKind, NativeEnvCatalog, NativeEnvConfig,
+    NativeVectorEnvConfig, PENDULUM_ID, POINT_MASS_ID, PendulumConfig, PendulumEnv,
+    PointMassConfig, PointMassEnv,
 };
 
 use crate::support::assert_opaque_render_lifecycle_error;
@@ -100,11 +100,13 @@ fn native_catalog_scene_mode_is_typed_for_all_classic_control_envs() {
     let catalog = NativeEnvCatalog::new().unwrap();
 
     for env_id in catalog.discrete_ids() {
-        assert!(catalog
-            .spec(env_id)
-            .unwrap()
-            .render_modes()
-            .contains(&RenderMode::Scene));
+        assert!(
+            catalog
+                .spec(env_id)
+                .unwrap()
+                .render_modes()
+                .contains(&RenderMode::Scene)
+        );
         let mut env = catalog
             .make(
                 NativeEnvConfig::new(env_id)
@@ -123,11 +125,13 @@ fn native_catalog_scene_mode_is_typed_for_all_classic_control_envs() {
     }
 
     for env_id in catalog.continuous_ids() {
-        assert!(catalog
-            .spec(env_id)
-            .unwrap()
-            .render_modes()
-            .contains(&RenderMode::Scene));
+        assert!(
+            catalog
+                .spec(env_id)
+                .unwrap()
+                .render_modes()
+                .contains(&RenderMode::Scene)
+        );
         let mut env = catalog
             .make_continuous(
                 NativeEnvConfig::new(env_id)

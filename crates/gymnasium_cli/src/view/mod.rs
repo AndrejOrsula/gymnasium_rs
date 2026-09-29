@@ -41,7 +41,7 @@ use std::collections::BTreeMap;
 
 use gymnasium::InfoValue;
 
-use crate::{native_env, CliError, CliResult};
+use crate::{CliError, CliResult, native_env};
 
 #[derive(Clone, Debug, PartialEq)]
 struct ViewState {
@@ -223,13 +223,15 @@ mod tests {
         assert!(
             ViewState::new("rs/classic_control/cart_pole", 0, None, 7, BTreeMap::new()).is_err()
         );
-        assert!(ViewState::new(
-            "rs/classic_control/cart_pole",
-            3,
-            Some(3),
-            7,
-            BTreeMap::new()
-        )
-        .is_err());
+        assert!(
+            ViewState::new(
+                "rs/classic_control/cart_pole",
+                3,
+                Some(3),
+                7,
+                BTreeMap::new()
+            )
+            .is_err()
+        );
     }
 }

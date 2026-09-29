@@ -10,11 +10,11 @@ use rand::{RngExt, SeedableRng};
 use std::collections::BTreeMap;
 
 use gymnasium_core::{
+    CheckOptions, CheckReport, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info,
+    InfoValue, ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, RenderOutput,
+    ResetOptions, ResetReturn, Scale, StepReturn, SyncVectorEnv, VectorAutoResetMode,
     check_parameterized_env, check_parameterized_env_with_probes, check_params_reset_stability,
-    space::BoxSpace, CheckOptions, CheckReport, Env, EnvConfig, EnvParams, GymnasiumError,
-    GymnasiumResult, Info, InfoValue, ParamField, ParamKind, ParamMutability, ParamSchema,
-    ParameterizedEnv, RenderOutput, ResetOptions, ResetReturn, Scale, StepReturn, SyncVectorEnv,
-    VectorAutoResetMode,
+    space::BoxSpace,
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -404,12 +404,16 @@ fn reset_checker_preserves_primary_and_restoration_failures() {
     .unwrap_err();
     match error {
         GymnasiumError::PrimaryAndCleanupError { primary, cleanup } => {
-            assert!(primary
-                .to_string()
-                .contains("provider refused after mutation"));
-            assert!(cleanup
-                .to_string()
-                .contains("provider refused after mutation"));
+            assert!(
+                primary
+                    .to_string()
+                    .contains("provider refused after mutation")
+            );
+            assert!(
+                cleanup
+                    .to_string()
+                    .contains("provider refused after mutation")
+            );
         }
         error => panic!("both failures must survive: {error}"),
     }
@@ -602,9 +606,11 @@ fn later_static_rejection_preserves_all_workers() {
     .unwrap();
     let mut first = DropParams::defaults();
     first.gravity = 4.0;
-    assert!(vector
-        .set_all_params(&[first.clone(), first.clone()])
-        .is_err());
+    assert!(
+        vector
+            .set_all_params(&[first.clone(), first.clone()])
+            .is_err()
+    );
     assert_eq!(vector.worker_params(0).unwrap().gravity, 9.8);
     let mut second = first.clone();
     second.lanes = 2;
@@ -686,9 +692,11 @@ fn scalar_typed_map_text_and_erased_parameter_doors_agree() {
     assert_eq!(erased.params().spawn_height, 3.0);
 
     let before = erased.params().clone();
-    assert!(erased
-        .set_params_map(&BTreeMap::from([("lanes".to_string(), InfoValue::I64(2),)]))
-        .is_err());
+    assert!(
+        erased
+            .set_params_map(&BTreeMap::from([("lanes".to_string(), InfoValue::I64(2),)]))
+            .is_err()
+    );
     assert_eq!(erased.params(), &before);
     assert!(erased.set_params_text("lanes=2").is_err());
     assert_eq!(erased.params(), &before);

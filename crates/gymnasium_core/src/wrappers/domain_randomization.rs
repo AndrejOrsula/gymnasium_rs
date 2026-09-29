@@ -17,11 +17,11 @@
 //! Without that, every seeded comparison across a randomization boundary would differ for a
 //! reason unrelated to the parameters.
 
-use super::param_sampler::{sampler_rng, ParamSampler, SamplerRng};
+use super::param_sampler::{ParamSampler, SamplerRng, sampler_rng};
 use crate::{
+    EnvParams, EnvironmentOperation, GymnasiumError, MutationDisposition, ParameterizedEnv, Result,
     env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn},
     utils::error::catch_provider_call,
-    EnvParams, EnvironmentOperation, GymnasiumError, MutationDisposition, ParameterizedEnv, Result,
 };
 
 /// An environment that draws a fresh parameter set at every reset.
@@ -236,12 +236,12 @@ where
         }
         let (params, install) = self.prepare_reset(&options, &mut staged_rng)?;
         self.rng = staged_rng;
-        if install {
-            if let Err(source) = catch_provider_call(EnvironmentOperation::SetParams, || {
+        if install
+            && let Err(source) = catch_provider_call(EnvironmentOperation::SetParams, || {
                 self.env.set_params(params)
-            }) {
-                return self.fail_operation(EnvironmentOperation::SetParams, source);
-            }
+            })
+        {
+            return self.fail_operation(EnvironmentOperation::SetParams, source);
         }
         let reset_options = if install {
             options.without_reserved_params()

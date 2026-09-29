@@ -7,14 +7,14 @@ use gymnasium_core::{
     VectorEnv, VectorResetOptions,
 };
 use gymnasium_envs::{
-    classic_control::register_all, AcrobotConfig, AcrobotEnv, CartPoleConfig, CartPoleEnv,
-    CartPoleState, MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv,
-    MountainCarEnv, MountainCarState, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig,
-    PendulumConfig, PendulumEnv, PendulumState, PointMassConfig, PointMassEnv, ACROBOT_ID,
-    ACROBOT_MAX_EPISODE_STEPS, CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS,
+    ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, AcrobotConfig, AcrobotEnv, CART_POLE_ID,
+    CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
     MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_ID,
-    MOUNTAIN_CAR_MAX_EPISODE_STEPS, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS, POINT_MASS_ID,
-    POINT_MASS_MAX_EPISODE_STEPS,
+    MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarContinuousConfig,
+    MountainCarContinuousEnv, MountainCarEnv, MountainCarState, NativeEnvCatalog, NativeEnvConfig,
+    NativeVectorEnvConfig, PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS, POINT_MASS_ID,
+    POINT_MASS_MAX_EPISODE_STEPS, PendulumConfig, PendulumEnv, PendulumState, PointMassConfig,
+    PointMassEnv, classic_control::register_all,
 };
 use std::{collections::BTreeMap, num::NonZeroU32, time::Duration};
 

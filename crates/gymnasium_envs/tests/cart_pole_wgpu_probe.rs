@@ -413,7 +413,9 @@ fn cube_wgpu_resident_step_computes_termination_and_reward_on_device() {
             assert!((grew[i] - 1.0).abs() < 1e-6, "reward must be 1.0 per step");
         }
     }
-    println!("cubecl-wgpu resident step + on-device termination/reward: max obs err = {max_obs_err:.3e} over {steps} steps");
+    println!(
+        "cubecl-wgpu resident step + on-device termination/reward: max obs err = {max_obs_err:.3e} over {steps} steps"
+    );
     assert!(
         max_obs_err < 1e-2,
         "resident obs diverges from host f32 reference: {max_obs_err}"

@@ -6,15 +6,15 @@ use std::borrow::Cow;
 use num_traits::{Float, ToPrimitive};
 
 use crate::{
+    GymnasiumError, Result,
     backend::TensorLike,
     env::VectorEnv,
     space::Space,
     wrappers::{
         normalize::NormalizeObservationState,
-        stats::{validate_epsilon, RunningMeanStd},
+        stats::{RunningMeanStd, validate_epsilon},
         vector::VectorWrapper,
     },
-    GymnasiumError, Result,
 };
 
 /// Which rows of a batch a normalization pass touches, and whether it advances statistics.
@@ -233,14 +233,14 @@ where
     V::DType: Float,
 {
     fn validate_pass(num_envs: usize, pass: &Pass<'_>) -> Result<()> {
-        if let Pass::FinalOnly(mask) = pass {
-            if mask.len() != num_envs {
-                return Err(GymnasiumError::ValueError(format!(
-                    "VectorNormalizeObservation final-observation mask has {} element(s), expected {}",
-                    mask.len(),
-                    num_envs
-                )));
-            }
+        if let Pass::FinalOnly(mask) = pass
+            && mask.len() != num_envs
+        {
+            return Err(GymnasiumError::ValueError(format!(
+                "VectorNormalizeObservation final-observation mask has {} element(s), expected {}",
+                mask.len(),
+                num_envs
+            )));
         }
         Ok(())
     }
@@ -1188,8 +1188,8 @@ mod tests {
 
     #[test]
     fn frozen_scalar_and_vector_transforms_agree_bit_for_bit() {
-        use crate::wrappers::normalize::NormalizeObservation;
         use crate::wrappers::Wrapper;
+        use crate::wrappers::normalize::NormalizeObservation;
 
         // Same snapshot into both wrappers; the snapshot formats are documented as
         // interchangeable.

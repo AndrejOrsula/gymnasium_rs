@@ -23,7 +23,7 @@ use super::acrobot_params::AcrobotParams;
 use super::cart_pole::CartPoleState;
 use super::cart_pole_params::CartPoleParams;
 use super::flappy_params::{
-    FlappyParams, BIRD_COLUMN, BIRD_HALF_EXTENT, PIPE_HALF_WIDTH, WORLD_HEIGHT,
+    BIRD_COLUMN, BIRD_HALF_EXTENT, FlappyParams, PIPE_HALF_WIDTH, WORLD_HEIGHT,
 };
 use super::mountain_car::MountainCarState;
 use super::mountain_car_continuous::MountainCarContinuousState;

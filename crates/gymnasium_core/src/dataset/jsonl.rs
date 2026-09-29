@@ -1,10 +1,10 @@
 use super::writer::{
-    fail_transactional_writer, finish_buffered_writer, validate_direct_output_path,
-    AtomicFilePublisher, TrajectoryWriter,
+    AtomicFilePublisher, TrajectoryWriter, fail_transactional_writer, finish_buffered_writer,
+    validate_direct_output_path,
 };
 use super::{
-    finite_json::Finite, validate_dataset_metadata_version, DatasetLimits, DatasetMetadata,
-    Episode, TrajectoryBatch,
+    DatasetLimits, DatasetMetadata, Episode, TrajectoryBatch, finite_json::Finite,
+    validate_dataset_metadata_version,
 };
 use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult};
 use std::{
@@ -1378,8 +1378,8 @@ enum JsonlRecord<M, E> {
 #[cfg(test)]
 mod jsonl_reader_tests {
     use super::super::{
-        AutoResetMode, DatasetMetadata, Episode, Info, ResetRecord, TensorRecord, TrajectoryBatch,
-        Transition, DATASET_SCHEMA_VERSION,
+        AutoResetMode, DATASET_SCHEMA_VERSION, DatasetMetadata, Episode, Info, ResetRecord,
+        TensorRecord, TrajectoryBatch, Transition,
     };
     use super::{DatasetLimits, JsonlRecord, JsonlTrajectoryReader, JsonlTrajectoryWriter};
     use crate::GymnasiumError;
@@ -1531,9 +1531,11 @@ mod jsonl_reader_tests {
         let retry = reader
             .next_record::<i64, i64, f64>()
             .expect_err("a partial physical line must never be reinterpreted as a new record");
-        assert!(retry
-            .to_string()
-            .contains("cannot continue after a physical input error"));
+        assert!(
+            retry
+                .to_string()
+                .contains("cannot continue after a physical input error")
+        );
     }
 
     #[test]
@@ -1727,10 +1729,12 @@ mod jsonl_reader_tests {
             .with_max_transitions_per_episode(1);
         let mut reader = JsonlTrajectoryReader::new_with_limits(Cursor::new(bytes), limits);
 
-        assert!(reader
-            .next_batch::<i64, i64, f64>()
-            .expect("nested custom info should not consume dataset budgets")
-            .is_some());
+        assert!(
+            reader
+                .next_batch::<i64, i64, f64>()
+                .expect("nested custom info should not consume dataset budgets")
+                .is_some()
+        );
 
         let metadata = r#"{"type":"metadata","payload":{"name":"custom","env_id":"rs/test","gymnasium_rs_version":"0.1.0","package_version":null,"created_unix_seconds":0,"schema_version":1,"tags":{"values":"custom","transitions":"custom"}}}"#;
         let parsed = super::JsonlTrajectoryRecord::<i64, i64, f64>::parse_line_with_limits(
@@ -2100,9 +2104,11 @@ mod jsonl_reader_tests {
             .iter()
             .map(|(location, _)| *location)
             .collect::<Vec<JsonlRecordLocation>>();
-        assert!(locations
-            .windows(2)
-            .all(|pair| pair[0].byte_offset() < pair[1].byte_offset()));
+        assert!(
+            locations
+                .windows(2)
+                .all(|pair| pair[0].byte_offset() < pair[1].byte_offset())
+        );
     }
 
     #[test]

@@ -30,12 +30,11 @@ mod reset_plan;
 mod wrapper_stack;
 
 use gymnasium_core::{
-    batch_tensors,
+    BatchSpace, Env, EnvConfig, GymnasiumError, GymnasiumResult, Info, InfoValue, RenderOutput,
+    ResetOptions, ResetReturn, StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
+    VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepReturn, batch_tensors,
     space::{BoxSpace, DiscreteSpace, Space},
-    split_batched_tensor, BatchSpace, Env, EnvConfig, GymnasiumError, GymnasiumResult, Info,
-    InfoValue, RenderOutput, ResetOptions, ResetReturn, StepReturn, SyncVectorEnv,
-    VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn,
-    VectorStepReturn,
+    split_batched_tensor,
 };
 use ndarray::{Array, IxDyn};
 

@@ -12,7 +12,7 @@ use pyo3::types::{PyDict, PyDictMethods, PyList};
 
 use super::limits::PythonConversionBudget;
 use super::transition::{observation_to_py, split_batched_observations};
-use crate::{gymnasium_error_to_py, numpy_array_bool, numpy_array_object, ClassicObservation};
+use crate::{ClassicObservation, gymnasium_error_to_py, numpy_array_bool, numpy_array_object};
 
 pub(super) fn info_to_py(py: Python<'_>, info: Info) -> PyResult<Py<PyAny>> {
     let mut budget = PythonConversionBudget::default();

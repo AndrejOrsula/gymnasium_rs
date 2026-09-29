@@ -1,7 +1,7 @@
 use super::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn};
 use crate::{
-    utils::error::catch_provider_call, EnvironmentOperation, GymnasiumError, MutationDisposition,
-    Result,
+    EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
+    utils::error::catch_provider_call,
 };
 
 /// Public lifecycle state tracked by [`CheckedEnv`].

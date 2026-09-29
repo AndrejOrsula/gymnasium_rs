@@ -1,16 +1,16 @@
 use std::{f64::consts::PI, time::Duration};
 
 use gymnasium_core::{
-    space::BoxSpace, Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info,
-    ParameterizedEnv, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
+    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn, space::BoxSpace,
 };
-use rand::{rngs::StdRng, RngExt};
+use rand::{RngExt, rngs::StdRng};
 
-use super::pendulum_params::{PendulumParams, PENDULUM_PARAM_SCHEMA};
+use super::pendulum_params::{PENDULUM_PARAM_SCHEMA, PendulumParams};
 use super::{
-    continuous_action, extract_continuous_action, finish_spec, impl_classic_config, observation,
-    render_frame, seeded_rng, validate_finite_config, validate_state_field, ContinuousAction,
-    Observation,
+    ContinuousAction, Observation, continuous_action, extract_continuous_action, finish_spec,
+    impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
+    validate_state_field,
 };
 
 pub const PENDULUM_ID: &str = "rs/classic_control/pendulum";

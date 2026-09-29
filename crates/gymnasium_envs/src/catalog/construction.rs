@@ -14,8 +14,8 @@ use gymnasium_core::{
 
 use super::adapters::{adapter_for_id, continuous_adapter_for_id};
 use super::{
-    unsupported_capability, AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv,
-    AnyNativeVectorEnv, NativeEnvCatalog,
+    AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
+    NativeEnvCatalog, unsupported_capability,
 };
 
 /// Construction config for a scalar Rust-native environment.

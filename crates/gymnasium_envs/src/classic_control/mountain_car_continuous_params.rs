@@ -363,11 +363,13 @@ mod tests {
         }
         // Moving the goal changes termination, not a space, so a curriculum may move it freely.
         for name in ["goal_position", "goal_velocity", "power", "gravity"] {
-            assert!(MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA
-                .field(name)
-                .unwrap()
-                .mutability
-                .is_dynamic());
+            assert!(
+                MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA
+                    .field(name)
+                    .unwrap()
+                    .mutability
+                    .is_dynamic()
+            );
         }
     }
 

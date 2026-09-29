@@ -1,10 +1,10 @@
 use crate::space::{
-    try_reserve_space, with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue,
-    SpaceSampleUniform, SpaceSemantics,
+    Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, try_reserve_space,
+    with_checked_tensor_values,
 };
 use crate::{
-    backend::{DType, TensorLike},
     GymnasiumError, Result,
+    backend::{DType, TensorLike},
 };
 
 /// Cartesian product of discrete spaces.

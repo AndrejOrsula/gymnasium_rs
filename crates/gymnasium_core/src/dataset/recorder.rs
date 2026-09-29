@@ -10,10 +10,11 @@ use super::{
     TrajectoryBatch, Transition,
 };
 use crate::{
+    ActiveEpisodeLimit, Env, GymnasiumError, GymnasiumResult, Info, InfoValue, VectorEnv,
+    VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
+    VectorWorkerStep,
     backend::{DType, TensorLike},
-    split_batched_tensor, ActiveEpisodeLimit, Env, GymnasiumError, GymnasiumResult, Info,
-    InfoValue, VectorEnv, VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource,
-    VectorStepReturn, VectorWorkerStep,
+    split_batched_tensor,
 };
 use std::{marker::PhantomData, mem::size_of};
 

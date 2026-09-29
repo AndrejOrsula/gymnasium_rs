@@ -6,8 +6,8 @@
 
 use gymnasium_core::{Env, VectorAutoResetMode};
 use gymnasium_envs::{
-    classic_control::cart_pole_cubecl::{CartPoleCubeVectorEnv, CartPolePhysics},
     CartPoleConfig, CartPoleEnv, CartPoleState,
+    classic_control::cart_pole_cubecl::{CartPoleCubeVectorEnv, CartPolePhysics},
 };
 
 fn assert_length_validation<P: CartPolePhysics>() {

@@ -6,7 +6,7 @@ use gymnasium_core::{BackendKind, Space, TensorLike};
 #[cfg(feature = "numpy")]
 #[test]
 fn python_gymnasium_env_observations_use_numpy_conversion() {
-    use gymnasium_core::{space::SpaceSampleUniform, Env, PythonEnv, PythonEnvConfig, RenderMode};
+    use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode, space::SpaceSampleUniform};
 
     pyo3::Python::initialize();
 
@@ -642,7 +642,9 @@ fn python_numpy_integer_action_envs_accept_real_gymnasium_spaces() {
 
     pyo3::Python::attach(|py| {
         if py.import("gymnasium").is_err() || py.import("numpy").is_err() {
-            eprintln!("Skipping Python NumPy integer action smoke because gymnasium/numpy is not installed");
+            eprintln!(
+                "Skipping Python NumPy integer action smoke because gymnasium/numpy is not installed"
+            );
             return;
         }
 
@@ -937,7 +939,7 @@ env = Env()
 #[test]
 fn python_numpy_env_accepts_noncontiguous_box_bounds() {
     use gymnasium_core::{
-        space::SpaceSampleUniform, Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike,
+        Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike, space::SpaceSampleUniform,
     };
     use pyo3::{
         ffi::c_str,
@@ -1010,7 +1012,7 @@ env = Env()
 #[test]
 fn python_numpy_env_accepts_subclassed_box_spaces() {
     use gymnasium_core::{
-        space::SpaceSampleUniform, Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike,
+        Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike, space::SpaceSampleUniform,
     };
     use pyo3::{
         ffi::c_str,

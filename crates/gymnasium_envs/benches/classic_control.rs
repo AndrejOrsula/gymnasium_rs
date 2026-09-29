@@ -1,6 +1,6 @@
 use std::{hint::black_box, time::Instant};
 
-use gymnasium_core::{space::SpaceSampleUniform, Env};
+use gymnasium_core::{Env, space::SpaceSampleUniform};
 use gymnasium_envs::{CartPoleConfig, CartPoleEnv, MountainCarConfig, MountainCarEnv};
 use rand::SeedableRng;
 

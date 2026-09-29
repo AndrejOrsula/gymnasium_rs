@@ -13,16 +13,15 @@ use std::{
 };
 
 use gymnasium_core::{
+    DType, Env, GymnasiumError, GymnasiumResult, InfoValue, JsonlTrajectoryWriter, RenderMode,
+    TrajectoryBatch, TrajectoryWriter, VectorAutoResetMode, VectorEnv,
     telemetry::{
         FORBIDDEN_TELEMETRY_FIELDS, RUN_ID_FIELD, TELEMETRY_SCHEMA_FIELD, TELEMETRY_SCHEMA_VERSION,
     },
-    DType, Env, GymnasiumError, GymnasiumResult, InfoValue, JsonlTrajectoryWriter, RenderMode,
-    TrajectoryBatch, TrajectoryWriter, VectorAutoResetMode, VectorEnv,
 };
 use gymnasium_envs::{
-    NativeEnvCatalog, NativeEnvConfig, NativeRolloutChunking, NativeRolloutConfig,
-    NativeRolloutRecorder, NativeVectorEnvConfig, NativeVectorRolloutConfig, CART_POLE_ID,
-    POINT_MASS_ID,
+    CART_POLE_ID, NativeEnvCatalog, NativeEnvConfig, NativeRolloutChunking, NativeRolloutConfig,
+    NativeRolloutRecorder, NativeVectorEnvConfig, NativeVectorRolloutConfig, POINT_MASS_ID,
 };
 
 /// Minimal capturing subscriber: records every span's name/fields and every
@@ -282,7 +281,10 @@ fn construction_does_not_record_unresolved_ids_or_reorder_vector_validation() {
                 );
                 if vector && workers == 0 {
                     assert!(matches!(error, GymnasiumError::InvalidConfigError(_)));
-                    assert_eq!(error.to_string(), "Invalid environment configuration: Native vector env requires num_envs to be greater than zero");
+                    assert_eq!(
+                        error.to_string(),
+                        "Invalid environment configuration: Native vector env requires num_envs to be greater than zero"
+                    );
                 } else {
                     assert!(matches!(error, GymnasiumError::ValueError(_)));
                 }

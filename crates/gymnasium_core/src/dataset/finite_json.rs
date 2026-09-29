@@ -4,8 +4,8 @@
 //! only once; a separate validation pass could inspect a different value on the second call.
 
 use serde::{
-    ser::{self, Error as _},
     Serialize, Serializer,
+    ser::{self, Error as _},
 };
 
 pub(super) struct Finite<T>(pub T);
@@ -368,9 +368,11 @@ mod tests {
             .unwrap()
             .map(|entry| entry.unwrap().file_name())
             .collect();
-        assert!(files
-            .iter()
-            .all(|name| !name.to_string_lossy().starts_with('.')));
+        assert!(
+            files
+                .iter()
+                .all(|name| !name.to_string_lossy().starts_with('.'))
+        );
         std::fs::remove_dir_all(directory).unwrap();
     }
 }

@@ -1,10 +1,9 @@
 #![cfg(feature = "ndarray")]
 
 use gymnasium_core::{
-    check_env,
-    space::{BoxSpace, Space, SpaceCheck, SpaceSampleUniform},
     CheckOptions, CheckReport, Env, EnvCheckMode, EnvConfig, EnvExt, EnvLifecycleState,
-    GymnasiumError, GymnasiumResult, RenderOutput, ResetReturn, StepReturn,
+    GymnasiumError, GymnasiumResult, RenderOutput, ResetReturn, StepReturn, check_env,
+    space::{BoxSpace, Space, SpaceCheck, SpaceSampleUniform},
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -229,7 +228,9 @@ fn check_env_warning_mode_reports_raw_lifecycle_issues() {
     assert!(has_issue(&report, "step_after_close"));
     assert_eq!(
         env.calls,
-        ["step", "reset", "step", "step", "close", "reset", "render", "step"]
+        [
+            "step", "reset", "step", "step", "close", "reset", "render", "step"
+        ]
     );
 }
 
@@ -272,10 +273,12 @@ fn checker_never_forwards_rejected_sampled_scalar_actions() {
                 assert!(has_issue(&report, label));
             }
         } else {
-            assert!(result
-                .unwrap_err()
-                .to_string()
-                .contains("sample_action_before_reset"));
+            assert!(
+                result
+                    .unwrap_err()
+                    .to_string()
+                    .contains("sample_action_before_reset")
+            );
         }
         assert_eq!(env.step_calls, 0);
         assert_eq!(env.close_calls, 1);

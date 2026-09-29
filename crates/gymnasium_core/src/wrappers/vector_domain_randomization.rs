@@ -10,12 +10,12 @@
 //! only at the reset boundary that starts the next episode, so a live episode is never changed by
 //! preparation for a future reset.
 
-use super::param_sampler::{sampler_rng, ParamSampler, SamplerRng};
+use super::param_sampler::{ParamSampler, SamplerRng, sampler_rng};
 use crate::env::VectorResetPlan;
 use crate::{
-    env::{Env, EnvParams, Info, RenderOutput},
     BatchSpace, ParameterizedEnv, Result, SyncVectorEnv, VectorAutoResetMode, VectorEnv,
     VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    env::{Env, EnvParams, Info, RenderOutput},
 };
 
 /// A batched environment whose lanes each carry their own randomized level.

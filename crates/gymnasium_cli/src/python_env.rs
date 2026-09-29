@@ -1,12 +1,12 @@
 use gymnasium::{
-    space::SpaceSampleUniform, CheckOptions, Env, GymnasiumError, PythonSpaceKind, RenderMode,
+    CheckOptions, Env, GymnasiumError, PythonSpaceKind, RenderMode, space::SpaceSampleUniform,
 };
 
 use crate::{
+    CliResult,
     cleanup::run_with_cleanup,
     formatting::{escape_terminal_text, render_text_if_available, summarize_tensor},
-    pacing::{frame_interval, Pacer},
-    CliResult,
+    pacing::{Pacer, frame_interval},
 };
 
 pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> {

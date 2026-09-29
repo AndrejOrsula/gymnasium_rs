@@ -8,17 +8,17 @@ use std::{num::NonZeroU32, time::Duration};
 
 use gymnasium::{RenderMode, Scene};
 use gymnasium_tui::{
+    EnvGrid, EnvTile, TileContent, TileStatus,
     rendering::{Buffer, Rect, Widget},
     runner::{RunnerMode, RunnerState, TerminalApp},
-    EnvGrid, EnvTile, TileContent, TileStatus,
 };
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{SeedableRng, rngs::StdRng};
 
 use super::support::{
     attempt_all, close_after_initialization_error, render_interval, tile_seed, visual_for,
     with_cleanup,
 };
-use crate::{cleanup, formatting::escape_terminal_text, CliError, CliResult};
+use crate::{CliError, CliResult, cleanup, formatting::escape_terminal_text};
 
 struct ScalarTile {
     index: usize,
@@ -299,7 +299,7 @@ mod tests {
     use gymnasium::{RenderOutput, TensorLike};
 
     use super::*;
-    use crate::view::support::{visual_from_output, DEFAULT_FALLBACK_FPS};
+    use crate::view::support::{DEFAULT_FALLBACK_FPS, visual_from_output};
 
     #[test]
     fn scalar_live_catalog_tiles_start_from_deterministic_visible_resets() {

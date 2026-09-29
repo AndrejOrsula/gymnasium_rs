@@ -6,9 +6,9 @@
 
 use crate::env::ResetOptions;
 use crate::{
-    backend::{DType, TensorLike},
-    space::{try_reserve_space, SpaceCheck},
     GymnasiumError, MutationDisposition, Result, Space, VectorOperation,
+    backend::{DType, TensorLike},
+    space::{SpaceCheck, try_reserve_space},
 };
 
 use super::{

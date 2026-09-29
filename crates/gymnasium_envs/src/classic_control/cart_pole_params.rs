@@ -387,11 +387,13 @@ mod tests {
 
     #[test]
     fn the_reward_convention_is_dynamic_and_the_spec_bounds_are_static() {
-        assert!(CART_POLE_PARAM_SCHEMA
-            .field("sutton_barto_reward")
-            .unwrap()
-            .mutability
-            .is_dynamic());
+        assert!(
+            CART_POLE_PARAM_SCHEMA
+                .field("sutton_barto_reward")
+                .unwrap()
+                .mutability
+                .is_dynamic()
+        );
         for name in ["tau", "x_threshold", "theta_threshold_radians"] {
             assert_eq!(
                 CART_POLE_PARAM_SCHEMA.field(name).unwrap().mutability,

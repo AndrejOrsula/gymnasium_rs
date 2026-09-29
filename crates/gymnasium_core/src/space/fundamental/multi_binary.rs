@@ -1,8 +1,8 @@
 use crate::space::{
-    try_reserve_space, with_checked_tensor_values, Space, SpaceCheck, SpaceCheckIssue,
-    SpaceSampleUniform, SpaceSemantics,
+    Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, try_reserve_space,
+    with_checked_tensor_values,
 };
-use crate::{backend::TensorLike, GymnasiumError, Result};
+use crate::{GymnasiumError, Result, backend::TensorLike};
 
 /// Multi-dimensional binary space with values in `{0, 1}`.
 #[derive(Clone, Debug)]

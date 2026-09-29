@@ -1,12 +1,12 @@
 //! Rollout capture for Rust-native environments.
 
 use gymnasium_core::{
-    space::SpaceSampleUniform,
-    telemetry::{RunId, TELEMETRY_SCHEMA_VERSION},
     AutoResetMode, DType, DatasetMetadata, Env, EnvSpec, Episode, GymnasiumError, GymnasiumResult,
     Info, ParamSchema, RecorderOptions, ScalarTrajectoryRecorder, TensorRecord, TrajectoryBatch,
     TrajectoryWriter, VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorTrajectoryRecorder,
     VectorWorkerStep,
+    space::SpaceSampleUniform,
+    telemetry::{RunId, TELEMETRY_SCHEMA_VERSION},
 };
 use rand::SeedableRng;
 
@@ -15,7 +15,7 @@ use crate::{
         AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
         NativeCapability, NativeEnvCatalog, NativeEnvConfig, NativeVectorEnvConfig,
     },
-    classic_control::{render_mode_produces_text, Observation},
+    classic_control::{Observation, render_mode_produces_text},
     preview::run_with_cleanup,
 };
 
@@ -885,7 +885,7 @@ pub trait RecordableScalarEnv:
 {
     /// Construct this family from the catalog, failing if the row is of the other family.
     fn make_from_catalog(catalog: &NativeEnvCatalog, cfg: NativeEnvConfig)
-        -> GymnasiumResult<Self>;
+    -> GymnasiumResult<Self>;
 
     /// Render one frame as text, or an empty string when the mode produces none.
     fn render_text_frame(&mut self) -> GymnasiumResult<String>;
@@ -1935,13 +1935,13 @@ fn recorded_params_tag<C: NativeRolloutMetadata>(
         .collect::<Vec<_>>()
         .join(",");
     // DatasetMetadata gives duplicate tags their final value; preserve that behavior.
-    if let Some((_, supplied)) = cfg.tags().iter().rev().find(|(key, _)| key == "env_params") {
-        if supplied != &summary {
-            return Err(GymnasiumError::InvalidConfigError(
-                "Recorded env_params tag must match the canonical construction parameter overrides"
-                    .to_string(),
-            ));
-        }
+    if let Some((_, supplied)) = cfg.tags().iter().rev().find(|(key, _)| key == "env_params")
+        && supplied != &summary
+    {
+        return Err(GymnasiumError::InvalidConfigError(
+            "Recorded env_params tag must match the canonical construction parameter overrides"
+                .to_string(),
+        ));
     }
     Ok(summary)
 }

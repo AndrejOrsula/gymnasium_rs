@@ -1,10 +1,10 @@
 use crate::space::{
-    checked_tensor_values, try_reserve_space, Space, SpaceBatchabilityIssue, SpaceCheck,
-    SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, TextAlphabet,
+    Space, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics,
+    TextAlphabet, checked_tensor_values, try_reserve_space,
 };
 use crate::{
-    backend::{DType, TensorLike},
     GymnasiumError, Result,
+    backend::{DType, TensorLike},
 };
 
 /// A scalar, variable-length space of ASCII-alphanumeric character tensors.

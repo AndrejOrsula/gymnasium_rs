@@ -1,8 +1,8 @@
 use std::collections::BTreeMap;
 
 use crate::{
-    backend::{DType, TensorLike},
     GymnasiumError, Result, Space,
+    backend::{DType, TensorLike},
 };
 
 mod checker;
@@ -15,25 +15,25 @@ mod return_types;
 mod vector;
 
 pub use checker::{
-    check_env, check_parameterized_env, check_parameterized_env_with_probes,
-    check_params_reset_stability, CheckIssue, CheckOptions, CheckReport, EnvCheckMode,
-};
-pub(crate) use info::{validate_diagnostic_name, MAX_DIAGNOSTIC_NAME_BYTES};
-pub use info::{Info, InfoValue, IntoInfo, ELAPSED_STEPS_KEY};
-pub use lifecycle::{CheckedEnv, EnvExt, EnvLifecycleState};
-pub use params::{
-    EnvParams, NativeResetRequest, ParamField, ParamKind, ParamMutability, ParamSchema,
-    ParameterizedEnv, Scale, SplitLevel, INITIAL_STATE_KEY, INIT_PREFIX, IS_SUCCESS_KEY,
-    PARAMS_KEY, TAG_KEY,
+    CheckIssue, CheckOptions, CheckReport, EnvCheckMode, check_env, check_parameterized_env,
+    check_parameterized_env_with_probes, check_params_reset_stability,
 };
 pub use r#dyn::{BoxDynEnv, BoxDynEnvFor, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn};
+pub use info::{ELAPSED_STEPS_KEY, Info, InfoValue, IntoInfo};
+pub(crate) use info::{MAX_DIAGNOSTIC_NAME_BYTES, validate_diagnostic_name};
+pub use lifecycle::{CheckedEnv, EnvExt, EnvLifecycleState};
+pub use params::{
+    EnvParams, INIT_PREFIX, INITIAL_STATE_KEY, IS_SUCCESS_KEY, NativeResetRequest, PARAMS_KEY,
+    ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv, Scale, SplitLevel,
+    TAG_KEY,
+};
 pub use render::{OpaqueRenderOutput, Primitive, RenderFrame, RenderMode, RenderOutput, Scene};
 pub use return_types::{ResetReturn, StepReturn};
 pub use vector::{
-    batch_tensors, check_vector_env, split_batched_tensor, BatchSpace, SyncVectorEnv,
-    VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetPlan,
-    VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
-    VectorWorkerStep, VectorWorkerStepKind,
+    BatchSpace, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
+    VectorResetPlan, VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource,
+    VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind, batch_tensors, check_vector_env,
+    split_batched_tensor,
 };
 
 /// The main trait for implementing Reinforcement Learning environments.

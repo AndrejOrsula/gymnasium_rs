@@ -1,9 +1,9 @@
 use std::num::NonZeroU64;
 
 use crate::{
-    utils::error::catch_provider_call, Env, EnvironmentOperation, GymnasiumError, Info, InfoValue,
+    ELAPSED_STEPS_KEY, Env, EnvironmentOperation, GymnasiumError, Info, InfoValue,
     MutationDisposition, RenderOutput, ResetOptions, ResetReturn, Result, StepReturn,
-    ELAPSED_STEPS_KEY,
+    utils::error::catch_provider_call,
 };
 
 /// Time-aggregating [`Env`] adapter that repeats each action for up to `repeat` inner sub-steps

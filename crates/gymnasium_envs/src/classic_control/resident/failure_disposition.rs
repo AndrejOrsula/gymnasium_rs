@@ -178,7 +178,7 @@ fn assert_set_params_error(result: GymnasiumResult<()>, disposition: MutationDis
 }
 
 macro_rules! resident_failure_matrix {
-    ($type:ty, $seed:expr, $reset:ident, $action:expr, $obs:ident) => {{
+    ($type:ty, $seed:expr_2021, $reset:ident, $action:expr_2021, $obs:ident) => {{
         // First boundary: pure preflight failure. State remains readable and the next valid
         // checked action succeeds.
         let mut env: $type = <$type>::new(2, $seed);
@@ -292,7 +292,7 @@ macro_rules! resident_failure_matrix {
 }
 
 macro_rules! validation_provider_failure_matrix {
-    ($type:ty, $seed:expr, $reset:ident, $action:expr, $obs_lease:ident) => {{
+    ($type:ty, $seed:expr_2021, $reset:ident, $action:expr_2021, $obs_lease:ident) => {{
         for (is_panic, stage) in [
             (false, ResidentFailureStage::ValidationProvider),
             (true, ResidentFailureStage::ValidationProviderPanic),

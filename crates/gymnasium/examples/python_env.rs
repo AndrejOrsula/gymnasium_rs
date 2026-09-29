@@ -9,7 +9,7 @@
 //! actually construct.
 
 use gymnasium::{
-    space::SpaceSampleUniform, Env, GymnasiumResult, PythonEnv, PythonEnvConfig, RenderMode,
+    Env, GymnasiumResult, PythonEnv, PythonEnvConfig, RenderMode, space::SpaceSampleUniform,
 };
 
 pub fn main() -> GymnasiumResult<()> {

@@ -1,19 +1,19 @@
 #![cfg(feature = "ndarray")]
 
 use gymnasium_core::{
+    DType, GymnasiumError, GymnasiumResult, Space, TensorLike,
     space::{
         AlphanumericSpace, BoxBounds, BoxSpace, DictSpace, DiscreteSpace, DynSpaceSampleUniform,
         MultiBinarySpace, MultiDiscreteSpace, SpaceBatchabilityIssue, SpaceCheckIssue,
         SpaceCompatibility, SpaceSampleUniform, SpaceSemantics, TextAlphabet, TextSpace,
         TupleSpace,
     },
-    DType, GymnasiumError, GymnasiumResult, Space, TensorLike,
 };
 use rand::SeedableRng;
 use std::borrow::Cow;
 use std::sync::{
-    atomic::{AtomicBool, AtomicUsize, Ordering},
     Arc,
+    atomic::{AtomicBool, AtomicUsize, Ordering},
 };
 
 type ArrayF32 = ndarray::Array<f32, ndarray::IxDyn>;
@@ -242,11 +242,10 @@ fn space_interface_reports_typed_semantic_mismatches() {
         MultiDiscreteSpace::new_at_with_shape(vec![2], vec![3_usize, 2], vec![1, 5]).unwrap();
     let multi_discrete_right =
         MultiDiscreteSpace::new_at_with_shape(vec![2], vec![3_usize, 2], vec![1, 6]).unwrap();
-    assert!(compatibility_of::<usize, ArrayUsize, _, _>(
-        &multi_discrete_left,
-        &multi_discrete_right
-    )
-    .is_incompatible());
+    assert!(
+        compatibility_of::<usize, ArrayUsize, _, _>(&multi_discrete_left, &multi_discrete_right)
+            .is_incompatible()
+    );
 
     let text_left = TextSpace::<u8>::new_at(2, 3).unwrap();
     let text_right = TextSpace::<u8>::new_at(1, 4).unwrap();
@@ -359,10 +358,12 @@ fn box_space_with_infinite_bounds_checks_but_does_not_sample() {
     let mut rng = rand::rngs::StdRng::seed_from_u64(7);
     let sample = <BoxSpace<f32> as SpaceSampleUniform<f32, ArrayF32>>::sample(&space, &mut rng);
 
-    assert!(sample
-        .unwrap_err()
-        .to_string()
-        .contains("cannot be sampled"));
+    assert!(
+        sample
+            .unwrap_err()
+            .to_string()
+            .contains("cannot be sampled")
+    );
 }
 
 #[test]
@@ -840,26 +841,32 @@ fn space_sampling_reports_exact_max_capacity_without_panicking() {
     let box_space = BoxSpace::<f32>::new_identical_bounds(vec![usize::MAX], 1.0, 1.0).unwrap();
     let box_result: GymnasiumResult<ArrayF32> = box_space.sample_seeded(0);
     assert!(matches!(&box_result, Err(GymnasiumError::ValueError(_))));
-    assert!(box_result
-        .expect_err("exact-max Box sample must fail before allocation")
-        .to_string()
-        .contains("Cannot reserve"));
+    assert!(
+        box_result
+            .expect_err("exact-max Box sample must fail before allocation")
+            .to_string()
+            .contains("Cannot reserve")
+    );
 
     let binary = MultiBinarySpace::new(vec![usize::MAX]).unwrap();
     let binary_result: GymnasiumResult<ArrayU8> = binary.sample_seeded(0);
     assert!(matches!(&binary_result, Err(GymnasiumError::ValueError(_))));
-    assert!(binary_result
-        .expect_err("exact-max MultiBinary sample must fail before allocation")
-        .to_string()
-        .contains("Cannot reserve"));
+    assert!(
+        binary_result
+            .expect_err("exact-max MultiBinary sample must fail before allocation")
+            .to_string()
+            .contains("Cannot reserve")
+    );
 
     let text = TextSpace::<u8>::new_at(usize::MAX, 1).unwrap();
     let text_result: GymnasiumResult<ArrayU8> = text.sample_seeded(0);
     assert!(matches!(&text_result, Err(GymnasiumError::ValueError(_))));
-    assert!(text_result
-        .expect_err("exact-max text sample must fail before allocation")
-        .to_string()
-        .contains("Cannot reserve"));
+    assert!(
+        text_result
+            .expect_err("exact-max text sample must fail before allocation")
+            .to_string()
+            .contains("Cannot reserve")
+    );
 }
 
 #[test]

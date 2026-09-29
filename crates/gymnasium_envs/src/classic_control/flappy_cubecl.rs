@@ -26,7 +26,7 @@ use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, EnvParams, GymnasiumResult};
 
 use super::flappy_params as param_layout;
-use super::flappy_params::{FlappyParams, FLAPPY_PARAM_COUNT};
+use super::flappy_params::{FLAPPY_PARAM_COUNT, FlappyParams};
 
 /// Flappy's per-lane scene, drawn from the resident state rather than from the rendered pixels.
 ///
@@ -64,14 +64,14 @@ impl super::resident::ResidentSceneEnv for WgpuResidentFlappy {
 }
 
 #[cfg(test)]
-use super::resident::validate_host_discrete_action_row;
-#[cfg(test)]
 use super::resident::ResidentFailureStage;
+#[cfg(test)]
+use super::resident::validate_host_discrete_action_row;
 use super::resident::{
-    catch_provider_panic, check_resident_params, hash_draw, launch_dims, resident_lease,
-    validate_buffer_bytes, validate_device_discrete_action_buffer,
-    validate_device_discrete_action_buffer_async, validate_launch_elements, ActionValidationSpec,
-    DeviceStep, ResidentCore, ResidentPixelEnv,
+    ActionValidationSpec, DeviceStep, ResidentCore, ResidentPixelEnv, catch_provider_panic,
+    check_resident_params, hash_draw, launch_dims, resident_lease, validate_buffer_bytes,
+    validate_device_discrete_action_buffer, validate_device_discrete_action_buffer_async,
+    validate_launch_elements,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count and stays

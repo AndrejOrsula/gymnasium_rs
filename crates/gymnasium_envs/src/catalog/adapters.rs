@@ -6,14 +6,15 @@ use gymnasium_core::{
 };
 
 use crate::classic_control::{
-    acrobot_params::AcrobotParams, cart_pole_params::CartPoleParams, flappy_params::FlappyParams,
+    ACROBOT_ID, AcrobotEnv, CART_POLE_ID, CartPoleEnv, ClassicConfig, FLAPPY_ID,
+    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarContinuousEnv, MountainCarEnv,
+    PENDULUM_ID, POINT_MASS_ID, PendulumEnv, PointMassEnv, acrobot_params::AcrobotParams,
+    cart_pole_params::CartPoleParams, flappy_params::FlappyParams,
     mountain_car_continuous_params::MountainCarContinuousParams,
     mountain_car_params::MountainCarParams, pendulum_params::PendulumParams,
     point_mass_params::PointMassParams, register_acrobot, register_cart_pole,
     register_mountain_car, register_mountain_car_continuous, register_pendulum,
-    register_point_mass, AcrobotEnv, CartPoleEnv, ClassicConfig, MountainCarContinuousEnv,
-    MountainCarEnv, PendulumEnv, PointMassEnv, ACROBOT_ID, CART_POLE_ID, FLAPPY_ID,
-    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, PENDULUM_ID, POINT_MASS_ID,
+    register_point_mass,
 };
 
 use super::{

@@ -8,18 +8,18 @@
 use std::{num::NonZeroU32, time::Duration};
 
 use gymnasium::{
-    split_batched_tensor, RenderMode, Scene, VectorAutoResetMode, VectorResetOptions,
-    VectorWorkerStep, VectorWorkerStepKind,
+    RenderMode, Scene, VectorAutoResetMode, VectorResetOptions, VectorWorkerStep,
+    VectorWorkerStepKind, split_batched_tensor,
 };
 use gymnasium_tui::{
+    EnvGrid, EnvTile, TileContent, TileStatus,
     rendering::{Buffer, Rect, Widget},
     runner::{RunnerMode, RunnerState, TerminalApp},
-    EnvGrid, EnvTile, TileContent, TileStatus,
 };
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{SeedableRng, rngs::StdRng};
 
 use super::support::{close_once, render_interval, tile_seed, visual_from_output};
-use crate::{cleanup, formatting::escape_terminal_text, CliError, CliResult};
+use crate::{CliError, CliResult, cleanup, formatting::escape_terminal_text};
 
 struct VectorWorker {
     index: usize,
@@ -330,7 +330,7 @@ fn close_after_vector_initialization_error(
 
 #[cfg(test)]
 mod tests {
-    use gymnasium::{batch_tensors, TensorLike};
+    use gymnasium::{TensorLike, batch_tensors};
 
     use super::*;
     use crate::view::support::DEFAULT_FALLBACK_FPS;

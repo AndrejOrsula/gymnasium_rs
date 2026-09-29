@@ -9,9 +9,9 @@ use gymnasium_core::{
 };
 use gymnasium_envs::rollout::RecordableScalarEnv;
 use gymnasium_envs::{
-    AnyNativeEnv, DiscreteAction, NativeEnvCatalog, NativeEnvConfig, NativeRolloutChunking,
-    NativeRolloutConfig, NativeRolloutRecorder, NativeVectorRolloutConfig, Observation,
-    CART_POLE_ID,
+    AnyNativeEnv, CART_POLE_ID, DiscreteAction, NativeEnvCatalog, NativeEnvConfig,
+    NativeRolloutChunking, NativeRolloutConfig, NativeRolloutRecorder, NativeVectorRolloutConfig,
+    Observation,
 };
 
 // Downstream crates may implement the public recording seam without knowing the catalog's
@@ -153,18 +153,22 @@ fn streamed_rollout_chunking_rejects_zero_episode_chunks_at_construction() {
 
     let chunking = NativeRolloutChunking::new(3).unwrap();
     assert_eq!(chunking.completed_episodes_per_chunk(), 3);
-    assert!(NativeRolloutChunking::new(1)
-        .unwrap()
-        .with_max_active_episode_transitions(0)
-        .unwrap_err()
-        .to_string()
-        .contains("at least one transition"));
-    assert!(NativeRolloutChunking::new(1)
-        .unwrap()
-        .with_max_active_episode_bytes(0)
-        .unwrap_err()
-        .to_string()
-        .contains("positive logical retained bytes"));
+    assert!(
+        NativeRolloutChunking::new(1)
+            .unwrap()
+            .with_max_active_episode_transitions(0)
+            .unwrap_err()
+            .to_string()
+            .contains("at least one transition")
+    );
+    assert!(
+        NativeRolloutChunking::new(1)
+            .unwrap()
+            .with_max_active_episode_bytes(0)
+            .unwrap_err()
+            .to_string()
+            .contains("positive logical retained bytes")
+    );
 }
 
 #[test]
@@ -266,9 +270,11 @@ fn streamed_scalar_rollout_rejects_an_active_episode_before_truncating() {
         })
     ));
     assert!(error.to_string().contains("worker index None"), "{error}");
-    assert!(error
-        .to_string()
-        .contains("writer finalization was not attempted"));
+    assert!(
+        error
+            .to_string()
+            .contains("writer finalization was not attempted")
+    );
     assert!(writer.batches.is_empty());
     assert!(!writer.finished);
 }
@@ -438,9 +444,11 @@ fn streamed_rollout_reports_writer_failure_with_publication_state() {
             .contains("writer finalization was not attempted"),
         "{error}"
     );
-    assert!(error
-        .to_string()
-        .contains("destination publication is writer-defined/unknown"));
+    assert!(
+        error
+            .to_string()
+            .contains("destination publication is writer-defined/unknown")
+    );
     assert!(!error.to_string().contains("no destination was published"));
     assert!(matches!(
         error,
@@ -486,12 +494,16 @@ fn assert_preflight_error(error: GymnasiumError, writer: &RecordingWriter) {
             ..
         }
     ));
-    assert!(error
-        .to_string()
-        .contains("writer finalization was not attempted"));
-    assert!(error
-        .to_string()
-        .contains("destination publication is writer-defined/unknown"));
+    assert!(
+        error
+            .to_string()
+            .contains("writer finalization was not attempted")
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("destination publication is writer-defined/unknown")
+    );
     assert!(writer.batches.is_empty());
     assert!(!writer.finished);
 }
@@ -539,12 +551,16 @@ fn streamed_rollout_preserves_structured_writer_source_and_disposition() {
         other => panic!("expected structured streamed writer error, got {other:?}"),
     }
     let chained_source = std::error::Error::source(&error).expect("source must be chained");
-    assert!(chained_source
-        .to_string()
-        .contains("mutation disposition: partially committed"));
-    assert!(error
-        .to_string()
-        .contains("destination publication is writer-defined/unknown"));
+    assert!(
+        chained_source
+            .to_string()
+            .contains("mutation disposition: partially committed")
+    );
+    assert!(
+        error
+            .to_string()
+            .contains("destination publication is writer-defined/unknown")
+    );
     assert!(!error.to_string().contains("no destination was published"));
     assert_eq!(writer.batches.len(), 1);
     assert!(!writer.finished);
@@ -563,10 +579,12 @@ fn vector_rollout_step_summaries_retain_primary_and_final_transition_payloads() 
         )
         .unwrap();
 
-    assert!(rollout
-        .steps()
-        .iter()
-        .all(|step| step.infos().len() == 2 && step.final_infos().len() == 2));
+    assert!(
+        rollout
+            .steps()
+            .iter()
+            .all(|step| step.infos().len() == 2 && step.final_infos().len() == 2)
+    );
 
     let step = rollout
         .steps()

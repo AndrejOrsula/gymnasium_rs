@@ -1,16 +1,16 @@
 use gymnasium_core::{
-    space::{BoxSpace, DiscreteSpace},
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
     RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    space::{BoxSpace, DiscreteSpace},
 };
-use rand::{rngs::StdRng, RngExt};
+use rand::{RngExt, rngs::StdRng};
 use std::time::Duration;
 
-use super::cart_pole_params::{CartPoleParams, CART_POLE_PARAM_SCHEMA};
+use super::cart_pole_params::{CART_POLE_PARAM_SCHEMA, CartPoleParams};
 use super::{
-    discrete_action, extract_discrete_action, finish_spec, impl_classic_config, observation,
-    render_frame, seeded_rng, validate_finite_config, validate_reset_range, validate_state_field,
-    DiscreteAction, Observation,
+    DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
+    impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
+    validate_reset_range, validate_state_field,
 };
 
 pub const CART_POLE_ID: &str = "rs/classic_control/cart_pole";

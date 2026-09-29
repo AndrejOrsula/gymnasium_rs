@@ -367,7 +367,7 @@ mod tests {
     };
 
     use super::*;
-    use crate::{buffer_to_string, PushOutcome, ScalarSeries};
+    use crate::{PushOutcome, ScalarSeries, buffer_to_string};
 
     fn scalar(key: &[&str], label: &str, points: &[(u64, f64)]) -> ScalarSeries {
         let mut series = ScalarSeries::new(SeriesKey::from_parts(key.iter().copied()), label);

@@ -11,17 +11,17 @@
 use std::{
     collections::BTreeMap,
     sync::{
-        atomic::{AtomicBool, AtomicUsize, Ordering},
         Arc,
+        atomic::{AtomicBool, AtomicUsize, Ordering},
     },
 };
 
 use gymnasium_core::{
     DomainRandomization, Env, EnvParams, EnvironmentOperation, GymnasiumError, GymnasiumResult,
-    InfoValue, MutationDisposition, ParamDistribution, ParamSampler, ParameterizedEnv,
+    InfoValue, MutationDisposition, PARAMS_KEY, ParamDistribution, ParamSampler, ParameterizedEnv,
     RenderOutput, ResetOptions, ResetReturn, SamplerRng, StepReturn, SyncVectorEnv, TimeLimit,
     VectorAutoResetMode, VectorDomainRandomization, VectorEnv, VectorResetOptions, WrappedEnv,
-    Wrapper, PARAMS_KEY,
+    Wrapper,
 };
 use gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
 use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
@@ -29,7 +29,7 @@ use gymnasium_envs::{
     AcrobotEnv, CartPoleEnv, MountainCarConfig, MountainCarContinuousConfig,
     MountainCarContinuousEnv, MountainCarEnv, PendulumConfig, PendulumEnv, PointMassEnv,
 };
-use rand::{make_rng, SeedableRng};
+use rand::{SeedableRng, make_rng};
 
 fn pendulum() -> PendulumEnv {
     PendulumEnv::new(PendulumConfig::default().with_seed(9)).unwrap()
@@ -54,9 +54,11 @@ fn log_uniform_rejects_rounded_endpoint_without_consuming_rng() {
             }
             Err(GymnasiumError::ValueError(_)) => {
                 assert_eq!(rng.serialize_state(), before);
-                assert!(sampler
-                    .sample(&PendulumParams::default(), &mut rng)
-                    .is_err());
+                assert!(
+                    sampler
+                        .sample(&PendulumParams::default(), &mut rng)
+                        .is_err()
+                );
                 assert_eq!(rng.serialize_state(), before);
                 rejected += 1;
             }
@@ -1144,12 +1146,14 @@ fn invalid_custom_sample_is_rejected() {
                 ParamDistribution::Custom(Arc::new(move |_| value)),
             )
             .unwrap();
-        assert!(sampler
-            .sample(
-                &PendulumParams::defaults(),
-                &mut SamplerRng::seed_from_u64(3)
-            )
-            .is_err());
+        assert!(
+            sampler
+                .sample(
+                    &PendulumParams::defaults(),
+                    &mut SamplerRng::seed_from_u64(3)
+                )
+                .is_err()
+        );
     }
 }
 
@@ -1168,9 +1172,11 @@ fn rejected_custom_draws_and_panics_leave_the_sampler_stream_unchanged() {
             })),
         )
         .unwrap();
-    assert!(sampler
-        .sample(&PendulumParams::defaults(), &mut rng)
-        .is_err());
+    assert!(
+        sampler
+            .sample(&PendulumParams::defaults(), &mut rng)
+            .is_err()
+    );
     assert_eq!(rng.random::<u64>(), expected.random::<u64>());
 
     let mut rng = SamplerRng::seed_from_u64(25);
@@ -1184,9 +1190,11 @@ fn rejected_custom_draws_and_panics_leave_the_sampler_stream_unchanged() {
             })),
         )
         .unwrap();
-    assert!(sampler
-        .sample(&MountainCarContinuousParams::defaults(), &mut rng)
-        .is_err());
+    assert!(
+        sampler
+            .sample(&MountainCarContinuousParams::defaults(), &mut rng)
+            .is_err()
+    );
     assert_eq!(rng.random::<u64>(), expected.random::<u64>());
 
     let mut rng = SamplerRng::seed_from_u64(24);
@@ -1200,9 +1208,11 @@ fn rejected_custom_draws_and_panics_leave_the_sampler_stream_unchanged() {
             })),
         )
         .unwrap();
-    assert!(sampler
-        .sample(&PendulumParams::defaults(), &mut rng)
-        .is_err());
+    assert!(
+        sampler
+            .sample(&PendulumParams::defaults(), &mut rng)
+            .is_err()
+    );
     assert_eq!(rng.random::<u64>(), expected.random::<u64>());
 }
 
@@ -1222,8 +1232,10 @@ fn later_invalid_distribution_is_admitted_before_any_draw() {
         .unwrap();
     let mut rng = SamplerRng::seed_from_u64(4);
     let mut expected = SamplerRng::seed_from_u64(4);
-    assert!(sampler
-        .sample(&PendulumParams::defaults(), &mut rng)
-        .is_err());
+    assert!(
+        sampler
+            .sample(&PendulumParams::defaults(), &mut rng)
+            .is_err()
+    );
     assert_eq!(rng.random::<u64>(), expected.random::<u64>());
 }

@@ -1,13 +1,13 @@
 use gymnasium_core::{
-    metrics::{
-        EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource, MissingMetric,
-        VectorEpisodeMetrics, EPISODE_METRICS_KEY,
-    },
     Env, Info, InfoValue, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
     VectorStepInfoSource,
+    metrics::{
+        EPISODE_METRICS_KEY, EpisodeMetric, EpisodeMetrics, MetricReduction, MetricSource,
+        MissingMetric, VectorEpisodeMetrics,
+    },
 };
 
-use crate::{actions, scalar_action, split_env, CounterEnv};
+use crate::{CounterEnv, actions, scalar_action, split_env};
 
 fn catalog() -> Vec<EpisodeMetric> {
     vec![
@@ -88,17 +88,21 @@ fn episode_metrics_follow_all_autoreset_modes_and_final_info_sources() {
                 };
                 assert_eq!(value(&final_info, "return"), (2, Some(3.0)));
                 assert_eq!(value(&final_info, "state_mean"), (2, Some(1.5)));
-                assert!(!step
-                    .infos
-                    .worker_info(1)
-                    .unwrap()
-                    .contains_key(EPISODE_METRICS_KEY));
-                if mode == VectorAutoResetMode::SameStep {
-                    assert!(!step
+                assert!(
+                    !step
                         .infos
-                        .worker_info(0)
+                        .worker_info(1)
                         .unwrap()
-                        .contains_key(EPISODE_METRICS_KEY));
+                        .contains_key(EPISODE_METRICS_KEY)
+                );
+                if mode == VectorAutoResetMode::SameStep {
+                    assert!(
+                        !step
+                            .infos
+                            .worker_info(0)
+                            .unwrap()
+                            .contains_key(EPISODE_METRICS_KEY)
+                    );
                 }
             }
         }
@@ -161,15 +165,17 @@ fn env_step(
 #[test]
 fn episode_metrics_late_lane_failure_leaves_all_state_and_info_unchanged() {
     let mut env = split_env(2, 2, VectorAutoResetMode::SameStep);
-    let definitions = vec![EpisodeMetric::new(
-        "sum",
-        MetricSource::Info {
-            path: vec!["sample".to_owned()],
-            missing: MissingMetric::Error,
-        },
-        MetricReduction::Sum,
-    )
-    .unwrap()];
+    let definitions = vec![
+        EpisodeMetric::new(
+            "sum",
+            MetricSource::Info {
+                path: vec!["sample".to_owned()],
+                missing: MissingMetric::Error,
+            },
+            MetricReduction::Sum,
+        )
+        .unwrap(),
+    ];
     let mut metrics = VectorEpisodeMetrics::new(2, definitions).unwrap();
     let reset = env.reset(VectorResetOptions::new()).unwrap();
     metrics.record_reset(&env, &reset).unwrap();

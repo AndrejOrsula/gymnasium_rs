@@ -7,11 +7,11 @@ use gymnasium::Primitive;
 use ratatui_core::layout::Rect;
 use ratatui_widgets::canvas::{Painter, Shape};
 
+use super::SceneOptions;
 use super::color::scene_color;
 use super::raster::{
-    raster_circle, raster_line, raster_polygon, raster_rect, RasterSpace, RasterTransform,
+    RasterSpace, RasterTransform, raster_circle, raster_line, raster_polygon, raster_rect,
 };
-use super::SceneOptions;
 
 /// Orphan-safe adapter between gymnasium primitives and Ratatui's canvas.
 pub(super) struct SceneShape<'a> {

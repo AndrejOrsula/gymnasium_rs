@@ -70,8 +70,8 @@ mod tests {
 
     use super::{
         super::{
-            test_support::{FakeApp, ManualClock},
             RunnerMode,
+            test_support::{FakeApp, ManualClock},
         },
         *,
     };
@@ -248,9 +248,11 @@ mod tests {
         let mut state = RunnerState::new(app.tile_count(), 99);
         assert_eq!(state.focus(), 1);
 
-        assert!(apply_action(&mut app, &mut state, RunnerAction::Quit)
-            .unwrap()
-            .should_quit());
+        assert!(
+            apply_action(&mut app, &mut state, RunnerAction::Quit)
+                .unwrap()
+                .should_quit()
+        );
         let running_step = apply_action(&mut app, &mut state, RunnerAction::StepOnce).unwrap();
         assert!(!running_step.should_step());
         assert_eq!(app.steps, 0);
@@ -281,24 +283,34 @@ mod tests {
         apply_action(&mut app, &mut state, RunnerAction::DecreaseCount).unwrap();
         assert_eq!((app.tile_count, app.removes), (2, 1));
 
-        assert!(apply_action(&mut app, &mut state, RunnerAction::Faster)
-            .unwrap()
-            .should_reschedule());
-        assert!(apply_action(&mut app, &mut state, RunnerAction::Faster)
-            .unwrap()
-            .should_reschedule());
-        assert!(!apply_action(&mut app, &mut state, RunnerAction::Faster)
-            .unwrap()
-            .should_reschedule());
+        assert!(
+            apply_action(&mut app, &mut state, RunnerAction::Faster)
+                .unwrap()
+                .should_reschedule()
+        );
+        assert!(
+            apply_action(&mut app, &mut state, RunnerAction::Faster)
+                .unwrap()
+                .should_reschedule()
+        );
+        assert!(
+            !apply_action(&mut app, &mut state, RunnerAction::Faster)
+                .unwrap()
+                .should_reschedule()
+        );
         assert_eq!(state.speed_multiplier(), 4.0);
         for _ in 0..4 {
-            assert!(apply_action(&mut app, &mut state, RunnerAction::Slower)
-                .unwrap()
-                .should_reschedule());
+            assert!(
+                apply_action(&mut app, &mut state, RunnerAction::Slower)
+                    .unwrap()
+                    .should_reschedule()
+            );
         }
-        assert!(!apply_action(&mut app, &mut state, RunnerAction::Slower)
-            .unwrap()
-            .should_reschedule());
+        assert!(
+            !apply_action(&mut app, &mut state, RunnerAction::Slower)
+                .unwrap()
+                .should_reschedule()
+        );
         assert_eq!(state.speed_multiplier(), 0.25);
 
         app.tile_count = 1;
@@ -319,8 +331,10 @@ mod tests {
             state.status(),
             Some("vector width fixed at 1; restart with --count to change it")
         );
-        assert!(apply_action(&mut app, &mut state, RunnerAction::Resize)
-            .unwrap()
-            .should_redraw());
+        assert!(
+            apply_action(&mut app, &mut state, RunnerAction::Resize)
+                .unwrap()
+                .should_redraw()
+        );
     }
 }

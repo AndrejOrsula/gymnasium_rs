@@ -94,7 +94,7 @@ impl<E: Env> Wrapper<E> for TimeLimit {
 #[cfg(all(test, feature = "ndarray"))]
 mod tests {
     use super::*;
-    use crate::{space::BoxSpace, EnvConfig, Info, ResetReturn, StepReturn};
+    use crate::{EnvConfig, Info, ResetReturn, StepReturn, space::BoxSpace};
 
     type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
 

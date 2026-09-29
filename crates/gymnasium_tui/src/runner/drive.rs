@@ -10,26 +10,25 @@ use std::{
 };
 
 use ratatui::{
+    Terminal,
     backend::Backend,
     crossterm::event::{self, Event},
-    Terminal,
 };
 #[cfg(feature = "graphics")]
 use ratatui_image::picker::Picker;
 
+use crate::Pacer;
 #[cfg(feature = "graphics")]
 use crate::graphics::GraphicsSession;
-use crate::Pacer;
 
 use super::{
-    action_for_event, apply_action,
+    RunnerConfig, RunnerError, RunnerState, TerminalApp, action_for_event, apply_action,
     render::draw_terminal,
     session::{
-        install_panic_hook, lock_recover, setup_terminal, validate_terminal_matrix,
-        FailureInjection, FailureStage, OutputTarget, RealTerminalOps, TerminalOps,
-        TerminalSession, SESSION_LOCK,
+        FailureInjection, FailureStage, OutputTarget, RealTerminalOps, SESSION_LOCK, TerminalOps,
+        TerminalSession, install_panic_hook, lock_recover, setup_terminal,
+        validate_terminal_matrix,
     },
-    RunnerConfig, RunnerError, RunnerState, TerminalApp,
 };
 
 pub(super) trait Clock {
@@ -88,28 +87,20 @@ where
                     .read()
                     .map_err(|error| format!("terminal input read: {error}"))?;
                 processed += 1;
-                if !quit_requested {
-                    if let Some(action) = action_for_event(event) {
-                        let effect = apply_action(app, &mut state, action)
-                            .map_err(|error| format!("application action: {error}"))?;
-                        if effect.should_reschedule() {
-                            reanchor_pacer(
-                                &mut pacer,
-                                &mut pending_deadline,
-                                app,
-                                &state,
-                                clock.now(),
-                            );
-                        }
-                        if effect.should_step() {
-                            draw_terminal(terminal, app, &state)?;
-                            redraw = false;
-                        } else if effect.should_redraw() {
-                            redraw = true;
-                        }
-                        if effect.should_quit() {
-                            quit_requested = true;
-                        }
+                if !quit_requested && let Some(action) = action_for_event(event) {
+                    let effect = apply_action(app, &mut state, action)
+                        .map_err(|error| format!("application action: {error}"))?;
+                    if effect.should_reschedule() {
+                        reanchor_pacer(&mut pacer, &mut pending_deadline, app, &state, clock.now());
+                    }
+                    if effect.should_step() {
+                        draw_terminal(terminal, app, &state)?;
+                        redraw = false;
+                    } else if effect.should_redraw() {
+                        redraw = true;
+                    }
+                    if effect.should_quit() {
+                        quit_requested = true;
                     }
                 }
 
@@ -460,8 +451,8 @@ mod tests {
         super::{
             session::perform_setup,
             test_support::{
-                key, restore_session, run_script, timed, FakeApp, FakeTerminalOps, ManualClock,
-                RestoreAwareApp, ScriptedEvents,
+                FakeApp, FakeTerminalOps, ManualClock, RestoreAwareApp, ScriptedEvents, key,
+                restore_session, run_script, timed,
             },
         },
         *,

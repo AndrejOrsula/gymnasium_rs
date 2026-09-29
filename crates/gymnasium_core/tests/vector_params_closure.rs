@@ -9,10 +9,10 @@
 use std::{cell::Cell, collections::BTreeMap, panic::AssertUnwindSafe};
 
 use gymnasium_core::{
-    batch_tensors, space::BoxSpace, Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult,
-    Info, InfoValue, MutationDisposition, ParamField, ParamKind, ParamMutability, ParamSchema,
-    ParameterizedEnv, RenderOutput, ResetOptions, ResetReturn, Space, StepReturn, SyncVectorEnv,
-    VectorAutoResetMode, VectorEnv, VectorOperation, VectorResetOptions,
+    Env, EnvConfig, EnvParams, GymnasiumError, GymnasiumResult, Info, InfoValue,
+    MutationDisposition, ParamField, ParamKind, ParamMutability, ParamSchema, ParameterizedEnv,
+    RenderOutput, ResetOptions, ResetReturn, Space, StepReturn, SyncVectorEnv, VectorAutoResetMode,
+    VectorEnv, VectorOperation, VectorResetOptions, batch_tensors, space::BoxSpace,
 };
 use ndarray::{Array, IxDyn};
 
@@ -41,14 +41,14 @@ thread_local! {
 }
 
 fn inject_preparation_fault(stage: PreparationFault) {
-    if let Some((selected, remaining)) = PREPARATION_FAULT.get() {
-        if selected == stage {
-            if remaining == 0 {
-                PREPARATION_FAULT.set(None);
-                panic!("injected parameter {stage:?} failure");
-            }
-            PREPARATION_FAULT.set(Some((stage, remaining - 1)));
+    if let Some((selected, remaining)) = PREPARATION_FAULT.get()
+        && selected == stage
+    {
+        if remaining == 0 {
+            PREPARATION_FAULT.set(None);
+            panic!("injected parameter {stage:?} failure");
         }
+        PREPARATION_FAULT.set(Some((stage, remaining - 1)));
     }
 }
 
@@ -386,10 +386,12 @@ fn candidate_clone_unwind_precedes_every_parameter_write() {
         vector
             .set_all_params(&candidates)
             .expect("admission failure does not require reset");
-        assert!(vector
-            .envs()
-            .iter()
-            .all(|env| env.provider_writes == 1 && env.params.gain == 3.0));
+        assert!(
+            vector
+                .envs()
+                .iter()
+                .all(|env| env.provider_writes == 1 && env.params.gain == 3.0)
+        );
         VectorEnv::step(
             &mut vector,
             batch_tensors(&[tensor(0.25), tensor(-0.5), tensor(0.75)]).unwrap(),

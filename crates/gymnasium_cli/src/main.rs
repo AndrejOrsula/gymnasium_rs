@@ -2,7 +2,7 @@
 
 use std::{fmt::Display, io::Write, num::NonZeroU32, path::PathBuf, process::ExitCode};
 
-use clap::{error::ErrorKind, Args as ClapArgs, Parser, Subcommand, ValueEnum};
+use clap::{Args as ClapArgs, Parser, Subcommand, ValueEnum, error::ErrorKind};
 mod availability;
 #[cfg(any(feature = "envs", feature = "python"))]
 mod cleanup;
@@ -970,14 +970,16 @@ mod tests {
             other => panic!("expected view command, got {other:?}"),
         }
 
-        assert!(Args::try_parse_from([
-            "gymnasium",
-            "view",
-            "rs/classic_control/mountain_car",
-            "--fallback-fps",
-            "0",
-        ])
-        .is_err());
+        assert!(
+            Args::try_parse_from([
+                "gymnasium",
+                "view",
+                "rs/classic_control/mountain_car",
+                "--fallback-fps",
+                "0",
+            ])
+            .is_err()
+        );
     }
 
     #[test]

@@ -28,9 +28,11 @@ fn vector_reset_options_resolve_masks_seeds_and_invalid_combinations() {
         .with_worker_options([ResetOptions::new()])
         .resolve(2)
         .unwrap_err();
-    assert!(error
-        .to_string()
-        .contains("Vector worker reset options must have length 2"));
+    assert!(
+        error
+            .to_string()
+            .contains("Vector worker reset options must have length 2")
+    );
 
     let plan = VectorResetOptions::new()
         .with_reset_mask([false, false])
@@ -126,9 +128,11 @@ fn sync_vector_reset_preserves_worker_context_for_inner_errors() {
             assert_eq!(failed_worker, Some(1));
             assert!(committed_workers.is_empty());
             assert_eq!(disposition, MutationDisposition::ProviderUnknown);
-            assert!(source
-                .to_string()
-                .contains("counter rejected requested reset options"));
+            assert!(
+                source
+                    .to_string()
+                    .contains("counter rejected requested reset options")
+            );
         }
         error => panic!("expected structured vector worker error, got {error}"),
     }

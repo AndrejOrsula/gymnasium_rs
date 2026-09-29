@@ -11,12 +11,12 @@ use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition};
 use std::collections::HashSet;
 
+use super::DeviceStep;
 use super::lease::{ActionValidationCache, ActionValidationSpec};
 use super::runtime::{
     catch_provider_panic, fold_seed, fresh_u32_flag_buffer, launch_dims, runtime_client,
     validate_buffer_bytes, validate_launch_elements,
 };
-use super::DeviceStep;
 
 /// A nominal uniform draw in `[lo, lo+span)` from a hashed counter — the in-kernel murmur3 PRNG (u32-only;
 /// WGSL has no u64), drawing a fresh on-device init/respawn value at each episode reset (or, for
@@ -455,10 +455,9 @@ impl ResidentCore {
             operation: source_operation,
             ..
         } = &source
+            && *source_operation == operation
         {
-            if *source_operation == operation {
-                return source;
-            }
+            return source;
         }
         self.health.fail(operation, disposition, source)
     }

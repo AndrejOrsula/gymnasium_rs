@@ -6,8 +6,8 @@
 //! you what.
 
 use gymnasium_core::{
-    check_parameterized_env, check_params_reset_stability, CheckOptions, Env, EnvParams, InfoValue,
-    ParameterizedEnv, ResetOptions,
+    CheckOptions, Env, EnvParams, InfoValue, ParameterizedEnv, ResetOptions,
+    check_parameterized_env, check_params_reset_stability,
 };
 use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
 use gymnasium_envs::{PendulumConfig, PendulumEnv};
@@ -21,7 +21,7 @@ fn env() -> PendulumEnv {
 #[test]
 fn zero_reset_widths_are_singletons_at_every_parameter_door() {
     use gymnasium_envs::{AcrobotConfig, AcrobotEnv};
-    use rand::{rngs::StdRng, RngExt, SeedableRng};
+    use rand::{RngExt, SeedableRng, rngs::StdRng};
 
     for (theta, velocity) in [(0.0, 1.0), (1.0, 0.0), (0.0, 0.0)] {
         for door in ["constructor", "setter", "reset"] {
@@ -173,12 +173,13 @@ fn acrobot_rejects_nonfinite_integration_without_changing_state() {
             InfoValue::List(vec![InfoValue::F64(0.0); 4]),
         )])))
         .unwrap();
-        assert!(env
-            .step(AcrobotEnv::action(1).unwrap())
-            .unwrap()
-            .observation
-            .iter()
-            .all(|x| x.is_finite()));
+        assert!(
+            env.step(AcrobotEnv::action(1).unwrap())
+                .unwrap()
+                .observation
+                .iter()
+                .all(|x| x.is_finite())
+        );
     }
 }
 
@@ -368,12 +369,13 @@ fn static_parameters_are_refused_after_construction() {
     assert!(error.contains("static"), "{error}");
     assert_eq!(env.params().max_torque, 2.0);
 
-    assert!(env
-        .set_params_map(&BTreeMap::from([(
+    assert!(
+        env.set_params_map(&BTreeMap::from([(
             "max_torque".to_string(),
             InfoValue::F64(4.0)
         )]))
-        .is_err());
+        .is_err()
+    );
 }
 
 #[test]
@@ -976,18 +978,22 @@ fn pendulum_custom_static_bounds_match_spaces_and_initial_state() {
         let reset = env.reset().unwrap();
         assert!(env.observation_space().contains(&reset.observation));
         assert_eq!(env.render_fps(), Some(10));
-        assert!(env
-            .action_space()
-            .contains(&torque(torque_limit as f32 * 0.9)));
-        assert!(!env
-            .action_space()
-            .contains(&torque(torque_limit as f32 * 1.1)));
-        assert!(PendulumEnv::new(
-            PendulumConfig::default()
-                .with_params(params)
-                .with_initial_state(PendulumState::new(0.0, speed + 0.1))
-        )
-        .is_err());
+        assert!(
+            env.action_space()
+                .contains(&torque(torque_limit as f32 * 0.9))
+        );
+        assert!(
+            !env.action_space()
+                .contains(&torque(torque_limit as f32 * 1.1))
+        );
+        assert!(
+            PendulumEnv::new(
+                PendulumConfig::default()
+                    .with_params(params)
+                    .with_initial_state(PendulumState::new(0.0, speed + 0.1))
+            )
+            .is_err()
+        );
     }
     assert_eq!(
         PendulumEnv::spec().unwrap().decision_interval(),
@@ -1027,9 +1033,11 @@ fn finite_out_of_space_actions_clip_dynamics_but_narrow_raw_penalties_to_negativ
     assert_eq!(extreme_car.state(), clipped_car.state());
     assert_eq!(extreme.observation, clipped.observation);
     assert!(extreme.reward.is_infinite() && extreme.reward.is_sign_negative());
-    assert!(extreme_car
-        .observation_space()
-        .contains(&extreme.observation));
+    assert!(
+        extreme_car
+            .observation_space()
+            .contains(&extreme.observation)
+    );
 
     // PointMass follows the same raw-penalty rule for both dimensions. Its per-dimension clip
     // remains finite and agrees with the corresponding in-space action.
@@ -1049,9 +1057,11 @@ fn finite_out_of_space_actions_clip_dynamics_but_narrow_raw_penalties_to_negativ
     assert_eq!(extreme_point.state(), clipped_point.state());
     assert_eq!(extreme.observation, clipped.observation);
     assert!(extreme.reward.is_infinite() && extreme.reward.is_sign_negative());
-    assert!(extreme_point
-        .observation_space()
-        .contains(&extreme.observation));
+    assert!(
+        extreme_point
+            .observation_space()
+            .contains(&extreme.observation)
+    );
 }
 
 #[test]
@@ -1066,12 +1076,14 @@ fn mountain_car_continuous_initial_state_obeys_instance_bounds() {
             max_speed: speed,
             ..MountainCarContinuousParams::defaults()
         };
-        assert!(MountainCarContinuousEnv::new(
-            MountainCarContinuousConfig::default()
-                .with_params(params)
-                .with_initial_state(MountainCarContinuousState::new(-0.5, speed + 0.01))
-        )
-        .is_err());
+        assert!(
+            MountainCarContinuousEnv::new(
+                MountainCarContinuousConfig::default()
+                    .with_params(params)
+                    .with_initial_state(MountainCarContinuousState::new(-0.5, speed + 0.01))
+            )
+            .is_err()
+        );
         let mut env = MountainCarContinuousEnv::new(
             MountainCarContinuousConfig::default()
                 .with_params(params)

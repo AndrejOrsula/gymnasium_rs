@@ -69,10 +69,10 @@ pub(super) use runtime::{runtime_client, validate_buffer_bytes};
 
 #[cfg(feature = "cubecl-wgpu")]
 pub(super) use lease::{
-    resident_lease, validate_device_continuous_action_buffer,
+    ActionValidationSpec, resident_lease, validate_device_continuous_action_buffer,
     validate_device_continuous_action_buffer_async, validate_device_discrete_action_buffer,
     validate_device_discrete_action_buffer_async, validate_host_discrete_action_row,
-    validate_host_discrete_action_rows, ActionValidationSpec,
+    validate_host_discrete_action_rows,
 };
 
 #[cfg(feature = "cubecl-wgpu")]
@@ -83,7 +83,7 @@ use host::read_lease_f32;
 #[cfg(all(test, feature = "cubecl-wgpu"))]
 pub(crate) use simulation::ResidentFailureStage;
 #[cfg(feature = "cubecl-wgpu")]
-pub(super) use simulation::{check_resident_params, hash_draw, ResidentCore};
+pub(super) use simulation::{ResidentCore, check_resident_params, hash_draw};
 
 #[cfg(feature = "cubecl-wgpu")]
 use cubecl::server::Handle;

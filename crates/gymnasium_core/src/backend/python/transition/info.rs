@@ -5,8 +5,8 @@
 
 use crate::{GymnasiumError, InfoValue, IntoInfo, Result};
 use pyo3::{
-    types::{PyAnyMethods, PyDict, PyDictMethods, PyList, PyTuple},
     Bound, IntoPyObject, Py, PyAny, Python,
+    types::{PyAnyMethods, PyDict, PyDictMethods, PyList, PyTuple},
 };
 use std::collections::BTreeMap;
 use std::convert::Infallible;

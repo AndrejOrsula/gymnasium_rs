@@ -1,15 +1,16 @@
 //! Cross-worker data model: `VectorInfo` dict-of-arrays <-> list-of-dicts round-trip, `BatchSpace` sampling/validation (including zero-element tensors and unbatchable spaces), and semantic space compatibility at construction.
 
 use gymnasium_core::{
+    BatchSpace, ELAPSED_STEPS_KEY, GymnasiumError, GymnasiumResult, Info, InfoValue,
+    SpaceCheckIssue, SyncVectorEnv, VectorAutoResetMode, VectorInfo,
     backend::TensorLike,
     space::{BoxSpace, DiscreteSpace, Space, SpaceSampleUniform, TextSpace},
-    split_batched_tensor, BatchSpace, GymnasiumError, GymnasiumResult, Info, InfoValue,
-    SpaceCheckIssue, SyncVectorEnv, VectorAutoResetMode, VectorInfo, ELAPSED_STEPS_KEY,
+    split_batched_tensor,
 };
 use ndarray::{Array, IxDyn};
 use std::{borrow::Cow, cell::Cell};
 
-use crate::{actions, Act, CounterEnv, Obs};
+use crate::{Act, CounterEnv, Obs, actions};
 
 #[derive(Clone, Copy)]
 enum BorrowMode {

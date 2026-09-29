@@ -8,13 +8,13 @@ use num_traits::Zero;
 
 use super::validation::vector_operation_error;
 use super::{
-    batch_tensors, split_batched_tensor, BatchSpace, VectorAutoResetMode, VectorEnv, VectorInfo,
-    VectorResetOptions, VectorResetPlan, VectorResetReturn, VectorStepReturn,
+    BatchSpace, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetPlan,
+    VectorResetReturn, VectorStepReturn, batch_tensors, split_batched_tensor,
 };
 use crate::env::{Env, RenderOutput};
 use crate::{
-    space::SpaceCompatibility, utils::error::catch_provider_call, EnvParams, EnvironmentOperation,
-    GymnasiumError, Info, MutationDisposition, Result, Space, VectorOperation,
+    EnvParams, EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result, Space,
+    VectorOperation, space::SpaceCompatibility, utils::error::catch_provider_call,
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -448,26 +448,26 @@ where
     where
         E: Env<InfoType = Info>,
     {
-        if let Some(reset_mask) = options.reset_mask.as_deref() {
-            if reset_mask.len() == self.envs.len() {
-                for (worker_index, selected) in reset_mask.iter().copied().enumerate() {
-                    if selected && self.autoreset_last_step[worker_index] {
-                        return Err(vector_operation_error(
-                            VectorOperation::Reset,
-                            Some(worker_index),
-                            Vec::new(),
-                            MutationDisposition::Unchanged,
-                            GymnasiumError::EnvLifecycleError(format!(
-                                "Vector worker {worker_index} was autoreset by the previous step; \
+        if let Some(reset_mask) = options.reset_mask.as_deref()
+            && reset_mask.len() == self.envs.len()
+        {
+            for (worker_index, selected) in reset_mask.iter().copied().enumerate() {
+                if selected && self.autoreset_last_step[worker_index] {
+                    return Err(vector_operation_error(
+                        VectorOperation::Reset,
+                        Some(worker_index),
+                        Vec::new(),
+                        MutationDisposition::Unchanged,
+                        GymnasiumError::EnvLifecycleError(format!(
+                            "Vector worker {worker_index} was autoreset by the previous step; \
                                  a masked reset selecting it would double-reset the fresh episode \
                                  (use an unmasked full reset, or plain reset, if that is intended)"
-                            )),
-                        ));
-                    }
+                        )),
+                    ));
                 }
             }
-            // A wrong-length mask falls through to reset's own resolution error.
         }
+        // A wrong-length mask falls through to reset's own resolution error.
         VectorEnv::reset(self, options)
     }
 

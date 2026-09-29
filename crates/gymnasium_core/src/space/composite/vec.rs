@@ -1,10 +1,10 @@
 use crate::{
+    GymnasiumError, Result, Space,
     backend::{DType, TensorLike},
     space::{
-        tensor_values, try_reserve_space, DynSpaceSampleUniform, SpaceBatchabilityIssue,
-        SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics,
+        DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue,
+        SpaceSampleUniform, SpaceSemantics, tensor_values, try_reserve_space,
     },
-    GymnasiumError, Result, Space,
 };
 use std::borrow::Cow;
 
@@ -104,7 +104,7 @@ impl<A: DType, T: TensorLike<A>> Space<A, T> for TupleSpace<A, T> {
             Err(err) => {
                 return SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
                     reason: err.to_string(),
-                })
+                });
             }
         };
         if member_shapes != self.member_shapes {
@@ -293,7 +293,7 @@ where
             None => {
                 return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
                     reason: format!("composite member {index} shape element count overflows usize"),
-                }))
+                }));
             }
         };
         let actual = match end.checked_sub(*start) {
@@ -301,7 +301,7 @@ where
             None => {
                 return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
                     reason: format!("composite member {index} offset range is invalid"),
-                }))
+                }));
             }
         };
         if actual != expected {
@@ -329,7 +329,7 @@ where
         None => {
             return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
                 reason: "composite tensor shape element count overflows usize".to_string(),
-            }))
+            }));
         }
     };
     if values.len() != expected_total {

@@ -16,7 +16,7 @@ use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::DeviceDType;
 use gymnasium_core::{GymnasiumError, GymnasiumResult};
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
-use std::panic::{catch_unwind, AssertUnwindSafe};
+use std::panic::{AssertUnwindSafe, catch_unwind};
 
 /// Acquire the WGPU compute client for a device selector — the ONE provider runtime-acquisition
 /// point in the resident area. Every resident owner (state core, lease validation kernels,

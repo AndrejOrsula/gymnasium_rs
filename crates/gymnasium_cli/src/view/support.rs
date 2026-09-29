@@ -8,7 +8,7 @@ use std::{fmt::Display, num::NonZeroU32, time::Duration};
 
 use gymnasium::{RenderOutput, Scene};
 
-use crate::{cleanup, formatting::escape_terminal_text_preserving_newlines, CliError, CliResult};
+use crate::{CliError, CliResult, cleanup, formatting::escape_terminal_text_preserving_newlines};
 
 #[cfg(test)]
 pub(super) const DEFAULT_FALLBACK_FPS: NonZeroU32 = NonZeroU32::new(20).unwrap();

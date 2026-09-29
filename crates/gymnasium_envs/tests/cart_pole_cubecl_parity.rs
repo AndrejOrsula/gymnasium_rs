@@ -6,8 +6,8 @@
 #![cfg(feature = "cubecl-cpu")]
 
 use gymnasium_core::{
-    batch_tensors, check_vector_env, split_batched_tensor, CheckOptions, Env, GymnasiumError,
-    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorWorkerStepKind,
+    CheckOptions, Env, GymnasiumError, VectorAutoResetMode, VectorEnv, VectorResetOptions,
+    VectorWorkerStepKind, batch_tensors, check_vector_env, split_batched_tensor,
 };
 use gymnasium_envs::{
     CartPoleConfig, CartPoleEnv, CartPoleState, CubeCartPoleVectorEnv, DiscreteAction, Observation,

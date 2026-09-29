@@ -6,7 +6,7 @@
 #![cfg(feature = "cubecl-wgpu")]
 
 use gymnasium_core::{
-    batch_tensors, split_batched_tensor, Env, VectorAutoResetMode, VectorEnv, VectorResetOptions,
+    Env, VectorAutoResetMode, VectorEnv, VectorResetOptions, batch_tensors, split_batched_tensor,
 };
 use gymnasium_envs::{
     CartPoleConfig, CartPoleEnv, CartPoleState, DiscreteAction, Observation,

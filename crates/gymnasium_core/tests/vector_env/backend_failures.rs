@@ -3,13 +3,13 @@
 use std::{borrow::Cow, cell::Cell, panic::AssertUnwindSafe};
 
 use gymnasium_core::{
-    backend::TensorLike,
-    space::{BoxSpace, DiscreteSpace},
     Env, GymnasiumError, GymnasiumResult, Info, MutationDisposition, ResetReturn, StepReturn,
     SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorOperation, VectorResetOptions,
+    backend::TensorLike,
+    space::{BoxSpace, DiscreteSpace},
 };
 
-use crate::{actions, Act, CounterConfig, CounterEnv};
+use crate::{Act, CounterConfig, CounterEnv, actions};
 
 #[derive(Clone, Copy, Debug, PartialEq)]
 enum Stage {
@@ -192,9 +192,10 @@ fn assert_recovery(env: &mut SyncVectorEnv<FaultEnv>) {
         .map(|worker| worker.0.state)
         .collect::<Vec<_>>();
     assert!(env.step(actions(&[0, 0, 0])).is_err());
-    assert!(env
-        .reset(VectorResetOptions::new().with_reset_mask([true, false, true]))
-        .is_err());
+    assert!(
+        env.reset(VectorResetOptions::new().with_reset_mask([true, false, true]))
+            .is_err()
+    );
     assert_eq!(
         env.envs()
             .iter()

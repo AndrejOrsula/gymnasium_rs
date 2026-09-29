@@ -9,7 +9,7 @@ use pyo3::types::{PyAny, PyAnyMethods, PyBool, PyList, PyListMethods, PyTuple, P
 
 use super::{
     error::gymnasium_error_to_py,
-    limits::{optional_shape, PythonConversionBudget},
+    limits::{PythonConversionBudget, optional_shape},
 };
 
 #[cfg(feature = "envs")]

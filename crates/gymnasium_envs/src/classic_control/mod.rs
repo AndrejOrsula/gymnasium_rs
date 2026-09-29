@@ -1,6 +1,6 @@
 //! Classic-control environments with Gymnasium-compatible physics.
 
-use rand::{rngs::StdRng, SeedableRng};
+use rand::{SeedableRng, rngs::StdRng};
 
 pub mod acrobot;
 pub mod acrobot_params;
@@ -57,29 +57,29 @@ pub use point_mass_cubecl::WgpuResidentPointMass;
 pub use resident::{DeviceStep, ResidentContinuousEnv, ResidentPixelEnv, ResidentSceneEnv};
 
 pub use acrobot::{
-    register as register_acrobot, AcrobotConfig, AcrobotEnv, AcrobotState, ACROBOT_ID,
-    ACROBOT_MAX_EPISODE_STEPS,
+    ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, AcrobotConfig, AcrobotEnv, AcrobotState,
+    register as register_acrobot,
 };
 pub use cart_pole::{
-    register as register_cart_pole, CartPoleConfig, CartPoleEnv, CartPoleState, CART_POLE_ID,
-    CART_POLE_MAX_EPISODE_STEPS,
+    CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
+    register as register_cart_pole,
 };
 pub use mountain_car::{
-    register as register_mountain_car, MountainCarConfig, MountainCarEnv, MountainCarState,
-    MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS,
+    MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarEnv,
+    MountainCarState, register as register_mountain_car,
 };
 pub use mountain_car_continuous::{
-    register as register_mountain_car_continuous, MountainCarContinuousConfig,
-    MountainCarContinuousEnv, MountainCarContinuousState, MOUNTAIN_CAR_CONTINUOUS_ID,
-    MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS,
+    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS,
+    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarContinuousState,
+    register as register_mountain_car_continuous,
 };
 pub use pendulum::{
-    register as register_pendulum, PendulumConfig, PendulumEnv, PendulumState, PENDULUM_ID,
-    PENDULUM_MAX_EPISODE_STEPS,
+    PENDULUM_ID, PENDULUM_MAX_EPISODE_STEPS, PendulumConfig, PendulumEnv, PendulumState,
+    register as register_pendulum,
 };
 pub use point_mass::{
-    register as register_point_mass, PointMassConfig, PointMassEnv, PointMassState, POINT_MASS_ID,
-    POINT_MASS_MAX_EPISODE_STEPS,
+    POINT_MASS_ID, POINT_MASS_MAX_EPISODE_STEPS, PointMassConfig, PointMassEnv, PointMassState,
+    register as register_point_mass,
 };
 pub use scene::scene_from_obs;
 
