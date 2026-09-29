@@ -1,0 +1,264 @@
+name: Pages
+
+on:
+  push:
+    branches:
+      - dev
+    paths:
+      - "web/**"
+      - "crates/gymnasium/**"
+      - "crates/gymnasium_core/**"
+      - "crates/gymnasium_envs/**"
+      - "Cargo.toml"
+      - ".github/workflows/pages.yml"
+  pull_request:
+    paths:
+      - "web/**"
+      - "crates/gymnasium/**"
+      - "crates/gymnasium_core/**"
+      - "crates/gymnasium_envs/**"
+      - "Cargo.toml"
+      - ".github/workflows/pages.yml"
+  workflow_dispatch:
+
+concurrency:
+  group: "${{ github.workflow }} @ ${{ github.event.pull_request.head.label || github.head_ref || github.ref }}"
+  cancel-in-progress: true
+
+# Every job is read-only. Publication authenticates with a deploy key scoped to
+# the public AndrejOrsula/gymnasium_rs repository, not with the workflow token.
+permissions:
+  contents: read
+
+env:
+  CARGO_TERM_COLOR: always
+  RUST_VERSION: "1.92.0"
+  TRUNK_VERSION: "0.21.14"
+  PLAYWRIGHT_VERSION: "1.63.0"
+  # Playwright 1.63.0, Ubuntu Noble, Linux AMD64; browsers and OS libraries included.
+  BROWSER_IMAGE: mcr.microsoft.com/playwright@sha256:bc6ab0d6d44ff4826e4cb8c1e6d801e185bfc42bb0753f8e2a30efc70db054c7
+
+# Each event runs exactly one job and stores no artifacts. Eligible dev runs
+# build, check and publish together; everything else only builds and checks.
+jobs:
+  build:
+    if: >-
+      ${{ !(github.repository == 'AndrejOrsula/gymnasium_rs' &&
+            (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+            github.ref == 'refs/heads/dev') &&
+          (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    timeout-minutes: 120
+    steps:
+      # Oniro's detached web crates resolve gymnasium_rs as ../../../gymnasium_rs,
+      # so both checkouts are siblings under the workspace.
+      - &checkout-source
+        name: Checkout gymnasium_rs
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          path: gymnasium_rs
+          persist-credentials: false
+      - &resolve-oniro
+        name: Resolve the pinned Oniro revision
+        id: oniro_pin
+        run: |
+          set -euo pipefail
+          revision="$(tr -d '[:space:]' < gymnasium_rs/web/oniro.revision)"
+          if ! [[ "$revision" =~ ^[0-9a-f]{40}$ ]]; then
+            echo "::error::web/oniro.revision '$revision' is not a 40-hex commit"
+            exit 1
+          fi
+          echo "revision=$revision" >> "$GITHUB_OUTPUT"
+      - &checkout-oniro
+        name: Checkout pinned Oniro
+        uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          repository: AndrejOrsula/oniro
+          ref: ${{ steps.oniro_pin.outputs.revision }}
+          token: ${{ secrets.ONIRO_CHECKOUT_TOKEN || secrets.GH_PAT }}
+          path: oniro
+          persist-credentials: false
+      # Self-hosted hosts run jobs for several runner instances and
+      # repositories under one account, and a shared ~/.cargo let one job
+      # replace or remove another job's rustup. Keep Rust and the build cache
+      # per runner instance and repository; build_site.sh remaps these paths
+      # out of the WASM.
+      - &rust-home
+        name: Use runner-private Rust home and build cache
+        run: |
+          set -eu
+          rust_home="$RUNNER_WORKSPACE/rust-home"
+          mkdir -p "$rust_home/cargo/bin" "$rust_home/rustup" "$RUNNER_WORKSPACE/pages-target"
+          echo "CARGO_HOME=$rust_home/cargo" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=$rust_home/rustup" >> "$GITHUB_ENV"
+          echo "DEMO_TARGET_DIR=$RUNNER_WORKSPACE/pages-target" >> "$GITHUB_ENV"
+          echo "$rust_home/cargo/bin" >> "$GITHUB_PATH"
+      - &install-rust
+        name: Install pinned Rust and WASM target
+        uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-08
+        with:
+          toolchain: ${{ env.RUST_VERSION }}
+          targets: wasm32-unknown-unknown
+      - &install-trunk
+        name: Install pinned Trunk
+        uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
+        with:
+          tool: trunk@${{ env.TRUNK_VERSION }}
+      - &test-bridge
+        name: Test the WASM bridge natively
+        working-directory: gymnasium_rs/web/site
+        env:
+          CARGO_TARGET_DIR: ${{ runner.temp }}/pages-bridge-test
+        run: cargo test --locked --release
+      - &build-site
+        name: Build the site
+        run: gymnasium_rs/web/build_site.sh --output "$RUNNER_TEMP/site"
+      # Two containers from one pinned image: the first installs the pinned
+      # playwright-core package (host networking, as the default bridge may lack
+      # DNS), the second runs the check with no network at all.
+      - &check-site
+        name: Check the site in headless Chromium
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/site-browser-evidence"
+          playwright="$RUNNER_TEMP/site-browser-playwright"
+          rm -rf "$evidence" "$playwright"
+          mkdir -p "$evidence" "$playwright"
+          docker pull --quiet "$BROWSER_IMAGE"
+          docker run --rm --network host \
+            --user "$(id -u):$(id -g)" \
+            --env HOME=/tmp \
+            --volume "$playwright:/pw" \
+            "$BROWSER_IMAGE" \
+            npm install --silent --no-audit --no-fund --no-update-notifier --prefix /pw "playwright-core@$PLAYWRIGHT_VERSION"
+          docker run --rm --init --network none --shm-size=1g --user "$(id -u):$(id -g)" --env HOME=/tmp \
+            --volume "$RUNNER_TEMP/site:/site:ro" --volume "$PWD/gymnasium_rs/web:/web:ro" \
+            --volume "$playwright:/pw:ro" --volume "$evidence:/evidence" "$BROWSER_IMAGE" \
+            node /web/check_site.mjs /site --playwright /pw/node_modules/playwright-core/index.mjs --evidence /evidence
+      # The check report is printed above. Name the evidence files in the log;
+      # reproduce locally with the same container to inspect them.
+      - &list-evidence
+        name: List browser evidence after failure
+        if: ${{ failure() }}
+        run: |
+          set -eu
+          evidence="$RUNNER_TEMP/site-browser-evidence"
+          [ -d "$evidence" ] || { echo "no browser evidence directory"; exit 0; }
+          echo "browser evidence (not uploaded; CI stores no artifacts):"
+          find "$evidence" -type f -printf '%10s  %P\n' | sort -k2
+
+  # The source repository stays private. Pages serves the AndrejOrsula/gymnasium_rs
+  # repository from its `docs` branch root, so that branch receives only the built
+  # site: no source, README, or workflow files. `.nojekyll` makes Pages serve the
+  # files unprocessed.
+  publish:
+    if: >-
+      ${{ github.repository == 'AndrejOrsula/gymnasium_rs' &&
+          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          github.ref == 'refs/heads/dev' }}
+    runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    timeout-minutes: 120
+    # Holds the PAGES_DEPLOY_KEY secret; restrict it to the dev branch.
+    environment:
+      name: public-pages
+      url: https://andrejorsula.github.io/gymnasium_rs/
+    steps:
+      - *checkout-source
+      - *resolve-oniro
+      - *checkout-oniro
+      - *rust-home
+      - *install-rust
+      - *install-trunk
+      - *test-bridge
+      - *build-site
+      - *check-site
+      - *list-evidence
+      - name: Push the site to the public Pages branch
+        env:
+          SOURCE_REVISION: ${{ github.sha }}
+          SITE_DIR: ${{ runner.temp }}/site
+          PAGES_REMOTE: git@github.com:AndrejOrsula/gymnasium_rs.git
+          PAGES_BRANCH: docs
+          PAGES_DEPLOY_KEY: ${{ secrets.PAGES_DEPLOY_KEY }}
+          SOURCE_REMOTE: https://github.com/${{ github.repository }}.git
+          SOURCE_BRANCH: dev
+          SOURCE_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          if [ -z "${PAGES_DEPLOY_KEY:-}" ]; then
+            echo "PAGES_DEPLOY_KEY is unavailable; add it to the public-pages environment" >&2
+            exit 1
+          fi
+          work="$(mktemp -d "${RUNNER_TEMP:-/tmp}/public-pages.XXXXXXXX")"
+          trap 'rm -rf "$work"' EXIT
+          site="$work/site"
+
+          # Deploy key with write access to the public repository only; pin
+          # GitHub's published ed25519 host key instead of trusting on first use.
+          (umask 077 && printf '%s\n' "$PAGES_DEPLOY_KEY" > "$work/deploy_key")
+          printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' \
+            > "$work/known_hosts"
+          export GIT_SSH_COMMAND="ssh -i '$work/deploy_key' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$work/known_hosts' -o HostKeyAlgorithms=ssh-ed25519"
+          # Runner-wide Git configuration (hooks, signing, excludes) must not
+          # change what is published.
+          export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null
+          export GIT_DIR="$work/git" GIT_WORK_TREE="$site"
+
+          mkdir "$site"
+          cp -R "$SITE_DIR/." "$site/"
+          : > "$site/.nojekyll"
+
+          git init --quiet --initial-branch="$PAGES_BRANCH"
+          git remote add origin "$PAGES_REMOTE"
+          if git ls-remote --exit-code --heads origin "refs/heads/$PAGES_BRANCH" > /dev/null; then
+            git fetch --quiet --depth=1 origin "refs/heads/$PAGES_BRANCH"
+            # Keep the published history; only the index follows the remote tip.
+            git reset --quiet FETCH_HEAD
+            parent="$(git rev-parse HEAD)"
+          else
+            status=$?
+            if [ "$status" -ne 2 ]; then
+              echo "cannot read $PAGES_REMOTE (git ls-remote exit $status)" >&2
+              exit "$status"
+            fi
+            parent=""
+          fi
+
+          git add --all --force
+          staged="$(git ls-files -z | tr -cd '\0' | wc -c)"
+          expected="$(find "$site" -type f -print0 | tr -cd '\0' | wc -c)"
+          if [ "$staged" -ne "$expected" ]; then
+            echo "staged $staged files but the site has $expected" >&2
+            exit 1
+          fi
+
+          # Re-running an older dev run would roll the public site back. Publish
+          # only while this revision is still the source dev head.
+          source_auth="$(printf 'x-access-token:%s' "$SOURCE_TOKEN" | base64 | tr -d '\n')"
+          if ! source_heads="$(GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0='http.https://github.com/.extraheader' \
+            GIT_CONFIG_VALUE_0="AUTHORIZATION: basic $source_auth" \
+            git ls-remote --exit-code "$SOURCE_REMOTE" "refs/heads/$SOURCE_BRANCH")"; then
+            echo "cannot read source $SOURCE_BRANCH from $SOURCE_REMOTE; not publishing" >&2
+            exit 1
+          fi
+          source_head="$(printf '%s\n' "$source_heads" | cut -f1)"
+          if [ "$source_head" != "$SOURCE_REVISION" ]; then
+            echo "run built $SOURCE_REVISION but source $SOURCE_BRANCH is now $source_head; not publishing a superseded revision" >&2
+            exit 1
+          fi
+
+          if [ -n "$parent" ] && git diff --cached --quiet "$parent"; then
+            echo "Public site already matches $SOURCE_REVISION at $parent; nothing to push"
+            exit 0
+          fi
+          git -c user.name='github-actions[bot]' -c user.email='41898282+github-actions[bot]@users.noreply.github.com' \
+            commit --quiet --no-verify -m "Publish demo site build $SOURCE_REVISION"
+          published="$(git rev-parse HEAD)"
+          git push --quiet origin "HEAD:refs/heads/$PAGES_BRANCH"
+
+          remote_tip="$(git ls-remote origin "refs/heads/$PAGES_BRANCH" | cut -f1)"
+          if [ "$remote_tip" != "$published" ]; then
+            echo "remote $PAGES_BRANCH is ${remote_tip:-missing}, expected $published" >&2
+            exit 1
+          fi
+          echo "Published $published ($expected files) from $SOURCE_REVISION"

@@ -1,0 +1,42 @@
+[package]
+name = "gymnasium_web_demo"
+version = "0.1.0"
+edition = "2024"
+# Detached workspaces do not inherit the root `rust-version`; mirror it here.
+rust-version = "1.92"
+publish = false
+license = "MIT OR Apache-2.0"
+description = "Browser demo site for gymnasium_rs: native environments stepped and rendered live via WASM."
+
+[lib]
+crate-type = ["cdylib", "rlib"]
+
+[dependencies]
+# Host environments and their Scene renderers only. No resident/WGPU feature: the demo steps the
+# ordinary CPU environments.
+gymnasium = { path = "../../crates/gymnasium", default-features = false, features = ["envs"] }
+wasm-bindgen = "=0.2.126"
+js-sys = "0.3"
+console_error_panic_hook = "0.1"
+
+# A DETACHED sub-workspace: it is not a member of the root workspace, has its own lockfile, and
+# never takes part in crate or wheel publication.
+[workspace]
+resolver = "3"
+
+[profile.release]
+opt-level = "z"
+lto = true
+codegen-units = 1
+panic = "abort"
+
+[lints.rust]
+unsafe_code = "forbid"
+
+[lints.clippy]
+pedantic = { level = "warn", priority = -1 }
+cast_possible_truncation = "allow"
+cast_precision_loss = "allow"
+cast_sign_loss = "allow"
+missing_errors_doc = "allow"
+must_use_candidate = "allow"

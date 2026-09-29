@@ -1,0 +1,210 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1" />
+    <title>gymnasium_rs — Rust reinforcement-learning environments, live in your browser</title>
+    <meta name="description" content="Rust-first Gymnasium environments compiled to WebAssembly: step, render and randomize native environments live in the browser, then train agents on them with Oniro." />
+    <meta name="theme-color" content="#07090f" />
+    <meta property="og:title" content="gymnasium_rs — live in your browser" />
+    <meta property="og:description" content="Native Rust Gymnasium environments and Oniro trainers, running live in WebAssembly." />
+    <link data-trunk rel="rust" href="Cargo.toml" data-bindgen-target="web" data-wasm-opt="z" data-type="main" />
+    <link data-trunk rel="css" href="assets/style.css" />
+    <link data-trunk rel="icon" href="assets/favicon.svg" />
+    <link data-trunk rel="copy-file" href="assets/app.js" />
+    <link data-trunk rel="copy-file" href="assets/build-info.json" />
+</head>
+<body>
+<div class="backdrop" aria-hidden="true"></div>
+
+<header class="nav">
+    <a class="brand" href="#top" aria-label="gymnasium_rs home">
+        <span class="brand-mark" aria-hidden="true"></span>
+        <span>gymnasium<span class="accent">_rs</span></span>
+    </a>
+    <nav aria-label="Sections">
+        <a href="#arcade">Arcade</a>
+        <a href="#lab">Swarm lab</a>
+        <a href="#train">Train</a>
+        <a href="#code">Code</a>
+        <a class="nav-cta" href="https://github.com/AndrejOrsula/gymnasium_rs">GitHub</a>
+    </nav>
+</header>
+
+<main id="top">
+    <section class="hero">
+        <div class="hero-wall" aria-hidden="true">
+            <canvas id="wall-glow" class="wall-glow"></canvas>
+            <canvas id="wall"></canvas>
+        </div>
+        <div class="hero-shade" aria-hidden="true"></div>
+        <div class="hero-copy">
+            <p class="kicker"><span class="dot"></span> Rust-first Gymnasium &middot; compiled to WebAssembly</p>
+            <h1>Reinforcement-learning environments,<br /><span class="grad">running natively in your browser.</span></h1>
+            <p class="lede">Every frame on this page is simulated by the gymnasium_rs environment catalog,
+                stepped in WebAssembly on your machine and drawn from each environment's own scene
+                renderer. No server, no video.</p>
+            <div class="cta-row">
+                <a class="btn primary" href="#lab">Open the swarm lab</a>
+                <a class="btn ghost" href="#train">Train an agent with Oniro &rarr;</a>
+            </div>
+            <dl class="stats" aria-live="off">
+                <div><dt>live environments</dt><dd id="stat-envs">&ndash;</dd></div>
+                <div><dt>steps simulated here</dt><dd id="stat-steps">&ndash;</dd></div>
+                <div><dt>steps / second</dt><dd id="stat-sps">&ndash;</dd></div>
+            </dl>
+        </div>
+        <p class="boot" id="boot">Loading the WebAssembly environment catalog&hellip;</p>
+    </section>
+
+    <section id="arcade" class="section">
+        <div class="section-head">
+            <p class="eyebrow">01 &middot; The catalog</p>
+            <h2>Six native environments, one contract.</h2>
+            <p>Each card runs its own environment from the Rust catalog. The agents here are
+                small hand-written controllers &mdash; a balance law, energy pumping, a PD pull &mdash;
+                not learned policies. Flip a card to random actions to see how hard each task is.</p>
+        </div>
+        <div class="cards" id="cards"></div>
+    </section>
+
+    <section id="lab" class="section">
+        <div class="section-head">
+            <p class="eyebrow">02 &middot; Swarm lab</p>
+            <h2>A thousand worlds, each with its own physics.</h2>
+            <p>Spin up a batch of environments, randomize every lane's parameters from the published
+                schema, and watch one controller cope with gravity, masses and lengths it was never
+                tuned for. Or take the controls yourself.</p>
+        </div>
+        <div class="lab">
+            <div class="lab-stage">
+                <canvas id="lab-glow" class="lab-glow" aria-hidden="true"></canvas>
+                <canvas id="lab-canvas" tabindex="0" aria-label="Swarm lab environment view"></canvas>
+                <div class="lab-hud">
+                    <span id="lab-id">&ndash;</span>
+                    <span id="lab-rate">&ndash;</span>
+                </div>
+                <div class="lab-keys" id="lab-keys" hidden></div>
+            </div>
+            <aside class="lab-panel">
+                <label class="field">Environment
+                    <select id="lab-env"></select>
+                </label>
+                <div class="field">Lanes
+                    <div class="seg" id="lab-lanes" role="radiogroup" aria-label="Lanes"></div>
+                </div>
+                <div class="field">Policy
+                    <div class="seg" id="lab-policy" role="radiogroup" aria-label="Policy"></div>
+                </div>
+                <div class="field">View
+                    <div class="seg" id="lab-view" role="radiogroup" aria-label="View"></div>
+                </div>
+                <label class="field">Speed <output id="lab-speed-out">1&times;</output>
+                    <input id="lab-speed" type="range" min="1" max="17" step="1" value="1" />
+                </label>
+                <div class="field">
+                    <div class="row-between">Domain randomization <output id="lab-spread-out">100%</output></div>
+                    <input id="lab-spread" type="range" min="0" max="100" step="5" value="100" />
+                    <div class="btn-row">
+                        <button class="btn small primary" id="lab-randomize" type="button">Randomize lanes</button>
+                        <button class="btn small ghost" id="lab-defaults" type="button">Defaults</button>
+                    </div>
+                </div>
+                <details class="params" open>
+                    <summary>Parameters <span class="muted">(all lanes)</span></summary>
+                    <div id="lab-params"></div>
+                </details>
+                <div class="lab-stats">
+                    <div><span class="muted">episodes</span><b id="lab-episodes">0</b></div>
+                    <div><span class="muted">mean return</span><b id="lab-mean">&ndash;</b></div>
+                </div>
+                <canvas id="lab-spark" class="spark" aria-label="Recent episode returns"></canvas>
+                <div class="obs" id="lab-obs" aria-label="Lane 0 observation"></div>
+            </aside>
+        </div>
+    </section>
+
+    <section id="train" class="section">
+        <div class="section-head">
+            <p class="eyebrow">03 &middot; Train with Oniro</p>
+            <h2>Now learn it. In the same tab.</h2>
+            <p><a href="#oniro">Oniro</a> is a Rust reinforcement-learning trainer built on Burn that
+                consumes gymnasium_rs directly. Its playgrounds train REINFORCE, PPO, SAC, a Dreamer-style
+                world model and TD-MPC2 in WebAssembly &mdash; on the CPU, or GPU-resident on WebGPU.</p>
+        </div>
+        <div class="tiers">
+            <article class="tier">
+                <header><span class="chip">CPU tier</span><span class="chip dim">NdArray &middot; bit-deterministic</span></header>
+                <h3>Train on your CPU</h3>
+                <p>Byte-exact CPU training: the same seed gives the same learning curve on every machine.</p>
+                <div class="presets" id="cpu-presets"></div>
+            </article>
+            <article class="tier gpu">
+                <header><span class="chip hot">WebGPU tier</span><span class="chip dim" id="gpu-state">checking adapter&hellip;</span></header>
+                <h3>Train GPU-resident</h3>
+                <p>Environments and learner both live on your GPU; observations never round-trip to
+                    the host. Needs a browser with WebGPU and a real adapter.</p>
+                <div class="presets"><button class="btn small primary" id="gpu-launch" type="button">Launch WebGPU playground</button></div>
+            </article>
+        </div>
+        <div class="oniro-frame" id="oniro-frame" hidden>
+            <div class="frame-bar">
+                <span id="oniro-title">Oniro playground</span>
+                <span class="frame-actions">
+                    <a id="oniro-open" href="oniro/" target="_blank" rel="noopener">Open full screen &#8599;</a>
+                    <button class="btn small ghost" id="oniro-close" type="button">Close</button>
+                </span>
+            </div>
+            <iframe id="oniro-iframe" title="Oniro training playground" allow="fullscreen"></iframe>
+        </div>
+    </section>
+
+    <section id="code" class="section">
+        <div class="section-head">
+            <p class="eyebrow">04 &middot; Use it</p>
+            <h2>The Gymnasium API, from Rust or Python.</h2>
+        </div>
+        <div class="code">
+            <div class="tabs" role="tablist">
+                <button role="tab" aria-selected="true" data-tab="rust">Rust</button>
+                <button role="tab" aria-selected="false" data-tab="python">Python</button>
+                <button role="tab" aria-selected="false" data-tab="oniro">Oniro</button>
+            </div>
+<pre data-panel="rust"><code><span class="k">use</span> gymnasium::{<span class="t">Env</span>, envs::{<span class="t">CartPoleConfig</span>, <span class="t">CartPoleEnv</span>}};
+
+<span class="k">let mut</span> env = <span class="t">CartPoleEnv</span>::new(<span class="t">CartPoleConfig</span>::default().with_seed(<span class="n">42</span>))?;
+<span class="k">let</span> reset = env.reset()?;
+<span class="k">let</span> step = env.step(<span class="t">CartPoleEnv</span>::action(<span class="n">1</span>)?)?;
+println!(<span class="s">"reward={} terminated={}"</span>, step.reward, step.terminated);</code></pre>
+<pre data-panel="python" hidden><code><span class="k">import</span> gymnasium_rs
+
+env = gymnasium_rs.make(<span class="s">"rs/classic_control/pendulum"</span>, gravity=<span class="n">5.0</span>)
+observation, info = env.reset(seed=<span class="n">42</span>)
+observation, reward, terminated, truncated, info = env.step([<span class="n">0.5</span>])
+env.set_params({<span class="s">"gravity"</span>: <span class="n">8.0</span>})
+vec = gymnasium_rs.make_vec(<span class="s">"rs/classic_control/point_mass"</span>, num_envs=<span class="n">1024</span>)</code></pre>
+<pre data-panel="oniro" hidden><code><span class="c"># Train on gymnasium_rs environments with Oniro</span>
+cargo run -p oniro_cli -- default-config
+cargo run -p oniro_cli -- run --config examples/run.toml
+<span class="c"># GPU-resident collection and training</span>
+cargo run --release -p oniro_cli --features wedge -- run --config &lt;tier-gpu.toml&gt;</code></pre>
+        </div>
+        <div class="stack" aria-label="Architecture">
+            <div class="layer"><b>gymnasium_core</b><span>env, space, vector, wrapper, dataset and backend contracts</span></div>
+            <div class="layer"><b>gymnasium_envs</b><span>native environments, scenes, parameters, resident WGPU kernels</span></div>
+            <div class="layer"><b>gymnasium</b><span>facade crate</span></div>
+            <div class="layer split"><b>CLI &middot; TUI &middot; Python &middot; this page</b><span>adapters</span></div>
+            <div class="layer oniro" id="oniro"><b>Oniro</b><span>trainers, replay, world models, checkpoints &mdash; built on Burn</span></div>
+        </div>
+    </section>
+</main>
+
+<footer class="foot">
+    <p>gymnasium_rs is pre-release. Environments on this page are the host (CPU) catalog; the WebGPU
+        playground uses the resident kernels. Dual-licensed MIT / Apache-2.0.</p>
+    <p class="muted" id="build-info">&nbsp;</p>
+</footer>
+
+<script type="module" src="./app.js"></script>
+</body>
+</html>
