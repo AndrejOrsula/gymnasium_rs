@@ -22,11 +22,12 @@ on:
   workflow_dispatch:
 
 concurrency:
-  group: "${{ github.workflow }} @ ${{ github.event.pull_request.head.label || github.head_ref || github.ref }}"
+  # Keyed by event too, so a dev push never cancels an in-flight manual publication.
+  group: "${{ github.workflow }} @ ${{ github.event_name }} @ ${{ github.event.pull_request.head.label || github.head_ref || github.ref }}"
   cancel-in-progress: true
 
 # Every job is read-only. Publication authenticates with a deploy key scoped to
-# the public AndrejOrsula/gymnasium_rs repository, not with the workflow token.
+# the Pages repository AndrejOrsula/gymnasium_rs, not with the workflow token.
 permissions:
   contents: read
 
@@ -38,13 +39,16 @@ env:
   # Playwright 1.63.0, Ubuntu Noble, Linux AMD64; browsers and OS libraries included.
   BROWSER_IMAGE: mcr.microsoft.com/playwright@sha256:bc6ab0d6d44ff4826e4cb8c1e6d801e185bfc42bb0753f8e2a30efc70db054c7
 
-# Each event runs exactly one job and stores no artifacts. Eligible dev runs
-# build, check and publish together; everything else only builds and checks.
+# Each event runs exactly one job and stores no artifacts. Publication is manual:
+# a workflow_dispatch on dev builds, checks and publishes together (every publish
+# adds a full site snapshot to the Pages branch history, so ordinary pushes do
+# not publish). Every other event only builds and checks:
+#   gh workflow run pages.yml --ref dev -R AndrejOrsula/gymnasium_rs
 jobs:
   build:
     if: >-
       ${{ !(github.repository == 'AndrejOrsula/gymnasium_rs' &&
-            (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+            github.event_name == 'workflow_dispatch' &&
             github.ref == 'refs/heads/dev') &&
           (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) }}
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
@@ -93,6 +97,9 @@ jobs:
           echo "RUSTUP_HOME=$rust_home/rustup" >> "$GITHUB_ENV"
           echo "DEMO_TARGET_DIR=$RUNNER_WORKSPACE/pages-target" >> "$GITHUB_ENV"
           echo "$rust_home/cargo/bin" >> "$GITHUB_PATH"
+          # Per-run scratch for the site, browser evidence and Playwright: other
+          # workflows on these hosts leave their own files under RUNNER_TEMP.
+          echo "PAGES_WORK=$RUNNER_TEMP/gymnasium-rs-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT" >> "$GITHUB_ENV"
       - &install-rust
         name: Install pinned Rust and WASM target
         uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable, 2026-09-08
@@ -112,7 +119,7 @@ jobs:
         run: cargo test --locked --release
       - &build-site
         name: Build the site
-        run: gymnasium_rs/web/build_site.sh --output "$RUNNER_TEMP/site"
+        run: gymnasium_rs/web/build_site.sh --output "$PAGES_WORK/site"
       # Two containers from one pinned image: the first installs the pinned
       # playwright-core package (host networking, as the default bridge may lack
       # DNS), the second runs the check with no network at all.
@@ -120,8 +127,8 @@ jobs:
         name: Check the site in headless Chromium
         run: |
           set -euo pipefail
-          evidence="$RUNNER_TEMP/site-browser-evidence"
-          playwright="$RUNNER_TEMP/site-browser-playwright"
+          evidence="$PAGES_WORK/browser-evidence"
+          playwright="$PAGES_WORK/playwright"
           rm -rf "$evidence" "$playwright"
           mkdir -p "$evidence" "$playwright"
           docker pull --quiet "$BROWSER_IMAGE"
@@ -132,7 +139,7 @@ jobs:
             "$BROWSER_IMAGE" \
             npm install --silent --no-audit --no-fund --no-update-notifier --prefix /pw "playwright-core@$PLAYWRIGHT_VERSION"
           docker run --rm --init --network none --shm-size=1g --user "$(id -u):$(id -g)" --env HOME=/tmp \
-            --volume "$RUNNER_TEMP/site:/site:ro" --volume "$PWD/gymnasium_rs/web:/web:ro" \
+            --volume "$PAGES_WORK/site:/site:ro" --volume "$PWD/gymnasium_rs/web:/web:ro" \
             --volume "$playwright:/pw:ro" --volume "$evidence:/evidence" "$BROWSER_IMAGE" \
             node /web/check_site.mjs /site --playwright /pw/node_modules/playwright-core/index.mjs --evidence /evidence
       # The check report is printed above. Name the evidence files in the log;
@@ -142,10 +149,20 @@ jobs:
         if: ${{ failure() }}
         run: |
           set -eu
-          evidence="$RUNNER_TEMP/site-browser-evidence"
+          evidence="$PAGES_WORK/browser-evidence"
           [ -d "$evidence" ] || { echo "no browser evidence directory"; exit 0; }
           echo "browser evidence (not uploaded; CI stores no artifacts):"
           find "$evidence" -type f -printf '%10s  %P\n' | sort -k2
+      - &clean-work
+        name: Remove per-run scratch
+        if: ${{ always() && env.PAGES_WORK != '' }}
+        run: |
+          set -eu
+          rm -rf -- "$PAGES_WORK"
+          if [ -e "$PAGES_WORK" ]; then
+            echo "could not remove $PAGES_WORK" >&2
+            exit 1
+          fi
 
   # The source repository stays private. Pages serves the AndrejOrsula/gymnasium_rs
   # repository from its `docs` branch root, so that branch receives only the built
@@ -154,7 +171,7 @@ jobs:
   publish:
     if: >-
       ${{ github.repository == 'AndrejOrsula/gymnasium_rs' &&
-          (github.event_name == 'push' || github.event_name == 'workflow_dispatch') &&
+          github.event_name == 'workflow_dispatch' &&
           github.ref == 'refs/heads/dev' }}
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
     timeout-minutes: 120
@@ -176,7 +193,7 @@ jobs:
       - name: Push the site to the public Pages branch
         env:
           SOURCE_REVISION: ${{ github.sha }}
-          SITE_DIR: ${{ runner.temp }}/site
+          SITE_DIR: ${{ env.PAGES_WORK }}/site
           PAGES_REMOTE: git@github.com:AndrejOrsula/gymnasium_rs.git
           PAGES_BRANCH: docs
           PAGES_DEPLOY_KEY: ${{ secrets.PAGES_DEPLOY_KEY }}
@@ -193,7 +210,8 @@ jobs:
           trap 'rm -rf "$work"' EXIT
           site="$work/site"
 
-          # Deploy key with write access to the public repository only; pin
+          # Deploy key with write access to the Pages repository only (rulesets
+          # confine it to the docs branch there); pin
           # GitHub's published ed25519 host key instead of trusting on first use.
           (umask 077 && printf '%s\n' "$PAGES_DEPLOY_KEY" > "$work/deploy_key")
           printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' \
@@ -262,3 +280,4 @@ jobs:
             exit 1
           fi
           echo "Published $published ($expected files) from $SOURCE_REVISION"
+      - *clean-work

@@ -72,6 +72,17 @@ struct Lane {
     obs: Vec<f32>,
     episode_return: f32,
     episode_steps: u64,
+    /// Completed episodes and the sum of their returns since the last swarm reset.
+    completed: u32,
+    return_sum: f64,
+}
+
+/// One axis of [`Swarm::sweep`]: a Dynamic `F64` parameter and the range its cells cover.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct SweepAxis<'a> {
+    pub name: &'a str,
+    pub low: f64,
+    pub high: f64,
 }
 
 /// A batch of independent environments of one catalog row.
@@ -82,6 +93,7 @@ pub struct Swarm {
     schema: ParamSchema,
     max_episode_steps: Option<u64>,
     lanes: Vec<Lane>,
+    seed: u64,
     rng: SplitMix64,
     total_steps: u64,
     episodes: u64,
@@ -123,6 +135,8 @@ impl Swarm {
                 obs: Vec::new(),
                 episode_return: 0.0,
                 episode_steps: 0,
+                completed: 0,
+                return_sum: 0.0,
             };
             lane.reset()?;
             built.push(lane);
@@ -134,6 +148,7 @@ impl Swarm {
             env_id,
             domain,
             lanes: built,
+            seed,
             rng: SplitMix64(seed ^ 0x9E37_79B9_7F4A_7C15),
             total_steps: 0,
             episodes: 0,
@@ -196,6 +211,8 @@ impl Swarm {
                 }
                 self.recent_returns.push_back(lane.episode_return);
                 self.episodes += 1;
+                lane.completed += 1;
+                lane.return_sum += f64::from(lane.episode_return);
                 lane.reset()?;
             }
         }
@@ -206,6 +223,8 @@ impl Swarm {
     pub fn reset(&mut self) -> GymnasiumResult<()> {
         for lane in &mut self.lanes {
             lane.reset()?;
+            lane.completed = 0;
+            lane.return_sum = 0.0;
         }
         self.total_steps = 0;
         self.episodes = 0;
@@ -230,21 +249,101 @@ impl Swarm {
 
     /// Give each lane its own values for every Dynamic `F64` field, drawn uniformly from the
     /// schema's default randomization range. `spread` in `[0, 1]` shrinks that range around the
-    /// default, so 0 restores the defaults.
-    pub fn randomize(&mut self, spread: f64) -> GymnasiumResult<()> {
+    /// default, so 0 restores the defaults. Draws depend only on the swarm seed and `roll`, so a
+    /// `(spread, roll)` pair always reproduces the same lanes.
+    pub fn randomize(&mut self, spread: f64, roll: u64) -> GymnasiumResult<()> {
         let spread = spread.clamp(0.0, 1.0);
+        let mut rng = SplitMix64(
+            self.seed ^ 0xD1B5_4A32_D192_ED03 ^ roll.wrapping_mul(0x9E37_79B9_7F4A_7C15),
+        );
         for index in 0..self.lanes.len() {
             let mut map = BTreeMap::new();
             for field in self.schema.searchable_fields() {
                 let (low, high) = field.default_range;
                 let low = field.default + (low - field.default) * spread;
                 let high = field.default + (high - field.default) * spread;
-                let value = low + (high - low) * self.rng.unit();
+                let value = low + (high - low) * rng.unit();
                 map.insert(field.name.to_owned(), InfoValue::F64(value));
             }
             self.lanes[index].set_params(&map)?;
         }
         Ok(())
+    }
+
+    /// Lay the lanes out as a square grid over two Dynamic `F64` parameters: lane `i` takes the
+    /// centre of x cell `i % side` and y cell `i / side`, spaced geometrically for log-scale
+    /// fields. Every other searchable parameter returns to its default, then all lanes and
+    /// statistics reset. Returns the grid side.
+    pub fn sweep(&mut self, x: &SweepAxis, y: &SweepAxis) -> GymnasiumResult<usize> {
+        let side = self.lanes.len().isqrt();
+        if side * side != self.lanes.len() {
+            return Err(GymnasiumError::ValueError(format!(
+                "a sweep needs a square lane count, got {}",
+                self.lanes.len()
+            )));
+        }
+        if x.name == y.name {
+            return Err(GymnasiumError::ValueError(format!(
+                "sweep axes must differ, both are {:?}",
+                x.name
+            )));
+        }
+        let x_log = self.sweep_axis_is_log(x)?;
+        let y_log = self.sweep_axis_is_log(y)?;
+        self.randomize(0.0, 0)?;
+        for index in 0..self.lanes.len() {
+            let map = BTreeMap::from([
+                (
+                    x.name.to_owned(),
+                    InfoValue::F64(axis_value(x, x_log, index % side, side)),
+                ),
+                (
+                    y.name.to_owned(),
+                    InfoValue::F64(axis_value(y, y_log, index / side, side)),
+                ),
+            ]);
+            self.lanes[index].set_params(&map)?;
+        }
+        self.reset()?;
+        Ok(side)
+    }
+
+    /// Whether `axis` names a searchable (Dynamic `F64`) field with log scale; errors for any
+    /// other field or an empty or non-finite range. Domain checks stay with the environment.
+    fn sweep_axis_is_log(&self, axis: &SweepAxis) -> GymnasiumResult<bool> {
+        let field = self
+            .schema
+            .searchable_fields()
+            .find(|field| field.name == axis.name)
+            .ok_or_else(|| {
+                GymnasiumError::ValueError(format!(
+                    "{:?} is not a Dynamic f64 parameter of {}",
+                    axis.name, self.env_id
+                ))
+            })?;
+        let log = field.scale.as_str() == "log";
+        if !(axis.low.is_finite() && axis.high.is_finite() && axis.low < axis.high)
+            || (log && axis.low <= 0.0)
+        {
+            return Err(GymnasiumError::ValueError(format!(
+                "invalid sweep range {}..{} for {:?}",
+                axis.low, axis.high, axis.name
+            )));
+        }
+        Ok(log)
+    }
+
+    /// Mean completed-episode return of each lane since the last reset; `None` before a lane's
+    /// first episode ends.
+    pub fn lane_mean_returns(&self) -> impl ExactSizeIterator<Item = Option<f32>> + '_ {
+        self.lanes.iter().map(|lane| {
+            (lane.completed > 0).then(|| (lane.return_sum / f64::from(lane.completed)) as f32)
+        })
+    }
+
+    /// Completed episodes of each lane since the last reset.
+    pub fn lane_episodes(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
+        self.lanes.iter().map(|lane| lane.completed)
     }
 
     /// Current value of one parameter on one lane.
@@ -409,6 +508,16 @@ impl Lane {
             LaneEnv::Discrete(env) => env.set_params_map(map),
             LaneEnv::Continuous(env) => env.set_params_map(map),
         }
+    }
+}
+
+/// Centre of `cell` out of `side` cells along `axis`.
+fn axis_value(axis: &SweepAxis, log: bool, cell: usize, side: usize) -> f64 {
+    let t = (cell as f64 + 0.5) / side as f64;
+    if log {
+        (axis.low.ln() + t * (axis.high / axis.low).ln()).exp()
+    } else {
+        axis.low + t * (axis.high - axis.low)
     }
 }
 
@@ -719,13 +828,85 @@ impl WebSwarm {
         self.inner.set_param(name, value).map_err(|e| js_error(&e))
     }
 
-    pub fn randomize(&mut self, spread: f64) -> Result<(), JsError> {
-        self.inner.randomize(spread).map_err(|e| js_error(&e))
+    /// See [`Swarm::randomize`]; `roll` is a JavaScript integer below 2^53.
+    pub fn randomize(&mut self, spread: f64, roll: f64) -> Result<(), JsError> {
+        if !(roll.is_finite()
+            && roll >= 0.0
+            && roll.fract() == 0.0
+            && roll < 9_007_199_254_740_992.0)
+        {
+            return Err(JsError::new(&format!(
+                "roll must be a non-negative integer, got {roll}"
+            )));
+        }
+        self.inner
+            .randomize(spread, roll as u64)
+            .map_err(|e| js_error(&e))
     }
 
     /// Lane 0's current value of `name`, or NaN when unknown.
     pub fn param(&self, name: &str) -> f64 {
         self.inner.param(0, name).unwrap_or(f64::NAN)
+    }
+
+    /// `lane`'s current value of `name`, or NaN when unknown.
+    #[wasm_bindgen(js_name = laneParam)]
+    pub fn lane_param(&self, lane: u32, name: &str) -> f64 {
+        self.inner.param(lane as usize, name).unwrap_or(f64::NAN)
+    }
+
+    /// Grid the lanes over two parameters; see [`Swarm::sweep`]. Returns the grid side.
+    #[allow(clippy::too_many_arguments)]
+    pub fn sweep(
+        &mut self,
+        x: &str,
+        x_low: f64,
+        x_high: f64,
+        y: &str,
+        y_low: f64,
+        y_high: f64,
+    ) -> Result<u32, JsError> {
+        let side = self
+            .inner
+            .sweep(
+                &SweepAxis {
+                    name: x,
+                    low: x_low,
+                    high: x_high,
+                },
+                &SweepAxis {
+                    name: y,
+                    low: y_low,
+                    high: y_high,
+                },
+            )
+            .map_err(|e| js_error(&e))?;
+        Ok(side as u32)
+    }
+
+    /// Each lane's mean completed-episode return since the last reset, NaN before its first.
+    #[wasm_bindgen(js_name = laneMeanReturns)]
+    pub fn lane_mean_returns(&self) -> Vec<f32> {
+        self.inner
+            .lane_mean_returns()
+            .map(|mean| mean.unwrap_or(f32::NAN))
+            .collect()
+    }
+
+    /// Each lane's completed episodes since the last reset.
+    #[wasm_bindgen(js_name = laneEpisodes)]
+    pub fn lane_episodes(&self) -> Vec<u32> {
+        self.inner.lane_episodes().collect()
+    }
+
+    /// One lane's current frame, packed like [`WebSwarm::scenes`] with a count of 1.
+    #[wasm_bindgen(js_name = sceneOf)]
+    pub fn scene_of(&mut self, lane: u32) -> Result<js_sys::Float32Array, JsError> {
+        self.packed.clear();
+        self.packed.push(1.0);
+        let scene = self.inner.scene(lane as usize).map_err(|e| js_error(&e))?;
+        pack_scene(&scene, &mut self.packed);
+        Ok(js_sys::Float32Array::from(self.packed.as_slice()))
     }
 }
 
@@ -779,7 +960,7 @@ mod tests {
         for lane in 0..4 {
             assert_eq!(swarm.param(lane, "length"), Some(0.9));
         }
-        swarm.randomize(1.0).unwrap();
+        swarm.randomize(1.0, 0).unwrap();
         let field = swarm
             .schema()
             .fields()
@@ -790,9 +971,107 @@ mod tests {
             let value = swarm.param(lane, "length").unwrap();
             assert!((field.default_range.0..=field.default_range.1).contains(&value));
         }
-        swarm.randomize(0.0).unwrap();
+        swarm.randomize(0.0, 5).unwrap();
         assert_eq!(swarm.param(0, "length"), Some(field.default));
         assert!(swarm.set_param("no_such_param", 1.0).is_err());
+    }
+
+    #[test]
+    fn randomize_rolls_are_reproducible_and_distinct() {
+        let lengths = |swarm: &Swarm| -> Vec<f64> {
+            (0..4)
+                .map(|lane| swarm.param(lane, "length").unwrap())
+                .collect()
+        };
+        let mut a = Swarm::new("cartpole", 4, 11).unwrap();
+        let mut b = Swarm::new("cartpole", 4, 11).unwrap();
+        a.randomize(1.0, 3).unwrap();
+        b.randomize(1.0, 1).unwrap();
+        assert_ne!(lengths(&a), lengths(&b));
+        b.randomize(1.0, 3).unwrap();
+        assert_eq!(lengths(&a), lengths(&b));
+        // Stepping with random actions does not disturb later parameter draws.
+        for _ in 0..10 {
+            a.step(&Policy::Random).unwrap();
+        }
+        let before = lengths(&a);
+        a.randomize(1.0, 3).unwrap();
+        assert_eq!(lengths(&a), before);
+    }
+
+    #[test]
+    fn sweep_lays_out_a_grid_and_tracks_lane_statistics() {
+        let mut swarm = Swarm::new("mountaincar", 16, 5).unwrap();
+        swarm.randomize(1.0, 2).unwrap();
+        let x = SweepAxis {
+            name: "force",
+            low: 0.0005,
+            high: 0.005,
+        };
+        let y = SweepAxis {
+            name: "gravity",
+            low: 0.001,
+            high: 0.005,
+        };
+        assert_eq!(swarm.sweep(&x, &y).unwrap(), 4);
+        // `force` is log-scale: cell centres are geometric; `gravity` is linear.
+        let force = |lane| swarm.param(lane, "force").unwrap();
+        let gravity = |lane| swarm.param(lane, "gravity").unwrap();
+        let ratio = (0.005_f64 / 0.0005).powf(1.0 / 4.0);
+        assert!((force(0) - 0.0005 * ratio.sqrt()).abs() < 1e-12);
+        assert!((force(1) / force(0) - ratio).abs() < 1e-9);
+        assert_eq!(force(4).to_bits(), force(0).to_bits());
+        assert!((gravity(0) - 0.0015).abs() < 1e-12);
+        assert!((gravity(15) - 0.0045).abs() < 1e-12);
+        assert_eq!(gravity(3).to_bits(), gravity(0).to_bits());
+        // Fields off the axes return to their defaults.
+        let goal = swarm
+            .schema()
+            .fields()
+            .iter()
+            .find(|field| field.name == "goal_position")
+            .unwrap()
+            .default;
+        assert!((0..16).all(|lane| swarm.param(lane, "goal_position") == Some(goal)));
+
+        assert!(swarm.lane_mean_returns().all(|mean| mean.is_none()));
+        let limit = swarm.max_episode_steps.unwrap();
+        for _ in 0..limit {
+            swarm.step(&Policy::Controller).unwrap();
+        }
+        assert!(swarm.lane_episodes().all(|episodes| episodes >= 1));
+        let means: Vec<f32> = swarm.lane_mean_returns().map(Option::unwrap).collect();
+        assert!(means.iter().all(|mean| (-200.0..0.0).contains(mean)));
+        // Strong engine, weak gravity escapes faster than weak engine, strong gravity.
+        assert!(means[3] > means[12], "{means:?}");
+        swarm.reset().unwrap();
+        assert!(swarm.lane_episodes().all(|episodes| episodes == 0));
+    }
+
+    #[test]
+    fn sweep_refuses_bad_axes() {
+        let mut square = Swarm::new("pendulum", 4, 0).unwrap();
+        let axis = |name, low, high| SweepAxis { name, low, high };
+        let mass = axis("mass", 0.5, 2.0);
+        assert!(square.sweep(&mass, &mass).is_err());
+        assert!(square.sweep(&mass, &axis("no_such", 0.0, 1.0)).is_err());
+        assert!(square.sweep(&mass, &axis("length", 2.0, 1.0)).is_err());
+        assert!(
+            square.sweep(&mass, &axis("length", 0.0, 1.0)).is_err(),
+            "log axis at zero"
+        );
+        assert!(square.sweep(&mass, &axis("length", 0.5, f64::NAN)).is_err());
+        assert!(square.sweep(&mass, &axis("gravity", 5.0, 15.0)).is_ok());
+        let mut oblong = Swarm::new("pendulum", 6, 0).unwrap();
+        assert!(oblong.sweep(&mass, &axis("gravity", 5.0, 15.0)).is_err());
+        let mut cartpole = Swarm::new("cartpole", 4, 0).unwrap();
+        let length = axis("length", 0.25, 1.0);
+        assert!(
+            cartpole
+                .sweep(&length, &axis("sutton_barto_reward", 0.0, 1.0))
+                .is_err(),
+            "bool fields are not sweepable"
+        );
     }
 
     #[test]

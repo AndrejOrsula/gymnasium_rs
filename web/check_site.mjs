@@ -1,6 +1,7 @@
 // Headless browser check for a built demo site (web/build_site.sh output).
 //
 //   node web/check_site.mjs SITE_DIR [--evidence DIR] [--playwright MODULE] [--browser PATH]
+//                                    [--social-card OUT.png]
 //
 // Serves SITE_DIR under /gymnasium_rs/ (the Pages project path, so absolute-path
 // mistakes fail here), then drives Chromium through the landing page, the swarm
@@ -8,6 +9,9 @@
 // not merely on load events, and writes screenshots plus report.json to the
 // evidence directory. Software rendering in CI proves page behavior only; it is
 // not GPU evidence, so the WebGPU page is only required to load without faults.
+//
+// --social-card captures the hero at 1200x630 in the page's deterministic `?still=` mode and
+// writes OUT.png (web/site/assets/social-card.png is produced this way); no checks run.
 
 import { createServer } from "node:http";
 import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
@@ -22,6 +26,7 @@ const siteDir = resolve(args.find((a, i) => !a.startsWith("--") && !(i > 0 && ar
 const evidence = resolve(opt("--evidence", "site-evidence"));
 const playwrightModule = opt("--playwright", "playwright-core");
 const browserPath = opt("--browser", undefined);
+const socialCard = opt("--social-card", undefined);
 const BASE = "/gymnasium_rs/";
 
 const TYPES = {
@@ -65,7 +70,7 @@ const server = createServer(async (req, res) => {
 });
 await new Promise((ok) => server.listen(0, "127.0.0.1", ok));
 const origin = `http://127.0.0.1:${server.address().port}`;
-await mkdir(evidence, { recursive: true });
+if (!socialCard) await mkdir(evidence, { recursive: true });
 
 const { chromium } = await import(playwrightModule);
 const browser = await chromium.launch({
@@ -102,6 +107,18 @@ const painted = (page, selector) =>
     for (let i = 3; i < data.length; i += 4) if (data[i] > 16) n++;
     return n;
   }, selector);
+
+if (socialCard) {
+  const card = await browser.newPage({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
+  await card.goto(origin + BASE + "?still=240", { waitUntil: "load" });
+  await card.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await card.evaluate(() => document.fonts.ready);
+  await card.screenshot({ path: resolve(socialCard), animations: "disabled", caret: "hide" });
+  await browser.close();
+  server.close();
+  console.log(`wrote ${resolve(socialCard)}`);
+  process.exit(0);
+}
 
 try {
   // ------------------------------------------------------------ landing page
@@ -177,12 +194,100 @@ try {
   await page.waitForTimeout(300);
   check("parameter slider writes are accepted", faults(log).length === 0, faults(log).join(" | "));
 
+  // The address bar follows the lab; a fresh page opened on that link restores it.
+  await page.waitForTimeout(300);
+  const labLink = await page.evaluate(() => location.href);
+  check("lab changes are mirrored into a share link", /#lab\?env=pendulum&lanes=16&policy=manual/.test(labLink), labLink);
+
+  // ------------------------------------------------------------ robustness map
+  await page.locator("#map").scrollIntoViewIfNeeded();
+  for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "mountaincarcontinuous", "pointmass"]) {
+    await page.selectOption("#map-env", env);
+    await page.waitForTimeout(600);
+    const progress = await page.textContent("#map-progress");
+    const axes = await page.evaluate(() => [document.getElementById("map-x").value, document.getElementById("map-y").value]);
+    check(`map sweeps ${env}`, /simulating|every cell scored/.test(progress) && axes[0] && axes[0] !== axes[1], `${axes.join(" x ")}: ${progress}`);
+  }
+  await page.selectOption("#map-env", "mountaincar");
+  await page.waitForFunction(() => /every cell scored/.test(document.getElementById("map-progress").textContent), null, { timeout: 60000 });
+  const box = await page.locator("#map-canvas").boundingBox();
+  await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.3);
+  await page.waitForTimeout(400);
+  const readout = await page.textContent("#map-readout");
+  check("mountain car map scores every cell", /episodes\)/.test(await page.textContent("#map-progress")), await page.textContent("#map-progress"));
+  check("hovering a cell reports its parameters and return", /force = .* gravity = .* over \d+ ep\./.test(readout), readout);
+  const mapPixels = await painted(page, "#map-canvas");
+  const insetPixels = await painted(page, "#map-inset");
+  check("map and inset paint", mapPixels > 50000 && insetPixels > 500, `${mapPixels} / ${insetPixels} px`);
+  await page.locator(".map").screenshot({ path: join(evidence, "05-map.png") });
+  await page.selectOption("#map-y", "goal_position");
+  await page.waitForTimeout(200);
+  const mapLink = await page.evaluate(() => location.href);
+  check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=wide&policy=controller/.test(mapLink), mapLink);
+
   await page.locator("#train").scrollIntoViewIfNeeded();
   await page.waitForTimeout(500);
-  await page.screenshot({ path: join(evidence, "05-train.png") });
+  await page.screenshot({ path: join(evidence, "06-train.png") });
   await page.locator("#code").scrollIntoViewIfNeeded();
-  await page.screenshot({ path: join(evidence, "06-code.png") });
+  await page.screenshot({ path: join(evidence, "07-code.png") });
   check("landing page has no console errors or failed requests", faults(log).length === 0, faults(log).join(" | "));
+  const links = await page.$$eval("a[href^='http']", (as) => as.map((a) => a.href));
+  check("no links to the private source repository", links.every((href) => !/github\.com\/AndrejOrsula\/gymnasium_rs/i.test(href)), links.join(" "));
+  const meta = await page.evaluate(() =>
+    Object.fromEntries(
+      ["og:image", "og:url", "twitter:card"].map((k) => [k, document.querySelector(`meta[property="${k}"],meta[name="${k}"]`)?.content]),
+    ),
+  );
+  const cardResponse = await page.request.get(origin + BASE + "social-card.png");
+  const cardBytes = await cardResponse.body();
+  const cardSize = cardBytes.length > 24 ? [cardBytes.readUInt32BE(16), cardBytes.readUInt32BE(20)] : [0, 0];
+  check(
+    "social preview metadata points at a 1200x630 card",
+    meta["og:image"] === "https://andrejorsula.github.io/gymnasium_rs/social-card.png" && meta["twitter:card"] === "summary_large_image" &&
+      cardResponse.ok() && cardSize[0] === 1200 && cardSize[1] === 630,
+    `${JSON.stringify(meta)} card ${cardResponse.status()} ${cardSize.join("x")}`,
+  );
+
+  // ------------------------------------------------------------ share links restore state
+  const restored = await browser.newPage({ viewport: { width: 1440, height: 900 } });
+  const rlog = watch(restored, "share-links");
+  await restored.goto(origin + BASE + "?visit=1#lab?env=acrobot&lanes=256&policy=random&view=ghost&speed=4&spread=50&roll=3&p.gravity=12", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await restored.waitForTimeout(500);
+  const labState = await restored.evaluate(() => ({
+    id: document.getElementById("lab-id").textContent,
+    env: document.getElementById("lab-env").value,
+    speed: document.getElementById("lab-speed-out").textContent,
+    spread: document.getElementById("lab-spread-out").textContent,
+    view: document.querySelector("#lab-view [aria-checked=true]").textContent,
+    policy: document.querySelector("#lab-policy [aria-checked=true]").textContent,
+    gravity: [...document.querySelectorAll("#lab-params .param")].find((p) => p.querySelector(".pname").textContent === "gravity")?.querySelector("output").textContent,
+  }));
+  check(
+    "a lab link restores its setup",
+    labState.env === "acrobot" && /× 256/.test(labState.id) && labState.speed === "4×" && labState.spread === "50%" &&
+      labState.view === "Ghost overlay" && labState.policy === "Random" && labState.gravity === "12",
+    JSON.stringify(labState),
+  );
+  // The same (spread, roll) pair must reproduce the same lanes.
+  const lanesA = await restored.evaluate(() => [0, 1, 2].map((i) => window.__lab.swarm.laneParam(i, "link_length_1")));
+  await restored.goto(origin + BASE + "?visit=2#lab?env=acrobot&lanes=256&spread=50&roll=3", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  const lanesB = await restored.evaluate(() => [0, 1, 2].map((i) => window.__lab.swarm.laneParam(i, "link_length_1")));
+  check("a lab link reproduces its randomized lanes", JSON.stringify(lanesA) === JSON.stringify(lanesB) && new Set(lanesA).size === 3, `${lanesA} / ${lanesB}`);
+  await restored.goto(origin + BASE + "?visit=3#map?env=pendulum&x=length&y=gravity&range=default&policy=random", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await restored.waitForTimeout(500);
+  const mapState = await restored.evaluate(() => [
+    document.getElementById("map-env").value,
+    document.getElementById("map-x").value,
+    document.getElementById("map-y").value,
+    document.querySelector("#map-range [aria-checked=true]").textContent,
+    document.querySelector("#map-policy [aria-checked=true]").textContent,
+  ]);
+  check("a map link restores its setup", mapState.join("|") === "pendulum|length|gravity|Randomization range|Random", mapState.join("|"));
+  check("share-link pages have no errors", faults(rlog).length === 0, faults(rlog).join(" | "));
+  await restored.close();
 
   // ------------------------------------------------------------ mobile layout
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
@@ -192,7 +297,7 @@ try {
   await mobile.waitForTimeout(1500);
   const overflow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   check("mobile layout has no horizontal overflow", overflow <= 1, `${overflow}px`);
-  await mobile.screenshot({ path: join(evidence, "07-mobile.png") });
+  await mobile.screenshot({ path: join(evidence, "08-mobile.png") });
   check("mobile page has no errors", faults(mlog).length === 0, faults(mlog).join(" | "));
   await mobile.close();
 
@@ -202,7 +307,7 @@ try {
   const oresp = await oniro.goto(origin + BASE + "oniro/?algo=ppo&env=cartpole&seed=1&go=1", { waitUntil: "load" });
   check("Oniro CPU playground responds 200", oresp?.status() === 200, String(oresp?.status()));
   await oniro.waitForTimeout(20000);
-  await oniro.screenshot({ path: join(evidence, "08-oniro-cpu.png") });
+  await oniro.screenshot({ path: join(evidence, "09-oniro-cpu.png") });
   const ofaults = faults(olog).filter((l) => !/WebGPU|webgpu|adapter/i.test(l));
   check("Oniro CPU playground trains without faults", ofaults.length === 0, ofaults.join(" | "));
   await oniro.close();
@@ -213,7 +318,7 @@ try {
   const gresp = await gpu.goto(origin + BASE + "oniro-gpu/", { waitUntil: "load" });
   check("Oniro WebGPU playground responds 200", gresp?.status() === 200, String(gresp?.status()));
   await gpu.waitForTimeout(8000);
-  await gpu.screenshot({ path: join(evidence, "09-oniro-gpu.png") });
+  await gpu.screenshot({ path: join(evidence, "10-oniro-gpu.png") });
   const gfaults = glog.filter((l) => /^(pageerror|requestfailed|http [45])/.test(l) && !/favicon/.test(l));
   check("Oniro WebGPU page loads without page faults", gfaults.length === 0, gfaults.join(" | "));
   await gpu.close();

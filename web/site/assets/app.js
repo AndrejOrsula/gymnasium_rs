@@ -3,13 +3,14 @@
 // Every environment frame comes from `Swarm.scenes()`, a flat Float32Array documented on
 // `pack_scene` in src/lib.rs. Coordinates are normalized to [-1, 1] with +y up.
 
+// `map` holds the robustness map's default axes and the return range its colour scale spans.
 const ENV_INFO = {
-  cartpole: { title: "CartPole", action: "Discrete(2)", obs: 4, blurb: "Balance a pole on a cart by pushing left or right." },
-  mountaincar: { title: "MountainCar", action: "Discrete(3)", obs: 2, blurb: "An underpowered car must rock itself out of a valley." },
-  acrobot: { title: "Acrobot", action: "Discrete(3)", obs: 6, blurb: "Swing a two-link arm above the bar using only the elbow." },
-  pendulum: { title: "Pendulum", action: "Box(-2, 2, (1,))", obs: 3, blurb: "Swing a pendulum upright and hold it there." },
-  mountaincarcontinuous: { title: "MountainCarContinuous", action: "Box(-1, 1, (1,))", obs: 2, blurb: "Mountain car with a continuous throttle and an energy cost." },
-  pointmass: { title: "PointMass", action: "Box(2,)", obs: 4, blurb: "Thrust a drifting point mass to the origin in two dimensions." },
+  cartpole: { title: "CartPole", action: "Discrete(2)", obs: 4, blurb: "Balance a pole on a cart by pushing left or right.", map: ["gravity", "force_mag", 0, 500] },
+  mountaincar: { title: "MountainCar", action: "Discrete(3)", obs: 2, blurb: "An underpowered car must rock itself out of a valley.", map: ["force", "gravity", -200, -60] },
+  acrobot: { title: "Acrobot", action: "Discrete(3)", obs: 6, blurb: "Swing a two-link arm above the bar using only the elbow.", map: ["link_length_1", "link_mass_2", -500, -50] },
+  pendulum: { title: "Pendulum", action: "Box(-2, 2, (1,))", obs: 3, blurb: "Swing a pendulum upright and hold it there.", map: ["mass", "length", -1500, -100] },
+  mountaincarcontinuous: { title: "MountainCarContinuous", action: "Box(-1, 1, (1,))", obs: 2, blurb: "Mountain car with a continuous throttle and an energy cost.", map: ["power", "gravity", -100, 100] },
+  pointmass: { title: "PointMass", action: "Box(2,)", obs: 4, blurb: "Thrust a drifting point mass to the origin in two dimensions.", map: ["drag", "reset_radius_high", -150, -30] },
 };
 const LANE_CHOICES = [1, 16, 64, 256, 1024];
 const GRID_MAX = 64;
@@ -18,6 +19,12 @@ const GHOST_DRAW_MAX = 512;
 const SPEED_REALTIME_MAX = 16;
 const TURBO_BUDGET_MS = 10;
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+// `?still=N`: step the hero wall N frames, paint once and stop (deterministic captures).
+const STILL_FRAMES = Number(new URLSearchParams(location.search).get("still")) || 0;
+const MAP_SIDE = 32;
+// Stop stepping a map once every cell has completed this many episodes.
+const MAP_EPISODES = 3;
+const MAP_BUDGET_MS = 8;
 
 let wasm = null;
 let paused = false;
@@ -186,7 +193,7 @@ function makeWall() {
     const swarms = ids.map((id, i) => {
       if (perEnv[i] === 0) return null;
       const swarm = new wasm.Swarm(id, perEnv[i], 1000 + i * 97);
-      swarm.randomize(0.55);
+      swarm.randomize(0.55, 0);
       return swarm;
     });
     const aspects = swarms.map((swarm) => (swarm ? swarm.aspectRatio() : 1));
@@ -340,6 +347,10 @@ const lab = {
   flip: 0,
   visible: false,
   error: null,
+  // Share-link state: the (spread, roll) pair that drew the lanes, then explicit writes.
+  appliedSpread: 1,
+  roll: 0,
+  overrides: {},
 
   init() {
     const envSel = document.getElementById("lab-env");
@@ -350,36 +361,40 @@ const lab = {
       envSel.appendChild(opt);
     }
     envSel.addEventListener("change", () => this.select(envSel.value));
-    segmented("lab-lanes", LANE_CHOICES.map((n) => [String(n), n.toLocaleString("en-US")]), String(this.lanes), (v) => {
+    this.lanesSeg = segmented("lab-lanes", LANE_CHOICES.map((n) => [String(n), n.toLocaleString("en-US")]), String(this.lanes), (v) => {
       this.lanes = Number(v);
       this.rebuild();
+      share.touch("lab");
     });
-    segmented("lab-policy", [["controller", "Controller"], ["random", "Random"], ["manual", "You"]], this.policy, (v) => {
+    this.policySeg = segmented("lab-policy", [["controller", "Controller"], ["random", "Random"], ["manual", "You"]], this.policy, (v) => {
       this.policy = v;
       this.showKeys();
       if (v === "manual") document.getElementById("lab-canvas").focus({ preventScroll: true });
+      share.touch("lab");
     });
-    segmented("lab-view", [["grid", "Grid"], ["ghost", "Ghost overlay"]], this.view, (v) => {
+    this.viewSeg = segmented("lab-view", [["grid", "Grid"], ["ghost", "Ghost overlay"]], this.view, (v) => {
       this.view = v;
+      share.touch("lab");
     });
     const speed = document.getElementById("lab-speed");
     speed.addEventListener("input", () => {
-      this.speed = Number(speed.value);
-      this.turboRate = 0;
-      document.getElementById("lab-speed-out").textContent = this.speed > SPEED_REALTIME_MAX ? "max" : `${this.speed}×`;
+      this.setSpeed(Number(speed.value));
+      share.touch("lab");
     });
     const spread = document.getElementById("lab-spread");
     spread.addEventListener("input", () => {
-      this.spread = Number(spread.value) / 100;
-      document.getElementById("lab-spread-out").textContent = `${spread.value}%`;
+      this.setSpread(Number(spread.value) / 100);
+      share.touch("lab");
     });
     document.getElementById("lab-randomize").addEventListener("click", () => {
-      this.guard(() => this.swarm.randomize(this.spread));
-      this.renderParams(true);
+      this.draw(this.spread, this.roll + 1);
+      this.renderParams(this.appliedSpread > 0);
+      share.touch("lab");
     });
     document.getElementById("lab-defaults").addEventListener("click", () => {
-      this.guard(() => this.swarm.randomize(0));
+      this.draw(0, 0);
       this.renderParams(false);
+      share.touch("lab");
     });
     const canvas = document.getElementById("lab-canvas");
     const keyTarget = (e) => this.policy === "manual" && this.visible && e.key.startsWith("Arrow");
@@ -400,18 +415,75 @@ const lab = {
     this.env = id;
     document.getElementById("lab-env").value = id;
     this.rebuild();
+    share.touch("lab");
+  },
+
+  setSpeed(value) {
+    this.speed = Math.min(SPEED_REALTIME_MAX + 1, Math.max(1, Math.round(value) || 1));
+    this.turboRate = 0;
+    document.getElementById("lab-speed").value = String(this.speed);
+    document.getElementById("lab-speed-out").textContent = this.speed > SPEED_REALTIME_MAX ? "max" : `${this.speed}×`;
+  },
+
+  setSpread(value) {
+    this.spread = Math.min(1, Math.max(0, Number.isFinite(value) ? value : 1));
+    const percent = Math.round(this.spread * 100);
+    document.getElementById("lab-spread").value = String(percent);
+    document.getElementById("lab-spread-out").textContent = `${percent}%`;
+  },
+
+  // Draw every lane's parameters from `(spread, roll)`; explicit writes are discarded.
+  draw(spread, roll) {
+    this.guard(() => this.swarm.randomize(spread, roll));
+    this.appliedSpread = spread;
+    this.roll = roll;
+    this.overrides = {};
+  },
+
+  // Everything needed to rebuild this exact setup: lane seeds are fixed and draws are indexed.
+  state() {
+    const state = { env: this.env, lanes: this.lanes, policy: this.policy, view: this.view, speed: this.speed };
+    state.spread = Math.round(this.appliedSpread * 100);
+    if (this.roll) state.roll = this.roll;
+    for (const [name, value] of Object.entries(this.overrides)) state[`p.${name}`] = value;
+    return state;
+  },
+
+  apply(state) {
+    if (ENV_INFO[state.env]) this.env = state.env;
+    const lanes = Number(state.lanes);
+    if (LANE_CHOICES.includes(lanes)) this.lanes = lanes;
+    if (["controller", "random", "manual"].includes(state.policy)) this.policy = state.policy;
+    if (["grid", "ghost"].includes(state.view)) this.view = state.view;
+    if (state.speed !== undefined) this.setSpeed(Number(state.speed));
+    if (state.spread !== undefined) this.setSpread(Number(state.spread) / 100);
+    document.getElementById("lab-env").value = this.env;
+    this.lanesSeg.set(String(this.lanes));
+    this.policySeg.set(this.policy);
+    this.viewSeg.set(this.view);
+    this.rebuild();
+    const roll = Math.floor(Number(state.roll) || 0);
+    if (roll > 0 && roll < 2 ** 32) this.draw(this.spread, roll);
+    for (const [key, value] of Object.entries(state)) {
+      if (!key.startsWith("p.")) continue;
+      const name = key.slice(2);
+      this.guard(() => this.swarm.setParam(name, Number(value)));
+      if (!this.error) this.overrides[name] = Number(value);
+    }
+    this.renderParams(this.appliedSpread > 0 && this.lanes > 1 && Object.keys(this.overrides).length === 0);
+    this.showKeys();
   },
 
   rebuild() {
     if (this.swarm) this.swarm.free();
     this.swarm = new wasm.Swarm(this.env, this.lanes, 42);
-    this.swarm.randomize(this.lanes > 1 ? this.spread : 0);
+    this.draw(this.lanes > 1 ? this.spread : 0, 0);
     this.aspect = this.swarm.aspectRatio();
     this.fps = this.swarm.renderFps() || 50;
     this.error = null;
     this.acc = 0;
     document.getElementById("lab-id").textContent = `${this.swarm.envId()} × ${this.lanes.toLocaleString("en-US")}`;
-    this.renderParams(this.lanes > 1);
+    this.renderParams(this.appliedSpread > 0);
     this.showKeys();
   },
 
@@ -509,7 +581,9 @@ const lab = {
         input.checked = current >= 0.5;
         input.addEventListener("change", () => {
           this.guard(() => this.swarm.setParam(f.name, input.checked ? 1 : 0));
+          if (!this.error) this.overrides[f.name] = input.checked ? 1 : 0;
           show(this.swarm.param(f.name));
+          share.touch("lab");
         });
         row.appendChild(input);
         show(current);
@@ -526,7 +600,9 @@ const lab = {
         input.addEventListener("input", () => {
           randomized = false;
           this.guard(() => this.swarm.setParam(f.name, Number(input.value)));
+          if (!this.error) this.overrides[f.name] = Number(input.value);
           show(this.swarm.param(f.name));
+          share.touch("lab");
         });
         row.appendChild(input);
         show(current);
@@ -631,12 +707,14 @@ function formatParam(v) {
   return String(Number(v.toFixed(a < 1 ? 4 : 3)));
 }
 
+// Build a segmented radio control; returns `{ set(value) }` to select without firing `onChange`.
 function segmented(id, options, initial, onChange) {
   const host = document.getElementById(id);
-  for (const [value, label] of options) {
+  const buttons = options.map(([value, label]) => {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = label;
+    b.dataset.value = value;
     b.setAttribute("role", "radio");
     b.setAttribute("aria-checked", String(value === initial));
     b.addEventListener("click", () => {
@@ -644,7 +722,13 @@ function segmented(id, options, initial, onChange) {
       onChange(value);
     });
     host.appendChild(b);
-  }
+    return b;
+  });
+  return {
+    set(value) {
+      for (const b of buttons) b.setAttribute("aria-checked", String(b.dataset.value === value));
+    },
+  };
 }
 
 function drawSpark(canvas, values) {
@@ -684,6 +768,340 @@ function drawSpark(canvas, values) {
   ctx.fillText(hi.toFixed(0), 6, 12);
   ctx.fillText(lo.toFixed(0), 6, h - 6);
 }
+
+// ---------------------------------------------------------------- robustness map
+
+// Fail-to-succeed colour ramp for the map, in the page palette.
+const MAP_RAMP = [
+  [0, [34, 18, 58]],
+  [0.3, [122, 48, 170]],
+  [0.55, [255, 107, 97]],
+  [0.8, [255, 196, 87]],
+  [1, [140, 255, 214]],
+];
+function rampColor(t) {
+  t = Math.min(1, Math.max(0, t));
+  for (let i = 1; i < MAP_RAMP.length; i++) {
+    const [t1, c1] = MAP_RAMP[i];
+    if (t <= t1) {
+      const [t0, c0] = MAP_RAMP[i - 1];
+      const u = (t - t0) / (t1 - t0);
+      return `rgb(${c0.map((v, k) => Math.round(v + (c1[k] - v) * u)).join(",")})`;
+    }
+  }
+  return "rgb(140,255,214)";
+}
+
+const map = {
+  swarm: null,
+  env: "mountaincar",
+  x: null,
+  y: null,
+  range: "wide",
+  policy: "controller",
+  visible: false,
+  done: false,
+  hover: -1,
+  pinned: -1,
+  fields: [],
+  error: null,
+
+  init() {
+    const envSel = document.getElementById("map-env");
+    for (const id of wasm.environmentIds()) {
+      const opt = document.createElement("option");
+      opt.value = id;
+      opt.textContent = ENV_INFO[id].title;
+      envSel.appendChild(opt);
+    }
+    envSel.value = this.env;
+    envSel.addEventListener("change", () => {
+      this.env = envSel.value;
+      this.x = null;
+      this.y = null;
+      this.rebuild();
+      share.touch("map");
+    });
+    for (const axis of ["x", "y"]) {
+      document.getElementById(`map-${axis}`).addEventListener("change", (e) => {
+        const previous = this[axis];
+        this[axis] = e.target.value;
+        const other = axis === "x" ? "y" : "x";
+        // Picking the other axis's field swaps the two.
+        if (this[other] === this[axis]) this[other] = previous;
+        this.rebuild();
+        share.touch("map");
+      });
+    }
+    this.rangeSeg = segmented("map-range", [["default", "Randomization range"], ["wide", "Wide"]], this.range, (v) => {
+      this.range = v;
+      this.rebuild();
+      share.touch("map");
+    });
+    this.policySeg = segmented("map-policy", [["controller", "Controller"], ["random", "Random"]], this.policy, (v) => {
+      this.policy = v;
+      this.rebuild();
+      share.touch("map");
+    });
+    const canvas = document.getElementById("map-canvas");
+    const cellAt = (e) => {
+      const g = this.geometry;
+      if (!g) return -1;
+      const rect = canvas.getBoundingClientRect();
+      const cx = Math.floor((e.clientX - rect.left - g.x0) / g.cell);
+      const cy = Math.floor((g.y0 + g.size - (e.clientY - rect.top)) / g.cell);
+      return cx >= 0 && cy >= 0 && cx < MAP_SIDE && cy < MAP_SIDE ? cy * MAP_SIDE + cx : -1;
+    };
+    canvas.addEventListener("pointermove", (e) => {
+      this.hover = cellAt(e);
+    });
+    canvas.addEventListener("pointerleave", () => {
+      this.hover = -1;
+    });
+    canvas.addEventListener("click", (e) => {
+      const cell = cellAt(e);
+      this.pinned = cell === this.pinned ? -1 : cell;
+    });
+    // Arrow keys move the pinned cell while the map has focus.
+    const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
+    canvas.addEventListener("keydown", (e) => {
+      const move = moves[e.key];
+      if (!move) return;
+      e.preventDefault();
+      const at = this.pinned >= 0 ? this.pinned : (MAP_SIDE / 2) * MAP_SIDE + MAP_SIDE / 2;
+      const cx = Math.min(MAP_SIDE - 1, Math.max(0, (at % MAP_SIDE) + move[0]));
+      const cy = Math.min(MAP_SIDE - 1, Math.max(0, Math.floor(at / MAP_SIDE) + move[1]));
+      this.pinned = cy * MAP_SIDE + cx;
+    });
+    new IntersectionObserver((entries) => {
+      this.visible = entries.some((e) => e.isIntersecting);
+    }).observe(canvas);
+    this.rebuild();
+  },
+
+  // Sweep bounds for a field: its randomization range, or for "wide" twice as far (geometrically
+  // for log-scale fields), clamped to the field's domain.
+  bounds(field) {
+    let low = field.range_low;
+    let high = field.range_high;
+    if (this.range === "wide") {
+      if (field.scale === "log") {
+        low /= 2;
+        high *= 2;
+      } else {
+        const half = (high - low) / 2;
+        low -= half;
+        high += half;
+      }
+    }
+    low = Math.max(low, field.domain_low);
+    high = Math.min(high, field.domain_high);
+    if (field.scale === "log" && low <= 0) low = Math.min(field.range_low, high / 100);
+    return [low, high];
+  },
+
+  // Position of `value` along an axis in [0, 1].
+  axisT(field, [low, high], value) {
+    return field.scale === "log" ? Math.log(value / low) / Math.log(high / low) : (value - low) / (high - low);
+  },
+
+  rebuild() {
+    if (this.swarm) this.swarm.free();
+    this.swarm = new wasm.Swarm(this.env, MAP_SIDE * MAP_SIDE, 7);
+    const all = JSON.parse(this.swarm.schemaJson());
+    this.fields = all.filter((f) => f.mutability === "dynamic" && f.kind === "f64");
+    const names = this.fields.map((f) => f.name);
+    const [dx, dy, lo, hi] = ENV_INFO[this.env].map;
+    if (!names.includes(this.x)) this.x = dx;
+    if (!names.includes(this.y) || this.y === this.x) this.y = dy !== this.x ? dy : names.find((n) => n !== this.x);
+    this.scale = [lo, hi];
+    for (const axis of ["x", "y"]) {
+      const sel = document.getElementById(`map-${axis}`);
+      sel.innerHTML = "";
+      for (const f of this.fields) {
+        const opt = document.createElement("option");
+        opt.value = f.name;
+        opt.textContent = f.name;
+        opt.title = f.doc || f.name;
+        sel.appendChild(opt);
+      }
+      sel.value = this[axis];
+    }
+    document.getElementById("map-env").value = this.env;
+    this.rangeSeg.set(this.range);
+    this.policySeg.set(this.policy);
+    this.xf = this.fields.find((f) => f.name === this.x);
+    this.yf = this.fields.find((f) => f.name === this.y);
+    this.xb = this.bounds(this.xf);
+    this.yb = this.bounds(this.yf);
+    this.error = null;
+    try {
+      this.swarm.sweep(this.x, this.xb[0], this.xb[1], this.y, this.yb[0], this.yb[1]);
+    } catch (err) {
+      this.error = String(err && err.message ? err.message : err);
+    }
+    this.aspect = this.swarm.aspectRatio();
+    this.done = false;
+    this.started = performance.now();
+    this.hover = -1;
+    this.pinned = -1;
+    document.getElementById("map-lo").textContent = `≤ ${lo}`;
+    document.getElementById("map-hi").textContent = `≥ ${hi}`;
+  },
+
+  state() {
+    return { env: this.env, x: this.x, y: this.y, range: this.range, policy: this.policy };
+  },
+
+  apply(state) {
+    if (ENV_INFO[state.env]) this.env = state.env;
+    if (["default", "wide"].includes(state.range)) this.range = state.range;
+    if (["controller", "random"].includes(state.policy)) this.policy = state.policy;
+    this.x = state.x || null;
+    this.y = state.y || null;
+    this.rebuild();
+  },
+
+  tick() {
+    if (paused || !this.visible || !this.swarm) return;
+    if (!this.error) {
+      // Once every cell is scored, keep refining at a quarter of the budget so the inset stays live.
+      const budget = this.done ? MAP_BUDGET_MS / 4 : MAP_BUDGET_MS;
+      const start = performance.now();
+      while (performance.now() - start < budget) stepSwarm(this.swarm, this.policy, new Float32Array(0), 1);
+    }
+    const means = this.swarm.laneMeanReturns();
+    const episodes = this.swarm.laneEpisodes();
+    let minEpisodes = Infinity;
+    let filled = 0;
+    for (const n of episodes) {
+      minEpisodes = Math.min(minEpisodes, n);
+      if (n > 0) filled++;
+    }
+    if (minEpisodes >= MAP_EPISODES) this.done = true;
+    this.draw(means, episodes);
+    const progress = document.getElementById("map-progress");
+    if (this.error) progress.textContent = this.error;
+    else if (this.done) progress.textContent = `every cell scored (${minEpisodes}+ episodes) · refining · ${formatCount(this.swarm.totalSteps())} steps`;
+    else progress.textContent = `simulating · ${filled.toLocaleString("en-US")} / ${episodes.length.toLocaleString("en-US")} cells scored · ${formatCount(this.swarm.totalSteps())} steps`;
+  },
+
+  draw(means, episodes) {
+    const canvas = document.getElementById("map-canvas");
+    const [w, h, ctx] = fitCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+    const padL = 76;
+    const padB = 46;
+    const size = Math.max(64, Math.min(w - padL - 12, h - padB - 12));
+    const x0 = padL + Math.max(0, (w - padL - 12 - size) / 2);
+    const y0 = 12;
+    const cell = size / MAP_SIDE;
+    this.geometry = { x0, y0, size, cell };
+    const [lo, hi] = this.scale;
+    for (let i = 0; i < means.length; i++) {
+      const cx = i % MAP_SIDE;
+      const cy = Math.floor(i / MAP_SIDE);
+      const px = x0 + cx * cell;
+      const py = y0 + size - (cy + 1) * cell;
+      if (episodes[i] > 0) {
+        ctx.fillStyle = rampColor((means[i] - lo) / (hi - lo));
+        ctx.fillRect(px, py, cell + 0.5, cell + 0.5);
+      } else {
+        ctx.fillStyle = "rgba(120,140,200,0.07)";
+        ctx.fillRect(px + 1, py + 1, cell - 2, cell - 2);
+      }
+    }
+    // Defaults marker: where the controller was tuned.
+    const tx = this.axisT(this.xf, this.xb, this.xf.default);
+    const ty = this.axisT(this.yf, this.yb, this.yf.default);
+    if (tx >= 0 && tx <= 1 && ty >= 0 && ty <= 1) {
+      ctx.strokeStyle = "rgba(255,255,255,0.9)";
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.arc(x0 + tx * size, y0 + size - ty * size, Math.max(6, cell * 0.8), 0, Math.PI * 2);
+      ctx.stroke();
+    }
+    const focus = this.hover >= 0 ? this.hover : this.pinned;
+    if (focus >= 0) {
+      ctx.strokeStyle = "#fff";
+      ctx.lineWidth = 1.5;
+      ctx.strokeRect(x0 + (focus % MAP_SIDE) * cell, y0 + size - (Math.floor(focus / MAP_SIDE) + 1) * cell, cell, cell);
+    }
+    // Axes.
+    ctx.fillStyle = "rgba(190,200,230,0.85)";
+    ctx.font = "12px ui-monospace, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText(this.x, x0 + size / 2, y0 + size + 34);
+    ctx.fillText(formatParam(this.xb[0]), x0 + 12, y0 + size + 16);
+    ctx.fillText(formatParam(this.xb[1]), x0 + size - 12, y0 + size + 16);
+    ctx.save();
+    ctx.translate(padL - 58, y0 + size / 2);
+    ctx.rotate(-Math.PI / 2);
+    ctx.fillText(this.y, 0, 0);
+    ctx.restore();
+    ctx.textAlign = "right";
+    ctx.fillText(formatParam(this.yb[1]), padL - 8, y0 + 12);
+    ctx.fillText(formatParam(this.yb[0]), padL - 8, y0 + size);
+    ctx.textAlign = "left";
+    this.drawInset(focus >= 0 ? focus : (MAP_SIDE / 2) * MAP_SIDE + MAP_SIDE / 2, means, episodes);
+  },
+
+  drawInset(lane, means, episodes) {
+    const canvas = document.getElementById("map-inset");
+    const [w, h, ctx] = fitCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+    const buf = this.swarm.sceneOf(lane);
+    paintScene(ctx, buf, 1, letterbox(0, 0, w, h, this.aspect, 8), 1);
+    const x = this.swarm.laneParam(lane, this.x);
+    const y = this.swarm.laneParam(lane, this.y);
+    const score = episodes[lane] > 0 ? `${means[lane].toFixed(1)} over ${episodes[lane]} ep.` : "no episode finished yet";
+    document.getElementById("map-readout").textContent = `${this.x} = ${formatParam(x)} · ${this.y} = ${formatParam(y)} · ${score}`;
+  },
+};
+
+// ---------------------------------------------------------------- share links
+
+// The address bar mirrors the section the visitor last changed, as `#lab?...` or `#map?...`;
+// opening such a link restores that setup and scrolls to it.
+const share = {
+  sections: { lab: () => lab, map: () => map },
+  touched: null,
+  timer: 0,
+
+  url(section) {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(this.sections[section]().state())) params.set(key, String(value));
+    return `${location.origin}${location.pathname}#${section}?${params}`;
+  },
+
+  touch(section) {
+    this.touched = section;
+    clearTimeout(this.timer);
+    this.timer = setTimeout(() => history.replaceState(null, "", this.url(section)), 150);
+  },
+
+  init() {
+    for (const button of document.querySelectorAll("[data-share]")) {
+      const label = button.textContent;
+      button.addEventListener("click", async () => {
+        const url = this.url(button.dataset.share);
+        history.replaceState(null, "", url);
+        try {
+          await navigator.clipboard.writeText(url);
+          button.textContent = "Link copied";
+        } catch {
+          button.textContent = "Link is in the address bar";
+        }
+        setTimeout(() => (button.textContent = label), 1800);
+      });
+    }
+    const match = /^#(lab|map)\?(.*)$/.exec(location.hash);
+    if (!match) return;
+    const state = Object.fromEntries(new URLSearchParams(match[2]));
+    this.sections[match[1]]().apply(state);
+    document.getElementById(match[1]).scrollIntoView();
+  },
+};
 
 // ---------------------------------------------------------------- Oniro
 
@@ -793,9 +1211,21 @@ async function main() {
   const wall = makeWall();
   const cards = makeCards();
   lab.init();
+  map.init();
   makeOniro();
+  share.init();
+  // Read-only handle for the headless site check.
+  window.__lab = lab;
   document.getElementById("boot").hidden = true;
   document.body.classList.add("ready");
+  if (STILL_FRAMES > 0) {
+    // Deterministic capture: fixed seeds and a fixed number of frames, then no animation.
+    for (let i = 0; i < STILL_FRAMES; i++) wall();
+    updateCounters(performance.now());
+    document.body.classList.add("still");
+    window.__demoReady = true;
+    return;
+  }
   let last = performance.now();
   const loop = (now) => {
     const dt = Math.min(0.1, (now - last) / 1000);
@@ -804,6 +1234,7 @@ async function main() {
       wall();
       cards(dt);
       lab.tick(dt);
+      map.tick();
       updateCounters(now);
     } catch (err) {
       console.error(err);

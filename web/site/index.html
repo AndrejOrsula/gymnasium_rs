@@ -6,13 +6,27 @@
     <title>gymnasium_rs — Rust reinforcement-learning environments, live in your browser</title>
     <meta name="description" content="Rust-first Gymnasium environments compiled to WebAssembly: step, render and randomize native environments live in the browser, then train agents on them with Oniro." />
     <meta name="theme-color" content="#07090f" />
+    <meta property="og:type" content="website" />
+    <meta property="og:site_name" content="gymnasium_rs" />
+    <meta property="og:url" content="https://andrejorsula.github.io/gymnasium_rs/" />
     <meta property="og:title" content="gymnasium_rs — live in your browser" />
     <meta property="og:description" content="Native Rust Gymnasium environments and Oniro trainers, running live in WebAssembly." />
+    <meta property="og:image" content="https://andrejorsula.github.io/gymnasium_rs/social-card.png" />
+    <meta property="og:image:type" content="image/png" />
+    <meta property="og:image:width" content="1200" />
+    <meta property="og:image:height" content="630" />
+    <meta property="og:image:alt" content="A wall of live classic-control environments behind the gymnasium_rs title" />
+    <meta name="twitter:card" content="summary_large_image" />
+    <meta name="twitter:title" content="gymnasium_rs — live in your browser" />
+    <meta name="twitter:description" content="Native Rust Gymnasium environments and Oniro trainers, running live in WebAssembly." />
+    <meta name="twitter:image" content="https://andrejorsula.github.io/gymnasium_rs/social-card.png" />
+    <link rel="canonical" href="https://andrejorsula.github.io/gymnasium_rs/" />
     <link data-trunk rel="rust" href="Cargo.toml" data-bindgen-target="web" data-wasm-opt="z" data-type="main" />
     <link data-trunk rel="css" href="assets/style.css" />
     <link data-trunk rel="icon" href="assets/favicon.svg" />
     <link data-trunk rel="copy-file" href="assets/app.js" />
     <link data-trunk rel="copy-file" href="assets/build-info.json" />
+    <link data-trunk rel="copy-file" href="assets/social-card.png" />
 </head>
 <body>
 <div class="backdrop" aria-hidden="true"></div>
@@ -25,9 +39,10 @@
     <nav aria-label="Sections">
         <a href="#arcade">Arcade</a>
         <a href="#lab">Swarm lab</a>
+        <a href="#map">Robustness map</a>
         <a href="#train">Train</a>
         <a href="#code">Code</a>
-        <a class="nav-cta" href="https://github.com/AndrejOrsula/gymnasium_rs">GitHub</a>
+        <a class="nav-cta" href="https://andrejorsula.github.io/">Author</a>
     </nav>
 </header>
 
@@ -48,6 +63,7 @@
                 <a class="btn primary" href="#lab">Open the swarm lab</a>
                 <a class="btn ghost" href="#train">Train an agent with Oniro &rarr;</a>
             </div>
+            <p class="still-url" aria-hidden="true">andrejorsula.github.io/gymnasium_rs</p>
             <dl class="stats" aria-live="off">
                 <div><dt>live environments</dt><dd id="stat-envs">&ndash;</dd></div>
                 <div><dt>steps simulated here</dt><dd id="stat-steps">&ndash;</dd></div>
@@ -110,6 +126,7 @@
                         <button class="btn small ghost" id="lab-defaults" type="button">Defaults</button>
                     </div>
                 </div>
+                <button class="btn small ghost share" id="lab-share" type="button" data-share="lab">Copy link to this setup</button>
                 <details class="params" open>
                     <summary>Parameters <span class="muted">(all lanes)</span></summary>
                     <div id="lab-params"></div>
@@ -124,9 +141,49 @@
         </div>
     </section>
 
+    <section id="map" class="section">
+        <div class="section-head">
+            <p class="eyebrow">03 &middot; Robustness map</p>
+            <h2>Where does the controller break?</h2>
+            <p>1,024 environments on a 32 &times; 32 grid over two physics parameters, every cell its
+                own simulation with its own values. Colour is the cell's mean episode return. The ring
+                marks the default parameters the controller was tuned for; hover or tap a cell to
+                watch that world.</p>
+        </div>
+        <div class="map">
+            <div class="map-stage">
+                <canvas id="map-canvas" tabindex="0" aria-label="Robustness map: mean episode return over two parameters"></canvas>
+                <div class="map-legend"><span id="map-lo">&ndash;</span><span class="ramp" aria-hidden="true"></span><span id="map-hi">&ndash;</span></div>
+            </div>
+            <aside class="map-panel">
+                <label class="field">Environment
+                    <select id="map-env"></select>
+                </label>
+                <label class="field">x axis
+                    <select id="map-x"></select>
+                </label>
+                <label class="field">y axis
+                    <select id="map-y"></select>
+                </label>
+                <div class="field">Range
+                    <div class="seg" id="map-range" role="radiogroup" aria-label="Range"></div>
+                </div>
+                <div class="field">Policy
+                    <div class="seg" id="map-policy" role="radiogroup" aria-label="Policy"></div>
+                </div>
+                <p class="map-progress" id="map-progress" aria-live="polite">&ndash;</p>
+                <div class="map-inset">
+                    <canvas id="map-inset" aria-label="Live view of the selected cell"></canvas>
+                    <div class="map-readout" id="map-readout">&ndash;</div>
+                </div>
+                <button class="btn small ghost share" id="map-share" type="button" data-share="map">Copy link to this map</button>
+            </aside>
+        </div>
+    </section>
+
     <section id="train" class="section">
         <div class="section-head">
-            <p class="eyebrow">03 &middot; Train with Oniro</p>
+            <p class="eyebrow">04 &middot; Train with Oniro</p>
             <h2>Now learn it. In the same tab.</h2>
             <p><a href="#oniro">Oniro</a> is a Rust reinforcement-learning trainer built on Burn that
                 consumes gymnasium_rs directly. Its playgrounds train REINFORCE, PPO, SAC, a Dreamer-style
@@ -134,9 +191,10 @@
         </div>
         <div class="tiers">
             <article class="tier">
-                <header><span class="chip">CPU tier</span><span class="chip dim">NdArray &middot; bit-deterministic</span></header>
+                <header><span class="chip">CPU tier</span><span class="chip dim">NdArray &middot; seeded</span></header>
                 <h3>Train on your CPU</h3>
-                <p>Byte-exact CPU training: the same seed gives the same learning curve on every machine.</p>
+                <p>Seeded, deterministic training: rerun a preset with the same seed and the same
+                    learning curve comes back.</p>
                 <div class="presets" id="cpu-presets"></div>
             </article>
             <article class="tier gpu">
@@ -161,8 +219,10 @@
 
     <section id="code" class="section">
         <div class="section-head">
-            <p class="eyebrow">04 &middot; Use it</p>
+            <p class="eyebrow">05 &middot; Use it</p>
             <h2>The Gymnasium API, from Rust or Python.</h2>
+            <p>A preview of the pre-release API. The crates and the Python package are not
+                published yet.</p>
         </div>
         <div class="code">
             <div class="tabs" role="tablist">
@@ -200,8 +260,9 @@ cargo run --release -p oniro_cli --features wedge -- run --config &lt;tier-gpu.t
 </main>
 
 <footer class="foot">
-    <p>gymnasium_rs is pre-release. Environments on this page are the host (CPU) catalog; the WebGPU
-        playground uses the resident kernels. Dual-licensed MIT / Apache-2.0.</p>
+    <p>gymnasium_rs is in private pre-release development; this site ships compiled WebAssembly
+        only. Environments on this page are the host (CPU) catalog; the WebGPU playground uses the
+        resident kernels. By <a href="https://andrejorsula.github.io/">Andrej Orsula</a>.</p>
     <p class="muted" id="build-info">&nbsp;</p>
 </footer>
 
