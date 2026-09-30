@@ -25,6 +25,9 @@ const MAP_SIDE = 32;
 // Stop stepping a map once every cell has completed this many episodes.
 const MAP_EPISODES = 3;
 const MAP_BUDGET_MS = 8;
+// Hero shockwaves: ring speed in CSS px per frame, and the frame of the automatic opening wave.
+const WAVE_SPEED = 15;
+const INTRO_WAVE_FRAME = 75;
 
 let wasm = null;
 let paused = false;
@@ -160,11 +163,32 @@ function formatCount(n) {
 // ---------------------------------------------------------------- hero wall
 
 function makeWall() {
+  const hero = document.querySelector(".hero");
   const canvas = document.getElementById("wall");
   const glow = document.getElementById("wall-glow");
+  const fx = document.getElementById("wall-fx");
   const ids = wasm.environmentIds();
   let layout = null;
   let visible = true;
+  // Expanding rings from a click; every cell a ring crosses is shoved away from its centre.
+  const waves = [];
+  let kicks = 0;
+  let fxDirty = false;
+  const shockwave = (x, y) => waves.push({ x, y, r: 0 });
+  // `click`, not `pointerdown`, so a touch that scrolls the page sends no wave.
+  hero.addEventListener("click", (e) => {
+    if (e.target.closest("a, button, input, select, label")) return;
+    const rect = canvas.getBoundingClientRect();
+    shockwave(e.clientX - rect.left, e.clientY - rect.top);
+  });
+  hero.addEventListener("pointermove", (e) => {
+    if (e.pointerType !== "mouse") return;
+    const rect = hero.getBoundingClientRect();
+    hero.style.setProperty("--mx", `${e.clientX - rect.left}px`);
+    hero.style.setProperty("--my", `${e.clientY - rect.top}px`);
+    hero.classList.add("lit");
+  });
+  hero.addEventListener("pointerleave", () => hero.classList.remove("lit"));
   new IntersectionObserver((entries) => {
     visible = entries.some((e) => e.isIntersecting);
   }).observe(canvas);
@@ -186,7 +210,7 @@ function makeWall() {
         const up = r > 0 ? grid[(r - 1) * cols + c] : -1;
         while (env === left || env === up) env = (env + 1 + (h++ % (ids.length - 1))) % ids.length;
         grid.push(env);
-        cells.push({ r, c, env, lane: perEnv[env]++ });
+        cells.push({ r, c, env, lane: perEnv[env]++, flash: 0 });
       }
     }
     if (layout) layout.swarms.forEach((s) => s && s.free());
@@ -211,14 +235,19 @@ function makeWall() {
   });
 
   let frame = 0;
-  return function tick() {
+  function tick() {
     if (!visible || paused) return;
     frame++;
+    if (frame === INTRO_WAVE_FRAME && !STILL_FRAMES && !reducedMotion) {
+      const rect = canvas.getBoundingClientRect();
+      shockwave(rect.width / 2, rect.height * 0.46);
+    }
     if (reducedMotion && frame % 6 !== 0) return;
     const [w, h, ctx] = fitCanvas(canvas, 1.5);
     ctx.clearRect(0, 0, w, h);
     const cellW = w / layout.cols;
     const cellH = h / layout.rows;
+    propagate(w, h, cellW, cellH);
     const packed = layout.swarms.map((swarm, index) => {
       if (!swarm) return null;
       stepSwarm(swarm, "controller", new Float32Array(0), 1);
@@ -239,7 +268,64 @@ function makeWall() {
       paintScene(ctx, scene.buf, scene.offsets[cell.lane], box, 0.9);
     }
     mirrorGlow(canvas, glow);
-  };
+    paintFx(cellW, cellH);
+  }
+
+  // Grow each ring and shove the cells it crossed this frame, harder near the centre.
+  function propagate(w, h, cellW, cellH) {
+    const reach = Math.hypot(w, h);
+    for (let i = waves.length - 1; i >= 0; i--) {
+      const wave = waves[i];
+      const inner = wave.r;
+      wave.r += WAVE_SPEED * (reducedMotion ? 6 : 1);
+      for (const cell of layout.cells) {
+        const dx = (cell.c + 0.5) * cellW - wave.x;
+        const dy = (cell.r + 0.5) * cellH - wave.y;
+        const d = Math.hypot(dx, dy);
+        if (d < inner || d >= wave.r) continue;
+        const strength = Math.max(0.3, 1 - d / reach);
+        const swarm = layout.swarms[cell.env];
+        const norm = Math.max(d, 1);
+        // Scene axes point +y up; the page's point down.
+        swarm.kick(cell.lane, (dx / norm) * strength, (-dy / norm) * strength, Math.round(6 + 20 * strength));
+        cell.flash = strength;
+        kicks++;
+      }
+      if (wave.r > reach) waves.splice(i, 1);
+    }
+  }
+
+  function paintFx(cellW, cellH) {
+    const lit = waves.length > 0 || layout.cells.some((cell) => cell.flash > 0);
+    if (!lit && !fxDirty) return;
+    const [w, h, ctx] = fitCanvas(fx, 1.5);
+    ctx.clearRect(0, 0, w, h);
+    fxDirty = lit;
+    if (!lit) return;
+    const reach = Math.hypot(w, h);
+    for (const wave of waves) {
+      const fade = Math.max(0, 1 - wave.r / reach);
+      const band = ctx.createRadialGradient(wave.x, wave.y, Math.max(0, wave.r - 70), wave.x, wave.y, wave.r + 6);
+      band.addColorStop(0, "rgba(69,214,255,0)");
+      band.addColorStop(0.8, `rgba(91,140,255,${0.22 * fade})`);
+      band.addColorStop(0.97, `rgba(160,220,255,${0.75 * fade})`);
+      band.addColorStop(1, "rgba(160,220,255,0)");
+      ctx.fillStyle = band;
+      ctx.beginPath();
+      ctx.arc(wave.x, wave.y, wave.r + 6, 0, Math.PI * 2);
+      ctx.fill();
+    }
+    for (const cell of layout.cells) {
+      if (cell.flash <= 0) continue;
+      ctx.fillStyle = `rgba(255,138,61,${0.2 * cell.flash})`;
+      ctx.fillRect(cell.c * cellW + 6, cell.r * cellH + 6, cellW - 12, cellH - 12);
+      cell.flash = Math.max(0, cell.flash - 0.035);
+    }
+  }
+
+  // Read-only handle for the headless site check.
+  window.__wall = { kicks: () => kicks, shockwave };
+  return tick;
 }
 
 function skipScene(buf, off) {
@@ -372,7 +458,7 @@ const lab = {
       if (v === "manual") document.getElementById("lab-canvas").focus({ preventScroll: true });
       share.touch("lab");
     });
-    this.viewSeg = segmented("lab-view", [["grid", "Grid"], ["ghost", "Ghost overlay"]], this.view, (v) => {
+    this.viewSeg = segmented("lab-view", [["grid", "Grid"], ["ghost", "Ghost overlay"], ["trails", "Long exposure"]], this.view, (v) => {
       this.view = v;
       share.touch("lab");
     });
@@ -454,7 +540,7 @@ const lab = {
     const lanes = Number(state.lanes);
     if (LANE_CHOICES.includes(lanes)) this.lanes = lanes;
     if (["controller", "random", "manual"].includes(state.policy)) this.policy = state.policy;
-    if (["grid", "ghost"].includes(state.view)) this.view = state.view;
+    if (["grid", "ghost", "trails"].includes(state.view)) this.view = state.view;
     if (state.speed !== undefined) this.setSpeed(Number(state.speed));
     if (state.spread !== undefined) this.setSpread(Number(state.spread) / 100);
     document.getElementById("lab-env").value = this.env;
@@ -631,9 +717,20 @@ const lab = {
     }
     const canvas = document.getElementById("lab-canvas");
     const [w, h, ctx] = fitCanvas(canvas, 1.5);
-    ctx.clearRect(0, 0, w, h);
     const aspect = this.aspect;
     const lanes = this.swarm.lanes();
+    const trails = this.view === "trails" && lanes > 1;
+    if (trails) {
+      // Long exposure: fade the previous frames instead of clearing them.
+      ctx.save();
+      ctx.setTransform(1, 0, 0, 1, 0, 0);
+      ctx.globalCompositeOperation = "destination-out";
+      ctx.fillStyle = "rgba(0,0,0,0.2)";
+      ctx.fillRect(0, 0, canvas.width, canvas.height);
+      ctx.restore();
+    } else {
+      ctx.clearRect(0, 0, w, h);
+    }
     if (this.view === "grid" || lanes === 1) {
       const shown = Math.min(lanes, GRID_MAX);
       const cols = Math.ceil(Math.sqrt((shown * w) / (h * aspect)));
@@ -652,12 +749,16 @@ const lab = {
       const shown = Math.min(lanes, GHOST_DRAW_MAX);
       const buf = this.swarm.scenes(shown);
       const box = letterbox(0, 0, w, h, aspect, 16);
-      // Plain alpha blending: dense regions saturate toward the palette color, never to white.
-      const alpha = Math.max(0.04, Math.min(1, 1.5 / Math.sqrt(shown)));
+      // Ghost overlay uses plain alpha blending, so dense regions saturate toward the palette
+      // colour, never to white. Long exposure adds light instead: busy paths burn in white-hot.
+      const alpha = Math.max(0.04, Math.min(1, 1.5 / Math.sqrt(shown))) * (trails ? 0.1 : 1);
+      if (trails) ctx.globalCompositeOperation = "lighter";
       let off = 1;
       for (let i = 0; i < shown; i++) off = paintScene(ctx, buf, off, box, alpha);
+      ctx.globalCompositeOperation = "source-over";
+      const verb = trails ? "exposing" : "overlaying";
       document.getElementById("lab-rate").textContent =
-        lanes > shown ? `overlaying ${shown} of ${lanes.toLocaleString("en-US")} lanes` : `overlaying ${lanes} lanes`;
+        lanes > shown ? `${verb} ${shown} of ${lanes.toLocaleString("en-US")} lanes` : `${verb} ${lanes} lanes`;
     }
     if (this.speed > SPEED_REALTIME_MAX && this.turboRate) {
       document.getElementById("lab-rate").textContent += ` · ${formatCount(this.turboRate)} steps/s here`;
@@ -779,17 +880,37 @@ const MAP_RAMP = [
   [0.8, [255, 196, 87]],
   [1, [140, 255, 214]],
 ];
-function rampColor(t) {
+function rampRgb(t) {
   t = Math.min(1, Math.max(0, t));
   for (let i = 1; i < MAP_RAMP.length; i++) {
     const [t1, c1] = MAP_RAMP[i];
     if (t <= t1) {
       const [t0, c0] = MAP_RAMP[i - 1];
       const u = (t - t0) / (t1 - t0);
-      return `rgb(${c0.map((v, k) => Math.round(v + (c1[k] - v) * u)).join(",")})`;
+      return c0.map((v, k) => v + (c1[k] - v) * u);
     }
   }
-  return "rgb(140,255,214)";
+  return MAP_RAMP[MAP_RAMP.length - 1][1];
+}
+function rampColor(t, shade = 1) {
+  return `rgb(${rampRgb(t).map((v) => Math.min(255, Math.round(v * shade))).join(",")})`;
+}
+// Terrain view: height of a fully successful cell, and the camera's pitch limits (radians above
+// the horizon).
+const TERRAIN_HEIGHT = 0.5;
+const TERRAIN_PITCH = [0.3, 1.45];
+
+function inConvex(pts, x, y) {
+  let sign = 0;
+  for (let i = 0; i < pts.length; i += 2) {
+    const j = (i + 2) % pts.length;
+    const cross = (pts[j] - pts[i]) * (y - pts[i + 1]) - (pts[j + 1] - pts[i + 1]) * (x - pts[i]);
+    if (cross !== 0) {
+      if (sign && Math.sign(cross) !== sign) return false;
+      sign = Math.sign(cross);
+    }
+  }
+  return true;
 }
 
 const map = {
@@ -799,6 +920,12 @@ const map = {
   y: null,
   range: "wide",
   policy: "controller",
+  view: "terrain",
+  yaw: -0.62,
+  pitch: 0.78,
+  drag: null,
+  pointer: null,
+  faces: [],
   visible: false,
   done: false,
   hover: -1,
@@ -843,24 +970,62 @@ const map = {
       this.rebuild();
       share.touch("map");
     });
+    this.viewSeg = segmented("map-view", [["terrain", "3D terrain"], ["flat", "Flat"]], this.view, (v) => {
+      this.setView(v);
+      share.touch("map");
+    });
     const canvas = document.getElementById("map-canvas");
-    const cellAt = (e) => {
-      const g = this.geometry;
-      if (!g) return -1;
+    const local = (e) => {
       const rect = canvas.getBoundingClientRect();
-      const cx = Math.floor((e.clientX - rect.left - g.x0) / g.cell);
-      const cy = Math.floor((g.y0 + g.size - (e.clientY - rect.top)) / g.cell);
-      return cx >= 0 && cy >= 0 && cx < MAP_SIDE && cy < MAP_SIDE ? cy * MAP_SIDE + cx : -1;
+      return { x: e.clientX - rect.left, y: e.clientY - rect.top };
     };
+    const cellAt = (e) => {
+      const { x, y } = local(e);
+      return this.pick(x, y);
+    };
+    // Dragging orbits the terrain; a press that barely moves still counts as a click.
+    canvas.addEventListener("pointerdown", (e) => {
+      if (this.view !== "terrain" || e.button !== 0) return;
+      this.drag = { x: e.clientX, y: e.clientY, yaw: this.yaw, pitch: this.pitch, moved: false };
+    });
     canvas.addEventListener("pointermove", (e) => {
+      const drag = this.drag;
+      if (drag) {
+        const dx = e.clientX - drag.x;
+        const dy = e.clientY - drag.y;
+        if (!drag.moved && Math.hypot(dx, dy) > 4) {
+          drag.moved = true;
+          canvas.setPointerCapture(e.pointerId);
+          canvas.classList.add("dragging");
+        }
+        if (drag.moved) {
+          this.yaw = drag.yaw + dx * 0.008;
+          this.pitch = Math.min(TERRAIN_PITCH[1], Math.max(TERRAIN_PITCH[0], drag.pitch + dy * 0.005));
+          this.hover = -1;
+          return;
+        }
+      }
+      // Remembered so the hover follows the view as the terrain turns or the geometry changes.
+      this.pointer = local(e);
       this.hover = cellAt(e);
     });
-    canvas.addEventListener("pointerleave", () => {
-      this.hover = -1;
-    });
-    canvas.addEventListener("click", (e) => {
+    const endDrag = (e) => {
+      const drag = this.drag;
+      this.drag = null;
+      canvas.classList.remove("dragging");
+      if (drag && drag.moved && canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
+      return drag;
+    };
+    canvas.addEventListener("pointerup", (e) => {
+      const drag = endDrag(e);
+      if (drag && drag.moved) return;
       const cell = cellAt(e);
       this.pinned = cell === this.pinned ? -1 : cell;
+    });
+    canvas.addEventListener("pointercancel", endDrag);
+    canvas.addEventListener("pointerleave", () => {
+      this.pointer = null;
+      if (!this.drag) this.hover = -1;
     });
     // Arrow keys move the pinned cell while the map has focus.
     const moves = { ArrowLeft: [-1, 0], ArrowRight: [1, 0], ArrowUp: [0, 1], ArrowDown: [0, -1] };
@@ -876,7 +1041,30 @@ const map = {
     new IntersectionObserver((entries) => {
       this.visible = entries.some((e) => e.isIntersecting);
     }).observe(canvas);
+    this.setView(this.view);
     this.rebuild();
+  },
+
+  // Cell under a canvas point (CSS px) in the current view, or -1.
+  pick(x, y) {
+    if (this.view === "terrain") {
+      // Front-most face under the point; faces are stored back to front.
+      for (let i = this.faces.length - 1; i >= 0; i--) if (inConvex(this.faces[i].pts, x, y)) return this.faces[i].lane;
+      return -1;
+    }
+    const g = this.geometry;
+    if (!g) return -1;
+    const cx = Math.floor((x - g.x0) / g.cell);
+    const cy = Math.floor((g.y0 + g.size - y) / g.cell);
+    return cx >= 0 && cy >= 0 && cx < MAP_SIDE && cy < MAP_SIDE ? cy * MAP_SIDE + cx : -1;
+  },
+
+  setView(view) {
+    this.view = view === "flat" ? "flat" : "terrain";
+    this.viewSeg.set(this.view);
+    this.hover = -1;
+    this.faces = [];
+    document.getElementById("map-canvas").classList.toggle("terrain", this.view === "terrain");
   },
 
   // Sweep bounds for a field: its randomization range, or for "wide" twice as far (geometrically
@@ -950,13 +1138,14 @@ const map = {
   },
 
   state() {
-    return { env: this.env, x: this.x, y: this.y, range: this.range, policy: this.policy };
+    return { env: this.env, x: this.x, y: this.y, range: this.range, policy: this.policy, view: this.view };
   },
 
   apply(state) {
     if (ENV_INFO[state.env]) this.env = state.env;
     if (["default", "wide"].includes(state.range)) this.range = state.range;
     if (["controller", "random"].includes(state.policy)) this.policy = state.policy;
+    if (["terrain", "flat"].includes(state.view)) this.setView(state.view);
     this.x = state.x || null;
     this.y = state.y || null;
     this.rebuild();
@@ -990,6 +1179,11 @@ const map = {
     const canvas = document.getElementById("map-canvas");
     const [w, h, ctx] = fitCanvas(canvas);
     ctx.clearRect(0, 0, w, h);
+    if (this.pointer && !this.drag) this.hover = this.pick(this.pointer.x, this.pointer.y);
+    if (this.view === "terrain") {
+      this.drawTerrain(ctx, w, h, means, episodes);
+      return;
+    }
     const padL = 76;
     const padB = 46;
     const size = Math.max(64, Math.min(w - padL - 12, h - padB - 12));
@@ -1042,6 +1236,138 @@ const map = {
     ctx.textAlign = "right";
     ctx.fillText(formatParam(this.yb[1]), padL - 8, y0 + 12);
     ctx.fillText(formatParam(this.yb[0]), padL - 8, y0 + size);
+    ctx.textAlign = "left";
+    this.drawInset(focus >= 0 ? focus : (MAP_SIDE / 2) * MAP_SIDE + MAP_SIDE / 2, means, episodes);
+  },
+
+  // The map as a lit height field: one prism per cell, painted back to front.
+  drawTerrain(ctx, w, h, means, episodes) {
+    const focus = this.hover >= 0 ? this.hover : this.pinned;
+    if (!this.drag && focus < 0 && !reducedMotion) this.yaw += 0.0022;
+    const cos = Math.cos(this.yaw);
+    const sin = Math.sin(this.yaw);
+    const up = Math.cos(this.pitch);
+    const flat = Math.sin(this.pitch);
+    const scale = Math.min(w / 3.1, (h - 30) / (2.9 * flat + TERRAIN_HEIGHT * 1.7 * up));
+    const cx0 = w / 2;
+    const cy0 = h / 2 + (TERRAIN_HEIGHT * up * scale) / 2;
+    // Grid coordinates u, v in [-1, 1] and height z to screen x, y and view depth (larger is farther).
+    const project = (u, v, z) => {
+      const depth = u * sin + v * cos;
+      return [cx0 + (u * cos - v * sin) * scale, cy0 - depth * flat * scale - z * up * scale, depth];
+    };
+    const [lo, hi] = this.scale;
+    const cells = [];
+    for (let i = 0; i < means.length; i++) {
+      const gx = i % MAP_SIDE;
+      const gy = Math.floor(i / MAP_SIDE);
+      const t = episodes[i] > 0 ? Math.min(1, Math.max(0, (means[i] - lo) / (hi - lo))) : -1;
+      const u = ((gx + 0.5) / MAP_SIDE) * 2 - 1;
+      const v = ((gy + 0.5) / MAP_SIDE) * 2 - 1;
+      cells.push({ i, t, u, v, depth: u * sin + v * cos });
+    }
+    cells.sort((a, b) => b.depth - a.depth);
+    // The ground plate, then the prisms.
+    const plate = [project(-1, -1, 0), project(1, -1, 0), project(1, 1, 0), project(-1, 1, 0)];
+    ctx.fillStyle = "rgba(120,140,200,0.06)";
+    ctx.strokeStyle = "rgba(140,160,220,0.28)";
+    ctx.lineWidth = 1;
+    ctx.beginPath();
+    plate.forEach(([x, y], k) => (k ? ctx.lineTo(x, y) : ctx.moveTo(x, y)));
+    ctx.closePath();
+    ctx.fill();
+    ctx.stroke();
+    // Side faces facing the camera: outward normals +u, -u, +v, -v have view depth sin, -sin, cos, -cos.
+    const faces = [
+      [1, 0, sin],
+      [-1, 0, -sin],
+      [0, 1, cos],
+      [0, -1, -cos],
+    ].filter((f) => f[2] < 0);
+    const half = 1 / MAP_SIDE;
+    const quad = (pts) => {
+      ctx.beginPath();
+      ctx.moveTo(pts[0], pts[1]);
+      for (let k = 2; k < pts.length; k += 2) ctx.lineTo(pts[k], pts[k + 1]);
+      ctx.closePath();
+      ctx.fill();
+    };
+    // Every painted face in paint order, for picking, and each cell's top face.
+    const painted = [];
+    const tops = new Map();
+    for (const cell of cells) {
+      const z = cell.t >= 0 ? 0.012 + cell.t * TERRAIN_HEIGHT : 0.004;
+      const u0 = cell.u - half;
+      const u1 = cell.u + half;
+      const v0 = cell.v - half;
+      const v1 = cell.v + half;
+      if (cell.t >= 0) {
+        for (const [nu, nv, nd] of faces) {
+          // The two top corners of this face, then down to the ground.
+          const a = nu ? [nu > 0 ? u1 : u0, v0] : [u0, nv > 0 ? v1 : v0];
+          const b = nu ? [nu > 0 ? u1 : u0, v1] : [u1, nv > 0 ? v1 : v0];
+          const p = [project(a[0], a[1], z), project(b[0], b[1], z), project(b[0], b[1], 0), project(a[0], a[1], 0)];
+          ctx.fillStyle = rampColor(cell.t, 0.34 + 0.3 * -nd);
+          const side = p.flatMap(([x, y]) => [x, y]);
+          quad(side);
+          painted.push({ lane: cell.i, pts: side });
+        }
+      }
+      const pts = [project(u0, v0, z), project(u1, v0, z), project(u1, v1, z), project(u0, v1, z)].flatMap(([x, y]) => [x, y]);
+      ctx.fillStyle = cell.t >= 0 ? rampColor(cell.t, 1.08) : "rgba(120,140,200,0.10)";
+      quad(pts);
+      painted.push({ lane: cell.i, pts });
+      tops.set(cell.i, pts);
+    }
+    this.faces = painted;
+    if (focus >= 0) {
+      const top = tops.get(focus);
+      if (top) {
+        ctx.strokeStyle = "#fff";
+        ctx.lineWidth = 2;
+        ctx.beginPath();
+        for (let k = 0; k < 8; k += 2) (k ? ctx.lineTo : ctx.moveTo).call(ctx, top[k], top[k + 1]);
+        ctx.closePath();
+        ctx.stroke();
+      }
+    }
+    // Defaults beacon.
+    const tx = this.axisT(this.xf, this.xb, this.xf.default);
+    const ty = this.axisT(this.yf, this.yb, this.yf.default);
+    if (tx >= 0 && tx <= 1 && ty >= 0 && ty <= 1) {
+      const [bx, by] = project(tx * 2 - 1, ty * 2 - 1, 0);
+      const [, topY] = project(tx * 2 - 1, ty * 2 - 1, TERRAIN_HEIGHT * 1.45);
+      const beam = ctx.createLinearGradient(bx, by, bx, topY);
+      beam.addColorStop(0, "rgba(255,255,255,0.95)");
+      beam.addColorStop(1, "rgba(255,255,255,0.1)");
+      ctx.strokeStyle = beam;
+      ctx.lineWidth = 2;
+      ctx.beginPath();
+      ctx.moveTo(bx, by);
+      ctx.lineTo(bx, topY);
+      ctx.stroke();
+      ctx.fillStyle = "#fff";
+      ctx.beginPath();
+      ctx.arc(bx, topY, 4, 0, Math.PI * 2);
+      ctx.fill();
+      ctx.font = "11px ui-monospace, monospace";
+      ctx.textAlign = "center";
+      ctx.fillText("defaults", bx, topY - 10);
+    }
+    // Axis labels along two ground edges.
+    ctx.fillStyle = "rgba(190,200,230,0.85)";
+    ctx.font = "12px ui-monospace, monospace";
+    ctx.textAlign = "center";
+    const label = (text, u, v) => {
+      const [x, y] = project(u, v, 0);
+      ctx.fillText(text, x, y + 4);
+    };
+    label(`${this.x} →`, 0, -1.2);
+    label(formatParam(this.xb[0]), -0.92, -1.12);
+    label(formatParam(this.xb[1]), 0.92, -1.12);
+    label(`${this.y} →`, -1.2, 0);
+    label(formatParam(this.yb[0]), -1.12, -0.92);
+    label(formatParam(this.yb[1]), -1.12, 0.92);
     ctx.textAlign = "left";
     this.drawInset(focus >= 0 ? focus : (MAP_SIDE / 2) * MAP_SIDE + MAP_SIDE / 2, means, episodes);
   },
@@ -1216,6 +1542,7 @@ async function main() {
   share.init();
   // Read-only handle for the headless site check.
   window.__lab = lab;
+  window.__map = map;
   document.getElementById("boot").hidden = true;
   document.body.classList.add("ready");
   if (STILL_FRAMES > 0) {

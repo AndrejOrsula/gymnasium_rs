@@ -53,6 +53,7 @@
             <canvas id="wall"></canvas>
         </div>
         <div class="hero-shade" aria-hidden="true"></div>
+        <canvas id="wall-fx" class="wall-fx" aria-hidden="true"></canvas>
         <div class="hero-copy">
             <p class="kicker"><span class="dot"></span> Rust-first Gymnasium &middot; compiled to WebAssembly</p>
             <h1>Reinforcement-learning environments,<br /><span class="grad">running natively in your browser.</span></h1>
@@ -69,6 +70,7 @@
                 <div><dt>steps simulated here</dt><dd id="stat-steps">&ndash;</dd></div>
                 <div><dt>steps / second</dt><dd id="stat-sps">&ndash;</dd></div>
             </dl>
+            <p class="hero-hint" id="hero-hint">Click or tap the wall to send a shockwave &mdash; the controllers catch what they can.</p>
         </div>
         <p class="boot" id="boot">Loading the WebAssembly environment catalog&hellip;</p>
     </section>
@@ -146,9 +148,9 @@
             <p class="eyebrow">03 &middot; Robustness map</p>
             <h2>Where does the controller break?</h2>
             <p>1,024 environments on a 32 &times; 32 grid over two physics parameters, every cell its
-                own simulation with its own values. Colour is the cell's mean episode return. The ring
-                marks the default parameters the controller was tuned for; hover or tap a cell to
-                watch that world.</p>
+                own simulation with its own values. Height and colour are the cell's mean episode return.
+                The beacon (a ring in the flat view) marks the defaults the controller was tuned for;
+                drag to orbit the terrain, hover or tap a cell to watch that world.</p>
         </div>
         <div class="map">
             <div class="map-stage">
@@ -170,6 +172,9 @@
                 </div>
                 <div class="field">Policy
                     <div class="seg" id="map-policy" role="radiogroup" aria-label="Policy"></div>
+                </div>
+                <div class="field">View
+                    <div class="seg" id="map-view" role="radiogroup" aria-label="Map view"></div>
                 </div>
                 <p class="map-progress" id="map-progress" aria-live="polite">&ndash;</p>
                 <div class="map-inset">

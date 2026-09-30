@@ -56,8 +56,13 @@ fi
 gym_rev=$(git -C "$REPO_DIR" rev-parse HEAD)
 gym_dirty=false
 [ -z "$(git -C "$REPO_DIR" status --porcelain -- crates web Cargo.lock Cargo.toml)" ] || gym_dirty=true
+# The page footer shows the build date only when this is 1. It is hidden by default; set
+# SHOW_BUILD_DATE=1 here (or in the environment) to show it again.
+SHOW_BUILD_DATE=${SHOW_BUILD_DATE:-0}
+[[ "$SHOW_BUILD_DATE" =~ ^[01]$ ]] || fail "SHOW_BUILD_DATE must be 0 or 1, got: $SHOW_BUILD_DATE"
 # The commit date, not the wall clock, so a rebuild of one revision is byte-identical.
-built=$(git -C "$REPO_DIR" log -1 --format=%cs)
+built=null
+[ "$SHOW_BUILD_DATE" -eq 0 ] || built="\"$(git -C "$REPO_DIR" log -1 --format=%cs)\""
 
 # Published WASM must not embed builder paths (panic locations name source files).
 # RUSTFLAGS would replace each crate's .cargo/config.toml target rustflags rather
@@ -118,7 +123,7 @@ build_bundle "$WEB_DIR/site" "$staging/site" site
 build_bundle "$ONIRO_DIR/crates/oniro_web" "$staging/site/oniro" oniro_web
 build_bundle "$ONIRO_DIR/crates/oniro_web_gpu" "$staging/site/oniro-gpu" oniro_web_gpu
 
-printf '{"gymnasium_rs": "%s", "gymnasium_rs_dirty": %s, "oniro": "%s", "built": "%s"}\n' \
+printf '{"gymnasium_rs": "%s", "gymnasium_rs_dirty": %s, "oniro": "%s", "built": %s}\n' \
     "$gym_rev" "$gym_dirty" "$oniro_rev" "$built" > "$staging/site/build-info.json"
 
 for needle in "${leak_needles[@]}"; do

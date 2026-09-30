@@ -29,6 +29,8 @@ use wasm_bindgen::prelude::*;
 
 /// Most lanes one swarm may hold; bounds per-frame work and memory.
 pub const MAX_LANES: usize = 1024;
+/// Longest shove [`Swarm::kick`] applies.
+pub const MAX_KICK_STEPS: u32 = 600;
 /// Completed-episode returns retained for the page's statistics.
 const RECENT_RETURNS: usize = 128;
 
@@ -75,6 +77,16 @@ struct Lane {
     /// Completed episodes and the sum of their returns since the last swarm reset.
     completed: u32,
     return_sum: f64,
+    /// A pending shove from [`Swarm::kick`]; cleared when it runs out or the episode ends.
+    shove: Option<Shove>,
+}
+
+/// A directed push that overrides a lane's policy for a few steps.
+#[derive(Clone, Copy, Debug, PartialEq)]
+struct Shove {
+    dx: f32,
+    dy: f32,
+    steps: u32,
 }
 
 /// One axis of [`Swarm::sweep`]: a Dynamic `F64` parameter and the range its cells cover.
@@ -137,6 +149,7 @@ impl Swarm {
                 episode_steps: 0,
                 completed: 0,
                 return_sum: 0.0,
+                shove: None,
             };
             lane.reset()?;
             built.push(lane);
@@ -229,6 +242,28 @@ impl Swarm {
         self.total_steps = 0;
         self.episodes = 0;
         self.recent_returns.clear();
+        Ok(())
+    }
+
+    /// Override `lane`'s policy for its next `steps` steps with a push along `(dx, dy)`, each
+    /// clamped to `[-1, 1]` in the scene's axes (+x right, +y up): discrete spaces push left or
+    /// right by the sign of `dx`, box spaces map `dx` and `dy` linearly onto their first two
+    /// dimensions. The shove ends early when the lane's episode ends.
+    pub fn kick(&mut self, lane: usize, dx: f32, dy: f32, steps: u32) -> GymnasiumResult<()> {
+        if !(dx.is_finite() && dy.is_finite()) {
+            return Err(GymnasiumError::ValueError(format!(
+                "kick direction must be finite, got ({dx}, {dy})"
+            )));
+        }
+        let count = self.lanes.len();
+        let lane = self.lanes.get_mut(lane).ok_or_else(|| {
+            GymnasiumError::ValueError(format!("lane {lane} is out of range for {count} lanes"))
+        })?;
+        lane.shove = (steps > 0).then_some(Shove {
+            dx: dx.clamp(-1.0, 1.0),
+            dy: dy.clamp(-1.0, 1.0),
+            steps: steps.min(MAX_KICK_STEPS),
+        });
         Ok(())
     }
 
@@ -415,6 +450,14 @@ impl Swarm {
     }
 
     fn choose(&mut self, lane: usize, policy: &Policy) -> Vec<f32> {
+        if let Some(shove) = &mut self.lanes[lane].shove {
+            let (dx, dy) = (shove.dx, shove.dy);
+            shove.steps -= 1;
+            if shove.steps == 0 {
+                self.lanes[lane].shove = None;
+            }
+            return self.push_action(dx, dy);
+        }
         match policy {
             Policy::Manual(action) => action.clone(),
             Policy::Controller => controller::act(self.short_name, &self.lanes[lane].obs)
@@ -428,6 +471,32 @@ impl Swarm {
                 self.sample_into_scratch();
                 self.scratch.clone()
             }
+        }
+    }
+
+    fn push_action(&self, dx: f32, dy: f32) -> Vec<f32> {
+        match &self.domain {
+            ActionDomain::Discrete { start, n } => {
+                let pick = match (*n, dx >= 0.0) {
+                    (2, true) => start + 1,
+                    (_, true) => start + n - 1,
+                    (_, false) => *start,
+                };
+                vec![pick as f32]
+            }
+            ActionDomain::Box { low, high } => low
+                .iter()
+                .zip(high)
+                .enumerate()
+                .map(|(dim, (low, high))| {
+                    let push = match dim {
+                        0 => dx,
+                        1 => dy,
+                        _ => 0.0,
+                    };
+                    low + (high - low) * (push + 1.0) / 2.0
+                })
+                .collect(),
         }
     }
 
@@ -457,6 +526,7 @@ impl Lane {
         self.obs.extend(observation.iter().copied());
         self.episode_return = 0.0;
         self.episode_steps = 0;
+        self.shove = None;
         Ok(())
     }
 
@@ -899,6 +969,13 @@ impl WebSwarm {
         self.inner.lane_episodes().collect()
     }
 
+    /// Shove one lane; see [`Swarm::kick`].
+    pub fn kick(&mut self, lane: u32, dx: f32, dy: f32, steps: u32) -> Result<(), JsError> {
+        self.inner
+            .kick(lane as usize, dx, dy, steps)
+            .map_err(|e| js_error(&e))
+    }
+
     /// One lane's current frame, packed like [`WebSwarm::scenes`] with a count of 1.
     #[wasm_bindgen(js_name = sceneOf)]
     pub fn scene_of(&mut self, lane: u32) -> Result<js_sys::Float32Array, JsError> {
@@ -1072,6 +1149,51 @@ mod tests {
                 .is_err(),
             "bool fields are not sweepable"
         );
+    }
+
+    #[test]
+    fn kicks_push_for_their_steps_then_hand_back_to_the_policy() {
+        let hold = Policy::Manual(vec![0.0]);
+        let mut cartpole = Swarm::new("cartpole", 2, 3).unwrap();
+        cartpole.kick(0, 0.4, 0.0, 2).unwrap();
+        assert_eq!(cartpole.choose(0, &hold), vec![1.0]);
+        assert_eq!(cartpole.choose(0, &hold), vec![1.0]);
+        assert_eq!(cartpole.choose(0, &hold), vec![0.0]);
+        assert_eq!(cartpole.choose(1, &hold), vec![0.0]);
+
+        let mut acrobot = Swarm::new("acrobot", 1, 3).unwrap();
+        acrobot.kick(0, 1.0, 0.0, 1).unwrap();
+        assert_eq!(acrobot.choose(0, &Policy::Random), vec![2.0]);
+        acrobot.kick(0, -1.0, 0.0, 1).unwrap();
+        assert_eq!(acrobot.choose(0, &Policy::Random), vec![0.0]);
+
+        let mut pointmass = Swarm::new("pointmass", 1, 3).unwrap();
+        let bounds = pointmass.action_bounds();
+        pointmass.kick(0, -5.0, 0.0, 1).unwrap();
+        assert_eq!(
+            pointmass.choose(0, &Policy::Controller),
+            vec![bounds[0], f32::midpoint(bounds[2], bounds[3])]
+        );
+
+        // A shove changes the trajectory; an ended episode drops the rest of it.
+        let mut twin = Swarm::new("cartpole", 2, 3).unwrap();
+        let mut kicked = Swarm::new("cartpole", 2, 3).unwrap();
+        kicked.kick(0, 1.0, 0.0, 400).unwrap();
+        for _ in 0..5 {
+            twin.step(&Policy::Controller).unwrap();
+            kicked.step(&Policy::Controller).unwrap();
+        }
+        assert_ne!(twin.observation(0), kicked.observation(0));
+        assert_eq!(twin.observation(1), kicked.observation(1));
+        while kicked.episodes() == 0 {
+            kicked.step(&Policy::Controller).unwrap();
+        }
+        assert!(kicked.lanes[0].shove.is_none());
+
+        assert!(kicked.kick(2, 1.0, 0.0, 1).is_err());
+        assert!(kicked.kick(0, f32::NAN, 0.0, 1).is_err());
+        kicked.kick(1, 1.0, 0.0, u32::MAX).unwrap();
+        assert_eq!(kicked.lanes[1].shove.unwrap().steps, MAX_KICK_STEPS);
     }
 
     #[test]

@@ -138,7 +138,23 @@ try {
   check("hero wall paints scenes", wallPixels > 20000, `${wallPixels} px`);
   const info = await page.textContent("#build-info");
   check("build info is shown", /Built from|Local build/.test(info), info.trim());
+  // web/build_site.sh publishes the build date only with SHOW_BUILD_DATE=1.
+  const built = (await (await page.request.get(origin + BASE + "build-info.json")).json()).built;
+  check(
+    "the build date appears only when enabled",
+    built === null ? !/\d{4}-\d{2}-\d{2}/.test(info) : info.includes(built),
+    `built=${JSON.stringify(built)}: ${info.trim()}`,
+  );
   await page.screenshot({ path: join(evidence, "01-hero.png") });
+  const kicksBefore = await page.evaluate(() => window.__wall.kicks());
+  await page.mouse.click(180, 460);
+  await page.waitForTimeout(350);
+  const fxPixels = await painted(page, "#wall-fx");
+  await page.screenshot({ path: join(evidence, "01b-shockwave.png") });
+  await page.waitForTimeout(1500);
+  const kicked = (await page.evaluate(() => window.__wall.kicks())) - kicksBefore;
+  check("a click sends a shockwave that shoves the wall", fxPixels > 5000 && kicked >= 20, `${fxPixels} fx px, ${kicked} cells shoved`);
+  check("the opening shockwave ran", kicksBefore >= 20, `${kicksBefore} cells shoved`);
 
   await page.locator("#arcade").scrollIntoViewIfNeeded();
   await page.waitForTimeout(1500);
@@ -175,6 +191,12 @@ try {
   const rate = await page.textContent("#lab-rate");
   check("ghost overlay draws a 1024-lane swarm", /1,024/.test(rate), rate);
   await page.locator(".lab").screenshot({ path: join(evidence, "04-lab-ghost.png") });
+  await page.click("#lab-view >> text=Long exposure");
+  await page.waitForTimeout(2000);
+  const exposure = await page.textContent("#lab-rate");
+  const exposurePixels = await painted(page, "#lab-canvas");
+  check("long exposure accumulates the swarm's trails", /exposing/.test(exposure) && exposurePixels > 40000, `${exposure}; ${exposurePixels} px`);
+  await page.locator(".lab").screenshot({ path: join(evidence, "04b-lab-exposure.png") });
   await page.locator("#lab-speed").fill("17");
   await page.waitForTimeout(1500);
   const turbo = await page.textContent("#lab-rate");
@@ -211,10 +233,28 @@ try {
   await page.selectOption("#map-env", "mountaincar");
   await page.waitForFunction(() => /every cell scored/.test(document.getElementById("map-progress").textContent), null, { timeout: 60000 });
   const box = await page.locator("#map-canvas").boundingBox();
+  check("mountain car map scores every cell", /episodes\)/.test(await page.textContent("#map-progress")), await page.textContent("#map-progress"));
+  // The terrain view is the default: it paints, picks the cell under the pointer and orbits on drag.
+  const terrainPixels = await painted(page, "#map-canvas");
+  await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
+  await page.waitForTimeout(400);
+  const terrainPick = await page.evaluate(() => [window.__map.view, window.__map.hover, document.getElementById("map-readout").textContent]);
+  check(
+    "terrain view paints and picks the hovered cell",
+    terrainPick[0] === "terrain" && terrainPixels > 50000 && terrainPick[1] >= 0 && /over \d+ ep\./.test(terrainPick[2]),
+    `${terrainPixels} px, cell ${terrainPick[1]}: ${terrainPick[2]}`,
+  );
+  await page.locator(".map").screenshot({ path: join(evidence, "05-map-terrain.png") });
+  const yaw0 = await page.evaluate(() => window.__map.yaw);
+  await page.mouse.down();
+  await page.mouse.move(box.x + box.width * 0.5 + 160, box.y + box.height * 0.5 + 40, { steps: 8 });
+  await page.mouse.up();
+  const orbit = await page.evaluate(() => [window.__map.yaw, window.__map.pinned]);
+  check("dragging orbits the terrain without pinning a cell", Math.abs(orbit[0] - yaw0) > 1 && orbit[1] === -1, `yaw ${yaw0.toFixed(2)} -> ${orbit[0].toFixed(2)}, pinned ${orbit[1]}`);
+  await page.click("#map-view >> text=Flat");
   await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.3);
   await page.waitForTimeout(400);
   const readout = await page.textContent("#map-readout");
-  check("mountain car map scores every cell", /episodes\)/.test(await page.textContent("#map-progress")), await page.textContent("#map-progress"));
   check("hovering a cell reports its parameters and return", /force = .* gravity = .* over \d+ ep\./.test(readout), readout);
   const mapPixels = await painted(page, "#map-canvas");
   const insetPixels = await painted(page, "#map-inset");
@@ -223,7 +263,7 @@ try {
   await page.selectOption("#map-y", "goal_position");
   await page.waitForTimeout(200);
   const mapLink = await page.evaluate(() => location.href);
-  check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=wide&policy=controller/.test(mapLink), mapLink);
+  check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=wide&policy=controller&view=flat/.test(mapLink), mapLink);
 
   await page.locator("#train").scrollIntoViewIfNeeded();
   await page.waitForTimeout(500);
@@ -275,7 +315,7 @@ try {
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   const lanesB = await restored.evaluate(() => [0, 1, 2].map((i) => window.__lab.swarm.laneParam(i, "link_length_1")));
   check("a lab link reproduces its randomized lanes", JSON.stringify(lanesA) === JSON.stringify(lanesB) && new Set(lanesA).size === 3, `${lanesA} / ${lanesB}`);
-  await restored.goto(origin + BASE + "?visit=3#map?env=pendulum&x=length&y=gravity&range=default&policy=random", { waitUntil: "load" });
+  await restored.goto(origin + BASE + "?visit=3#map?env=pendulum&x=length&y=gravity&range=default&policy=random&view=flat", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   await restored.waitForTimeout(500);
   const mapState = await restored.evaluate(() => [
@@ -284,8 +324,9 @@ try {
     document.getElementById("map-y").value,
     document.querySelector("#map-range [aria-checked=true]").textContent,
     document.querySelector("#map-policy [aria-checked=true]").textContent,
+    document.querySelector("#map-view [aria-checked=true]").textContent,
   ]);
-  check("a map link restores its setup", mapState.join("|") === "pendulum|length|gravity|Randomization range|Random", mapState.join("|"));
+  check("a map link restores its setup", mapState.join("|") === "pendulum|length|gravity|Randomization range|Random|Flat", mapState.join("|"));
   check("share-link pages have no errors", faults(rlog).length === 0, faults(rlog).join(" | "));
   await restored.close();
 
