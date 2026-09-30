@@ -232,10 +232,16 @@ h3 { margin: 0; font-size: 18px; }
 
 /* ------------------------------------------------------------ lab */
 .lab { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; }
-@media (max-width: 960px) { .lab { grid-template-columns: 1fr; } }
+@media (max-width: 960px) {
+  .lab { grid-template-columns: 1fr; }
+  .lab-stage { position: relative; top: 0; height: min(92vw, 620px); min-height: 320px; }
+}
 .lab-stage {
-  position: relative;
-  min-height: 560px;
+  position: sticky;
+  top: 76px;
+  align-self: start;
+  height: min(calc(100vh - 100px), 820px);
+  min-height: 460px;
   border: 1px solid var(--line);
   border-radius: var(--radius);
   background: radial-gradient(ellipse at 50% 30%, rgba(91, 140, 255, 0.10), transparent 70%), #070a14;
@@ -325,6 +331,7 @@ h3 { margin: 0; font-size: 18px; }
   font: 12px var(--mono);
   color: var(--muted);
 }
+.map-legend b { color: var(--text); font-weight: 600; }
 .map-legend .ramp {
   flex: 1;
   height: 8px;
@@ -353,6 +360,8 @@ body.still .still-url { display: block; margin: 26px 0 0; font: 600 20px var(--m
 
 .field { display: flex; flex-direction: column; gap: 6px; font-size: 13px; color: var(--muted); }
 .field output { color: var(--text); font-size: 12px; }
+.hint { margin: 0; color: var(--muted); font-size: 12px; line-height: 1.45; opacity: 0.9; }
+.lab-panel > .hint { margin-bottom: -8px; }
 select {
   padding: 9px 10px;
   border: 1px solid var(--line-strong);
@@ -448,13 +457,6 @@ input[type="range"] { width: 100%; accent-color: var(--blue); }
 .code .s { color: #c3e88d; }
 .code .n { color: #f78c6c; }
 .code .c { color: #6b7699; }
-.stack { display: grid; gap: 8px; margin-top: 26px; }
-.layer { display: flex; justify-content: space-between; gap: 16px; flex-wrap: wrap; padding: 12px 18px; border: 1px solid var(--line); border-radius: 12px; background: var(--panel); font-size: 14px; }
-.layer b { font-family: var(--mono); color: var(--cyan); }
-.layer span { color: var(--muted); }
-.layer.split b { color: var(--green); }
-.layer.oniro { border-color: rgba(255, 138, 61, 0.4); background: linear-gradient(90deg, rgba(255, 138, 61, 0.10), var(--panel)); }
-.layer.oniro b { color: var(--orange); }
 
 /* ------------------------------------------------------------ footer */
 .foot { max-width: 1240px; margin: 60px auto 0; padding: 30px clamp(16px, 4vw, 40px) 60px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }

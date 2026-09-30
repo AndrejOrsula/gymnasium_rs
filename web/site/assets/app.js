@@ -3,18 +3,30 @@
 // Every environment frame comes from `Swarm.scenes()`, a flat Float32Array documented on
 // `pack_scene` in src/lib.rs. Coordinates are normalized to [-1, 1] with +y up.
 
-// `map` holds the robustness map's default axes and the return range its colour scale spans.
+// `map` holds the robustness map's default axes.
 const ENV_INFO = {
-  cartpole: { title: "CartPole", action: "Discrete(2)", obs: 4, blurb: "Balance a pole on a cart by pushing left or right.", map: ["gravity", "force_mag", 0, 500] },
-  mountaincar: { title: "MountainCar", action: "Discrete(3)", obs: 2, blurb: "An underpowered car must rock itself out of a valley.", map: ["force", "gravity", -200, -60] },
-  acrobot: { title: "Acrobot", action: "Discrete(3)", obs: 6, blurb: "Swing a two-link arm above the bar using only the elbow.", map: ["link_length_1", "link_mass_2", -500, -50] },
-  pendulum: { title: "Pendulum", action: "Box(-2, 2, (1,))", obs: 3, blurb: "Swing a pendulum upright and hold it there.", map: ["mass", "length", -1500, -100] },
-  mountaincarcontinuous: { title: "MountainCarContinuous", action: "Box(-1, 1, (1,))", obs: 2, blurb: "Mountain car with a continuous throttle and an energy cost.", map: ["power", "gravity", -100, 100] },
-  pointmass: { title: "PointMass", action: "Box(2,)", obs: 4, blurb: "Thrust a drifting point mass to the origin in two dimensions.", map: ["drag", "reset_radius_high", -150, -30] },
+  cartpole: { title: "CartPole", action: "Discrete(2)", obs: 4, blurb: "Balance a pole on a cart by pushing left or right.", map: ["gravity", "force_mag"] },
+  mountaincar: { title: "MountainCar", action: "Discrete(3)", obs: 2, blurb: "An underpowered car must rock itself out of a valley.", map: ["force", "gravity"] },
+  acrobot: { title: "Acrobot", action: "Discrete(3)", obs: 6, blurb: "Swing a two-link arm above the bar using only the elbow.", map: ["link_length_1", "link_mass_2"] },
+  pendulum: { title: "Pendulum", action: "Box(-2, 2, (1,))", obs: 3, blurb: "Swing a pendulum upright and hold it there.", map: ["mass", "length"] },
+  mountaincarcontinuous: { title: "MountainCarContinuous", action: "Box(-1, 1, (1,))", obs: 2, blurb: "Mountain car with a continuous throttle and an energy cost.", map: ["power", "gravity"] },
+  pointmass: { title: "PointMass", action: "Box(2,)", obs: 4, blurb: "Thrust a drifting point mass to the origin in two dimensions.", map: ["drag", "reset_radius_high"] },
 };
-const LANE_CHOICES = [1, 16, 64, 256, 1024];
-const GRID_MAX = 64;
-const GHOST_DRAW_MAX = 512;
+const LANE_CHOICES = [1, 16, 64, 256, 1024, 4096];
+// Overlay views draw at most this many copies; the grid always draws every copy.
+const GHOST_DRAW_MAX = 1024;
+// Real-time lab stepping stops after this much of a frame and falls behind real time instead.
+const REALTIME_BUDGET_MS = 12;
+const POLICY_HINTS = {
+  controller: "A small hand-written control law for each environment \u2014 not a trained agent.",
+  random: "Uniformly random actions: a baseline for how hard the task is.",
+  manual: "Arrow keys (or the buttons on the stage) drive every copy at once.",
+};
+const VIEW_HINTS = {
+  grid: "Every copy in its own tile.",
+  ghost: "All copies drawn on top of each other in one frame.",
+  trails: "The overlay with fading trails of the past second.",
+};
 // Lab speeds above this are "max": time-budgeted stepping instead of a real-time multiple.
 const SPEED_REALTIME_MAX = 16;
 const TURBO_BUDGET_MS = 10;
@@ -455,11 +467,13 @@ const lab = {
     this.policySeg = segmented("lab-policy", [["controller", "Controller"], ["random", "Random"], ["manual", "You"]], this.policy, (v) => {
       this.policy = v;
       this.showKeys();
+      this.showHints();
       if (v === "manual") document.getElementById("lab-canvas").focus({ preventScroll: true });
       share.touch("lab");
     });
-    this.viewSeg = segmented("lab-view", [["grid", "Grid"], ["ghost", "Ghost overlay"], ["trails", "Long exposure"]], this.view, (v) => {
+    this.viewSeg = segmented("lab-view", [["grid", "Grid"], ["ghost", "Overlay"], ["trails", "Long exposure"]], this.view, (v) => {
       this.view = v;
+      this.showHints();
       share.touch("lab");
     });
     const speed = document.getElementById("lab-speed");
@@ -507,8 +521,9 @@ const lab = {
   setSpeed(value) {
     this.speed = Math.min(SPEED_REALTIME_MAX + 1, Math.max(1, Math.round(value) || 1));
     this.turboRate = 0;
+    this.pace = undefined;
     document.getElementById("lab-speed").value = String(this.speed);
-    document.getElementById("lab-speed-out").textContent = this.speed > SPEED_REALTIME_MAX ? "max" : `${this.speed}×`;
+    document.getElementById("lab-speed-out").textContent = this.speed > SPEED_REALTIME_MAX ? "max, as fast as your CPU allows" : `${this.speed}× real time`;
   },
 
   setSpread(value) {
@@ -558,6 +573,7 @@ const lab = {
     }
     this.renderParams(this.appliedSpread > 0 && this.lanes > 1 && Object.keys(this.overrides).length === 0);
     this.showKeys();
+    this.showHints();
   },
 
   rebuild() {
@@ -568,9 +584,11 @@ const lab = {
     this.fps = this.swarm.renderFps() || 50;
     this.error = null;
     this.acc = 0;
-    document.getElementById("lab-id").textContent = `${this.swarm.envId()} × ${this.lanes.toLocaleString("en-US")}`;
+    this.pace = undefined;
+    document.getElementById("lab-id").textContent = `${ENV_INFO[this.env].title} · ${this.lanes.toLocaleString("en-US")} ${this.lanes > 1 ? "copies" : "copy"}`;
     this.renderParams(this.appliedSpread > 0);
     this.showKeys();
+    this.showHints();
   },
 
   guard(fn) {
@@ -580,6 +598,11 @@ const lab = {
     } catch (err) {
       this.error = String(err && err.message ? err.message : err);
     }
+  },
+
+  showHints() {
+    document.getElementById("lab-policy-hint").textContent = POLICY_HINTS[this.policy];
+    document.getElementById("lab-view-hint").textContent = VIEW_HINTS[this.view];
   },
 
   showKeys() {
@@ -656,7 +679,7 @@ const lab = {
       row.appendChild(title);
       const show = (v) => {
         out.textContent = f.kind === "bool" ? (v >= 0.5 ? "on" : "off") : formatParam(v);
-        if (randomized && dynamic && f.kind === "f64") out.textContent += " · varies";
+        if (randomized && dynamic && f.kind === "f64") out.textContent += " · copy 1, varies";
       };
       if (!dynamic) {
         row.classList.add("static");
@@ -710,10 +733,20 @@ const lab = {
       }
       this.turboRate = 0.9 * (this.turboRate || 0) + 0.1 * ((counters.steps - before) / Math.max(dt, 1e-3));
     } else {
+      // Real time: step what the clock asks for, but never more than REALTIME_BUDGET_MS of a frame.
+      // A large batch on a slow machine then runs slower than real time instead of freezing the page.
       this.acc += dt * this.fps * this.speed;
       const steps = Math.min(64, Math.floor(this.acc));
       this.acc -= steps;
-      if (steps > 0 && !this.error) this.guard(() => stepSwarm(this.swarm, this.policy, action, steps));
+      const start = performance.now();
+      let done = 0;
+      while (done < steps && !this.error && performance.now() - start < REALTIME_BUDGET_MS) {
+        this.guard(() => stepSwarm(this.swarm, this.policy, action, 1));
+        done++;
+      }
+      if (done < steps) this.acc = 0;
+      const wanted = dt * this.fps;
+      if (wanted > 0) this.pace = 0.9 * (this.pace === undefined ? this.speed : this.pace) + 0.1 * (done / wanted);
     }
     const canvas = document.getElementById("lab-canvas");
     const [w, h, ctx] = fitCanvas(canvas, 1.5);
@@ -731,20 +764,26 @@ const lab = {
     } else {
       ctx.clearRect(0, 0, w, h);
     }
+    let rate;
     if (this.view === "grid" || lanes === 1) {
-      const shown = Math.min(lanes, GRID_MAX);
-      const cols = Math.ceil(Math.sqrt((shown * w) / (h * aspect)));
-      const rows = Math.ceil(shown / cols);
-      const buf = this.swarm.scenes(shown);
+      // Every copy gets a tile, and the tiles fill the stage exactly: cols x rows == lanes.
+      const [cols, rows] = gridShape(lanes, w, h, aspect);
+      const tileW = w / cols;
+      const tileH = h / rows;
+      const gap = lanes > 1 ? Math.min(3, tileW * 0.06) : 0;
+      if (lanes > 1) {
+        ctx.fillStyle = "rgba(120,140,200,0.06)";
+        for (let i = 0; i < lanes; i++) {
+          ctx.fillRect((i % cols) * tileW + gap / 2, Math.floor(i / cols) * tileH + gap / 2, tileW - gap, tileH - gap);
+        }
+      }
+      const buf = this.swarm.scenes(lanes);
       let off = 1;
-      for (let i = 0; i < shown; i++) {
-        const c = i % cols;
-        const r = Math.floor(i / cols);
-        const box = letterbox((c * w) / cols, (r * h) / rows, w / cols, h / rows, aspect, shown > 1 ? 4 : 16);
+      for (let i = 0; i < lanes; i++) {
+        const box = letterbox((i % cols) * tileW, Math.floor(i / cols) * tileH, tileW, tileH, aspect, lanes > 1 ? gap + tileW * 0.04 : 16);
         off = paintScene(ctx, buf, off, box, 1);
       }
-      document.getElementById("lab-rate").textContent =
-        lanes > shown ? `showing ${shown} of ${lanes.toLocaleString("en-US")} lanes` : `${lanes} lane${lanes > 1 ? "s" : ""}`;
+      rate = lanes > 1 ? `${cols} × ${rows} grid` : "one copy";
     } else {
       const shown = Math.min(lanes, GHOST_DRAW_MAX);
       const buf = this.swarm.scenes(shown);
@@ -757,12 +796,14 @@ const lab = {
       for (let i = 0; i < shown; i++) off = paintScene(ctx, buf, off, box, alpha);
       ctx.globalCompositeOperation = "source-over";
       const verb = trails ? "exposing" : "overlaying";
-      document.getElementById("lab-rate").textContent =
-        lanes > shown ? `${verb} ${shown} of ${lanes.toLocaleString("en-US")} lanes` : `${verb} ${lanes} lanes`;
+      rate = lanes > shown ? `${verb} ${shown.toLocaleString("en-US")} of ${lanes.toLocaleString("en-US")} copies` : `${verb} ${lanes.toLocaleString("en-US")} copies`;
     }
-    if (this.speed > SPEED_REALTIME_MAX && this.turboRate) {
-      document.getElementById("lab-rate").textContent += ` · ${formatCount(this.turboRate)} steps/s here`;
+    if (this.speed > SPEED_REALTIME_MAX) {
+      if (this.turboRate) rate += ` · ${formatCount(this.turboRate)} steps/s here`;
+    } else if (this.pace !== undefined && this.pace < this.speed * 0.9) {
+      rate += ` · ${this.pace.toFixed(1)}× real time (CPU-bound)`;
     }
+    document.getElementById("lab-rate").textContent = rate;
     if (this.error) {
       ctx.fillStyle = "rgba(255,120,120,0.95)";
       ctx.font = "14px ui-monospace, monospace";
@@ -800,6 +841,27 @@ const lab = {
     });
   },
 };
+
+// Columns and rows with cols * rows == n whose tiles best match `aspect` (width / height) in a
+// w x h stage.
+function gridShape(n, w, h, aspect) {
+  let best = [n, 1];
+  let bestScore = Infinity;
+  for (let cols = 1; cols <= n; cols++) {
+    if (n % cols) continue;
+    const rows = n / cols;
+    const score = Math.abs(Math.log(w / cols / (h / rows) / aspect));
+    if (score < bestScore) {
+      best = [cols, rows];
+      bestScore = score;
+    }
+  }
+  return best;
+}
+
+function formatReturn(v) {
+  return Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1);
+}
 
 function formatParam(v) {
   if (!Number.isFinite(v)) return "–";
@@ -960,7 +1022,7 @@ const map = {
         share.touch("map");
       });
     }
-    this.rangeSeg = segmented("map-range", [["default", "Randomization range"], ["wide", "Wide"]], this.range, (v) => {
+    this.rangeSeg = segmented("map-range", [["default", "Default"], ["wide", "Wide"]], this.range, (v) => {
       this.range = v;
       this.rebuild();
       share.touch("map");
@@ -1099,10 +1161,10 @@ const map = {
     const all = JSON.parse(this.swarm.schemaJson());
     this.fields = all.filter((f) => f.mutability === "dynamic" && f.kind === "f64");
     const names = this.fields.map((f) => f.name);
-    const [dx, dy, lo, hi] = ENV_INFO[this.env].map;
+    const [dx, dy] = ENV_INFO[this.env].map;
     if (!names.includes(this.x)) this.x = dx;
     if (!names.includes(this.y) || this.y === this.x) this.y = dy !== this.x ? dy : names.find((n) => n !== this.x);
-    this.scale = [lo, hi];
+    this.scale = [0, 1];
     for (const axis of ["x", "y"]) {
       const sel = document.getElementById(`map-${axis}`);
       sel.innerHTML = "";
@@ -1133,8 +1195,26 @@ const map = {
     this.started = performance.now();
     this.hover = -1;
     this.pinned = -1;
-    document.getElementById("map-lo").textContent = `≤ ${lo}`;
-    document.getElementById("map-hi").textContent = `≥ ${hi}`;
+    document.getElementById("map-lo").textContent = "–";
+    document.getElementById("map-hi").textContent = "–";
+  },
+
+  // The colour and height scale spans the worst to the best mean return among scored cells, so it
+  // adapts to every environment, axis pair and policy instead of assuming a return range.
+  rescale(means, episodes) {
+    let lo = Infinity;
+    let hi = -Infinity;
+    for (let i = 0; i < means.length; i++) {
+      if (episodes[i] === 0) continue;
+      lo = Math.min(lo, means[i]);
+      hi = Math.max(hi, means[i]);
+    }
+    if (lo > hi) return;
+    document.getElementById("map-lo").textContent = formatReturn(lo);
+    document.getElementById("map-hi").textContent = formatReturn(hi);
+    // A flat map (every cell equal) paints mid-scale rather than dividing by zero.
+    const pad = hi - lo < 1e-6 ? 1 : 0;
+    this.scale = [lo - pad, hi + pad];
   },
 
   state() {
@@ -1168,11 +1248,12 @@ const map = {
       if (n > 0) filled++;
     }
     if (minEpisodes >= MAP_EPISODES) this.done = true;
+    this.rescale(means, episodes);
     this.draw(means, episodes);
     const progress = document.getElementById("map-progress");
     if (this.error) progress.textContent = this.error;
-    else if (this.done) progress.textContent = `every cell scored (${minEpisodes}+ episodes) · refining · ${formatCount(this.swarm.totalSteps())} steps`;
-    else progress.textContent = `simulating · ${filled.toLocaleString("en-US")} / ${episodes.length.toLocaleString("en-US")} cells scored · ${formatCount(this.swarm.totalSteps())} steps`;
+    else if (this.done) progress.textContent = `every cell scored (${minEpisodes}+ episodes each) · still refining · ${formatCount(this.swarm.totalSteps())} steps simulated`;
+    else progress.textContent = `simulating · ${filled.toLocaleString("en-US")} of ${episodes.length.toLocaleString("en-US")} cells scored · ${formatCount(this.swarm.totalSteps())} steps simulated`;
   },
 
   draw(means, episodes) {
@@ -1380,7 +1461,7 @@ const map = {
     paintScene(ctx, buf, 1, letterbox(0, 0, w, h, this.aspect, 8), 1);
     const x = this.swarm.laneParam(lane, this.x);
     const y = this.swarm.laneParam(lane, this.y);
-    const score = episodes[lane] > 0 ? `${means[lane].toFixed(1)} over ${episodes[lane]} ep.` : "no episode finished yet";
+    const score = episodes[lane] > 0 ? `mean return ${means[lane].toFixed(1)} over ${episodes[lane]} episode${episodes[lane] > 1 ? "s" : ""}` : "no episode finished yet";
     document.getElementById("map-readout").textContent = `${this.x} = ${formatParam(x)} · ${this.y} = ${formatParam(y)} · ${score}`;
   },
 };

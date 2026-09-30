@@ -184,12 +184,20 @@ try {
   await page.click("#lab-randomize");
   await page.waitForTimeout(1200);
   await page.locator(".lab").screenshot({ path: join(evidence, "03-lab-grid.png") });
+  // The grid is full: its tiles are exactly the copies, laid out as cols x rows.
+  const gridOf = async () => {
+    const text = await page.textContent("#lab-rate");
+    const m = /(\d+) × (\d+) grid/.exec(text);
+    return { text, tiles: m ? Number(m[1]) * Number(m[2]) : 0 };
+  };
+  const grid64 = await gridOf();
+  check("the grid shows every copy in a full grid", grid64.tiles === 64, grid64.text);
   await page.click("#lab-lanes >> text=1,024");
-  await page.click("#lab-view >> text=Ghost overlay");
+  await page.click("#lab-view >> text=Overlay");
   await page.selectOption("#lab-env", "acrobot");
   await page.waitForTimeout(2000);
   const rate = await page.textContent("#lab-rate");
-  check("ghost overlay draws a 1024-lane swarm", /1,024/.test(rate), rate);
+  check("overlay draws a 1,024-copy swarm", /overlaying 1,024 copies/.test(rate), rate);
   await page.locator(".lab").screenshot({ path: join(evidence, "04-lab-ghost.png") });
   await page.click("#lab-view >> text=Long exposure");
   await page.waitForTimeout(2000);
@@ -202,6 +210,26 @@ try {
   const turbo = await page.textContent("#lab-rate");
   check("max speed reports a live step rate", /steps\/s/.test(turbo), turbo);
   await page.locator("#lab-speed").fill("1");
+  await page.click("#lab-view >> text=Grid");
+  await page.click("#lab-lanes >> text=4,096");
+  await page.waitForTimeout(3000);
+  const grid4096 = await gridOf();
+  const bigPixels = await painted(page, "#lab-canvas");
+  // Frame interval with 4,096 copies stepping and drawing (CPU WebAssembly and software canvas here).
+  const frameMs = await page.evaluate(
+    () =>
+      new Promise((done) => {
+        const stamps = [];
+        const tick = (t) => {
+          stamps.push(t);
+          if (stamps.length < 31) requestAnimationFrame(tick);
+          else done((stamps[30] - stamps[0]) / 30);
+        };
+        requestAnimationFrame(tick);
+      }),
+  );
+  check("4,096 copies run in a full grid", grid4096.tiles === 4096 && bigPixels > 20000 && frameMs < 250, `${grid4096.text}; ${bigPixels} px; ${frameMs.toFixed(0)} ms/frame`);
+  await page.locator(".lab").screenshot({ path: join(evidence, "04c-lab-4096.png") });
   await page.click("#lab-lanes >> text=16");
   await page.click("#lab-view >> text=Grid");
   await page.selectOption("#lab-env", "pendulum");
@@ -210,6 +238,7 @@ try {
   await page.waitForTimeout(800);
   await page.keyboard.up("ArrowRight");
   check("manual policy steps without errors", faults(log).length === 0, faults(log).join(" | "));
+  await page.click("#lab .params summary");
   const slider = page.locator("#lab-params input[type=range]").first();
   await slider.focus();
   await page.keyboard.press("End");
@@ -233,7 +262,7 @@ try {
   await page.selectOption("#map-env", "mountaincar");
   await page.waitForFunction(() => /every cell scored/.test(document.getElementById("map-progress").textContent), null, { timeout: 60000 });
   const box = await page.locator("#map-canvas").boundingBox();
-  check("mountain car map scores every cell", /episodes\)/.test(await page.textContent("#map-progress")), await page.textContent("#map-progress"));
+  check("mountain car map scores every cell", /episodes each\)/.test(await page.textContent("#map-progress")), await page.textContent("#map-progress"));
   // The terrain view is the default: it paints, picks the cell under the pointer and orbits on drag.
   const terrainPixels = await painted(page, "#map-canvas");
   await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
@@ -241,7 +270,7 @@ try {
   const terrainPick = await page.evaluate(() => [window.__map.view, window.__map.hover, document.getElementById("map-readout").textContent]);
   check(
     "terrain view paints and picks the hovered cell",
-    terrainPick[0] === "terrain" && terrainPixels > 50000 && terrainPick[1] >= 0 && /over \d+ ep\./.test(terrainPick[2]),
+    terrainPick[0] === "terrain" && terrainPixels > 50000 && terrainPick[1] >= 0 && /over \d+ episodes?$/.test(terrainPick[2]),
     `${terrainPixels} px, cell ${terrainPick[1]}: ${terrainPick[2]}`,
   );
   await page.locator(".map").screenshot({ path: join(evidence, "05-map-terrain.png") });
@@ -255,7 +284,21 @@ try {
   await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.3);
   await page.waitForTimeout(400);
   const readout = await page.textContent("#map-readout");
-  check("hovering a cell reports its parameters and return", /force = .* gravity = .* over \d+ ep\./.test(readout), readout);
+  check("hovering a cell reports its parameters and return", /force = .* gravity = .* mean return -?[\d.]+ over \d+ episodes?$/.test(readout), readout);
+  // The legend spans the scored cells' actual worst and best mean returns.
+  const legend = await page.evaluate(() => {
+    const means = window.__map.swarm.laneMeanReturns().filter((v) => Number.isFinite(v));
+    const fmt = (v) => (Math.abs(v) >= 100 ? v.toFixed(0) : v.toFixed(1));
+    return {
+      shown: [document.getElementById("map-lo").textContent, document.getElementById("map-hi").textContent],
+      data: [fmt(Math.min(...means)), fmt(Math.max(...means))],
+    };
+  });
+  check(
+    "the map's colour scale follows the data",
+    legend.shown.join() === legend.data.join() && Number(legend.shown[0]) < Number(legend.shown[1]),
+    `legend ${legend.shown.join(" .. ")}, cells ${legend.data.join(" .. ")}`,
+  );
   const mapPixels = await painted(page, "#map-canvas");
   const insetPixels = await painted(page, "#map-inset");
   check("map and inset paint", mapPixels > 50000 && insetPixels > 500, `${mapPixels} / ${insetPixels} px`);
@@ -271,6 +314,11 @@ try {
   await page.locator("#code").scrollIntoViewIfNeeded();
   await page.screenshot({ path: join(evidence, "07-code.png") });
   check("landing page has no console errors or failed requests", faults(log).length === 0, faults(log).join(" | "));
+  const leftovers = await page.evaluate(() => ({
+    stack: document.querySelectorAll(".stack, .layer").length,
+    hints: [...document.querySelectorAll("#lab-policy-hint, #lab-view-hint")].map((e) => e.textContent.trim().length),
+  }));
+  check("the architecture list is gone and the lab explains its controls", leftovers.stack === 0 && leftovers.hints.every((n) => n > 10), JSON.stringify(leftovers));
   const links = await page.$$eval("a[href^='http']", (as) => as.map((a) => a.href));
   check("no links to the private source repository", links.every((href) => !/github\.com\/AndrejOrsula\/gymnasium_rs/i.test(href)), links.join(" "));
   const meta = await page.evaluate(() =>
@@ -305,8 +353,8 @@ try {
   }));
   check(
     "a lab link restores its setup",
-    labState.env === "acrobot" && /× 256/.test(labState.id) && labState.speed === "4×" && labState.spread === "50%" &&
-      labState.view === "Ghost overlay" && labState.policy === "Random" && labState.gravity === "12",
+    labState.env === "acrobot" && /256 copies/.test(labState.id) && labState.speed === "4× real time" && labState.spread === "50%" &&
+      labState.view === "Overlay" && labState.policy === "Random" && labState.gravity === "12",
     JSON.stringify(labState),
   );
   // The same (spread, roll) pair must reproduce the same lanes.
@@ -326,7 +374,7 @@ try {
     document.querySelector("#map-policy [aria-checked=true]").textContent,
     document.querySelector("#map-view [aria-checked=true]").textContent,
   ]);
-  check("a map link restores its setup", mapState.join("|") === "pendulum|length|gravity|Randomization range|Random|Flat", mapState.join("|"));
+  check("a map link restores its setup", mapState.join("|") === "pendulum|length|gravity|Default|Random|Flat", mapState.join("|"));
   check("share-link pages have no errors", faults(rlog).length === 0, faults(rlog).join(" | "));
   await restored.close();
 

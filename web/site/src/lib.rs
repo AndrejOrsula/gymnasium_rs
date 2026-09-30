@@ -28,7 +28,7 @@ use gymnasium::{
 use wasm_bindgen::prelude::*;
 
 /// Most lanes one swarm may hold; bounds per-frame work and memory.
-pub const MAX_LANES: usize = 1024;
+pub const MAX_LANES: usize = 4096;
 /// Longest shove [`Swarm::kick`] applies.
 pub const MAX_KICK_STEPS: u32 = 600;
 /// Completed-episode returns retained for the page's statistics.

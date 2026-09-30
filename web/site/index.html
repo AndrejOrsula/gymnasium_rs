@@ -89,10 +89,10 @@
     <section id="lab" class="section">
         <div class="section-head">
             <p class="eyebrow">02 &middot; Swarm lab</p>
-            <h2>A thousand worlds, each with its own physics.</h2>
-            <p>Spin up a batch of environments, randomize every lane's parameters from the published
-                schema, and watch one controller cope with gravity, masses and lengths it was never
-                tuned for. Or take the controls yourself.</p>
+            <h2>Thousands of worlds, each with its own physics.</h2>
+            <p>Run up to 4,096 copies of one environment side by side. Give every copy its own
+                gravity, masses and lengths, then watch one controller cope with physics it was never
+                tuned for &mdash; or take the controls yourself.</p>
         </div>
         <div class="lab">
             <div class="lab-stage">
@@ -108,37 +108,42 @@
                 <label class="field">Environment
                     <select id="lab-env"></select>
                 </label>
-                <div class="field">Lanes
-                    <div class="seg" id="lab-lanes" role="radiogroup" aria-label="Lanes"></div>
+                <div class="field">Parallel environments
+                    <div class="seg" id="lab-lanes" role="radiogroup" aria-label="Parallel environments"></div>
                 </div>
-                <div class="field">Policy
-                    <div class="seg" id="lab-policy" role="radiogroup" aria-label="Policy"></div>
+                <div class="field">Who acts
+                    <div class="seg" id="lab-policy" role="radiogroup" aria-label="Who acts"></div>
+                    <p class="hint" id="lab-policy-hint"></p>
                 </div>
                 <div class="field">View
                     <div class="seg" id="lab-view" role="radiogroup" aria-label="View"></div>
+                    <p class="hint" id="lab-view-hint"></p>
                 </div>
-                <label class="field">Speed <output id="lab-speed-out">1&times;</output>
+                <label class="field"><span class="row-between">Speed <output id="lab-speed-out">1&times; real time</output></span>
                     <input id="lab-speed" type="range" min="1" max="17" step="1" value="1" />
                 </label>
                 <div class="field">
-                    <div class="row-between">Domain randomization <output id="lab-spread-out">100%</output></div>
-                    <input id="lab-spread" type="range" min="0" max="100" step="5" value="100" />
+                    <div class="row-between">Physics variation <output id="lab-spread-out">100%</output></div>
+                    <input id="lab-spread" type="range" min="0" max="100" step="5" value="100" aria-label="Physics variation" />
+                    <p class="hint">How far each copy's physics may differ from the defaults: 0% makes identical
+                        copies, 100% uses the environment's full randomization range.</p>
                     <div class="btn-row">
-                        <button class="btn small primary" id="lab-randomize" type="button">Randomize lanes</button>
-                        <button class="btn small ghost" id="lab-defaults" type="button">Defaults</button>
+                        <button class="btn small primary" id="lab-randomize" type="button">New random physics</button>
+                        <button class="btn small ghost" id="lab-defaults" type="button">All defaults</button>
                     </div>
                 </div>
-                <button class="btn small ghost share" id="lab-share" type="button" data-share="lab">Copy link to this setup</button>
-                <details class="params" open>
-                    <summary>Parameters <span class="muted">(all lanes)</span></summary>
+                <details class="params">
+                    <summary>Physics parameters <span class="muted">(set for every copy)</span></summary>
                     <div id="lab-params"></div>
                 </details>
                 <div class="lab-stats">
-                    <div><span class="muted">episodes</span><b id="lab-episodes">0</b></div>
-                    <div><span class="muted">mean return</span><b id="lab-mean">&ndash;</b></div>
+                    <div><span class="muted">episodes finished</span><b id="lab-episodes">0</b></div>
+                    <div><span class="muted">mean return, last 128</span><b id="lab-mean">&ndash;</b></div>
                 </div>
-                <canvas id="lab-spark" class="spark" aria-label="Recent episode returns"></canvas>
-                <div class="obs" id="lab-obs" aria-label="Lane 0 observation"></div>
+                <canvas id="lab-spark" class="spark" aria-label="Returns of recently finished episodes"></canvas>
+                <p class="hint">What copy 1 observes right now:</p>
+                <div class="obs" id="lab-obs" aria-label="Observation of copy 1"></div>
+                <button class="btn small ghost share" id="lab-share" type="button" data-share="lab">Copy link to this setup</button>
             </aside>
         </div>
     </section>
@@ -147,31 +152,33 @@
         <div class="section-head">
             <p class="eyebrow">03 &middot; Robustness map</p>
             <h2>Where does the controller break?</h2>
-            <p>1,024 environments on a 32 &times; 32 grid over two physics parameters, every cell its
-                own simulation with its own values. Height and colour are the cell's mean episode return.
-                The beacon (a ring in the flat view) marks the defaults the controller was tuned for;
-                drag to orbit the terrain, hover or tap a cell to watch that world.</p>
+            <p>1,024 environments on a 32 &times; 32 grid: each cell simulates one combination of two
+                physics parameters and scores the controller by its mean episode return. High, bright
+                cells are where it succeeds; low, dark ones are where it breaks. The colour scale
+                stretches from the worst to the best cell found so far. The beacon marks the default
+                physics the controller was tuned for. Drag to orbit, hover or tap a cell to watch it.</p>
         </div>
         <div class="map">
             <div class="map-stage">
                 <canvas id="map-canvas" tabindex="0" aria-label="Robustness map: mean episode return over two parameters"></canvas>
-                <div class="map-legend"><span id="map-lo">&ndash;</span><span class="ramp" aria-hidden="true"></span><span id="map-hi">&ndash;</span></div>
+                <div class="map-legend"><span class="muted">mean return</span><span>worst <b id="map-lo">&ndash;</b></span><span class="ramp" aria-hidden="true"></span><span>best <b id="map-hi">&ndash;</b></span></div>
             </div>
             <aside class="map-panel">
                 <label class="field">Environment
                     <select id="map-env"></select>
                 </label>
-                <label class="field">x axis
+                <label class="field">Horizontal axis
                     <select id="map-x"></select>
                 </label>
-                <label class="field">y axis
+                <label class="field">Vertical axis
                     <select id="map-y"></select>
                 </label>
-                <div class="field">Range
-                    <div class="seg" id="map-range" role="radiogroup" aria-label="Range"></div>
+                <div class="field">Parameter range
+                    <div class="seg" id="map-range" role="radiogroup" aria-label="Parameter range"></div>
+                    <p class="hint">Default: the span the lab randomizes over. Wide: twice as far each way.</p>
                 </div>
-                <div class="field">Policy
-                    <div class="seg" id="map-policy" role="radiogroup" aria-label="Policy"></div>
+                <div class="field">Who acts
+                    <div class="seg" id="map-policy" role="radiogroup" aria-label="Who acts"></div>
                 </div>
                 <div class="field">View
                     <div class="seg" id="map-view" role="radiogroup" aria-label="Map view"></div>
@@ -190,13 +197,14 @@
         <div class="section-head">
             <p class="eyebrow">04 &middot; Train with Oniro</p>
             <h2>Now learn it. In the same tab.</h2>
-            <p><a href="#oniro">Oniro</a> is a Rust reinforcement-learning trainer built on Burn that
+            <p>Oniro is a Rust reinforcement-learning trainer built on Burn that
                 consumes gymnasium_rs directly. Its playgrounds train REINFORCE, PPO, SAC, a Dreamer-style
-                world model and TD-MPC2 in WebAssembly &mdash; on the CPU, or GPU-resident on WebGPU.</p>
+                world model and TD-MPC2 in WebAssembly &mdash; on the CPU, or entirely on the GPU through
+                WebGPU. Pick a preset to start training right here.</p>
         </div>
         <div class="tiers">
             <article class="tier">
-                <header><span class="chip">CPU tier</span><span class="chip dim">NdArray &middot; seeded</span></header>
+                <header><span class="chip">CPU tier</span><span class="chip dim">seeded runs</span></header>
                 <h3>Train on your CPU</h3>
                 <p>Seeded, deterministic training: rerun a preset with the same seed and the same
                     learning curve comes back.</p>
@@ -205,8 +213,8 @@
             <article class="tier gpu">
                 <header><span class="chip hot">WebGPU tier</span><span class="chip dim" id="gpu-state">checking adapter&hellip;</span></header>
                 <h3>Train GPU-resident</h3>
-                <p>Environments and learner both live on your GPU; observations never round-trip to
-                    the host. Needs a browser with WebGPU and a real adapter.</p>
+                <p>The environments and the learning both run on your graphics card, so no data has to
+                    travel back to the CPU between steps. Needs a browser with WebGPU and a real GPU.</p>
                 <div class="presets"><button class="btn small primary" id="gpu-launch" type="button">Launch WebGPU playground</button></div>
             </article>
         </div>
@@ -254,20 +262,13 @@ cargo run -p oniro_cli -- run --config examples/run.toml
 <span class="c"># GPU-resident collection and training</span>
 cargo run --release -p oniro_cli --features wedge -- run --config &lt;tier-gpu.toml&gt;</code></pre>
         </div>
-        <div class="stack" aria-label="Architecture">
-            <div class="layer"><b>gymnasium_core</b><span>env, space, vector, wrapper, dataset and backend contracts</span></div>
-            <div class="layer"><b>gymnasium_envs</b><span>native environments, scenes, parameters, resident WGPU kernels</span></div>
-            <div class="layer"><b>gymnasium</b><span>facade crate</span></div>
-            <div class="layer split"><b>CLI &middot; TUI &middot; Python &middot; this page</b><span>adapters</span></div>
-            <div class="layer oniro" id="oniro"><b>Oniro</b><span>trainers, replay, world models, checkpoints &mdash; built on Burn</span></div>
-        </div>
     </section>
 </main>
 
 <footer class="foot">
     <p>gymnasium_rs is in private pre-release development; this site ships compiled WebAssembly
-        only. Environments on this page are the host (CPU) catalog; the WebGPU playground uses the
-        resident kernels. By <a href="https://andrejorsula.github.io/">Andrej Orsula</a>.</p>
+        only. The environments on this page run on your CPU; the WebGPU playground runs its
+        environments on your GPU. By <a href="https://andrejorsula.github.io/">Andrej Orsula</a>.</p>
     <p class="muted" id="build-info">&nbsp;</p>
 </footer>
 
