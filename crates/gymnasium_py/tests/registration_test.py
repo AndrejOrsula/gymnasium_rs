@@ -41,7 +41,7 @@ def test_real_native_catalog_registers_all_ids_idempotently() -> None:
         pytest.skip("envs feature is not enabled")
 
     native_ids = gymnasium_rs.available_env_ids()
-    assert len(native_ids) == 6
+    assert len(native_ids) == 7
     public_ids = [
         gymnasium_rs._native_id_to_public_id(native_id) for native_id in native_ids
     ]

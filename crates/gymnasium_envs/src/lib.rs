@@ -32,6 +32,7 @@ pub use classic_control::{
     cart_pole::{
         CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
     },
+    flappy::{FLAPPY_ID, FLAPPY_MAX_EPISODE_STEPS, FlappyConfig, FlappyEnv, FlappyState},
     mountain_car::{
         MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarEnv,
         MountainCarState,

@@ -138,6 +138,7 @@ fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
             NativeEnvKind::CartPole,
             NativeEnvKind::MountainCar,
             NativeEnvKind::Acrobot,
+            NativeEnvKind::Flappy,
         ],
     );
     for kind in native_kinds {

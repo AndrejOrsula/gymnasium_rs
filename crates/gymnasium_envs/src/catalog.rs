@@ -11,11 +11,11 @@
 //! [`AnyNativeFamilyVectorEnv`].
 //!
 //! Resident execution is discoverable through descriptors and `all_ids`; `ids`
-//! remains host-constructible only. Resident-only Flappy stays outside the host
-//! registry and Python export list. Host-erased construction returns a typed
-//! capability error for it; device-aware construction uses concrete types or
-//! `make_resident_flappy`. Discovery never substitutes a host implementation for
-//! a resident request.
+//! remains host-constructible only. A row with no host implementation would stay
+//! outside the host registry and Python export list, and host-erased construction
+//! would return a typed capability error for it; no current row is resident-only.
+//! Device-aware construction uses concrete types or `make_resident_flappy`.
+//! Discovery never substitutes a host implementation for a resident request.
 //!
 //! # Private seam map
 //!

@@ -40,10 +40,7 @@ pub const ENVIRONMENTS: &[(&str, &str)] = &[
     ("mountaincar", "rs/classic_control/mountain_car"),
     ("acrobot", "rs/classic_control/acrobot"),
     ("pendulum", "rs/classic_control/pendulum"),
-    (
-        "mountaincarcontinuous",
-        "rs/classic_control/mountain_car_continuous",
-    ),
+    ("flappy", "rs/classic_control/flappy"),
     ("pointmass", "rs/classic_control/point_mass"),
 ];
 
@@ -79,6 +76,8 @@ struct Lane {
     return_sum: f64,
     /// A pending shove from [`Swarm::kick`]; cleared when it runs out or the episode ends.
     shove: Option<Shove>,
+    /// [`controller::act`]'s state for this lane; cleared whenever another policy acts.
+    memory: controller::Memory,
 }
 
 /// A directed push that overrides a lane's policy for a few steps.
@@ -150,6 +149,7 @@ impl Swarm {
                 completed: 0,
                 return_sum: 0.0,
                 shove: None,
+                memory: controller::Memory::Empty,
             };
             lane.reset()?;
             built.push(lane);
@@ -456,6 +456,9 @@ impl Swarm {
     }
 
     fn choose(&mut self, lane: usize, policy: &Policy) -> Vec<f32> {
+        if !matches!(policy, Policy::Controller) || self.lanes[lane].shove.is_some() {
+            self.lanes[lane].memory.clear();
+        }
         if let Some(shove) = &mut self.lanes[lane].shove {
             let (dx, dy) = (shove.dx, shove.dy);
             shove.steps -= 1;
@@ -464,20 +467,19 @@ impl Swarm {
             }
             return self.push_action(dx, dy);
         }
-        match policy {
-            Policy::Manual(action) => action.clone(),
-            Policy::Controller => controller::act(self.short_name, &self.lanes[lane].obs)
-                .unwrap_or_else(|| {
-                    self.scratch.clear();
-                    self.sample_into_scratch();
-                    self.scratch.clone()
-                }),
-            Policy::Random => {
-                self.scratch.clear();
-                self.sample_into_scratch();
-                self.scratch.clone()
+        let controlled = match policy {
+            Policy::Manual(action) => return action.clone(),
+            Policy::Controller => {
+                let Lane { obs, memory, .. } = &mut self.lanes[lane];
+                controller::act(self.short_name, obs, memory)
             }
-        }
+            Policy::Random => None,
+        };
+        controlled.unwrap_or_else(|| {
+            self.scratch.clear();
+            self.sample_into_scratch();
+            self.scratch.clone()
+        })
     }
 
     fn push_action(&self, dx: f32, dy: f32) -> Vec<f32> {
@@ -533,6 +535,7 @@ impl Lane {
         self.episode_return = 0.0;
         self.episode_steps = 0;
         self.shove = None;
+        self.memory.clear();
         Ok(())
     }
 
@@ -1264,15 +1267,38 @@ mod tests {
     }
 
     #[test]
+    fn the_flappy_controller_fits_randomized_physics() {
+        // Under the lab's full randomization many worlds are hard or impossible, so the bar is a
+        // margin over random play rather than the episode limit. Each world counts once: a
+        // world that ends episodes fast would otherwise dominate the recent returns. Two
+        // episode limits give every lane at least two episodes.
+        let mean = |policy: &Policy| {
+            let mut swarm = Swarm::new("flappy", 64, 5).unwrap();
+            swarm.randomize(1.0, 0).unwrap();
+            for _ in 0..1000 {
+                swarm.step(policy).unwrap();
+            }
+            let lanes: Vec<f32> = swarm.lane_mean_returns().map(Option::unwrap).collect();
+            lanes.iter().sum::<f32>() / lanes.len() as f32
+        };
+        let (controlled, random) = (mean(&Policy::Controller), mean(&Policy::Random));
+        println!("flappy, randomized: controller {controlled:.1}, random {random:.1}");
+        assert!(
+            controlled > 5.0 * random,
+            "{controlled} <= 5 x random {random}"
+        );
+    }
+
+    #[test]
     fn controllers_beat_random_and_reach_their_goals() {
-        // Minimum mean return per environment. Episode-limit returns are CartPole 500,
+        // Minimum mean return per environment. Episode-limit returns are CartPole and Flappy 500,
         // MountainCar -200 and Acrobot -500, so beating those bounds means the goal was reached.
         for (short, minimum) in [
             ("cartpole", 475.0),
             ("mountaincar", -200.0),
             ("acrobot", -500.0),
             ("pendulum", -400.0),
-            ("mountaincarcontinuous", 50.0),
+            ("flappy", 400.0),
             ("pointmass", f32::NEG_INFINITY),
         ] {
             let controlled = mean_return(short, &Policy::Controller);

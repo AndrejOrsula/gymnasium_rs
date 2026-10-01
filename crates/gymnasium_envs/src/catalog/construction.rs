@@ -15,7 +15,7 @@ use gymnasium_core::{
 use super::adapters::{adapter_for_id, continuous_adapter_for_id};
 use super::{
     AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
-    NativeEnvCatalog, unsupported_capability,
+    NativeCapability, NativeEnvCatalog, unsupported_capability,
 };
 
 /// Construction config for a scalar Rust-native environment.
@@ -241,13 +241,12 @@ impl NativeVectorEnvConfig {
     }
 }
 
-/// Construction config for a device-resident environment named by a resident-only catalog row.
+/// Construction config for a device-resident environment named by a catalog row.
 ///
-/// Resident rows ship no host implementation, so they are absent from the registry and the
-/// erased `make_*` doors refuse them. This config is the catalog-mediated way to construct the
-/// typed device-aware environment anyway: the ID, the lane count, the seed, and the same
-/// parameter override map every host row accepts, so a consumer that already speaks the catalog's
-/// vocabulary does not have to switch to a different one at the device boundary.
+/// The erased `make_*` doors build host environments only, so a row's device-resident twin is
+/// constructed through a typed door that takes this config: the ID, the lane count, the seed, and
+/// the same parameter override map every host row accepts, so a consumer that already speaks the
+/// catalog's vocabulary does not have to switch to a different one at the device boundary.
 #[derive(Clone, Debug)]
 pub struct NativeResidentEnvConfig {
     env_id: String,
@@ -307,7 +306,7 @@ impl NativeResidentEnvConfig {
 }
 
 impl NativeEnvCatalog {
-    /// Resolve a resident-only row's parameters from its published schema and an override map.
+    /// Resolve a resident row's parameters from its published schema and an override map.
     ///
     /// Shared by every resident constructor door so the refusal for an unknown name, a wrong
     /// kind, or an out-of-domain value reads the same as it does for a host row, and so the
@@ -318,14 +317,13 @@ impl NativeEnvCatalog {
         cfg: &NativeResidentEnvConfig,
     ) -> GymnasiumResult<P> {
         let descriptor = self.descriptor(cfg.env_id())?;
-        if !self
-            .resident_only_ids()
-            .iter()
-            .any(|id| *id == descriptor.id())
-        {
+        if matches!(
+            descriptor.capabilities().resident_execution(),
+            NativeCapability::Unsupported { .. }
+        ) {
             return Err(GymnasiumError::InvalidConfigError(format!(
-                "Environment '{}' is not a resident-only row; construct it through the host \
-                 `make_*` doors",
+                "Environment '{}' ships no device-resident implementation; construct it through \
+                 the host `make_*` doors",
                 descriptor.id()
             )));
         }

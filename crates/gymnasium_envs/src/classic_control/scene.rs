@@ -65,9 +65,9 @@ pub fn scene_from_obs(env: &str, obs: &[f32]) -> Option<Scene> {
             point_mass_state(obs)?,
             &PointMassParams::defaults(),
         )),
-        // Flappy has no host environment, but its observation is as state-sufficient as any
-        // other row's, so the stateless door draws it on the same terms: a name and an
-        // observation in, a scene at the schema defaults out.
+        // Flappy's observation is a pixel frame, so this door reads the four-value state row
+        // `[bird_y, bird_vy, pipe_x, gap_y]` the resident twin packs instead, and draws it at the
+        // schema defaults like every other row.
         "flappy" => Some(visual::flappy_scene(
             visual::FlappyState::from_obs(obs)?,
             &FlappyParams::defaults(),

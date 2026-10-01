@@ -68,7 +68,7 @@ impl NativeBoxBounds {
 ///
 /// Unlike a live [`gymnasium_core::Space`], this value is available during
 /// discovery, before construction. Shapes are exact fixed tensor shapes for
-/// all six catalog environments. Box bounds use inclusive membership, matching
+/// all seven catalog environments. Box bounds use inclusive membership, matching
 /// [`gymnasium_core::space::BoxSpace`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]

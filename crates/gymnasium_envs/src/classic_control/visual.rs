@@ -477,36 +477,7 @@ pub(super) fn acrobot_scene(state: AcrobotState, params: &AcrobotParams) -> Scen
 
 // --- Flappy -------------------------------------------------------------------------------
 
-/// Flappy's host-side state, in world units, as its four-dimensional observation carries it.
-///
-/// Flappy is resident-only, so it has no host environment to own a state struct; this is the
-/// host reading of the packed device state, named here because a scene is drawn from a state and
-/// an unlabelled `[f32; 4]` at a drawing site is exactly the kind of thing this module exists to
-/// remove.
-#[derive(Clone, Copy, Debug, PartialEq)]
-pub(super) struct FlappyState {
-    /// Bird row, `0` at the top of the frame, in world units.
-    pub bird_y: f64,
-    /// Bird vertical velocity, positive downward.
-    pub bird_vy: f64,
-    /// Column of the pipe pair's centre.
-    pub pipe_x: f64,
-    /// Row of the gap's centre.
-    pub gap_y: f64,
-}
-
-impl FlappyState {
-    /// Decode one lane's packed `[bird_y, bird_vy, pipe_x, gap_y]` observation row.
-    pub(super) fn from_obs(obs: &[f32]) -> Option<Self> {
-        let [bird_y, bird_vy, pipe_x, gap_y] = <[f32; 4]>::try_from(obs).ok()?;
-        Some(Self {
-            bird_y: f64::from(bird_y),
-            bird_vy: f64::from(bird_vy),
-            pipe_x: f64::from(pipe_x),
-            gap_y: f64::from(gap_y),
-        })
-    }
-}
+pub(super) use super::flappy::FlappyState;
 
 /// Map a Flappy world coordinate in `[0, WORLD_HEIGHT]` into the normalized `[-1, 1]` frame.
 ///

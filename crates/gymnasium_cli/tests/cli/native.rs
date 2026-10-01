@@ -92,21 +92,20 @@ fn native_commands_report_missing_envs_feature() {
 
 /// `list` names every environment the crate ships and marks the ones it cannot build here.
 ///
-/// A bare ID in this listing is a promise that the row constructs; the marker is what keeps that
-/// promise true while still telling an operator that the environment exists.
+/// A bare ID in this listing is a promise that the row constructs; a `[resident-only]` marker is
+/// what would keep that promise true for a row with no host implementation. Flappy was that row
+/// until it gained a host twin, so every row now lists bare and builds.
 #[test]
 #[cfg(feature = "envs")]
-fn list_marks_resident_only_rows_and_leaves_host_rows_bare() {
+fn list_leaves_every_host_row_bare_and_flappy_builds() {
     let listed = gymnasium(&["list"]);
     assert!(listed.status.success(), "stderr: {}", stderr(&listed));
     let listed = stdout(&listed);
 
-    assert!(
-        listed.contains("rs/classic_control/flappy [resident-only]"),
-        "stdout: {listed}"
-    );
+    assert!(!listed.contains("[resident-only]"), "stdout: {listed}");
 
     let catalog = gymnasium::envs::NativeEnvCatalog::new().unwrap();
+    assert!(catalog.ids().contains(&"rs/classic_control/flappy"));
     for id in catalog.ids() {
         let line = listed
             .lines()
@@ -115,7 +114,7 @@ fn list_marks_resident_only_rows_and_leaves_host_rows_bare() {
         assert_eq!(line.trim(), id, "a host-constructible row must list bare");
     }
 
-    // The marked row must genuinely refuse construction through the CLI.
     let checked = gymnasium(&["check", "rs/classic_control/flappy", "--seed", "1"]);
-    assert!(!checked.status.success(), "stdout: {}", stdout(&checked));
+    assert!(checked.status.success(), "stderr: {}", stderr(&checked));
+    assert!(!stdout(&checked).is_empty(), "check printed nothing");
 }

@@ -203,7 +203,7 @@ try {
     requestAnimationFrame(probe);
   }));
   check("5 Hz Acrobots move on every frame under a steady readout", motion.changed >= motion.frames * 0.8 && motion.texts.length === 1, `${motion.changed}/${motion.frames} frames changed; ${motion.texts.join(" | ")}`);
-  for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "mountaincarcontinuous", "pointmass"]) {
+  for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]) {
     await page.selectOption("#lab-env", env);
     await page.waitForTimeout(700);
     const px = await painted(page, "#lab-canvas");
@@ -283,7 +283,7 @@ try {
 
   // ------------------------------------------------------------ robustness map
   await page.locator("#map").scrollIntoViewIfNeeded();
-  for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "mountaincarcontinuous", "pointmass"]) {
+  for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]) {
     await page.selectOption("#map-env", env);
     await page.waitForTimeout(600);
     const progress = await page.textContent("#map-progress");

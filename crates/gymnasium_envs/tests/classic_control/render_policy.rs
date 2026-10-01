@@ -7,7 +7,7 @@ use gymnasium_core::{
     Env, GymnasiumError, RenderMode, RenderOutput, VectorEnv, VectorResetOptions,
 };
 use gymnasium_envs::{
-    ACROBOT_ID, AcrobotConfig, AcrobotEnv, CART_POLE_ID, CartPoleConfig, CartPoleEnv,
+    ACROBOT_ID, AcrobotConfig, AcrobotEnv, CART_POLE_ID, CartPoleConfig, CartPoleEnv, FLAPPY_ID,
     MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarConfig, MountainCarContinuousConfig,
     MountainCarContinuousEnv, MountainCarEnv, NativeActionKind, NativeEnvCatalog, NativeEnvConfig,
     NativeVectorEnvConfig, PENDULUM_ID, POINT_MASS_ID, PendulumConfig, PendulumEnv,
@@ -371,6 +371,7 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             PENDULUM_ID => "Pendulum theta=",
             POINT_MASS_ID => "PointMass x=",
             ACROBOT_ID => "Acrobot theta1=",
+            FLAPPY_ID => "Flappy bird_y=",
             other => panic!("unhandled catalog env {other}; add its render label here"),
         }
     }

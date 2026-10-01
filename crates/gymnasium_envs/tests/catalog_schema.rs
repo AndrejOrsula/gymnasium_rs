@@ -18,9 +18,10 @@ const WORKERS: usize = 2;
 // Independent public-ID oracle. The matrix below is still descriptor-driven;
 // this list only detects replacement or omission of a public registration
 // while allowing the catalog to own its iteration order and family dispatch.
-const EXPECTED_CATALOG_IDS: [&str; 6] = [
+const EXPECTED_CATALOG_IDS: [&str; 7] = [
     "rs/classic_control/acrobot",
     "rs/classic_control/cart_pole",
+    "rs/classic_control/flappy",
     "rs/classic_control/mountain_car",
     "rs/classic_control/mountain_car_continuous",
     "rs/classic_control/pendulum",
@@ -793,11 +794,12 @@ fn every_catalog_descriptor_advertises_generic_host_capabilities() {
         assert_eq!(capabilities.execution_scalar(), NativeCapability::Supported);
         assert_eq!(capabilities.execution_vector(), NativeCapability::Supported);
 
-        // A host row advertises a resident twin only when one is actually shipped. The four
+        // A host row advertises a resident twin only when one is actually shipped. The five
         // twins say so; the two without a device implementation still carry a reason.
         let has_resident_twin = matches!(
             descriptor.id(),
             "rs/classic_control/cart_pole"
+                | "rs/classic_control/flappy"
                 | "rs/classic_control/pendulum"
                 | "rs/classic_control/mountain_car_continuous"
                 | "rs/classic_control/point_mass"
@@ -878,81 +880,37 @@ fn every_catalog_descriptor_advertises_generic_host_capabilities() {
 /// `CartPolePhysics` with two shipped backends, which are two ways to run one environment rather
 /// than two environments, so it contributes one descriptor.
 #[test]
-fn resident_environments_are_discoverable_but_never_host_constructible() {
+fn resident_environments_are_discoverable_twins_of_host_rows() {
     let catalog = NativeEnvCatalog::new().unwrap();
 
-    // The five shipped resident environments: four twins of a host row plus resident-only Flappy.
+    // The five shipped resident environments, each the twin of a host row.
     let twins = [
         "rs/classic_control/cart_pole",
         "rs/classic_control/pendulum",
         "rs/classic_control/mountain_car_continuous",
         "rs/classic_control/point_mass",
+        "rs/classic_control/flappy",
     ];
-    let resident_only = ["rs/classic_control/flappy"];
 
-    for id in twins.iter().chain(resident_only.iter()) {
+    for id in twins {
         let descriptor = catalog
             .descriptor(id)
             .unwrap_or_else(|error| panic!("{id} must be discoverable: {error}"));
-        assert_eq!(descriptor.id(), *id);
+        assert_eq!(descriptor.id(), id);
         assert!(
             descriptor.capabilities().resident_execution().is_declared(),
             "{id} must declare resident execution"
         );
+        assert!(
+            catalog.ids().contains(&id),
+            "{id} must be host-constructible"
+        );
+        assert!(catalog.spec(id).is_ok(), "{id} must have a registry spec");
     }
 
-    assert_eq!(catalog.resident_only_ids(), resident_only.to_vec());
-    assert_eq!(
-        catalog.all_ids().len(),
-        catalog.ids().len() + resident_only.len()
-    );
-
-    // A resident-only row is discoverable through the full list and absent from the constructible
-    // one, so no existing consumer of `ids()` starts failing at construction time.
-    for id in resident_only {
-        assert!(catalog.all_ids().contains(&id), "{id} missing from all_ids");
-        assert!(
-            !catalog.ids().contains(&id),
-            "{id} must not be host-constructible"
-        );
-        assert!(
-            catalog.spec(id).is_err(),
-            "{id} must not enter the registry, or Python would export it"
-        );
-
-        // Every erased construction door refuses it, and says why.
-        let doors: Vec<gymnasium_core::GymnasiumError> = vec![
-            catalog
-                .make(gymnasium_envs::NativeEnvConfig::new(id))
-                .err()
-                .expect("make must refuse a resident-only id"),
-            catalog
-                .make_discrete(gymnasium_envs::NativeEnvConfig::new(id))
-                .err()
-                .expect("make_discrete must refuse a resident-only id"),
-            catalog
-                .make_continuous(gymnasium_envs::NativeEnvConfig::new(id))
-                .err()
-                .expect("make_continuous must refuse a resident-only id"),
-            catalog
-                .make_vector(gymnasium_envs::NativeVectorEnvConfig::new(id, 2))
-                .err()
-                .expect("make_vector must refuse a resident-only id"),
-            catalog
-                .make_continuous_vector(gymnasium_envs::NativeVectorEnvConfig::new(id, 2))
-                .err()
-                .expect("make_continuous_vector must refuse a resident-only id"),
-        ];
-        for error in doors {
-            assert!(
-                matches!(
-                    error,
-                    gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability { .. }
-                ),
-                "{id} must fail as an unsupported capability, not as a lookup miss: {error:?}"
-            );
-        }
-    }
+    // Flappy was the one resident-only row until it gained a host twin.
+    assert!(catalog.resident_only_ids().is_empty());
+    assert_eq!(catalog.all_ids(), catalog.ids());
 }
 
 /// A resident-only row advertises no host capability it cannot honour.

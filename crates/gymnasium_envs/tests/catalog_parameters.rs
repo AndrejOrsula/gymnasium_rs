@@ -211,10 +211,10 @@ fn an_erased_batch_write_is_all_or_nothing() {
 
 /// Discovery publishes the same schema the constructed environment does, without constructing.
 ///
-/// The resident-only rows matter most here: the erased `make_*` doors refuse them, so a descriptor
-/// is the only place a consumer can learn what they can be configured with.
+/// A resident-only row would matter most here, since the erased `make_*` doors refuse it and a
+/// descriptor is the only place a consumer can learn what it can be configured with.
 #[test]
-fn every_row_publishes_its_schema_through_discovery_including_resident_only_rows() {
+fn every_row_publishes_its_schema_through_discovery() {
     let catalog = catalog();
     for descriptor in catalog
         .descriptors()
@@ -233,10 +233,10 @@ fn every_row_publishes_its_schema_through_discovery_including_resident_only_rows
 
     let flappy = catalog
         .descriptor("rs/classic_control/flappy")
-        .expect("the resident-only row is discoverable");
+        .expect("Flappy is discoverable");
     assert!(
         flappy.params_schema().field("gravity").is_some(),
-        "the resident-only row publishes its own fields"
+        "Flappy publishes its own fields"
     );
 }
 
@@ -315,9 +315,9 @@ fn a_rejected_construction_override_constructs_nothing() {
     );
 }
 
-/// A resident-only row is constructible through the catalog with an override map.
+/// A resident twin is constructible through the catalog with an override map.
 ///
-/// This is the device door, not the host door: the erased `make_*` doors still refuse the row.
+/// This is the device door; the erased `make_*` doors build the host twin instead.
 #[test]
 #[cfg(feature = "cubecl-wgpu")]
 fn a_resident_row_constructs_from_the_catalog_with_an_override_map() {

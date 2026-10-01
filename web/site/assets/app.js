@@ -9,7 +9,7 @@ const ENV_INFO = {
   mountaincar: { title: "MountainCar", action: "Discrete(3)", obs: 2, blurb: "An underpowered car must rock itself out of a valley.", map: ["force", "gravity"] },
   acrobot: { title: "Acrobot", action: "Discrete(3)", obs: 6, blurb: "Swing a two-link arm above the bar using only the elbow.", map: ["link_length_1", "link_mass_2"] },
   pendulum: { title: "Pendulum", action: "Box(-2, 2, (1,))", obs: 3, blurb: "Swing a pendulum upright and hold it there.", map: ["mass", "length"] },
-  mountaincarcontinuous: { title: "MountainCarContinuous", action: "Box(-1, 1, (1,))", obs: 2, blurb: "Mountain car with a continuous throttle and an energy cost.", map: ["power", "gravity"] },
+  flappy: { title: "Flappy", action: "Discrete(2)", obs: "1\u00d716\u00d716", frame: 16, blurb: "Flap through the gap in each pipe. The agent sees one 16 \u00d7 16 pixel frame.", map: ["gravity", "gap_half_height"] },
   pointmass: { title: "PointMass", action: "Box(2,)", obs: 4, blurb: "Thrust a drifting point mass to the origin in two dimensions.", map: ["drag", "reset_radius_high"] },
 };
 const LANE_CHOICES = [1, 16, 64, 256, 1024, 4096];
@@ -165,7 +165,10 @@ function sameShape(a, aOff, b, bOff) {
 // the same lane count. A lane whose episode restarted (`fresh`) or whose primitives changed shows
 // `cur`. A line turns about its start at a blended length, and a line start or circle that sits on
 // an earlier line's end in both frames follows that end, so a jointed arm swings instead of
-// shrinking through its chord.
+// shrinking through its chord. A rect whose centre jumps further than `RECT_JUMP` in one step (a
+// Flappy pipe respawning on the right) shows `cur` instead of sweeping back across the frame.
+const RECT_JUMP = 0.5;
+
 function blendScenes(prev, cur, t, fresh, out) {
   const lanes = cur[0];
   out[0] = lanes;
@@ -222,8 +225,9 @@ function blendScenes(prev, cur, t, fresh, out) {
         n = 3;
       } else {
         const fields = tag === 2 ? 4 : 1 + 2 * cur[c];
+        const jumped = tag === 2 && Math.max(Math.abs(cur[c] - prev[p]), Math.abs(cur[c + 1] - prev[p + 1])) > RECT_JUMP;
         out[c] = cur[c];
-        for (let i = tag === 2 ? 0 : 1; i < fields; i++) out[c + i] = lerp(prev[p + i], cur[c + i]);
+        for (let i = tag === 2 ? 0 : 1; i < fields; i++) out[c + i] = jumped ? cur[c + i] : lerp(prev[p + i], cur[c + i]);
         n = fields;
       }
       for (let i = n; i < n + 4; i++) out[c + i] = cur[c + i];
@@ -557,7 +561,7 @@ const KEYMAP = {
   mountaincar: { discrete: { ArrowLeft: 0, ArrowRight: 2 }, idle: 1, hint: "← / → accelerate" },
   acrobot: { discrete: { ArrowLeft: 0, ArrowRight: 2 }, idle: 1, hint: "← / → torque the elbow" },
   pendulum: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply torque" },
-  mountaincarcontinuous: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → throttle" },
+  flappy: { discrete: { ArrowUp: 1 }, idle: 0, hint: "↑ flaps" },
   pointmass: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrow keys thrust in 2D" },
 };
 
@@ -961,14 +965,30 @@ const lab = {
     drawSpark(document.getElementById("lab-spark"), returns);
     const obs = this.swarm.observation(0);
     const host = document.getElementById("lab-obs");
-    if (host.childElementCount !== obs.length) {
+    // A pixel observation draws as its frame; a vector draws one bar per value.
+    const side = ENV_INFO[this.env].frame;
+    const kind = side ? "frame" : "bars";
+    if (host.childElementCount !== obs.length || host.dataset.kind !== kind) {
       host.innerHTML = "";
+      host.dataset.kind = kind;
+      host.classList.toggle("frame", Boolean(side));
+      host.style.setProperty("--side", side || 1);
       for (let i = 0; i < obs.length; i++) {
+        if (side) {
+          host.appendChild(document.createElement("i"));
+          continue;
+        }
         const bar = document.createElement("div");
         bar.className = "bar";
         bar.innerHTML = `<span class="label">obs[${i}]</span><span class="track"><span class="fill"></span></span><span class="val"></span>`;
         host.appendChild(bar);
       }
+    }
+    if (side) {
+      obs.forEach((v, i) => {
+        host.children[i].style.opacity = (0.08 + 0.92 * Math.min(1, Math.max(0, v))).toFixed(2);
+      });
+      return;
     }
     obs.forEach((v, i) => {
       const bar = host.children[i];

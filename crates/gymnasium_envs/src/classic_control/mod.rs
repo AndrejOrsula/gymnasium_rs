@@ -8,6 +8,7 @@ pub mod cart_pole;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod cart_pole_cubecl;
 pub mod cart_pole_params;
+pub mod flappy;
 #[cfg(feature = "cubecl-wgpu")]
 pub mod flappy_cubecl;
 pub mod flappy_params;
@@ -63,6 +64,9 @@ pub use acrobot::{
 pub use cart_pole::{
     CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
     register as register_cart_pole,
+};
+pub use flappy::{
+    FLAPPY_MAX_EPISODE_STEPS, FlappyConfig, FlappyEnv, FlappyState, register as register_flappy,
 };
 pub use mountain_car::{
     MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarEnv,
@@ -176,7 +180,7 @@ pub fn register_all(
     registry: &mut gymnasium_core::Registry,
 ) -> gymnasium_core::GymnasiumResult<()> {
     // Keep the historical public door, but let the catalog table own the
-    // complete six-entry registration set and its closure validation.
+    // complete seven-entry registration set and its closure validation.
     crate::catalog::register_all(registry)
 }
 
@@ -258,16 +262,14 @@ pub(crate) fn seeded_rng(seed: Option<u64>) -> StdRng {
     seed.map_or_else(rand::make_rng::<StdRng>, StdRng::seed_from_u64)
 }
 
-/// Apply the provider tag and the standard headless render-mode set that every
-/// classic-control spec advertises.
-/// Canonical catalog ID of the resident-only Flappy environment.
+/// Canonical catalog ID of the Flappy environment, host and resident.
 ///
-/// Declared unconditionally, unlike the implementation module, because discovery must be able to
-/// say that this environment exists and needs the `cubecl-wgpu` feature. A build without that
-/// feature still lists the row and still refuses to construct it, which is the difference between
-/// an honest catalog and a silently shorter one.
+/// Declared here rather than in `flappy`, beside the other IDs' modules, because the resident
+/// module is feature-gated and discovery must name the row in every build.
 pub const FLAPPY_ID: &str = "rs/classic_control/flappy";
 
+/// Apply the provider tag and the standard headless render-mode set that every
+/// classic-control spec advertises.
 pub(crate) fn finish_spec(spec: gymnasium_core::EnvSpec) -> gymnasium_core::EnvSpec {
     spec.with_provider("gymnasium_rs")
         .with_action_repeat(std::num::NonZeroU32::MIN)

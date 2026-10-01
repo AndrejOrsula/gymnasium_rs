@@ -178,8 +178,7 @@ fn headless_resident_view_renders_one_tile_per_device_lane() {
         "one titled tile per lane: {rendered}"
     );
 
-    // The resident-only row is viewable too, which is the whole reason the flag exists: it has no
-    // host implementation to fall back to.
+    // Flappy's device twin is viewable too; it was the resident-only row the flag was built for.
     let resident_only = gymnasium(&[
         "view",
         "rs/classic_control/flappy",

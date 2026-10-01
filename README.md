@@ -60,9 +60,9 @@ vec.close()
 ```
 
 The host catalog contains CartPole, MountainCar, Acrobot, Pendulum,
-MountainCarContinuous and PointMass. Discrete and continuous families have typed
-scalar/vector factories; PointMass has two-dimensional actions with independent
-bounds. Upstream Gymnasium registration is scalar-only; native vectors use
+MountainCarContinuous, PointMass and Flappy. Discrete and continuous families have
+typed scalar/vector factories; PointMass has two-dimensional actions with
+independent bounds, and Flappy observes one `[1, 16, 16]` pixel frame. Upstream Gymnasium registration is scalar-only; native vectors use
 `gymnasium_rs.make_vec`. Default native resets return empty info. Python
 `render_mode="scene"` returns aspect_ratio and typed primitive dictionaries.
 
@@ -291,8 +291,9 @@ cargo run --locked -p gymnasium_cli --features ratatui,cubecl-wgpu -- view rs/cl
 ```
 
 Resident CartPole, Flappy, Pendulum, MountainCarContinuous and PointMass have
-concrete device-aware constructors. Flappy is discoverable and has a typed
-catalog constructor, but no host/Python implementation. Resident view uses
+concrete device-aware constructors; Flappy's also has a typed catalog
+constructor. Host Flappy steps like the kernel but draws pipe gaps from the
+seeded host RNG, so the twins share dynamics, not levels. Resident view uses
 portable frames/scenes with host readback for display. Host live RGB/opaque
 rendering remains unsupported. WgpuHostCartPoleVectorEnv keeps host state and
 transfers physics columns each step; it is distinct from resident environments.

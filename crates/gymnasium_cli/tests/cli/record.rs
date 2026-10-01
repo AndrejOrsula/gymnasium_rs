@@ -223,8 +223,8 @@ fn every_catalog_environment_records_scalar_and_vector_rollouts() {
     let ids = stdout(&listing)
         .lines()
         .map(str::trim)
-        // Rows marked resident-only ship no host implementation, so they are not recordable
-        // here; the catalog closure test covers their disposition.
+        // A row marked resident-only would ship no host implementation and so not record here;
+        // the catalog closure test covers that disposition.
         .filter(|line| line.starts_with("rs/") && !line.contains("[resident-only]"))
         .map(|line| {
             line.split_whitespace()

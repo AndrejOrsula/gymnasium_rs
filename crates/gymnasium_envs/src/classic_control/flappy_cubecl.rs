@@ -311,8 +311,8 @@ impl WgpuResidentFlappy {
 
     /// Fallible constructor that gives every lane an explicit parameter set.
     ///
-    /// Flappy is resident-only, so [`FlappyParams`] has no host environment to mirror; it is the
-    /// one owner of the numbers this kernel used to bake, cast once to `f32` for the device.
+    /// [`FlappyParams`] is the one owner of the numbers this kernel used to bake, shared with the
+    /// host twin [`super::flappy::FlappyEnv`] and cast once to `f32` for the device.
     pub fn try_new_with_params_on(
         num_envs: usize,
         seed: u64,
@@ -786,6 +786,63 @@ mod tests {
                 "respawn serial {serial} drew {actual}, expected {expected} (serial-mixed host \
                  oracle; serial 0 must equal the previous stream)"
             );
+        }
+    }
+
+    /// The host twin steps exactly like the kernel: from one engineered state and one action
+    /// sequence, both report the same state, termination, and pixel frame every step.
+    ///
+    /// The sequence starts with the pipe at column 14 and stops before it respawns, because the
+    /// two twins draw new gaps from different random streams by design. Every value is a multiple
+    /// of `0.5`, so `f32` and `f64` agree exactly.
+    #[test]
+    fn the_host_twin_matches_the_kernel_step_for_step() {
+        use crate::classic_control::{FlappyConfig, FlappyEnv, FlappyState};
+        use gymnasium_core::Env;
+
+        let client = WgpuRuntime::client(&Default::default());
+        let mut device = WgpuResidentFlappy::new(1, 9);
+        let start = FlappyState::new(8.0, 0.0, 14.0, 8.0);
+        device.core.state =
+            client.create_from_slice(f32::as_bytes(&[8.0f32, 0.0f32, 14.0f32, 8.0f32]));
+        device.core.done = client.create_from_slice(u32::as_bytes(&[0u32]));
+        let mut host = FlappyEnv::new(FlappyConfig::default().with_initial_state(start)).unwrap();
+        host.reset().unwrap();
+
+        let actions = [0u32, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+        for (index, &action) in actions.iter().enumerate() {
+            let step = device
+                .launch_step(&[action])
+                .expect("valid Flappy action row");
+            let terminated = u32::from_bytes(
+                &client.read_one_unchecked(step.terminated_buffer().unwrap().into_handle()),
+            )[0];
+            let device_state =
+                f32::from_bytes(&client.read_one_unchecked(device.core.state.clone())).to_vec();
+            let device_pixels =
+                f32::from_bytes(&client.read_one_unchecked(device.render_packed_handle().unwrap()))
+                    .to_vec();
+
+            let out = host
+                .step(FlappyEnv::action(action as usize).unwrap())
+                .unwrap();
+            let state = host.state().unwrap();
+            let host_state =
+                [state.bird_y, state.bird_vy, state.pipe_x, state.gap_y].map(|value| value as f32);
+            assert_eq!(device_state, host_state, "state after step {index}");
+            assert_eq!(
+                terminated == 1,
+                out.terminated,
+                "termination at step {index}"
+            );
+            assert_eq!(
+                device_pixels,
+                out.observation.as_slice().unwrap(),
+                "pixels after step {index}"
+            );
+            if out.terminated {
+                break;
+            }
         }
     }
 }

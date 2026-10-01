@@ -49,11 +49,10 @@ fn params_all_prints_every_field_with_fixed_literals_for_the_rest() {
     );
 }
 
-/// An alias resolves, and a resident-only row answers too: a schema is discovery, not
-/// construction.
+/// An alias resolves, and Flappy, once the resident-only row, answers like any other.
 #[test]
 #[cfg(feature = "envs")]
-fn params_accepts_an_alias_and_a_resident_only_row() {
+fn params_accepts_an_alias_and_flappy() {
     let aliased = gymnasium(&["params", "rs/classic_control/cartpole"]);
     assert!(aliased.status.success(), "stderr: {}", stderr(&aliased));
     assert!(stdout(&aliased).contains("gravity=uniform(5, 15)"));

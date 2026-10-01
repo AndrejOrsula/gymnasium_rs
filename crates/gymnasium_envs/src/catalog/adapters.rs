@@ -6,13 +6,13 @@ use gymnasium_core::{
 };
 
 use crate::classic_control::{
-    ACROBOT_ID, AcrobotEnv, CART_POLE_ID, CartPoleEnv, ClassicConfig, FLAPPY_ID,
+    ACROBOT_ID, AcrobotEnv, CART_POLE_ID, CartPoleEnv, ClassicConfig, FLAPPY_ID, FlappyEnv,
     MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarContinuousEnv, MountainCarEnv,
     PENDULUM_ID, POINT_MASS_ID, PendulumEnv, PointMassEnv, acrobot_params::AcrobotParams,
     cart_pole_params::CartPoleParams, flappy_params::FlappyParams,
     mountain_car_continuous_params::MountainCarContinuousParams,
     mountain_car_params::MountainCarParams, pendulum_params::PendulumParams,
-    point_mass_params::PointMassParams, register_acrobot, register_cart_pole,
+    point_mass_params::PointMassParams, register_acrobot, register_cart_pole, register_flappy,
     register_mountain_car, register_mountain_car_continuous, register_pendulum,
     register_point_mass,
 };
@@ -31,10 +31,16 @@ pub enum NativeEnvKind {
     CartPole,
     MountainCar,
     Acrobot,
+    Flappy,
 }
 
 impl NativeEnvKind {
-    const ALL: [Self; 3] = [Self::CartPole, Self::MountainCar, Self::Acrobot];
+    const ALL: [Self; 4] = [
+        Self::CartPole,
+        Self::MountainCar,
+        Self::Acrobot,
+        Self::Flappy,
+    ];
 
     pub fn all() -> impl Iterator<Item = Self> {
         Self::ALL.into_iter()
@@ -46,6 +52,7 @@ impl NativeEnvKind {
             Self::CartPole => CART_POLE_ID,
             Self::MountainCar => MOUNTAIN_CAR_ID,
             Self::Acrobot => ACROBOT_ID,
+            Self::Flappy => FLAPPY_ID,
         }
     }
 }
@@ -54,12 +61,14 @@ pub(super) enum AnyNativeEnvInner {
     CartPole(WrappedEnv<CartPoleEnv>),
     MountainCar(WrappedEnv<MountainCarEnv>),
     Acrobot(WrappedEnv<AcrobotEnv>),
+    Flappy(WrappedEnv<FlappyEnv>),
 }
 
 pub(super) enum AnyNativeVectorEnvInner {
     CartPole(SyncVectorEnv<WrappedEnv<CartPoleEnv>>),
     MountainCar(SyncVectorEnv<WrappedEnv<MountainCarEnv>>),
     Acrobot(SyncVectorEnv<WrappedEnv<AcrobotEnv>>),
+    Flappy(SyncVectorEnv<WrappedEnv<FlappyEnv>>),
 }
 
 pub(super) enum AnyNativeContinuousEnvInner {
@@ -238,30 +247,9 @@ const FLAPPY_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
     },
 };
 
-const FLAPPY_RENDER_MODES: &[RenderMode] = &[RenderMode::None, RenderMode::Image];
-
-const FLAPPY_CAPABILITIES: NativeEnvCapabilities = NativeEnvCapabilities::new(
-    FLAPPY_RENDER_MODES,
-    Some(30),
-    RESIDENT_ONLY_PREVIEW_UNSUPPORTED,
-    RESIDENT_ONLY_PREVIEW_UNSUPPORTED,
-    RESIDENT_ONLY_RECORDING_UNSUPPORTED,
-    RESIDENT_ONLY_RECORDING_UNSUPPORTED,
-    RESIDENT_ONLY_RECORDING_UNSUPPORTED,
-    RESIDENT_ONLY_RECORDING_UNSUPPORTED,
-    HOST_EXECUTION_RESIDENT_ONLY,
-    HOST_EXECUTION_RESIDENT_ONLY,
-    resident_capability(),
-);
-
-const RESIDENT_REGISTRATIONS: [NativeResidentRegistration; 1] = [NativeResidentRegistration {
-    id: FLAPPY_ID,
-    entry_point: "gymnasium_envs::classic_control::flappy_cubecl::WgpuResidentFlappy",
-    action_schema: FLAPPY_ACTION_SCHEMA,
-    observation_schema: FLAPPY_OBSERVATION_SCHEMA,
-    capabilities: FLAPPY_CAPABILITIES,
-    params_schema: FlappyParams::schema,
-}];
+/// Rows that ship no host implementation. Empty since Flappy gained its host twin; the seam stays
+/// so discovery keeps refusing host construction for any future device-only row.
+const RESIDENT_REGISTRATIONS: [NativeResidentRegistration; 0] = [];
 
 /// Canonical IDs of the rows that ship no host implementation, in table order.
 pub(super) fn resident_registration_ids() -> impl Iterator<Item = &'static str> {
@@ -455,18 +443,6 @@ const fn resident_capability() -> NativeCapability {
     }
 }
 
-const HOST_EXECUTION_RESIDENT_ONLY: NativeCapability = NativeCapability::Unsupported {
-    reason: "resident-only environment: no host implementation exists",
-};
-
-const RESIDENT_ONLY_PREVIEW_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
-    reason: "text preview needs a host implementation",
-};
-
-const RESIDENT_ONLY_RECORDING_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
-    reason: "trajectory recording needs a host implementation",
-};
-
 const fn discrete_capabilities_with_resident(
     fps: u32,
     resident_execution: NativeCapability,
@@ -525,6 +501,8 @@ const CART_POLE_CAPABILITIES: NativeEnvCapabilities =
     discrete_capabilities_with_resident(50, resident_capability());
 const MOUNTAIN_CAR_CAPABILITIES: NativeEnvCapabilities = discrete_capabilities(30);
 const ACROBOT_CAPABILITIES: NativeEnvCapabilities = discrete_capabilities(5);
+const FLAPPY_CAPABILITIES: NativeEnvCapabilities =
+    discrete_capabilities_with_resident(30, resident_capability());
 const PENDULUM_CAPABILITIES: NativeEnvCapabilities =
     continuous_capabilities_with_resident(20, resident_capability());
 const MOUNTAIN_CAR_CONTINUOUS_CAPABILITIES: NativeEnvCapabilities =
@@ -535,7 +513,7 @@ const POINT_MASS_CAPABILITIES: NativeEnvCapabilities =
 /// The one registration table: spec registration, static action/observation
 /// schemas, capability dispositions, and scalar/vector construction for every
 /// native environment.
-const REGISTRATIONS: [NativeEnvRegistration; 6] = [
+const REGISTRATIONS: [NativeEnvRegistration; 7] = [
     NativeEnvRegistration {
         id: CART_POLE_ID,
         register: register_cart_pole,
@@ -610,6 +588,19 @@ const REGISTRATIONS: [NativeEnvRegistration; 6] = [
         observation_schema: POINT_MASS_OBSERVATION_SCHEMA,
         capabilities: POINT_MASS_CAPABILITIES,
         params_schema: PointMassParams::schema,
+    },
+    NativeEnvRegistration {
+        id: FLAPPY_ID,
+        register: register_flappy,
+        adapter: NativeFamilyAdapter::Discrete(NativeEnvAdapter {
+            kind: NativeEnvKind::Flappy,
+            make: make_flappy,
+            make_vector: make_flappy_vector,
+        }),
+        action_schema: FLAPPY_ACTION_SCHEMA,
+        observation_schema: FLAPPY_OBSERVATION_SCHEMA,
+        capabilities: FLAPPY_CAPABILITIES,
+        params_schema: FlappyParams::schema,
     },
 ];
 
@@ -721,6 +712,18 @@ fn make_acrobot_vector(
     seeds: Vec<Option<u64>>,
 ) -> GymnasiumResult<AnyNativeVectorEnvInner> {
     make_scalar_vector::<AcrobotEnv>(registry, cfg, seeds, AnyNativeVectorEnvInner::Acrobot)
+}
+
+fn make_flappy(registry: &Registry, cfg: &NativeEnvConfig) -> GymnasiumResult<AnyNativeEnvInner> {
+    make_scalar::<FlappyEnv>(registry, cfg, AnyNativeEnvInner::Flappy)
+}
+
+fn make_flappy_vector(
+    registry: &Registry,
+    cfg: &NativeVectorEnvConfig,
+    seeds: Vec<Option<u64>>,
+) -> GymnasiumResult<AnyNativeVectorEnvInner> {
+    make_scalar_vector::<FlappyEnv>(registry, cfg, seeds, AnyNativeVectorEnvInner::Flappy)
 }
 
 fn make_continuous_scalar<E>(
