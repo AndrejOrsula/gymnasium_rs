@@ -69,7 +69,7 @@
                 <div><dt>steps simulated here</dt><dd id="stat-steps">&ndash;</dd></div>
                 <div><dt>steps / second</dt><dd id="stat-sps">&ndash;</dd></div>
             </dl>
-            <p class="hero-hint" id="hero-hint">Click or tap the wall to send a shockwave &mdash; the controllers catch what they can.</p>
+            <p class="hero-hint" id="hero-hint">Each visit draws a new wall, and every copy on it runs its own physics.</p>
         </div>
         <p class="boot" id="boot">Loading the WebAssembly environment catalog&hellip;</p>
     </section>
@@ -157,8 +157,8 @@
             <p>1,024 environments on a 32 &times; 32 grid. Each cell sets two physics parameters and
                 scores the controller by its mean episode return: high, bright cells succeed; low, dark
                 cells fail. The beacon marks the default physics.</p>
-            <p class="try"><b>Try</b> Drag to orbit, then hover or tap a cell to watch that
-                environment.</p>
+            <p class="try"><b>Try</b> Hover or tap a cell to watch that environment; in 3D terrain,
+                drag to orbit.</p>
         </div>
         <div class="map">
             <div class="map-stage">
@@ -187,6 +187,7 @@
                 </div>
                 <p class="map-progress" id="map-progress">&ndash;</p>
                 <p class="sr-only" id="map-status" role="status"></p>
+                <p class="sr-only" id="map-pin" role="status"></p>
                 <div class="map-inset">
                     <canvas id="map-inset" aria-label="Live view of the selected cell"></canvas>
                     <div class="map-readout" id="map-readout">&ndash;</div>
@@ -202,7 +203,7 @@
             <h2>Watch an agent learn. In this tab.</h2>
             <p>Oniro, a Rust reinforcement-learning trainer built on Burn, trains a PPO agent from
                 random weights on 16 gymnasium_rs CartPoles, in WebAssembly on your CPU.</p>
-            <p class="try"><b>Try</b> Press <i>Start training</i> (wide screens start by themselves).
+            <p class="try"><b>Try</b> Press <i>Train</i> (wide screens start by themselves).
                 Within about a minute the status line reads
                 <b class="solved">SOLVED&nbsp;&#10004;&#xFE0E;</b>.</p>
         </div>
@@ -293,6 +294,7 @@ cargo run --release -p oniro_cli --features wedge -- run --config &lt;tier-gpu.t
     <p class="muted" id="build-info">&nbsp;</p>
 </footer>
 
+<p class="fault" id="demo-fault" role="alert" hidden></p>
 <script type="module" src="./app.js"></script>
 </body>
 </html>

@@ -235,6 +235,23 @@ jobs:
       name: public-pages
       url: https://andrejorsula.github.io/gymnasium_rs/
     steps:
+      # Git (~/.gitconfig, ~/.config/git), curl (~/.curlrc, used by the rustup
+      # installer) and Docker (~/.docker) read startup files from the home
+      # directory, where an earlier job on this host could have left one. This
+      # job, the checkouts included, runs under a home of its own run instead.
+      - name: Use a fresh home for this run
+        run: |
+          set -eu
+          work="$RUNNER_TEMP/gymnasium-rs-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          rm -rf -- "$work"
+          mkdir -p "$work/home/.config" "$work/home/.cache" "$work/home/.local/share"
+          {
+            echo "PAGES_WORK=$work"
+            echo "HOME=$work/home"
+            echo "XDG_CONFIG_HOME=$work/home/.config"
+            echo "XDG_CACHE_HOME=$work/home/.cache"
+            echo "XDG_DATA_HOME=$work/home/.local/share"
+          } >> "$GITHUB_ENV"
       - *checkout-source
       - *resolve-oniro
       - *checkout-oniro
@@ -265,10 +282,12 @@ jobs:
             echo "refusing to publish under Cargo or rustup configuration outside the checkouts:$planted" >&2
             exit 1
           fi
-          work="$RUNNER_TEMP/gymnasium-rs-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
-          rm -rf -- "$work"
+          if [ "$HOME" != "$PAGES_WORK/home" ]; then
+            echo "the run's fresh home is not in effect (HOME=$HOME)" >&2
+            exit 1
+          fi
+          work="$PAGES_WORK"
           mkdir -p "$work/rust-home/cargo/bin" "$work/rust-home/rustup" "$work/target"
-          echo "PAGES_WORK=$work" >> "$GITHUB_ENV"
           echo "CARGO_HOME=$work/rust-home/cargo" >> "$GITHUB_ENV"
           echo "RUSTUP_HOME=$work/rust-home/rustup" >> "$GITHUB_ENV"
           echo "DEMO_TARGET_DIR=$work/target" >> "$GITHUB_ENV"
@@ -313,7 +332,9 @@ jobs:
           (umask 077 && printf '%s\n' "$PAGES_DEPLOY_KEY" > "$work/deploy_key")
           printf '%s\n' 'github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl' \
             > "$work/known_hosts"
-          export GIT_SSH_COMMAND="ssh -i '$work/deploy_key' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$work/known_hosts' -o HostKeyAlgorithms=ssh-ed25519"
+          # -F /dev/null: ssh reads ~/.ssh/config from the account's passwd home,
+          # not $HOME, so a planted ProxyCommand there would otherwise run here.
+          export GIT_SSH_COMMAND="ssh -F /dev/null -i '$work/deploy_key' -o IdentitiesOnly=yes -o BatchMode=yes -o StrictHostKeyChecking=yes -o UserKnownHostsFile='$work/known_hosts' -o HostKeyAlgorithms=ssh-ed25519"
           # Runner-wide Git configuration (hooks, signing, excludes) must not
           # change what is published.
           export GIT_CONFIG_NOSYSTEM=1 GIT_CONFIG_GLOBAL=/dev/null

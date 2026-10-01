@@ -99,15 +99,15 @@ code, pre, output { font-family: var(--mono); }
     radial-gradient(ellipse 60% 55% at 50% 50%, rgba(7, 9, 15, 0.92) 0%, rgba(7, 9, 15, 0.72) 45%, rgba(7, 9, 15, 0.25) 100%),
     linear-gradient(to bottom, rgba(7, 9, 15, 0.3), rgba(7, 9, 15, 0) 30%, rgba(7, 9, 15, 0) 70%, var(--bg));
 }
-.hero { cursor: crosshair; }
 /* Pointer spotlight: the shade thins around a mouse pointer so the wall shows through. */
 .hero.lit .hero-shade {
   -webkit-mask-image: radial-gradient(circle 230px at var(--mx) var(--my), rgba(0, 0, 0, 0.3), #000 100%);
   mask-image: radial-gradient(circle 230px at var(--mx) var(--my), rgba(0, 0, 0, 0.3), #000 100%);
 }
 .wall-fx { position: absolute; inset: 0; width: 100%; height: 100%; pointer-events: none; mix-blend-mode: screen; }
-.hero-copy { position: relative; max-width: 1080px; text-align: center; cursor: auto; }
-.hero-hint { margin: 26px 0 0; color: var(--muted); font: 13px var(--mono); opacity: 0.85; }
+.hero-copy { position: relative; max-width: 1080px; text-align: center; }
+/* Two lines reserved, so a longer readout never re-centres the hero. */
+.hero-hint { margin: 26px 0 0; min-height: 3.2em; color: var(--muted); font: 13px/1.6 var(--mono); opacity: 0.85; }
 .hero-hint::before { content: "\2726  "; color: var(--cyan); }
 .kicker {
   display: inline-flex;
@@ -254,7 +254,7 @@ h3 { margin: 0; font-size: 18px; }
 }
 .lab-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .lab-stage canvas:focus { outline: none; }
-.lab-stage canvas:focus-visible { outline: 2px solid var(--line-strong); outline-offset: -2px; }
+.lab-stage canvas:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .lab-stage:focus-within { border-color: var(--line-strong); }
 .lab-hud {
   position: absolute;
@@ -325,7 +325,7 @@ h3 { margin: 0; font-size: 18px; }
 .map-stage canvas { position: absolute; inset: 0 0 34px 0; width: 100%; height: calc(100% - 34px); display: block; cursor: crosshair; }
 .map-stage canvas.terrain { cursor: grab; touch-action: pan-y; }
 .map-stage canvas.terrain.dragging { cursor: grabbing; }
-.map-stage canvas:focus-visible { outline: 2px solid var(--line-strong); outline-offset: -2px; }
+.map-stage canvas:focus-visible { outline: 2px solid var(--blue); outline-offset: -2px; }
 .map-legend {
   position: absolute;
   left: 76px;
@@ -356,6 +356,21 @@ h3 { margin: 0; font-size: 18px; }
 }
 .map-progress { margin: 0; min-height: 2.6em; font: 12px var(--mono); color: var(--muted); }
 .map-inset canvas { width: 100%; height: 170px; display: block; border: 1px solid var(--line); border-radius: 12px; background: #070a14; }
+.fault {
+  position: fixed;
+  left: 50%;
+  bottom: 16px;
+  z-index: 50;
+  max-width: min(92vw, 720px);
+  margin: 0;
+  padding: 10px 14px;
+  transform: translateX(-50%);
+  border: 1px solid var(--orange);
+  border-radius: 10px;
+  background: var(--panel-solid);
+  color: var(--text);
+  font: 13px var(--mono);
+}
 .map-readout { margin-top: 8px; font: 12px var(--mono); color: var(--text); line-height: 1.5; }
 
 /* ---- deterministic still capture (?still=N): hero only, no chrome */

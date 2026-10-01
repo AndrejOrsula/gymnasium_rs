@@ -48,7 +48,7 @@ pub fn act(env: &str, obs: &[f32], memory: &mut Memory) -> Option<Vec<f32>> {
     }
 }
 
-/// Fold a step whose `action` another policy chose (a shove, the visitor, random play) into
+/// Fold a step whose `action` another policy chose (the visitor, random play) into
 /// `memory`, as if the controller had chosen it.
 pub fn follow(env: &str, obs: &[f32], action: &[f32], memory: &mut Memory) {
     if env == "flappy" && obs.len() == FLAPPY_FRAME * FLAPPY_FRAME {

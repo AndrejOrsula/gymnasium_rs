@@ -29,11 +29,6 @@ use wasm_bindgen::prelude::*;
 
 /// Most lanes one swarm may hold; bounds per-frame work and memory.
 pub const MAX_LANES: usize = 4096;
-/// Longest shove [`Swarm::kick`] applies.
-pub const MAX_KICK_STEPS: u32 = 600;
-/// Longest shove for Flappy, whose push flaps or holds off every step: two flaps from mid-frame
-/// rise four rows, while a longer push carries the bird out of the frame.
-pub const FLAPPY_KICK_STEPS: u32 = 2;
 /// Completed-episode returns retained for the page's statistics.
 const RECENT_RETURNS: usize = 128;
 
@@ -84,19 +79,9 @@ struct Lane {
     /// The episode in flight had already stepped when a parameter write landed, so its return
     /// describes neither parameter set and is not recorded.
     straddles_write: bool,
-    /// A pending shove from [`Swarm::kick`]; cleared when it runs out or the episode ends.
-    shove: Option<Shove>,
     /// [`controller::act`]'s state for this lane, kept through other policies' steps by
     /// [`controller::follow`] and cleared when the episode ends.
     memory: controller::Memory,
-}
-
-/// A directed push that overrides a lane's policy for a few steps.
-#[derive(Clone, Copy, Debug, PartialEq)]
-struct Shove {
-    dx: f32,
-    dy: f32,
-    steps: u32,
 }
 
 /// One axis of [`Swarm::sweep`]: a Dynamic `F64` parameter and the range its cells cover.
@@ -119,7 +104,8 @@ pub struct Swarm {
     total_steps: u64,
     episodes: u64,
     recent_returns: VecDeque<f32>,
-    /// The action [`Swarm::choose`] picked last, reused so a step does not allocate one per lane.
+    /// The action [`Swarm::choose`] picked last. Manual and random actions refill it in
+    /// place; a controller returns a fresh one.
     action: Vec<f32>,
 }
 
@@ -163,7 +149,6 @@ impl Swarm {
                 completed: 0,
                 return_sum: 0.0,
                 straddles_write: false,
-                shove: None,
                 memory: controller::Memory::Empty,
             };
             lane.reset(None)?;
@@ -276,39 +261,6 @@ impl Swarm {
         self.recent_returns.clear();
     }
 
-    /// Override `lane`'s policy for its next `steps` steps with a push along `(dx, dy)`, each
-    /// clamped to `[-1, 1]` in the scene's axes (+x right, +y up): discrete spaces push left or
-    /// right by the sign of `dx`, except Flappy, which flaps on an upward push and holds off on
-    /// any other for at most [`FLAPPY_KICK_STEPS`]; box spaces map `dx` and `dy` linearly onto
-    /// their first two dimensions. The shove ends early when the lane's episode ends.
-    pub fn kick(&mut self, lane: usize, dx: f32, dy: f32, steps: u32) -> GymnasiumResult<()> {
-        if !(dx.is_finite() && dy.is_finite()) {
-            return Err(GymnasiumError::ValueError(format!(
-                "kick direction must be finite, got ({dx}, {dy})"
-            )));
-        }
-        let count = self.lanes.len();
-        let limit = if self.pushes_vertically() {
-            FLAPPY_KICK_STEPS
-        } else {
-            MAX_KICK_STEPS
-        };
-        let lane = self.lanes.get_mut(lane).ok_or_else(|| {
-            GymnasiumError::ValueError(format!("lane {lane} is out of range for {count} lanes"))
-        })?;
-        lane.shove = (steps > 0).then_some(Shove {
-            dx: dx.clamp(-1.0, 1.0),
-            dy: dy.clamp(-1.0, 1.0),
-            steps: steps.min(limit),
-        });
-        Ok(())
-    }
-
-    /// Whether this environment's discrete actions move it up and down rather than sideways.
-    fn pushes_vertically(&self) -> bool {
-        self.short_name == "flappy"
-    }
-
     /// The environment's published parameter schema.
     pub fn schema(&self) -> ParamSchema {
         self.schema
@@ -317,11 +269,13 @@ impl Swarm {
     /// Write one parameter on every lane, or on none: the environments validate the value and
     /// refuse Static fields, and if any lane refuses, every lane keeps its previous value.
     /// Nothing is clamped here. Like every parameter write, it clears the return statistics,
-    /// which describe the old parameters, and leaves the episodes in flight unrecorded.
-    pub fn set_param(&mut self, name: &str, value: f64) -> GymnasiumResult<()> {
+    /// which describe the old parameters, leaves the episodes in flight unrecorded, and redraws
+    /// the start of lanes that have not stepped. Returns the canonical name of the field written.
+    pub fn set_param(&mut self, name: &str, value: f64) -> GymnasiumResult<&'static str> {
         let (name, value) = param_value(self.schema, name, value)?;
         let map = BTreeMap::from([(name.to_owned(), value)]);
-        self.write_lanes(&vec![map; self.lanes.len()])
+        self.write_lanes(&vec![map; self.lanes.len()])?;
+        Ok(name)
     }
 
     /// Apply `maps[i]` to lane `i` for every lane, or roll the lanes already written back to
@@ -361,9 +315,17 @@ impl Swarm {
             }
             previous.push(before);
         }
+        // Before anything has stepped, the redraw starts from each lane's construction seed, so
+        // a reset swarm still replays a new one written the same way.
+        let untouched = self.total_steps == 0;
         for lane in &mut self.lanes {
-            lane.memory.retune();
-            lane.straddles_write = lane.episode_steps > 0;
+            if lane.episode_steps == 0 {
+                // Its start was drawn under the old parameters; draw it again under the new ones.
+                lane.reset(untouched.then_some(lane.seed))?;
+            } else {
+                lane.memory.retune();
+                lane.straddles_write = true;
+            }
         }
         self.clear_returns();
         Ok(())
@@ -461,22 +423,23 @@ impl Swarm {
         Ok(log)
     }
 
-    /// Mean completed-episode return of each lane since the last reset; `None` before a lane's
-    /// first episode ends.
+    /// Mean completed-episode return of each lane since the last reset or accepted parameter
+    /// write; `None` before a lane's first such episode ends.
     pub fn lane_mean_returns(&self) -> impl ExactSizeIterator<Item = Option<f32>> + '_ {
         self.lanes.iter().map(|lane| {
             (lane.completed > 0).then(|| (lane.return_sum / f64::from(lane.completed)) as f32)
         })
     }
 
-    /// Completed episodes of each lane since the last reset.
+    /// Completed episodes of each lane since the last reset or accepted parameter write.
     pub fn lane_episodes(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
         self.lanes.iter().map(|lane| lane.completed)
     }
 
-    /// Current value of one parameter on one lane.
+    /// Current value of one parameter on one lane, by canonical name or alias.
     pub fn param(&self, lane: usize, name: &str) -> Option<f64> {
         let map = self.lanes.get(lane)?.params_map();
+        let name = self.schema.field(name).map_or(name, |field| field.name);
         match map.get(name)? {
             InfoValue::F64(value) => Some(*value),
             InfoValue::I64(value) => Some(*value as f64),
@@ -526,31 +489,55 @@ impl Swarm {
         }
     }
 
+    /// Refuse a manual action any lane would refuse, before a lane moves: a step that failed
+    /// part-way would leave earlier lanes a step ahead and the controllers' memory folded.
     fn check_manual(&self, action: &[f32]) -> GymnasiumResult<()> {
-        let expected = match &self.domain {
-            ActionDomain::Discrete { .. } => 1,
-            ActionDomain::Box { low, .. } => low.len(),
-        };
-        if action.len() == expected {
-            Ok(())
-        } else {
+        let refuse = |why: String| {
             Err(GymnasiumError::ValueError(format!(
-                "{} expects {expected} action value(s), got {}",
-                self.env_id,
-                action.len()
+                "{}: {why}",
+                self.env_id
             )))
+        };
+        match &self.domain {
+            ActionDomain::Discrete { start, n } => {
+                let [value] = action else {
+                    return refuse(format!("expects 1 action value, got {}", action.len()));
+                };
+                let valid = value.is_finite()
+                    && value.fract() == 0.0
+                    && *value >= *start as f32
+                    && *value < (start + n) as f32;
+                if !valid {
+                    return refuse(format!(
+                        "action must be an integer in {start}..{}, got {value}",
+                        start + n
+                    ));
+                }
+            }
+            ActionDomain::Box { low, high } => {
+                if action.len() != low.len() {
+                    return refuse(format!(
+                        "expects {} action value(s), got {}",
+                        low.len(),
+                        action.len()
+                    ));
+                }
+                for (dim, ((value, low), high)) in action.iter().zip(low).zip(high).enumerate() {
+                    if !(value.is_finite() && low <= value && value <= high) {
+                        return refuse(format!(
+                            "action {dim} must lie in [{low}, {high}], got {value}"
+                        ));
+                    }
+                }
+            }
         }
+        Ok(())
     }
 
     /// Pick `lane`'s next action into `self.action` and return it. A step the controller did not
     /// choose still reaches its memory, so it can take over mid-episode.
     fn choose(&mut self, lane: usize, policy: &Policy) -> &[f32] {
         self.action.clear();
-        let vertical = self.pushes_vertically();
-        let shove = self.lanes[lane].shove.as_mut().map(|shove| {
-            shove.steps -= 1;
-            (shove.dx, shove.dy, shove.steps == 0)
-        });
         let Self {
             lanes,
             action,
@@ -559,50 +546,19 @@ impl Swarm {
             ..
         } = self;
         let lane = &mut lanes[lane];
-        if let Some((dx, dy, spent)) = shove {
-            if spent {
-                lane.shove = None;
-            }
-            push_action(domain, vertical, dx, dy, action);
-        } else {
-            match policy {
-                Policy::Manual(manual) => action.extend_from_slice(manual),
-                Policy::Controller => {
-                    if let Some(chosen) = controller::act(short_name, &lane.obs, &mut lane.memory) {
-                        *action = chosen;
-                        return &self.action;
-                    }
-                    sample_action(domain, &mut lane.rng, action);
+        match policy {
+            Policy::Manual(manual) => action.extend_from_slice(manual),
+            Policy::Controller => {
+                if let Some(chosen) = controller::act(short_name, &lane.obs, &mut lane.memory) {
+                    *action = chosen;
+                    return &self.action;
                 }
-                Policy::Random => sample_action(domain, &mut lane.rng, action),
+                sample_action(domain, &mut lane.rng, action);
             }
+            Policy::Random => sample_action(domain, &mut lane.rng, action),
         }
         controller::follow(short_name, &lane.obs, action, &mut lane.memory);
         &self.action
-    }
-}
-
-/// Append the action that pushes along `(dx, dy)`; see [`Swarm::kick`].
-fn push_action(domain: &ActionDomain, vertical: bool, dx: f32, dy: f32, out: &mut Vec<f32>) {
-    match domain {
-        ActionDomain::Discrete { start, n } => {
-            let pick = match (*n, if vertical { dy > 0.0 } else { dx >= 0.0 }) {
-                (2, true) => start + 1,
-                (_, true) => start + n - 1,
-                (_, false) => *start,
-            };
-            out.push(pick as f32);
-        }
-        ActionDomain::Box { low, high } => {
-            out.extend(low.iter().zip(high).enumerate().map(|(dim, (low, high))| {
-                let push = match dim {
-                    0 => dx,
-                    1 => dy,
-                    _ => 0.0,
-                };
-                low + (high - low) * (push + 1.0) / 2.0
-            }));
-        }
     }
 }
 
@@ -642,7 +598,6 @@ impl Lane {
         self.episode_return = 0.0;
         self.episode_steps = 0;
         self.straddles_write = false;
-        self.shove = None;
         self.memory.clear();
         Ok(())
     }
@@ -1045,9 +1000,13 @@ impl WebSwarm {
         schema_json(self.inner.schema())
     }
 
+    /// See [`Swarm::set_param`]; returns the canonical name, so an alias is recorded once.
     #[wasm_bindgen(js_name = setParam)]
-    pub fn set_param(&mut self, name: &str, value: f64) -> Result<(), JsError> {
-        self.inner.set_param(name, value).map_err(|e| js_error(&e))
+    pub fn set_param(&mut self, name: &str, value: f64) -> Result<String, JsError> {
+        self.inner
+            .set_param(name, value)
+            .map(str::to_owned)
+            .map_err(|e| js_error(&e))
     }
 
     /// See [`Swarm::randomize`]; `roll` is a JavaScript integer below 2^53.
@@ -1106,7 +1065,8 @@ impl WebSwarm {
         Ok(side as u32)
     }
 
-    /// Each lane's mean completed-episode return since the last reset, NaN before its first.
+    /// Each lane's mean completed-episode return since the last reset or accepted parameter
+    /// write, NaN before its first.
     #[wasm_bindgen(js_name = laneMeanReturns)]
     pub fn lane_mean_returns(&self) -> Vec<f32> {
         self.inner
@@ -1115,17 +1075,10 @@ impl WebSwarm {
             .collect()
     }
 
-    /// Each lane's completed episodes since the last reset.
+    /// Each lane's completed episodes since the last reset or accepted parameter write.
     #[wasm_bindgen(js_name = laneEpisodes)]
     pub fn lane_episodes(&self) -> Vec<u32> {
         self.inner.lane_episodes().collect()
-    }
-
-    /// Shove one lane; see [`Swarm::kick`].
-    pub fn kick(&mut self, lane: u32, dx: f32, dy: f32, steps: u32) -> Result<(), JsError> {
-        self.inner
-            .kick(lane as usize, dx, dy, steps)
-            .map_err(|e| js_error(&e))
     }
 
     /// One lane's current frame, packed like [`WebSwarm::scenes`] with a count of 1.
@@ -1319,61 +1272,6 @@ mod tests {
         assert_eq!(swarm.fresh(4), None);
     }
 
-    #[test]
-    fn kicks_push_for_their_steps_then_hand_back_to_the_policy() {
-        let hold = Policy::Manual(vec![0.0]);
-        let mut cartpole = Swarm::new("cartpole", 2, 3).unwrap();
-        cartpole.kick(0, 0.4, 0.0, 2).unwrap();
-        assert_eq!(cartpole.choose(0, &hold), vec![1.0]);
-        assert_eq!(cartpole.choose(0, &hold), vec![1.0]);
-        assert_eq!(cartpole.choose(0, &hold), vec![0.0]);
-        assert_eq!(cartpole.choose(1, &hold), vec![0.0]);
-
-        let mut acrobot = Swarm::new("acrobot", 1, 3).unwrap();
-        acrobot.kick(0, 1.0, 0.0, 1).unwrap();
-        assert_eq!(acrobot.choose(0, &Policy::Random), vec![2.0]);
-        acrobot.kick(0, -1.0, 0.0, 1).unwrap();
-        assert_eq!(acrobot.choose(0, &Policy::Random), vec![0.0]);
-
-        let mut pointmass = Swarm::new("pointmass", 1, 3).unwrap();
-        let bounds = pointmass.action_bounds();
-        pointmass.kick(0, -5.0, 0.0, 1).unwrap();
-        assert_eq!(
-            pointmass.choose(0, &Policy::Controller),
-            vec![bounds[0], f32::midpoint(bounds[2], bounds[3])]
-        );
-
-        // A shove changes the trajectory; an ended episode drops the rest of it.
-        let mut twin = Swarm::new("cartpole", 2, 3).unwrap();
-        let mut kicked = Swarm::new("cartpole", 2, 3).unwrap();
-        kicked.kick(0, 1.0, 0.0, 400).unwrap();
-        for _ in 0..5 {
-            twin.step(&Policy::Controller).unwrap();
-            kicked.step(&Policy::Controller).unwrap();
-        }
-        assert_ne!(twin.observation(0), kicked.observation(0));
-        assert_eq!(twin.observation(1), kicked.observation(1));
-        while kicked.episodes() == 0 {
-            kicked.step(&Policy::Controller).unwrap();
-        }
-        assert!(kicked.lanes[0].shove.is_none());
-
-        assert!(kicked.kick(2, 1.0, 0.0, 1).is_err());
-        assert!(kicked.kick(0, f32::NAN, 0.0, 1).is_err());
-        kicked.kick(1, 1.0, 0.0, u32::MAX).unwrap();
-        assert_eq!(kicked.lanes[1].shove.unwrap().steps, MAX_KICK_STEPS);
-    }
-
-    #[test]
-    fn flappy_kicks_push_up_or_down_for_two_steps() {
-        let mut flappy = Swarm::new("flappy", 1, 3).unwrap();
-        flappy.kick(0, 1.0, 0.5, 26).unwrap();
-        assert_eq!(flappy.lanes[0].shove.unwrap().steps, FLAPPY_KICK_STEPS);
-        assert_eq!(flappy.choose(0, &Policy::Controller), [1.0]);
-        flappy.kick(0, 1.0, -0.5, 26).unwrap();
-        assert_eq!(flappy.choose(0, &Policy::Controller), [0.0]);
-    }
-
     /// Mean completed return over 16 default Flappy lanes in `steps` controller steps, with
     /// `interrupt` applied every 40 steps.
     fn flappy_mean_with(steps: usize, interrupt: impl Fn(&mut Swarm)) -> f32 {
@@ -1393,37 +1291,34 @@ mod tests {
     #[test]
     fn the_flappy_controller_takes_over_mid_episode() {
         // A step another policy chooses reaches the controller's memory: handing it the very
-        // action the controller would have chosen leaves the trajectory unchanged.
-        let mut plain = Swarm::new("flappy", 16, 9).unwrap();
-        let mut handed = Swarm::new("flappy", 16, 9).unwrap();
-        for step in 1..=1500 {
-            if step % 40 == 0 {
-                for index in 0..handed.lanes() {
-                    let lane = &handed.lanes[index];
+        // action the controller would have chosen leaves the trajectory unchanged. A manual
+        // action covers every lane, so each seed runs alone.
+        for seed in 9..25 {
+            let mut plain = Swarm::new("flappy", 1, seed).unwrap();
+            let mut handed = Swarm::new("flappy", 1, seed).unwrap();
+            for step in 1..=1500 {
+                plain.step(&Policy::Controller).unwrap();
+                if step % 40 == 0 {
+                    let lane = &handed.lanes[0];
                     let mut memory = lane.memory.clone();
-                    let flap = controller::act("flappy", &lane.obs, &mut memory).unwrap()[0];
-                    handed.kick(index, 0.0, flap - 0.5, 1).unwrap();
+                    let flap = controller::act("flappy", &lane.obs, &mut memory).unwrap();
+                    handed.step(&Policy::Manual(flap)).unwrap();
+                } else {
+                    handed.step(&Policy::Controller).unwrap();
                 }
+                assert_eq!(plain.observation(0), handed.observation(0), "seed {seed}");
             }
-            plain.step(&Policy::Controller).unwrap();
-            handed.step(&Policy::Controller).unwrap();
-            assert!((0..16).all(|lane| plain.observation(lane) == handed.observation(lane)));
         }
-        // A real disturbance costs some episodes, but the fit survives it. Before memory
-        // followed other policies, both of these scored about 60.
+        // A real disturbance costs some episodes, but the fit survives it. Without that memory,
+        // these score about 120 and 80.
         let mean = flappy_mean_with(2000, |swarm| {
             swarm.step(&Policy::Manual(vec![0.0])).unwrap();
         });
         assert!(mean > 200.0, "mean {mean} after manual steps");
         let mean = flappy_mean_with(2000, |swarm| {
-            for lane in 0..swarm.lanes() {
-                swarm
-                    .kick(lane, 0.0, if lane % 2 == 0 { 1.0 } else { -1.0 }, 1)
-                    .unwrap();
-            }
-            swarm.step(&Policy::Controller).unwrap();
+            swarm.step(&Policy::Random).unwrap();
         });
-        assert!(mean > 150.0, "mean {mean} after shoves");
+        assert!(mean > 150.0, "mean {mean} after random steps");
     }
 
     #[test]
@@ -1511,15 +1406,16 @@ mod tests {
 
     #[test]
     fn lanes_draw_random_actions_from_their_own_streams() {
-        let mut twin = Swarm::new("pointmass", 2, 4).unwrap();
-        let mut kicked = Swarm::new("pointmass", 2, 4).unwrap();
-        kicked.kick(0, 1.0, 1.0, 5).unwrap();
+        // Lane 1 of a swarm seeded 4 is seeded 5, so it replays a lone lane seeded 5 only if no
+        // other lane's draws reach its stream.
+        let mut pair = Swarm::new("pointmass", 2, 4).unwrap();
+        let mut alone = Swarm::new("pointmass", 1, 5).unwrap();
         for _ in 0..20 {
-            twin.step(&Policy::Random).unwrap();
-            kicked.step(&Policy::Random).unwrap();
+            pair.step(&Policy::Random).unwrap();
+            alone.step(&Policy::Random).unwrap();
+            assert_eq!(pair.observation(1), alone.observation(0));
         }
-        assert_ne!(twin.observation(0), kicked.observation(0));
-        assert_eq!(twin.observation(1), kicked.observation(1));
+        assert_ne!(pair.observation(0), pair.observation(1));
     }
 
     #[test]
@@ -1568,13 +1464,22 @@ mod tests {
         Ok(())
     }
 
-    fn mean_return(short: &str, policy: &Policy) -> f32 {
+    /// Worst and average per-lane mean return once every lane has finished an episode, so each
+    /// lane counts once and none hides behind a faster one.
+    fn lane_returns(short: &str, policy: &Policy) -> (f32, f32) {
         let mut swarm = Swarm::new(short, 8, 11).unwrap();
-        while swarm.episodes() < 8 {
+        for _ in 0..10_000 {
+            if swarm.lane_episodes().all(|done| done > 0) {
+                break;
+            }
             swarm.step(policy).unwrap();
         }
-        let returns: Vec<f32> = swarm.recent_returns().collect();
-        returns.iter().sum::<f32>() / returns.len() as f32
+        let lanes: Vec<f32> = swarm
+            .lane_mean_returns()
+            .map(|mean| mean.expect("every lane finishes an episode"))
+            .collect();
+        let worst = lanes.iter().copied().fold(f32::INFINITY, f32::min);
+        (worst, lanes.iter().sum::<f32>() / lanes.len() as f32)
     }
 
     #[test]
@@ -1602,8 +1507,9 @@ mod tests {
 
     #[test]
     fn controllers_beat_random_and_reach_their_goals() {
-        // Minimum mean return per environment. Episode-limit returns are CartPole and Flappy 500,
-        // MountainCar -200 and Acrobot -500, so beating those bounds means the goal was reached.
+        // Minimum mean return of every lane. Episode-limit returns are CartPole and Flappy 500,
+        // MountainCar -200 and Acrobot -500, so beating those bounds means every lane reached
+        // the goal.
         for (short, minimum) in [
             ("cartpole", 475.0),
             ("mountaincar", -200.0),
@@ -1612,14 +1518,77 @@ mod tests {
             ("flappy", 400.0),
             ("pointmass", f32::NEG_INFINITY),
         ] {
-            let controlled = mean_return(short, &Policy::Controller);
-            let random = mean_return(short, &Policy::Random);
-            println!("{short}: controller {controlled:.1}, random {random:.1}");
-            assert!(controlled > minimum, "{short}: {controlled} <= {minimum}");
+            let (worst, controlled) = lane_returns(short, &Policy::Controller);
+            let (_, random) = lane_returns(short, &Policy::Random);
+            println!(
+                "{short}: controller {controlled:.1} (worst lane {worst:.1}), random {random:.1}"
+            );
+            assert!(worst > minimum, "{short}: worst lane {worst} <= {minimum}");
             assert!(
                 controlled > random,
                 "{short}: {controlled} <= random {random}"
             );
         }
+    }
+
+    #[test]
+    fn a_refused_manual_action_moves_no_lane() {
+        for (short, bad) in [
+            ("flappy", vec![2.0]),
+            ("flappy", vec![f32::NAN]),
+            ("flappy", vec![0.5]),
+            ("cartpole", vec![-1.0]),
+            ("pendulum", vec![5.0]),
+            ("pendulum", vec![f32::INFINITY]),
+            ("pointmass", vec![0.0]),
+        ] {
+            let mut swarm = Swarm::new(short, 3, 4).unwrap();
+            let before: Vec<Vec<f32>> = (0..3)
+                .map(|lane| swarm.observation(lane).unwrap().to_vec())
+                .collect();
+            assert!(
+                swarm.step(&Policy::Manual(bad.clone())).is_err(),
+                "{short} {bad:?}"
+            );
+            assert_eq!(swarm.total_steps(), 0, "{short} {bad:?}");
+            for (lane, before) in before.iter().enumerate() {
+                assert_eq!(
+                    swarm.observation(lane).unwrap(),
+                    before.as_slice(),
+                    "{short} {bad:?}"
+                );
+            }
+        }
+    }
+
+    #[test]
+    fn a_write_before_the_first_step_redraws_the_start() {
+        // Flappy draws its first gap at reset, so a write that moves the gap must redraw lanes
+        // that have not stepped; a new swarm written to then matches one reset afterwards.
+        let write = |swarm: &mut Swarm| {
+            swarm.set_param("gap_draw_span", 0.0).unwrap();
+            swarm.set_param("gap_draw_low", 3.0).unwrap();
+        };
+        let mut written = Swarm::new("flappy", 4, 9).unwrap();
+        let untouched: Vec<Vec<f32>> = (0..4)
+            .map(|lane| written.observation(lane).unwrap().to_vec())
+            .collect();
+        write(&mut written);
+        let mut reset = Swarm::new("flappy", 4, 9).unwrap();
+        write(&mut reset);
+        reset.reset().unwrap();
+        for lane in 0..4 {
+            assert_eq!(
+                written.observation(lane),
+                reset.observation(lane),
+                "lane {lane}"
+            );
+        }
+        assert!(
+            (0..4).any(|lane| written.observation(lane).unwrap() != untouched[lane].as_slice())
+        );
+        assert_eq!(written.param(0, "g"), written.param(0, "gravity"));
+        assert_eq!(written.set_param("g", 0.5).unwrap(), "gravity");
+        assert!(written.param(0, "g").is_some());
     }
 }

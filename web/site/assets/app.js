@@ -36,17 +36,19 @@ const TURBO_BUDGET_MS = 10;
 // How long a refused parameter write stays reported on the lab stage.
 const NOTICE_MS = 4000;
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
+// Phone widths (the CSS breakpoint that drops the nav links) open the map flat: a finger then
+// scrolls past it and a tap pins a cell. Share links name their view, so they open as shared.
+const PHONE = window.matchMedia("(max-width: 720px)").matches;
 // `?still=N`: step the hero wall N frames (at most STILL_MAX), paint once and stop (deterministic
 // captures).
 const STILL_MAX = 2000;
 const STILL_FRAMES = Math.min(STILL_MAX, Math.max(0, Math.floor(Number(new URLSearchParams(location.search).get("still")) || 0)));
+// Each visit draws its own hero wall (layout, seeds and physics); a still capture keeps seed 0.
+const WALL_SEED = STILL_FRAMES ? 0 : crypto.getRandomValues(new Uint32Array(1))[0];
 const MAP_SIDE = 32;
 // Stop stepping a map once every cell has completed this many episodes.
 const MAP_EPISODES = 3;
 const MAP_BUDGET_MS = 8;
-// Hero shockwaves: ring speed in CSS px per frame, and the frame of the automatic opening wave.
-const WAVE_SPEED = 15;
-const INTRO_WAVE_FRAME = 75;
 
 // Whether `id` names one of the page's environments (not an inherited key such as `constructor`).
 const isEnv = (id) => typeof id === "string" && Object.hasOwn(ENV_INFO, id);
@@ -275,10 +277,32 @@ class Smoother {
   }
 }
 
+// Canvas CSS sizes kept by a ResizeObserver: reading layout each frame, after the readouts were
+// written, would force a synchronous layout per canvas.
+const canvasSizes = new WeakMap();
+const sizeObserver =
+  typeof ResizeObserver === "function"
+    ? new ResizeObserver((entries) => {
+        for (const e of entries) {
+          const box = e.borderBoxSize && e.borderBoxSize[0];
+          canvasSizes.set(e.target, box ? [box.inlineSize, box.blockSize] : [e.contentRect.width, e.contentRect.height]);
+        }
+      })
+    : null;
+
 // Size a canvas to its CSS box at a capped device-pixel ratio; returns [width, height] in CSS px.
 function fitCanvas(canvas, maxDpr = 2) {
   const dpr = Math.min(window.devicePixelRatio || 1, maxDpr);
-  const rect = canvas.getBoundingClientRect();
+  let size = sizeObserver && canvasSizes.get(canvas);
+  if (!size) {
+    const rect = canvas.getBoundingClientRect();
+    size = [rect.width, rect.height];
+    if (sizeObserver) {
+      canvasSizes.set(canvas, size);
+      sizeObserver.observe(canvas);
+    }
+  }
+  const rect = { width: size[0], height: size[1] };
   const w = Math.max(1, Math.round(rect.width * dpr));
   const h = Math.max(1, Math.round(rect.height * dpr));
   if (canvas.width !== w || canvas.height !== h) {
@@ -321,31 +345,60 @@ function makeWall() {
   const canvas = document.getElementById("wall");
   const glow = document.getElementById("wall-glow");
   const fx = document.getElementById("wall-fx");
+  const hint = document.getElementById("hero-hint");
   const ids = wasm.environmentIds();
   let layout = null;
   let visible = true;
-  // Expanding rings from a click; every cell a ring crosses is shoved away from its centre.
-  const waves = [];
-  let kicks = 0;
-  let fxDirty = false;
-  const shockwave = (x, y) => waves.push({ x, y, r: 0 });
-  // `click`, not `pointerdown`, so a touch that scrolls the page sends no wave.
-  hero.addEventListener("click", (e) => {
-    if (e.target.closest("a, button, input, select, label")) return;
-    const rect = canvas.getBoundingClientRect();
-    shockwave(e.clientX - rect.left, e.clientY - rect.top);
-  });
+  // A mouse pointing at a cell outlines it and reads that copy's physics into the hint line.
+  let hovered = -1;
+  if (window.matchMedia("(hover: hover)").matches) hint.textContent += " Point at one to read it.";
+  const idleHint = hint.textContent;
   hero.addEventListener("pointermove", (e) => {
     if (e.pointerType !== "mouse") return;
     const rect = hero.getBoundingClientRect();
     hero.style.setProperty("--mx", `${e.clientX - rect.left}px`);
     hero.style.setProperty("--my", `${e.clientY - rect.top}px`);
     hero.classList.add("lit");
+    // The text and its links sit over the wall; pointing at them reads nothing.
+    const box = canvas.getBoundingClientRect();
+    point(e.target.closest(".hero-copy") ? -1 : cellAt(e.clientX - box.left, e.clientY - box.top, box));
   });
-  hero.addEventListener("pointerleave", () => hero.classList.remove("lit"));
+  hero.addEventListener("pointerleave", () => {
+    hero.classList.remove("lit");
+    point(-1);
+  });
   new IntersectionObserver((entries) => {
     visible = entries.some((e) => e.isIntersecting);
   }).observe(canvas);
+
+  function cellAt(x, y, box) {
+    const c = Math.floor((x / box.width) * layout.cols);
+    const r = Math.floor((y / box.height) * layout.rows);
+    return c >= 0 && r >= 0 && c < layout.cols && r < layout.rows ? r * layout.cols + c : -1;
+  }
+
+  function point(index) {
+    if (index === hovered) return;
+    hovered = index;
+    const [w, h, ctx] = fitCanvas(fx, 1.5);
+    ctx.clearRect(0, 0, w, h);
+    if (index < 0) {
+      hint.textContent = idleHint;
+      return;
+    }
+    const cell = layout.cells[index];
+    const cellW = w / layout.cols;
+    const cellH = h / layout.rows;
+    ctx.strokeStyle = "rgba(69,214,255,0.75)";
+    ctx.lineWidth = 1.5;
+    ctx.beginPath();
+    ctx.roundRect(cell.c * cellW + 4, cell.r * cellH + 4, cellW - 8, cellH - 8, 8);
+    ctx.stroke();
+    const id = ids[cell.env];
+    const swarm = layout.swarms[cell.env];
+    const values = ENV_INFO[id].map.map((name) => `${name} ${formatParam(swarm.laneParam(cell.lane, name))}`);
+    hint.textContent = [`${ENV_INFO[id].title}, copy ${cell.lane + 1} of ${swarm.lanes()}`, ...values].join(" · ");
+  }
 
   function build() {
     const rect = canvas.getBoundingClientRect();
@@ -354,28 +407,32 @@ function makeWall() {
     const rows = Math.max(3, Math.ceil(rect.height / (cellW * 0.62)));
     const cells = [];
     const perEnv = ids.map(() => 0);
-    // A fixed hash mixes environments across the wall; no cell repeats its left or upper neighbor.
+    // A hash of the visit's seed mixes environments across the wall; no cell repeats its left or
+    // upper neighbor.
     const grid = [];
     for (let r = 0; r < rows; r++) {
       for (let c = 0; c < cols; c++) {
-        let h = Math.imul(r * 73856093 ^ c * 19349663, 0x9e3779b1) >>> 0;
+        let h = Math.imul((r * 73856093) ^ (c * 19349663) ^ WALL_SEED, 0x9e3779b1) >>> 0;
         let env = (h >>> 16) % ids.length;
         const left = c > 0 ? grid[r * cols + c - 1] : -1;
         const up = r > 0 ? grid[(r - 1) * cols + c] : -1;
         while (env === left || env === up) env = (env + 1 + (h++ % (ids.length - 1))) % ids.length;
         grid.push(env);
-        cells.push({ r, c, env, lane: perEnv[env]++, flash: 0 });
+        cells.push({ r, c, env, lane: perEnv[env]++ });
       }
     }
     if (layout) layout.swarms.forEach((s) => s && s.free());
     const swarms = ids.map((id, i) => {
       if (perEnv[i] === 0) return null;
-      const swarm = new wasm.Swarm(id, perEnv[i], 1000 + i * 97);
+      const swarm = new wasm.Swarm(id, perEnv[i], (WALL_SEED + 1000 + i * 97) >>> 0);
       swarm.randomize(0.55, 0);
       return swarm;
     });
     const aspects = swarms.map((swarm) => (swarm ? swarm.aspectRatio() : 1));
     layout = { cols, rows, cells, swarms, aspects, width: rect.width };
+    // A rebuilt wall drops its outline and readout (-2 forces the redraw).
+    hovered = -2;
+    point(-1);
     document.getElementById("stat-envs").textContent = cells.length.toLocaleString("en-US");
   }
 
@@ -392,16 +449,11 @@ function makeWall() {
   function tick() {
     if (!visible || paused) return;
     frame++;
-    if (frame === INTRO_WAVE_FRAME && !STILL_FRAMES && !reducedMotion) {
-      const rect = canvas.getBoundingClientRect();
-      shockwave(rect.width / 2, rect.height * 0.46);
-    }
     if (reducedMotion && frame % 6 !== 0) return;
     const [w, h, ctx] = fitCanvas(canvas, 1.5);
     ctx.clearRect(0, 0, w, h);
     const cellW = w / layout.cols;
     const cellH = h / layout.rows;
-    propagate(w, h, cellW, cellH);
     const packed = layout.swarms.map((swarm, index) => {
       if (!swarm) return null;
       stepSwarm(swarm, "controller", new Float32Array(0), 1);
@@ -422,63 +474,14 @@ function makeWall() {
       paintScene(ctx, scene.buf, scene.offsets[cell.lane], box, 0.9);
     }
     mirrorGlow(canvas, glow);
-    paintFx(cellW, cellH);
-  }
-
-  // Grow each ring and shove the cells it crossed this frame, harder near the centre.
-  function propagate(w, h, cellW, cellH) {
-    const reach = Math.hypot(w, h);
-    for (let i = waves.length - 1; i >= 0; i--) {
-      const wave = waves[i];
-      const inner = wave.r;
-      wave.r += WAVE_SPEED * (reducedMotion ? 6 : 1);
-      for (const cell of layout.cells) {
-        const dx = (cell.c + 0.5) * cellW - wave.x;
-        const dy = (cell.r + 0.5) * cellH - wave.y;
-        const d = Math.hypot(dx, dy);
-        if (d < inner || d >= wave.r) continue;
-        const strength = Math.max(0.3, 1 - d / reach);
-        const swarm = layout.swarms[cell.env];
-        const norm = Math.max(d, 1);
-        // Scene axes point +y up; the page's point down.
-        swarm.kick(cell.lane, (dx / norm) * strength, (-dy / norm) * strength, Math.round(6 + 20 * strength));
-        cell.flash = strength;
-        kicks++;
-      }
-      if (wave.r > reach) waves.splice(i, 1);
-    }
-  }
-
-  function paintFx(cellW, cellH) {
-    const lit = waves.length > 0 || layout.cells.some((cell) => cell.flash > 0);
-    if (!lit && !fxDirty) return;
-    const [w, h, ctx] = fitCanvas(fx, 1.5);
-    ctx.clearRect(0, 0, w, h);
-    fxDirty = lit;
-    if (!lit) return;
-    const reach = Math.hypot(w, h);
-    for (const wave of waves) {
-      const fade = Math.max(0, 1 - wave.r / reach);
-      const band = ctx.createRadialGradient(wave.x, wave.y, Math.max(0, wave.r - 70), wave.x, wave.y, wave.r + 6);
-      band.addColorStop(0, "rgba(69,214,255,0)");
-      band.addColorStop(0.8, `rgba(91,140,255,${0.22 * fade})`);
-      band.addColorStop(0.97, `rgba(160,220,255,${0.75 * fade})`);
-      band.addColorStop(1, "rgba(160,220,255,0)");
-      ctx.fillStyle = band;
-      ctx.beginPath();
-      ctx.arc(wave.x, wave.y, wave.r + 6, 0, Math.PI * 2);
-      ctx.fill();
-    }
-    for (const cell of layout.cells) {
-      if (cell.flash <= 0) continue;
-      ctx.fillStyle = `rgba(255,138,61,${0.2 * cell.flash})`;
-      ctx.fillRect(cell.c * cellW + 6, cell.r * cellH + 6, cellW - 12, cellH - 12);
-      cell.flash = Math.max(0, cell.flash - 0.035);
-    }
   }
 
   // Read-only handle for the headless site check.
-  window.__wall = { kicks: () => kicks, shockwave };
+  window.__wall = {
+    seed: WALL_SEED,
+    layout: () => layout.cells.map((cell) => cell.env).join(""),
+    grid: () => ({ cols: layout.cols, rows: layout.rows }),
+  };
   return tick;
 }
 
@@ -642,8 +645,9 @@ const lab = {
     const canvas = document.getElementById("lab-canvas");
     // Arrow keys drive the copies unless a control that uses them (a slider, a menu, the map) has
     // focus.
+    // Only the keys this environment uses are taken, so the others still scroll the page.
     const keyTarget = (e) =>
-      this.policy === "manual" && this.visible && e.key.startsWith("Arrow") && !(e.target instanceof Element && e.target.closest("input, select, textarea, [contenteditable], #map-canvas"));
+      this.policy === "manual" && this.visible && this.uses(e.key) && !(e.target instanceof Element && e.target.closest("input, select, textarea, [contenteditable], #map-canvas"));
     window.addEventListener("keydown", (e) => {
       if (!keyTarget(e)) return;
       e.preventDefault();
@@ -655,6 +659,11 @@ const lab = {
       this.visible = entries.some((e) => e.isIntersecting);
     }).observe(canvas);
     this.rebuild();
+  },
+
+  uses(key) {
+    const keys = KEYMAP[this.env];
+    return keys.axes ? keys.axes.some((axis) => axis.includes(key)) : Object.hasOwn(keys.discrete, key);
   },
 
   select(id) {
@@ -720,10 +729,13 @@ const lab = {
     const roll = Math.floor(Number(state.roll) || 0);
     if (roll > 0 && roll < 2 ** 32) this.draw(this.spread, roll);
     // A value the environment refuses is skipped and reported; the rest of the link still applies.
+    // A blank value (`p.drag=`) is refused, not read as 0.
     for (const [key, value] of Object.entries(state)) {
-      if (key.startsWith("p.")) this.writeParam(key.slice(2), Number(value));
+      if (!key.startsWith("p.")) continue;
+      if (value.trim() === "") this.refuse(key.slice(2), "no value given");
+      else this.writeParam(key.slice(2), Number(value));
     }
-    this.renderParams(this.appliedSpread > 0 && this.lanes > 1 && Object.keys(this.overrides).length === 0);
+    this.renderParams(this.appliedSpread > 0);
     this.showKeys();
     this.showHints();
   },
@@ -758,18 +770,22 @@ const lab = {
   // A refusal changes no copy (the bridge rolls back) and does not stop the lab.
   writeParam(name, value) {
     try {
-      this.swarm.setParam(name, value);
-      this.overrides[name] = value;
+      // Recorded under the canonical name, so an alias and its field share one link entry.
+      this.overrides[this.swarm.setParam(name, value)] = value;
       return true;
     } catch (err) {
-      // Every refusal of one share link is reported together, and screen readers hear it too.
-      const text = `${name}: ${err && err.message ? err.message : err}`;
-      const live = this.notice && performance.now() <= this.noticeUntil;
-      this.notice = live ? `${this.notice}; ${text}` : text;
-      this.noticeUntil = performance.now() + NOTICE_MS;
-      document.getElementById("lab-status").textContent = `Not applied: ${this.notice}`;
+      this.refuse(name, err && err.message ? err.message : err);
       return false;
     }
+  },
+
+  // Every refusal of one share link is reported together, and screen readers hear it too.
+  refuse(name, reason) {
+    const text = `${name}: ${reason}`;
+    const live = this.notice && performance.now() <= this.noticeUntil;
+    this.notice = live ? `${this.notice}; ${text}` : text;
+    this.noticeUntil = performance.now() + NOTICE_MS;
+    document.getElementById("lab-status").textContent = `Not applied: ${this.notice}`;
   },
 
   showHints() {
@@ -798,10 +814,18 @@ const lab = {
         this.keys.add(key);
       };
       const up = () => this.keys.delete(key);
+      const pressKey = (e) => e.key === "Enter" || e.key === " ";
       b.addEventListener("pointerdown", down);
       b.addEventListener("pointerup", up);
       b.addEventListener("pointerleave", up);
       b.addEventListener("pointercancel", up);
+      b.addEventListener("keydown", (e) => {
+        if (pressKey(e)) down(e);
+      });
+      b.addEventListener("keyup", (e) => {
+        if (pressKey(e)) up();
+      });
+      b.addEventListener("blur", up);
       host.appendChild(b);
     }
   },
@@ -851,7 +875,8 @@ const lab = {
       row.appendChild(title);
       const show = (v) => {
         out.textContent = f.kind === "bool" ? (v >= 0.5 ? "on" : "off") : formatParam(v);
-        if (randomized && dynamic && f.kind === "f64") out.textContent += " · copy 1, varies";
+        // A field written explicitly is uniform again; the others still vary per copy.
+        if (randomized && dynamic && f.kind === "f64" && !Object.hasOwn(this.overrides, f.name)) out.textContent += " · copy 1, varies";
       };
       if (!dynamic) {
         row.classList.add("static");
@@ -879,8 +904,7 @@ const lab = {
         input.value = String(current);
         input.setAttribute("aria-label", f.name);
         input.addEventListener("input", () => {
-          if (this.writeParam(f.name, Number(input.value))) randomized = false;
-          else input.value = String(this.swarm.param(f.name));
+          if (!this.writeParam(f.name, Number(input.value))) input.value = String(this.swarm.param(f.name));
           show(this.swarm.param(f.name));
           share.touch("lab");
         });
@@ -1179,7 +1203,7 @@ const map = {
   y: null,
   range: "wide",
   policy: "controller",
-  view: "terrain",
+  view: PHONE ? "flat" : "terrain",
   yaw: -0.62,
   pitch: 0.78,
   drag: null,
@@ -1263,12 +1287,18 @@ const map = {
     });
     canvas.addEventListener("pointermove", (e) => {
       if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      // A press released outside the canvas sends it no pointerup; no button held ends the drag.
+      if (this.drag && !this.drag.spent && e.pointerType === "mouse" && e.buttons === 0) {
+        this.drag = null;
+        canvas.classList.remove("dragging");
+      }
       const drag = this.drag;
       if (drag && drag.spent) return;
       if (drag) {
         const { clientX, clientY, spread } = at(e);
         const dx = clientX - drag.x;
-        const dy = drag.spread === undefined ? clientY - drag.y : spread - drag.spread;
+        // One finger only orbits: its vertical travel belongs to the page scroll that follows.
+        const dy = drag.spread !== undefined ? spread - drag.spread : e.pointerType === "touch" ? 0 : clientY - drag.y;
         if (!drag.moved && Math.hypot(dx, dy) > 4) {
           drag.moved = true;
           canvas.setPointerCapture(e.pointerId);
@@ -1301,12 +1331,17 @@ const map = {
       return drag;
     };
     canvas.addEventListener("pointerup", (e) => {
+      if (e.pointerType === "mouse" && e.button !== 0) return;
       const drag = endDrag(e);
       if (drag && drag.moved) return;
       const cell = cellAt(e);
       this.pinned = cell === this.pinned ? -1 : cell;
     });
-    canvas.addEventListener("pointercancel", endDrag);
+    // A cancel means the browser took the gesture (a page scroll), so the view goes back.
+    canvas.addEventListener("pointercancel", (e) => {
+      const drag = endDrag(e);
+      if (drag && drag.yaw !== undefined) [this.yaw, this.pitch] = [drag.yaw, drag.pitch];
+    });
     canvas.addEventListener("pointerleave", () => {
       this.pointer = null;
       if (!this.drag) this.hover = -1;
@@ -1321,6 +1356,7 @@ const map = {
       const cx = Math.min(MAP_SIDE - 1, Math.max(0, (at % MAP_SIDE) + move[0]));
       const cy = Math.min(MAP_SIDE - 1, Math.max(0, Math.floor(at / MAP_SIDE) + move[1]));
       this.pinned = cy * MAP_SIDE + cx;
+      this.announce = true;
     });
     new IntersectionObserver((entries) => {
       this.visible = entries.some((e) => e.isIntersecting);
@@ -1400,18 +1436,35 @@ const map = {
       sel.value = this[axis];
     }
     document.getElementById("map-env").value = this.env;
-    this.rangeSeg.set(this.range);
     this.policySeg.set(this.policy);
     this.xf = this.fields.find((f) => f.name === this.x);
     this.yf = this.fields.find((f) => f.name === this.y);
-    this.xb = this.bounds(this.xf);
-    this.yb = this.bounds(this.yf);
     this.error = null;
-    try {
+    this.note = null;
+    const sweep = () => {
+      this.xb = this.bounds(this.xf);
+      this.yb = this.bounds(this.yf);
       this.swarm.sweep(this.x, this.xb[0], this.xb[1], this.y, this.yb[0], this.yb[1]);
+    };
+    const reason = (err) => String(err && err.message ? err.message : err);
+    try {
+      sweep();
     } catch (err) {
-      this.error = String(err && err.message ? err.message : err);
+      if (this.range === "wide") {
+        // Two parameters can limit each other (Flappy's gap must stay inside the frame), so a
+        // doubled range may be refused as a whole while the default range still maps the pair.
+        this.range = "default";
+        try {
+          sweep();
+          this.note = `Wide range refused (${reason(err)}); showing the default range`;
+        } catch (again) {
+          this.error = reason(again);
+        }
+      } else {
+        this.error = reason(err);
+      }
     }
+    this.rangeSeg.set(this.range);
     this.aspect = this.swarm.aspectRatio();
     this.done = false;
     this.started = performance.now();
@@ -1473,11 +1526,14 @@ const map = {
     this.rescale(means, episodes);
     this.draw(means, episodes);
     const progress = document.getElementById("map-progress");
+    const note = this.note ? `${this.note} · ` : "";
     if (this.error) progress.textContent = this.error;
-    else if (this.done) progress.textContent = `every cell scored (${minEpisodes}+ episodes each) · still refining · ${formatCount(this.swarm.totalSteps())} steps simulated`;
-    else progress.textContent = `simulating · ${filled.toLocaleString("en-US")} of ${episodes.length.toLocaleString("en-US")} cells scored · ${formatCount(this.swarm.totalSteps())} steps simulated`;
+    else if (this.done) progress.textContent = `${note}every cell scored (${minEpisodes}+ episodes each) · still refining · ${formatCount(this.swarm.totalSteps())} steps simulated`;
+    else progress.textContent = `${note}simulating · ${filled.toLocaleString("en-US")} of ${episodes.length.toLocaleString("en-US")} cells scored · ${formatCount(this.swarm.totalSteps())} steps simulated`;
     // The progress line changes every frame; screen readers hear only when the map's phase does.
-    const phase = this.error ? `Map stopped: ${this.error}` : this.done ? "Every cell of the map is scored." : "Simulating the map.";
+    const phase = this.error
+      ? `Map stopped: ${this.error}`
+      : `${this.note ? `${this.note}. ` : ""}${this.done ? "Every cell of the map is scored." : "Simulating the map."}`;
     const status = document.getElementById("map-status");
     if (status.textContent !== phase) status.textContent = phase;
   },
@@ -1688,7 +1744,13 @@ const map = {
     const x = this.swarm.laneParam(lane, this.x);
     const y = this.swarm.laneParam(lane, this.y);
     const score = episodes[lane] > 0 ? `mean return ${means[lane].toFixed(1)} over ${episodes[lane]} episode${episodes[lane] > 1 ? "s" : ""}` : "no episode finished yet";
-    document.getElementById("map-readout").textContent = `${this.x} = ${formatParam(x)} · ${this.y} = ${formatParam(y)} · ${score}`;
+    const readout = `${this.x} = ${formatParam(x)} · ${this.y} = ${formatParam(y)} · ${score}`;
+    document.getElementById("map-readout").textContent = readout;
+    // The readout changes every frame; screen readers hear it once per keyboard move of the pin.
+    if (this.announce && lane === this.pinned) {
+      document.getElementById("map-pin").textContent = readout;
+      this.announce = false;
+    }
   },
 };
 
@@ -1716,6 +1778,7 @@ const share = {
       const label = button.textContent;
       button.addEventListener("click", async () => {
         const url = this.url(button.dataset.share);
+        clearTimeout(this.timer);
         history.replaceState(null, "", url);
         try {
           await navigator.clipboard.writeText(url);
@@ -1733,6 +1796,7 @@ const share = {
   },
 
   restore() {
+    clearTimeout(this.timer);
     const match = /^#(lab|map)\?(.*)$/.exec(location.hash);
     if (!match) return;
     const state = Object.fromEntries(new URLSearchParams(match[2]));
@@ -1791,7 +1855,48 @@ function makeOniro() {
   // The title says the trainer is loading until its document has (an 8 MB download on a slow link).
   iframe.addEventListener("load", () => {
     if (last && iframe.getAttribute("src")) document.getElementById("oniro-title").textContent = last.title;
+    hold(iframe.contentWindow);
   });
+  // Off screen, the trainer stops: the same-origin playground shares this page's main thread. Its
+  // eframe loop keeps one animation frame requested at a time and trains inside it, so parking that
+  // request while no part of the stage shows pauses drawing and CPU training, without a hook in
+  // Oniro. The WebGPU tier trains in its own task; only its drawing pauses.
+  let shown = false;
+  let parked = new Map();
+  let forwarded = 0;
+  let wake = () => {};
+  function hold(win) {
+    parked = new Map();
+    const request = win.requestAnimationFrame.bind(win);
+    const cancel = win.cancelAnimationFrame.bind(win);
+    // A parked request is released under a new browser id; cancelling the old id must still work.
+    const released = new Map();
+    let next = -1;
+    const forward = (callback) => {
+      forwarded++;
+      return request(callback);
+    };
+    win.requestAnimationFrame = (callback) => {
+      if (shown) return forward(callback);
+      parked.set(next, callback);
+      return next--;
+    };
+    win.cancelAnimationFrame = (id) => {
+      if (parked.delete(id)) return;
+      cancel(released.has(id) ? released.get(id) : id);
+      released.delete(id);
+    };
+    wake = () => {
+      // eframe keeps one request in flight, so an older release has already run.
+      released.clear();
+      for (const [id, callback] of parked) released.set(id, forward(callback));
+      parked.clear();
+    };
+  }
+  new IntersectionObserver((entries) => {
+    shown = entries.some((e) => e.isIntersecting);
+    if (shown) wake();
+  }).observe(frame);
   const open = (src, title) => {
     last = { src, title };
     iframe.src = src;
@@ -1841,7 +1946,12 @@ function makeOniro() {
     { threshold: 0.35 },
   ).observe(frame);
   // Read-only handle for the headless site check.
-  window.__oniro = { running: () => running, src: () => iframe.getAttribute("src"), presets: CPU_PRESETS.map((p) => p.query) };
+  window.__oniro = {
+    running: () => running,
+    src: () => iframe.getAttribute("src"),
+    presets: CPU_PRESETS.map((p) => p.query),
+    frames: () => ({ forwarded, parked: parked.size }),
+  };
   const state = document.getElementById("gpu-state");
   // The GPU playground cannot run without an adapter, so its launch waits for one.
   const launch = document.getElementById("gpu-launch");
@@ -1909,8 +2019,18 @@ function updateCounters(now) {
 async function main() {
   wasm =
     window.wasmBindings ||
-    (await new Promise((resolve) => {
+    (await new Promise((resolve, reject) => {
       window.addEventListener("TrunkApplicationStarted", () => resolve(window.wasmBindings), { once: true });
+      // A failed download, integrity check or compile never sends that event.
+      window.addEventListener("unhandledrejection", (e) => reject(e.reason), { once: true });
+      window.addEventListener(
+        "error",
+        (e) => {
+          if (e instanceof ErrorEvent) reject(e.error || new Error(e.message));
+          else if (e.target instanceof HTMLScriptElement) reject(new Error(`could not load ${e.target.src || "the WebAssembly loader"}`));
+        },
+        true,
+      );
     }));
   makeTabs();
   showBuildInfo();
@@ -1933,21 +2053,28 @@ async function main() {
     window.__demoReady = true;
     return;
   }
+  // A section that throws stops alone and says so; the others keep running.
+  const parts = [
+    ["The hero wall", () => wall()],
+    ["The catalog", (dt) => cards(dt)],
+    ["The lab", (dt) => lab.tick(dt)],
+    ["The robustness map", () => map.tick()],
+    ["The step counters", (dt, now) => updateCounters(now)],
+  ];
+  const stopped = new Set();
   let last = performance.now();
   const loop = (now) => {
     const dt = Math.min(0.1, (now - last) / 1000);
     last = now;
-    try {
-      wall();
-      cards(dt);
-      lab.tick(dt);
-      map.tick();
-      updateCounters(now);
-    } catch (err) {
-      console.error(err);
-      document.getElementById("boot").hidden = false;
-      document.getElementById("boot").textContent = `Demo stopped: ${err}`;
-      return;
+    for (const [name, run] of parts) {
+      if (stopped.has(name)) continue;
+      try {
+        run(dt, now);
+      } catch (err) {
+        console.error(err);
+        stopped.add(name);
+        fault(`${name} stopped: ${err && err.message ? err.message : err}`);
+      }
     }
     requestAnimationFrame(loop);
   };
@@ -1955,9 +2082,18 @@ async function main() {
   window.__demoReady = true;
 }
 
+// Failures show in a fixed banner that is announced, wherever the visitor has scrolled.
+function fault(message) {
+  const banner = document.getElementById("demo-fault");
+  banner.textContent = banner.hidden ? message : `${banner.textContent} · ${message}`;
+  banner.hidden = false;
+}
+
 main().catch((err) => {
   console.error(err);
+  const message = `Could not start the WebAssembly demo: ${err && err.message ? err.message : err}`;
   const boot = document.getElementById("boot");
   boot.hidden = false;
-  boot.textContent = `Could not start the WebAssembly demo: ${err}`;
+  boot.textContent = message;
+  fault(message);
 });

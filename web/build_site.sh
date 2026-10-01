@@ -48,14 +48,17 @@ fail "Oniro at $ONIRO_DIR does not resolve ../gymnasium_rs to this checkout ($RE
 pinned=$(tr -d '[:space:]' < "$WEB_DIR/oniro.revision")
 [[ "$pinned" =~ ^[0-9a-f]{40}$ ]] || fail "web/oniro.revision is not a 40-hex commit: $pinned"
 oniro_rev=$(git -C "$ONIRO_DIR" rev-parse HEAD)
-if [ "$oniro_rev" != "$pinned" ] || [ -n "$(git -C "$ONIRO_DIR" status --porcelain)" ]; then
+# Captured by assignment, so a failing `git status` stops the build instead of reading as clean.
+oniro_status=$(git -C "$ONIRO_DIR" status --porcelain)
+if [ "$oniro_rev" != "$pinned" ] || [ -n "$oniro_status" ]; then
     [ "$ALLOW_MISMATCH" -eq 1 ] ||
-    fail "Oniro checkout is $oniro_rev (clean=$([ -z "$(git -C "$ONIRO_DIR" status --porcelain)" ] && echo yes || echo no)), pinned $pinned"
+    fail "Oniro checkout is $oniro_rev (clean=$([ -z "$oniro_status" ] && echo yes || echo no)), pinned $pinned"
     printf 'build_site: warning: building unpinned Oniro %s\n' "$oniro_rev" >&2
 fi
 gym_rev=$(git -C "$REPO_DIR" rev-parse HEAD)
+gym_status=$(git -C "$REPO_DIR" status --porcelain -- crates web Cargo.lock Cargo.toml)
 gym_dirty=false
-[ -z "$(git -C "$REPO_DIR" status --porcelain -- crates web Cargo.lock Cargo.toml)" ] || gym_dirty=true
+[ -z "$gym_status" ] || gym_dirty=true
 # The page footer shows the build date only when this is 1. It is hidden by default; set
 # SHOW_BUILD_DATE=1 here (or in the environment) to show it again.
 SHOW_BUILD_DATE=${SHOW_BUILD_DATE:-0}

@@ -89,6 +89,15 @@ function watch(page, label) {
   });
   return log;
 }
+// Scrolls a section into view at once. The page scrolls smoothly, and a locator's own scroll waits
+// for the element to stop moving, which a main thread shared with a training run can delay past
+// the timeout.
+async function reveal(page, selector) {
+  await page.evaluate(async (sel) => {
+    document.querySelector(sel).scrollIntoView({ block: "center", behavior: "instant" });
+    await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+  }, selector);
+}
 // HTTP failures are recorded with their URL by the response listener, so the browser's URL-less
 // "Failed to load resource" console duplicate is skipped; the root /favicon.ico lookup lies
 // outside the Pages project path by design. Nothing else is excused.
@@ -161,17 +170,38 @@ try {
     `built=${JSON.stringify(built)}: ${info.trim()}`,
   );
   await page.screenshot({ path: join(evidence, "01-hero.png") });
-  const kicksBefore = await page.evaluate(() => window.__wall.kicks());
-  await page.mouse.click(180, 460);
-  await page.waitForTimeout(350);
-  const fxPixels = await painted(page, "#wall-fx");
-  await page.screenshot({ path: join(evidence, "01b-shockwave.png") });
-  await page.waitForTimeout(1500);
-  const kicked = (await page.evaluate(() => window.__wall.kicks())) - kicksBefore;
-  check("a click sends a shockwave that shoves the wall", fxPixels > 5000 && kicked >= 20, `${fxPixels} fx px, ${kicked} cells shoved`);
-  check("the opening shockwave ran", kicksBefore >= 20, `${kicksBefore} cells shoved`);
+  // A mouse pointing at the wall, clear of the text, outlines that cell and reads its physics.
+  const idleHint = await page.textContent("#hero-hint");
+  await page.mouse.move(40, 450);
+  const pointed = { hint: await page.textContent("#hero-hint"), outline: await painted(page, "#wall-fx") };
+  await page.screenshot({ path: join(evidence, "01b-hero-point.png") });
+  await page.mouse.move(720, 450);
+  const cleared = { hint: await page.textContent("#hero-hint"), outline: await painted(page, "#wall-fx") };
+  check(
+    "pointing at a wall cell reads that copy's physics",
+    /^Each visit draws a new wall, .+ Point at one to read it\.$/.test(idleHint) &&
+      /^(CartPole|MountainCar|Acrobot|Pendulum|Flappy|PointMass), copy \d+ of \d+ · \w+ \S+ · \w+ \S+$/.test(pointed.hint) &&
+      pointed.outline > 200 &&
+      cleared.hint === idleHint &&
+      cleared.outline === 0,
+    JSON.stringify({ idleHint, pointed, cleared }),
+  );
+  // Each visit draws its own wall; a still capture draws the same one every time.
+  const walls = [];
+  for (const query of ["", "", "?still=1", "?still=1"]) {
+    const visit = await browser.newPage({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
+    await visit.goto(origin + BASE + query, { waitUntil: "load" });
+    await visit.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    walls.push(await visit.evaluate(() => ({ seed: window.__wall.seed, layout: window.__wall.layout() })));
+    await visit.close();
+  }
+  check(
+    "each visit draws a new wall and a still capture a fixed one",
+    walls[0].layout !== walls[1].layout && walls[2].seed === 0 && walls[3].seed === 0 && walls[2].layout === walls[3].layout,
+    walls.map((w) => `${w.seed}:${w.layout.slice(0, 16)}`).join(" "),
+  );
 
-  await page.locator("#arcade").scrollIntoViewIfNeeded();
+  await reveal(page, "#arcade");
   await page.waitForTimeout(1500);
   const cardPixels = await page.evaluate(() =>
     [...document.querySelectorAll(".card canvas")].map((c) => {
@@ -187,7 +217,7 @@ try {
   await page.screenshot({ path: join(evidence, "02-arcade.png") });
 
   // ------------------------------------------------------------ swarm lab
-  await page.locator("#lab").scrollIntoViewIfNeeded();
+  await reveal(page, "#lab");
   await page.waitForTimeout(1500);
   const labDefault = await page.evaluate(() => [
     document.getElementById("lab-env").value,
@@ -244,7 +274,8 @@ try {
   await page.selectOption("#lab-env", "acrobot");
   await page.waitForTimeout(2000);
   const rate = await page.textContent("#lab-rate");
-  check("overlay draws a 1,024-copy swarm", /overlaying 1,024 copies/.test(rate), rate);
+  const overlayPixels = await painted(page, "#lab-canvas");
+  check("overlay draws a 1,024-copy swarm", /overlaying 1,024 copies/.test(rate) && overlayPixels > 10000, `${rate}; ${overlayPixels} px`);
   await page.locator(".lab").screenshot({ path: join(evidence, "04-lab-ghost.png") });
   await page.click("#lab-view >> text=Long exposure");
   await page.waitForTimeout(2000);
@@ -255,7 +286,8 @@ try {
   await page.locator("#lab-speed").fill("17");
   await page.waitForTimeout(1500);
   const turbo = await page.textContent("#lab-rate");
-  check("max speed reports a live step rate", /steps\/s/.test(turbo), turbo);
+  const turboRate = /· ([\d.]+)[kMB]? steps\/s/.exec(turbo);
+  check("max speed reports a live step rate", Boolean(turboRate) && Number(turboRate[1]) > 0, turbo);
   await page.locator("#lab-speed").fill("1");
   await page.click("#lab-view >> text=Grid");
   await page.click("#lab-lanes >> text=4,096");
@@ -281,10 +313,23 @@ try {
   await page.click("#lab-view >> text=Grid");
   await page.selectOption("#lab-env", "pendulum");
   await page.click("#lab-policy >> text=You");
+  const manualBefore = await page.evaluate(() => Array.from(window.__lab.swarm.observation(0)).join());
   await page.keyboard.down("ArrowRight");
   await page.waitForTimeout(800);
+  const manualHeld = await page.evaluate(() => window.__lab.keys.has("ArrowRight"));
   await page.keyboard.up("ArrowRight");
-  check("manual policy steps without errors", faults(log).length === 0, faults(log).join(" | "));
+  const manualAfter = await page.evaluate(() => Array.from(window.__lab.swarm.observation(0)).join());
+  check("manual policy steps the copies without errors", manualHeld && manualAfter !== manualBefore && faults(log).length === 0, `held ${manualHeld}; ${faults(log).join(" | ")}`);
+  // Keys the environment does not use stay with the page (Pendulum uses only left and right).
+  const claimed = await page.evaluate(() =>
+    ["ArrowUp", "ArrowRight"].map((key) => {
+      const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      document.body.dispatchEvent(e);
+      window.dispatchEvent(new KeyboardEvent("keyup", { key }));
+      return e.defaultPrevented;
+    }),
+  );
+  check("manual control takes only the keys the environment uses", claimed[0] === false && claimed[1] === true, `ArrowUp taken ${claimed[0]}, ArrowRight taken ${claimed[1]}`);
   await page.click("#lab .params summary");
   const slider = page.locator("#lab-params input[type=range]").first();
   await slider.focus();
@@ -314,7 +359,7 @@ try {
   check("the variation slider redraws the copies", flat === 1 && varied > 1, `${flat} distinct lengths at 0%, ${varied} at 60%`);
 
   // ------------------------------------------------------------ robustness map
-  await page.locator("#map").scrollIntoViewIfNeeded();
+  await reveal(page, "#map");
   await page.evaluate(() => {
     const status = document.getElementById("map-status");
     window.__statusLog = [status.textContent];
@@ -339,7 +384,7 @@ try {
     statusLog.at(-1) === "Every cell of the map is scored." && statusLog.length <= 16 && statusLog.every((t, i) => i === 0 || t !== statusLog[i - 1]),
     statusLog.join(" / "),
   );
-  // The terrain view is the default: it paints, picks the cell under the pointer and orbits on drag.
+  // The terrain view is the desktop default: it paints, picks the cell under the pointer and orbits on drag.
   const terrainPixels = await painted(page, "#map-canvas");
   await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
   await page.waitForTimeout(400);
@@ -401,13 +446,30 @@ try {
   check("map and inset paint", mapPixels > 50000 && insetPixels > 500, `${mapPixels} / ${insetPixels} px`);
   await page.locator(".map").screenshot({ path: join(evidence, "05-map.png") });
   await page.selectOption("#map-y", "goal_position");
-  await page.waitForTimeout(200);
+  await page.waitForFunction(() => /y=goal_position/.test(location.hash), null, { timeout: 5000 }).catch(() => {});
   const mapLink = await page.evaluate(() => location.href);
   check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=wide&policy=controller&view=flat/.test(mapLink), mapLink);
+  // Flappy's gap must stay inside the frame, so a doubled gap range is refused as a whole; the
+  // map falls back to the default range and says why instead of stopping.
+  await page.selectOption("#map-env", "flappy");
+  await page.selectOption("#map-x", "gap_draw_low");
+  await page.selectOption("#map-y", "gap_draw_span");
+  await page.waitForTimeout(400);
+  const fallback = await page.evaluate(() => ({
+    range: window.__map.range,
+    error: window.__map.error,
+    progress: document.getElementById("map-progress").textContent,
+    status: document.getElementById("map-status").textContent,
+  }));
+  check(
+    "a refused wide range falls back to the default range and says why",
+    fallback.range === "default" && fallback.error === null && /^Wide range refused \(.+\); showing the default range · /.test(fallback.progress) && /^Wide range refused/.test(fallback.status),
+    JSON.stringify(fallback),
+  );
 
   // The trainer stage starts its first preset by itself once it is on screen (desktop widths),
   // and the page's own simulations pause only while it is visible.
-  await page.locator("#oniro-frame").scrollIntoViewIfNeeded();
+  await reveal(page, "#oniro-frame");
   await page.waitForFunction(() => window.__oniro.running(), null, { timeout: 10000 }).catch(() => {});
   const trainState = await page.evaluate(() => ({ src: window.__oniro.src(), paused: document.body.classList.contains("paused") }));
   check(
@@ -426,13 +488,37 @@ try {
   const started = log.find((l) => /run started: algo=ppo env=cartpole seed=1 iterations=400 envs=16/.test(l));
   check("the embedded trainer accepted the PPO preset", Boolean(started), started ?? log.filter((l) => /oniro|autostart/i.test(l)).slice(-3).join(" | "));
   check("the embedded PPO run completes its 400 updates", Boolean(complete()), `${((Date.now() - trainStart) / 1000).toFixed(0)} s`);
-  await page.locator("#code").scrollIntoViewIfNeeded();
+  // Off screen the trainer's frames are held: a finished run that kept drawing on this page's main
+  // thread starved it past screenshot timeouts under CI's software rendering (runs 36770353623,
+  // 36799088766, 36891500689, 36900514596).
+  const drawing = await page.evaluate(() => window.__oniro.frames());
+  // The code section's top at the viewport's top leaves no part of the trainer stage showing.
+  await page.evaluate(() => document.getElementById("code").scrollIntoView({ block: "start", behavior: "instant" }));
   await page.waitForTimeout(300);
+  const heldFrom = await page.evaluate(() => ({ ...window.__oniro.frames(), bottom: Math.round(document.getElementById("oniro-frame").getBoundingClientRect().bottom) }));
+  await page.waitForTimeout(1500);
+  const heldTo = await page.evaluate(() => window.__oniro.frames());
   await page.screenshot({ path: join(evidence, "07-code.png") });
   const resumed = await page.evaluate(() => !document.body.classList.contains("paused"));
   check("the page resumes once the trainer scrolls out of view", resumed);
+  check(
+    "the trainer stops drawing while it is off screen",
+    drawing.forwarded > 100 && heldFrom.bottom < 0 && heldFrom.parked === 1 && heldTo.parked === 1 && heldTo.forwarded === heldFrom.forwarded,
+    JSON.stringify({ drawing, heldFrom, heldTo }),
+  );
+  // CI's software rendering draws a trainer frame in anywhere from 30 to 250 ms, so poll.
+  await reveal(page, "#oniro-frame");
+  await page
+    .waitForFunction((from) => window.__oniro.frames().forwarded > from + 5, heldTo.forwarded, { timeout: 10000 })
+    .catch(() => {});
+  const woken = await page.evaluate(() => window.__oniro.frames());
+  check("the trainer draws again once it is back on screen", woken.parked === 0 && woken.forwarded > heldTo.forwarded + 5, JSON.stringify(woken));
+  await reveal(page, "#code");
+  await page.waitForTimeout(300);
   const landingFaults = faults(log);
   check("landing page has no console errors or failed requests", landingFaults.length === 0, landingFaults.join(" | "));
+  const banner = await page.evaluate(() => ({ hidden: document.getElementById("demo-fault").hidden, text: document.getElementById("demo-fault").textContent }));
+  check("no page section stopped", banner.hidden && banner.text === "", banner.text);
   // The GPU playground's launch button waits for an adapter.
   const gpuLaunch = await page.evaluate(async () => {
     const adapter = "gpu" in navigator ? await navigator.gpu.requestAdapter().catch(() => null) : null;
@@ -540,6 +626,24 @@ try {
       bad.obs !== obs0 && !/stopped|0\.0×/.test(bad.rate),
     JSON.stringify({ ...bad, obs: undefined }),
   );
+  await restored.goto(origin + BASE + "?visit=6#lab?env=flappy&lanes=16&policy=random&p.gravity=0.7&p.g=0.6&p.flap_velocity=", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  const alias = await restored.evaluate(() => ({ overrides: window.__lab.overrides, notice: window.__lab.notice, error: window.__lab.error, gravity: window.__lab.swarm.param("gravity") }));
+  check(
+    "a link's alias writes its field once and a blank value is refused",
+    JSON.stringify(alias.overrides) === '{"gravity":0.6}' && alias.gravity === 0.6 && alias.notice === "flap_velocity: no value given" && alias.error === null,
+    JSON.stringify(alias),
+  );
+  await restored.goto(origin + BASE + "?visit=7#lab?env=cartpole&lanes=256&policy=random&spread=100&p.gravity=12", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  const rows = await restored.evaluate(() =>
+    Object.fromEntries([...document.querySelectorAll("#lab-params .param")].map((row) => [row.querySelector(".pname").textContent, row.querySelector("output").textContent])),
+  );
+  check(
+    "a written field reads as uniform while the others still vary",
+    !/varies/.test(rows.gravity ?? "varies") && /copy 1, varies$/.test(rows.force_mag ?? ""),
+    JSON.stringify({ gravity: rows.gravity, force_mag: rows.force_mag }),
+  );
   await restored.goto(origin + BASE + "?visit=5#map?env=__proto__&x=constructor", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   const mapBad = await restored.evaluate(() => [window.__map.env, window.__map.x]);
@@ -557,8 +661,10 @@ try {
   await mobile.waitForTimeout(1500);
   const overflow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   check("mobile layout has no horizontal overflow", overflow <= 1, `${overflow}px`);
+  const phoneMap = await mobile.evaluate(() => ({ view: window.__map.view, terrain: document.getElementById("map-canvas").classList.contains("terrain") }));
+  check("a phone opens the map flat", phoneMap.view === "flat" && !phoneMap.terrain, JSON.stringify(phoneMap));
   await mobile.screenshot({ path: join(evidence, "08-mobile.png") });
-  await mobile.locator("#oniro-frame").scrollIntoViewIfNeeded();
+  await reveal(mobile, "#oniro-frame");
   await mobile.waitForTimeout(500);
   const mobileTrainer = await mobile.evaluate(() => ({ running: window.__oniro.running(), poster: !document.getElementById("oniro-poster").hidden }));
   check("small screens wait for the Start button instead of loading the trainer", !mobileTrainer.running && mobileTrainer.poster, JSON.stringify(mobileTrainer));
@@ -575,6 +681,59 @@ try {
   check("mobile page has no errors", faults(mlog).length === 0, faults(mlog).join(" | "));
   await mobile.close();
 
+  // ------------------------------------------------------------ touch gestures
+  // Real touch input through the browser's gesture handling (CDP), so `touch-action: pan-y`
+  // decides what scrolls the page; synthetic PointerEvents skip that step. Reduced motion stops
+  // the idle spin, so a restored view reads back exactly.
+  const touchContext = await browser.newContext({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
+  const touchPage = await touchContext.newPage();
+  const tlog = watch(touchPage, "touch");
+  await touchPage.goto(origin + BASE + "#map", { waitUntil: "load" });
+  await touchPage.waitForFunction(() => window.__demoReady === true && window.__map.view === "flat", null, { timeout: 30000 });
+  const touchHint = await touchPage.textContent("#hero-hint");
+  check("a touch screen is not asked to point at the wall", touchHint === "Each visit draws a new wall, and every copy on it runs its own physics.", touchHint);
+  const cdp = await touchContext.newCDPSession(touchPage);
+  const touchAt = (type, points) =>
+    cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id, radiusX: 4, radiusY: 4, force: 1 })) });
+  const gesture = async (from, to) => {
+    const centre = await touchPage.evaluate(async () => {
+      const canvas = document.getElementById("map-canvas");
+      canvas.scrollIntoView({ block: "center", behavior: "instant" });
+      await new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done)));
+      const r = canvas.getBoundingClientRect();
+      window.__map.pinned = -1;
+      return [r.left + r.width / 2, r.top + r.height / 2];
+    });
+    const place = (points, t) => points.map(([dx, dy], k) => [centre[0] + dx + (to[k][0] - dx) * t, centre[1] + dy + (to[k][1] - dy) * t]);
+    const before = await touchPage.evaluate(() => ({ yaw: __map.yaw, pitch: __map.pitch, scroll: scrollY }));
+    await touchAt("touchStart", place(from, 0).slice(0, 1));
+    if (from.length > 1) await touchAt("touchStart", place(from, 0));
+    for (let i = 1; i <= 12; i++) {
+      await touchAt("touchMove", place(from, i / 12));
+      await touchPage.waitForTimeout(16);
+    }
+    await touchAt("touchEnd", []);
+    await touchPage.waitForTimeout(300);
+    const after = await touchPage.evaluate(() => ({ yaw: __map.yaw, pitch: __map.pitch, scroll: scrollY, pinned: __map.pinned }));
+    return { yaw: +(after.yaw - before.yaw).toFixed(3), pitch: +(after.pitch - before.pitch).toFixed(3), scroll: Math.round(after.scroll - before.scroll), pinned: after.pinned };
+  };
+  // The flat map a phone opens with: a finger scrolls past it, and a tap pins a cell.
+  const flatScroll = await gesture([[0, 60]], [[0, -120]]);
+  check("on the flat map a vertical touch drag scrolls the page and pins nothing", flatScroll.scroll > 50 && flatScroll.pinned === -1, JSON.stringify(flatScroll));
+  const flatTap = await gesture([[10, 10]], [[10, 10]]);
+  check("on the flat map a tap pins a cell", flatTap.scroll === 0 && flatTap.pinned >= 0, JSON.stringify(flatTap));
+  // A link opens the terrain on a phone too.
+  await touchPage.evaluate(() => (location.hash = "#map?view=terrain"));
+  await touchPage.waitForFunction(() => window.__map.view === "terrain", null, { timeout: 5000 });
+  const swipe = await gesture([[-80, 0]], [[80, 0]]);
+  check("a sideways touch drag orbits the terrain without scrolling", swipe.yaw > 0.5 && swipe.scroll === 0 && swipe.pinned === -1, JSON.stringify(swipe));
+  const scroll = await gesture([[0, 60]], [[0, -120]]);
+  check("a vertical touch drag scrolls the page and leaves the view as it was", scroll.scroll > 50 && Math.abs(scroll.pitch) < 1e-9 && Math.abs(scroll.yaw) < 1e-9 && scroll.pinned === -1, JSON.stringify(scroll));
+  const spreadOut = await gesture([[0, -30], [0, 30]], [[0, -120], [0, 120]]);
+  check("a touch pinch tilts the terrain without scrolling", spreadOut.pitch > 0.3 && spreadOut.scroll === 0 && spreadOut.pinned === -1, JSON.stringify(spreadOut));
+  check("touch pages have no errors", faults(tlog).length === 0, faults(tlog).join(" | "));
+  await touchContext.close();
+
   // ------------------------------------------------------------ Oniro CPU playground
   const oniro = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const olog = watch(oniro, "oniro");
@@ -585,11 +744,18 @@ try {
   const accepted = [];
   for (const [i, query] of presets.entries()) {
     const params = new URLSearchParams(query);
-    await oniro.goto(origin + BASE + `oniro/?${query}`, { waitUntil: "load" });
-    await oniro.waitForTimeout(i === 0 ? 20000 : 6000);
-    if (i === 0) await oniro.screenshot({ path: join(evidence, "09-oniro-cpu.png") });
     const want = `run started: algo=${params.get("algo")} env=${params.get("env")} seed=${params.get("seed")}`;
-    accepted.push([query, olog.some((l) => l.includes(want) && l.includes("envs=16"))]);
+    const from = olog.length;
+    const seen = () => olog.slice(from).some((l) => l.includes(want) && l.includes("envs=16"));
+    const opened = Date.now();
+    await oniro.goto(origin + BASE + `oniro/?${query}`, { waitUntil: "load" });
+    while (!seen() && Date.now() - opened < 90000) await oniro.waitForTimeout(500);
+    if (i === 0) {
+      // The capture shows the first preset some seconds into training.
+      await oniro.waitForTimeout(Math.max(0, 20000 - (Date.now() - opened)));
+      await oniro.screenshot({ path: join(evidence, "09-oniro-cpu.png") });
+    }
+    accepted.push([query, seen()]);
   }
   check("every CPU preset starts a run", presets.length === 3 && accepted.every(([, ok]) => ok), JSON.stringify(accepted));
   const ofaults = faults(olog);
@@ -607,7 +773,9 @@ try {
   check("Oniro WebGPU playground responds 200", gresp?.status() === 200, String(gresp?.status()));
   await gpu.waitForTimeout(8000);
   await gpu.screenshot({ path: join(evidence, "10-oniro-gpu.png") });
-  const gfaults = glog.filter((l) => /^(pageerror|requestfailed|http [45])/.test(l) && !/favicon/.test(l));
+  // Without an adapter this page logs console errors by design; page errors and failed requests
+  // other than the root favicon are still faults.
+  const gfaults = glog.filter((l) => /^(pageerror|requestfailed|http [45])/.test(l) && !rootFavicon(l));
   check("Oniro WebGPU page loads without page faults", gfaults.length === 0, gfaults.join(" | "));
   await gpu.close();
 } catch (err) {
