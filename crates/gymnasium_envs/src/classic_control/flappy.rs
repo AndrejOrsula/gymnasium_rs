@@ -7,8 +7,10 @@
 //!
 //! What differs is the random stream. The kernel draws pipe gaps from an in-kernel murmur3 hash
 //! keyed on `(seed, lane, episode, respawn serial)`; this environment draws them from the seeded
-//! [`rand::rngs::StdRng`] every other host environment uses. Given the same state and actions the
-//! two step identically up to `f32` rounding; given the same seed they lay out different levels.
+//! [`rand::rngs::StdRng`] every other host environment uses. Given the same state, parameters, and
+//! actions the two step identically up to `f32` rounding until a pipe respawns; the respawned pipe
+//! enters at the same column, but its gap comes from a different random stream, so from then on
+//! the two diverge. Given the same seed they lay out different levels.
 
 use gymnasium_core::{
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,

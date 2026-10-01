@@ -15,7 +15,7 @@
 
 import { createServer } from "node:http";
 import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
-import { extname, join, normalize, resolve } from "node:path";
+import { extname, join, normalize, relative, resolve, sep } from "node:path";
 
 const args = process.argv.slice(2);
 const opt = (name, fallback) => {
@@ -57,7 +57,7 @@ const server = createServer(async (req, res) => {
       return;
     }
     let path = normalize(join(siteDir, decodeURIComponent(url.pathname.slice(BASE.length))));
-    if (!path.startsWith(siteDir)) {
+    if (path !== siteDir && !path.startsWith(siteDir + sep)) {
       res.writeHead(403).end();
       return;
     }
@@ -91,11 +91,25 @@ function watch(page, label) {
 }
 // HTTP failures are recorded with their URL by the response listener, so the browser's URL-less
 // "Failed to load resource" console duplicate is skipped; the root /favicon.ico lookup lies
-// outside the Pages project path by design.
+// outside the Pages project path by design. Nothing else is excused.
+const rootFavicon = (l) => l === `http 404: ${origin}/favicon.ico` || l.startsWith(`requestfailed: ${origin}/favicon.ico `);
 const faults = (log) =>
-  log.filter(
-    (l) => /^(pageerror|error|requestfailed|http [45])/.test(l) && !/favicon|^error: Failed to load resource/.test(l),
-  );
+  log.filter((l) => /^(pageerror|error|requestfailed|http [45])/.test(l) && !rootFavicon(l) && !/^error: Failed to load resource/.test(l));
+
+// The GitHub repositories a published file or link may name; naming any other one fails the
+// check, so the site never points at an unpublished source.
+const PUBLIC_SOURCES = new Set(["andrejorsula/gymnasium_rs", "rsms/inter"]);
+const GITHUB_REPOSITORY = /github\.com[/:]([\w.-]+)\/([\w.-]+)/gi;
+const unlistedSource = (text) =>
+  [...text.matchAll(GITHUB_REPOSITORY)].find(([, owner, name]) =>
+    !PUBLIC_SOURCES.has(`${owner}/${name.replace(/\.+$/, "").replace(/\.git$/i, "")}`.toLowerCase()))?.[0];
+async function* files(dir) {
+  for (const entry of await readdir(dir, { withFileTypes: true })) {
+    const path = join(dir, entry.name);
+    if (entry.isDirectory()) yield* files(path);
+    else yield path;
+  }
+}
 
 // Count painted (non-transparent) pixels in a canvas.
 const painted = (page, selector) =>
@@ -128,6 +142,7 @@ try {
   check("landing page responds 200", response?.status() === 200, String(response?.status()));
   await page.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   await page.waitForTimeout(2500);
+  const mapDefault = await page.evaluate(() => [window.__map.env, window.__map.x]);
   const envs = Number((await page.textContent("#stat-envs")).replace(/,/g, ""));
   check("hero wall hosts live environments", envs >= 12, `${envs} cells`);
   const steps1 = await page.textContent("#stat-steps");
@@ -168,7 +183,7 @@ try {
   );
   check("six catalog cards paint", cardPixels.length === 6 && cardPixels.every((n) => n > 500), cardPixels.join(","));
   const ids = await page.$$eval(".card .id", (els) => els.map((e) => e.textContent));
-  check("cards show canonical ids", ids.every((id) => id.startsWith("rs/classic_control/")), ids.join(" "));
+  check("cards show canonical ids", ids.length === 6 && ids.every((id) => id.startsWith("rs/classic_control/")), ids.join(" "));
   await page.screenshot({ path: join(evidence, "02-arcade.png") });
 
   // ------------------------------------------------------------ swarm lab
@@ -208,7 +223,8 @@ try {
     await page.waitForTimeout(700);
     const px = await painted(page, "#lab-canvas");
     const params = await page.$$eval("#lab-params .param", (els) => els.length);
-    check(`lab runs ${env}`, px > 2000 && params > 0, `${px} px, ${params} params`);
+    const shown = await page.evaluate(() => [window.__lab.env, window.__lab.swarm.lanes(), window.__lab.error]);
+    check(`lab runs ${env}`, shown[0] === env && shown[2] === null && px > 2000 && params > 0, `${shown.join(", ")}; ${px} px, ${params} params`);
   }
   await page.selectOption("#lab-env", "cartpole");
   await page.click('#lab-lanes >> text="64"');
@@ -272,28 +288,57 @@ try {
   await page.click("#lab .params summary");
   const slider = page.locator("#lab-params input[type=range]").first();
   await slider.focus();
+  const sliderStart = await slider.inputValue();
   await page.keyboard.press("End");
   await page.waitForTimeout(300);
-  check("parameter slider writes are accepted", faults(log).length === 0, faults(log).join(" | "));
+  const sliderEnd = await slider.inputValue();
+  const written = await page.evaluate(() => Object.keys(window.__lab.overrides));
+  check("parameter slider writes are accepted", sliderEnd !== sliderStart && written.length === 1 && faults(log).length === 0, `${sliderStart} -> ${sliderEnd}, overrides ${written}; ${faults(log).join(" | ")}`);
+  // Arrow keys on a focused slider move the slider, not the copies.
+  await page.keyboard.down("ArrowLeft");
+  const held = await page.evaluate(() => window.__lab.keys.size);
+  await page.keyboard.up("ArrowLeft");
+  const sliderBack = await slider.inputValue();
+  check("arrow keys on a focused slider stay with the slider", held === 0 && Number(sliderBack) < Number(sliderEnd), `${held} keys held; ${sliderEnd} -> ${sliderBack}`);
 
   // The address bar follows the lab; a fresh page opened on that link restores it.
   await page.waitForTimeout(300);
   const labLink = await page.evaluate(() => location.href);
   check("lab changes are mirrored into a share link", /#lab\?env=pendulum&lanes=16&policy=manual/.test(labLink), labLink);
+  // Moving the variation slider redraws the copies at once.
+  const lengths = () => page.evaluate(() => new Set(Array.from({ length: 16 }, (_, i) => window.__lab.swarm.laneParam(i, "length"))).size);
+  await page.locator("#lab-spread").fill("0");
+  const flat = await lengths();
+  await page.locator("#lab-spread").fill("60");
+  const varied = await lengths();
+  check("the variation slider redraws the copies", flat === 1 && varied > 1, `${flat} distinct lengths at 0%, ${varied} at 60%`);
 
   // ------------------------------------------------------------ robustness map
   await page.locator("#map").scrollIntoViewIfNeeded();
+  await page.evaluate(() => {
+    const status = document.getElementById("map-status");
+    window.__statusLog = [status.textContent];
+    new MutationObserver(() => window.__statusLog.push(status.textContent)).observe(status, { childList: true, characterData: true, subtree: true });
+  });
   for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]) {
     await page.selectOption("#map-env", env);
     await page.waitForTimeout(600);
     const progress = await page.textContent("#map-progress");
     const axes = await page.evaluate(() => [document.getElementById("map-x").value, document.getElementById("map-y").value]);
-    check(`map sweeps ${env}`, /simulating|every cell scored/.test(progress) && axes[0] && axes[0] !== axes[1], `${axes.join(" x ")}: ${progress}`);
+    const mapEnv = await page.evaluate(() => window.__map.env);
+    check(`map sweeps ${env}`, mapEnv === env && /simulating|every cell scored/.test(progress) && Boolean(axes[0]) && axes[0] !== axes[1], `${mapEnv}: ${axes.join(" x ")}: ${progress}`);
   }
   await page.selectOption("#map-env", "mountaincar");
   await page.waitForFunction(() => /every cell scored/.test(document.getElementById("map-progress").textContent), null, { timeout: 60000 });
   const box = await page.locator("#map-canvas").boundingBox();
   check("mountain car map scores every cell", /episodes each\)/.test(await page.textContent("#map-progress")), await page.textContent("#map-progress"));
+  // Screen readers hear the map's phase, not its per-frame progress.
+  const statusLog = await page.evaluate(() => window.__statusLog);
+  check(
+    "the map announces phase changes only",
+    statusLog.at(-1) === "Every cell of the map is scored." && statusLog.length <= 16 && statusLog.every((t, i) => i === 0 || t !== statusLog[i - 1]),
+    statusLog.join(" / "),
+  );
   // The terrain view is the default: it paints, picks the cell under the pointer and orbits on drag.
   const terrainPixels = await painted(page, "#map-canvas");
   await page.mouse.move(box.x + box.width * 0.5, box.y + box.height * 0.5);
@@ -311,6 +356,27 @@ try {
   await page.mouse.up();
   const orbit = await page.evaluate(() => [window.__map.yaw, window.__map.pinned]);
   check("dragging orbits the terrain without pinning a cell", Math.abs(orbit[0] - yaw0) > 1 && orbit[1] === -1, `yaw ${yaw0.toFixed(2)} -> ${orbit[0].toFixed(2)}, pinned ${orbit[1]}`);
+  // On touch screens a pinch tilts and two fingers orbit; lifting them pins nothing.
+  const pinch = await page.evaluate(() => {
+    const canvas = document.getElementById("map-canvas");
+    const r = canvas.getBoundingClientRect();
+    const [x, y] = [r.left + r.width / 2, r.top + r.height / 2];
+    const send = (type, pointerId, clientX) =>
+      canvas.dispatchEvent(new PointerEvent(type, { pointerId, pointerType: "touch", isPrimary: pointerId === 11, clientX, clientY: y, button: 0, bubbles: true }));
+    const before = [window.__map.yaw, window.__map.pitch];
+    send("pointerdown", 11, x - 20);
+    send("pointerdown", 12, x + 20);
+    send("pointermove", 12, x + 100);
+    const after = [window.__map.yaw, window.__map.pitch];
+    send("pointerup", 12, x + 100);
+    send("pointerup", 11, x - 20);
+    return { before, after, pinned: window.__map.pinned };
+  });
+  check(
+    "a two-finger pinch tilts and orbits the terrain without pinning a cell",
+    pinch.after[1] - pinch.before[1] > 0.3 && Math.abs(pinch.after[0] - pinch.before[0]) > 0.2 && pinch.pinned === -1,
+    JSON.stringify(pinch),
+  );
   await page.click("#map-view >> text=Flat");
   await page.mouse.move(box.x + box.width * 0.8, box.y + box.height * 0.3);
   await page.waitForTimeout(400);
@@ -365,16 +431,34 @@ try {
   await page.screenshot({ path: join(evidence, "07-code.png") });
   const resumed = await page.evaluate(() => !document.body.classList.contains("paused"));
   check("the page resumes once the trainer scrolls out of view", resumed);
-  // The embedded CPU trainer's WebGPU badge probe may log adapter failures under software rendering.
-  const landingFaults = faults(log).filter((l) => !/WebGPU|webgpu|adapter/i.test(l));
+  const landingFaults = faults(log);
   check("landing page has no console errors or failed requests", landingFaults.length === 0, landingFaults.join(" | "));
+  // The GPU playground's launch button waits for an adapter.
+  const gpuLaunch = await page.evaluate(async () => {
+    const adapter = "gpu" in navigator ? await navigator.gpu.requestAdapter().catch(() => null) : null;
+    const button = document.getElementById("gpu-launch");
+    return { adapter: Boolean(adapter), disabled: button.disabled, title: button.title, state: document.getElementById("gpu-state").textContent };
+  });
+  check(
+    "the WebGPU launch is enabled exactly when an adapter exists",
+    gpuLaunch.adapter ? !gpuLaunch.disabled : gpuLaunch.disabled && /^Needs WebGPU: /.test(gpuLaunch.title),
+    JSON.stringify(gpuLaunch),
+  );
   const leftovers = await page.evaluate(() => ({
     stack: document.querySelectorAll(".stack, .layer").length,
     hints: [...document.querySelectorAll("#lab-policy-hint, #lab-view-hint")].map((e) => e.textContent.trim().length),
   }));
   check("the architecture list is gone and the lab explains its controls", leftovers.stack === 0 && leftovers.hints.every((n) => n > 10), JSON.stringify(leftovers));
-  const links = await page.$$eval("a[href^='http']", (as) => as.map((a) => a.href));
-  check("no links to the private source repository", links.every((href) => !/github\.com\/AndrejOrsula\/gymnasium_rs/i.test(href)), links.join(" "));
+  const links = await page.$$eval("a[href]", (as) => as.map((a) => a.href));
+  const leaks = [];
+  let scanned = 0;
+  for await (const path of files(siteDir)) {
+    scanned++;
+    const match = unlistedSource((await readFile(path)).toString("latin1"));
+    if (match) leaks.push(`${relative(siteDir, path)}: ${match}`);
+  }
+  for (const href of links) if (unlistedSource(href)) leaks.push(`link ${href}`);
+  check("no published file or link names an unlisted GitHub repository", scanned > 10 && links.length > 0 && leaks.length === 0, leaks.join(" | ") || `${scanned} files, ${links.length} links`);
   const meta = await page.evaluate(() =>
     Object.fromEntries(
       ["og:image", "og:url", "twitter:card"].map((k) => [k, document.querySelector(`meta[property="${k}"],meta[name="${k}"]`)?.content]),
@@ -382,7 +466,8 @@ try {
   );
   const cardResponse = await page.request.get(origin + BASE + "social-card.png");
   const cardBytes = await cardResponse.body();
-  const cardSize = cardBytes.length > 24 ? [cardBytes.readUInt32BE(16), cardBytes.readUInt32BE(20)] : [0, 0];
+  const isPng = cardBytes.length > 24 && cardBytes.subarray(0, 8).equals(Buffer.from([0x89, 0x50, 0x4e, 0x47, 0x0d, 0x0a, 0x1a, 0x0a]));
+  const cardSize = isPng ? [cardBytes.readUInt32BE(16), cardBytes.readUInt32BE(20)] : [0, 0];
   check(
     "social preview metadata points at a 1200x630 card",
     meta["og:image"] === "https://andrejorsula.github.io/gymnasium_rs/social-card.png" && meta["twitter:card"] === "summary_large_image" &&
@@ -429,12 +514,44 @@ try {
     document.querySelector("#map-view [aria-checked=true]").textContent,
   ]);
   check("a map link restores its setup", mapState.join("|") === "pendulum|length|gravity|Default|Random|Flat", mapState.join("|"));
+  // Editing the address bar by hand restores that state without a reload.
+  await restored.evaluate(() => (location.hash = "#lab?env=cartpole&lanes=64&policy=random"));
+  await restored.waitForTimeout(500);
+  const rehashed = await restored.evaluate(() => [window.__lab.env, window.__lab.lanes, window.__lab.policy]);
+  check("a hand-edited link is restored in place", rehashed.join("|") === "cartpole|64|random", rehashed.join("|"));
+  // Unknown names and refused values are skipped; the rest of the link applies and the lab runs.
+  await restored.goto(origin + BASE + "?visit=4#lab?env=constructor&lanes=16&policy=random&p.gravity=abc&p.nope=1&p.link_length_1=1.5", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  const obs0 = await restored.evaluate(() => Array.from(window.__lab.swarm.observation(0)).join());
+  await restored.waitForTimeout(800);
+  const bad = await restored.evaluate(() => ({
+    env: window.__lab.env,
+    lanes: window.__lab.lanes,
+    error: window.__lab.error,
+    notice: window.__lab.notice,
+    spoken: document.getElementById("lab-status").textContent,
+    overrides: window.__lab.overrides,
+    obs: Array.from(window.__lab.swarm.observation(0)).join(),
+    rate: document.getElementById("lab-rate").textContent,
+  }));
+  check(
+    "a link with an unknown environment and a refused value still runs",
+    bad.env === "acrobot" && bad.lanes === 16 && bad.error === null && /^gravity: .*; nope: /.test(bad.notice ?? "") && bad.spoken === `Not applied: ${bad.notice}` && JSON.stringify(bad.overrides) === '{"link_length_1":1.5}' &&
+      bad.obs !== obs0 && !/stopped|0\.0×/.test(bad.rate),
+    JSON.stringify({ ...bad, obs: undefined }),
+  );
+  await restored.goto(origin + BASE + "?visit=5#map?env=__proto__&x=constructor", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  const mapBad = await restored.evaluate(() => [window.__map.env, window.__map.x]);
+  check("a map link with unknown names keeps the defaults", mapBad.join("|") === mapDefault.join("|") && Boolean(mapDefault[1]), `${mapBad.join("|")} (default ${mapDefault.join("|")})`);
   check("share-link pages have no errors", faults(rlog).length === 0, faults(rlog).join(" | "));
   await restored.close();
 
   // ------------------------------------------------------------ mobile layout
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
   const mlog = watch(mobile, "mobile");
+  // This page also stands in for a browser without WebGPU.
+  await mobile.addInitScript(() => delete Navigator.prototype.gpu);
   await mobile.goto(origin + BASE, { waitUntil: "load" });
   await mobile.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   await mobile.waitForTimeout(1500);
@@ -445,6 +562,15 @@ try {
   await mobile.waitForTimeout(500);
   const mobileTrainer = await mobile.evaluate(() => ({ running: window.__oniro.running(), poster: !document.getElementById("oniro-poster").hidden }));
   check("small screens wait for the Start button instead of loading the trainer", !mobileTrainer.running && mobileTrainer.poster, JSON.stringify(mobileTrainer));
+  const noGpu = await mobile.evaluate(() => {
+    const button = document.getElementById("gpu-launch");
+    return { gpu: "gpu" in navigator, disabled: button.disabled, title: button.title, state: document.getElementById("gpu-state").textContent };
+  });
+  check(
+    "without WebGPU the GPU playground cannot be launched and says why",
+    !noGpu.gpu && noGpu.disabled && noGpu.title === "Needs WebGPU: WebGPU unavailable in this browser" && noGpu.state === "WebGPU unavailable in this browser",
+    JSON.stringify(noGpu),
+  );
   await mobile.screenshot({ path: join(evidence, "08b-mobile-train.png") });
   check("mobile page has no errors", faults(mlog).length === 0, faults(mlog).join(" | "));
   await mobile.close();
@@ -466,7 +592,7 @@ try {
     accepted.push([query, olog.some((l) => l.includes(want) && l.includes("envs=16"))]);
   }
   check("every CPU preset starts a run", presets.length === 3 && accepted.every(([, ok]) => ok), JSON.stringify(accepted));
-  const ofaults = faults(olog).filter((l) => !/WebGPU|webgpu|adapter/i.test(l));
+  const ofaults = faults(olog);
   check("Oniro CPU playground trains without faults", ofaults.length === 0, ofaults.join(" | "));
   await oniro.close();
   // The poster quotes the trainer's download size.

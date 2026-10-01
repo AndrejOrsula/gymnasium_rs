@@ -3,9 +3,10 @@
 //! [`scene_from_obs`] turns an environment's name plus a live observation vector into a
 //! [`gymnasium_core::Scene`] of normalized 2D [`gymnasium_core::Primitive`]s that any frontend
 //! (e.g. an egui web app) can paint without knowing anything about the physics. The renderer is
-//! stateless: it only needs the observation, because every classic-control env's observation
-//! layout is state-sufficient for drawing (the angle envs trig-encode their angles, which we
-//! recover via `atan2`).
+//! stateless: it only needs the observation. Every classic-control observation except host
+//! Flappy's is state-sufficient for drawing (the angle envs trig-encode their angles, which we
+//! recover via `atan2`). Host Flappy observes a `[1, 16, 16]` pixel frame from which the state
+//! cannot be recovered, so its frame is drawn as pixels rather than decoded.
 //!
 //! This module owns the NAME door and the observation decoding, and nothing else. Every drawing
 //! decision belongs to [`crate::classic_control::visual`], the one visual owner, which takes a state and that
@@ -36,8 +37,9 @@ use super::visual;
 
 /// Build a drawable [`Scene`] from an environment's NAME and its current observation vector —
 /// the stateless renderer the web frontend calls with a live training observation. Returns
-/// `None` for an unknown env or a wrong-length obs. Obs layouts are state-sufficient for all
-/// classic-control envs.
+/// `None` for an unknown env or a wrong-length obs. Every observation layout is decoded into
+/// state and drawn, except Flappy's `16 x 16` pixel frame, which is drawn pixel for pixel because
+/// it does not determine the state.
 #[must_use]
 pub fn scene_from_obs(env: &str, obs: &[f32]) -> Option<Scene> {
     match normalize_name(env).as_str() {
@@ -65,13 +67,14 @@ pub fn scene_from_obs(env: &str, obs: &[f32]) -> Option<Scene> {
             point_mass_state(obs)?,
             &PointMassParams::defaults(),
         )),
-        // Flappy's observation is a pixel frame, so this door reads the four-value state row
-        // `[bird_y, bird_vy, pipe_x, gap_y]` the resident twin packs instead, and draws it at the
-        // schema defaults like every other row.
-        "flappy" => Some(visual::flappy_scene(
-            visual::FlappyState::from_obs(obs)?,
-            &FlappyParams::defaults(),
-        )),
+        // Flappy's observation is a pixel frame. This door accepts that frame, which it draws as
+        // pixels because the frame does not determine the state, and the four-value state row
+        // `[bird_y, bird_vy, pipe_x, gap_y]` the resident twin packs, which it draws at the schema
+        // defaults like every other row. The two lengths, 256 and 4, cannot be confused.
+        "flappy" => match visual::FlappyState::from_obs(obs) {
+            Some(state) => Some(visual::flappy_scene(state, &FlappyParams::defaults())),
+            None => visual::flappy_frame_scene(obs),
+        },
         _ => None,
     }
 }
@@ -281,6 +284,33 @@ mod tests {
         assert!(scene_from_obs("rs/classic_control/point_mass", &[3.0, -3.0, 5.0, -5.0]).is_some());
         // Wrong-length obs for the known env correctly returns None.
         assert!(scene_from_obs("pointmass", &[0.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn scene_flappy_draws_the_host_frame_pixel_for_pixel() {
+        let params = FlappyParams::defaults();
+        let frame = visual::FlappyState::new(8.0, 0.0, 12.0, 8.0).pixels(&params);
+        let lit = frame.iter().filter(|&&value| value > 0.0).count();
+        assert!(lit > 0, "the frame must light the bird and the pipe");
+
+        let scene =
+            scene_from_obs("rs/classic_control/flappy", &frame).expect("flappy frame scene");
+        assert_scene_sane(&scene);
+        assert_eq!(scene.aspect_ratio, 1.0);
+        let rects: Vec<_> = scene
+            .primitives
+            .iter()
+            .filter_map(|primitive| match primitive {
+                Primitive::Rect { x, y, .. } => Some((*x, *y)),
+                _ => None,
+            })
+            .collect();
+        assert_eq!(rects.len(), lit, "one square per lit pixel");
+        // The bird's centre pixel (row 8, column 4) sits at world (4, 8): x = -0.5, y = 0.
+        assert!(rects.contains(&(-0.5, 0.0)), "rects: {rects:?}");
+        // The resident state row still decodes; any other length is refused.
+        assert!(scene_from_obs("flappy", &[8.0, 0.0, 12.0, 8.0]).is_some());
+        assert!(scene_from_obs("flappy", &frame[1..]).is_none());
     }
 
     #[test]

@@ -112,9 +112,14 @@ fi
 staging=$(mktemp -d "$out_parent/.site-build.XXXXXXXX")
 trap 'rm -rf "$staging"' EXIT
 
+# With TRUNK_OFFLINE=true (CI), Trunk uses only the wasm-bindgen and wasm-opt already on PATH
+# and runs Cargo offline too, so each bundle's crates are fetched first.
 build_bundle() {
     local crate_dir=$1 dist=$2 name=$3
     printf 'build_site: building %s\n' "$name" >&2
+    if [ "${TRUNK_OFFLINE:-false}" = true ]; then
+        (cd "$crate_dir" && cargo fetch --locked --quiet)
+    fi
     (cd "$crate_dir" && CARGO_TARGET_DIR="$TARGET_BASE/$name" "$TRUNK_BIN" build --release --locked --dist "$dist")
     [ -f "$dist/index.html" ] || fail "$name produced no index.html"
     compgen -G "$dist/*_bg.wasm" >/dev/null || fail "$name produced no WASM"
@@ -126,11 +131,15 @@ build_bundle "$ONIRO_DIR/crates/oniro_web_gpu" "$staging/site/oniro-gpu" oniro_w
 printf '{"gymnasium_rs": "%s", "gymnasium_rs_dirty": %s, "oniro": "%s", "built": %s}\n' \
     "$gym_rev" "$gym_dirty" "$oniro_rev" "$built" > "$staging/site/build-info.json"
 
+# grep exits 1 for no match; any other failure means the scan did not happen.
 for needle in "${leak_needles[@]}"; do
-    if grep -rlF -- "$needle" "$staging/site" >/dev/null; then
-        grep -rlF -- "$needle" "$staging/site" >&2
-        fail "output embeds the builder path $needle"
-    fi
+    status=0
+    grep -rlF -- "$needle" "$staging/site" > "$staging/leaks" || status=$?
+    case "$status" in
+        0) cat "$staging/leaks" >&2; fail "output embeds the builder path $needle" ;;
+        1) ;;
+        *) fail "could not scan the output for $needle (grep exit $status)" ;;
+    esac
 done
 
 rm -rf "$OUTPUT_DIR"

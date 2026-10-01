@@ -2,7 +2,7 @@
 
 #[cfg(all(feature = "dataset", feature = "ratatui"))]
 use crate::fixture_path;
-#[cfg(all(feature = "dataset", feature = "ratatui", feature = "arrow"))]
+#[cfg(all(feature = "dataset", feature = "ratatui"))]
 use crate::temp_path;
 use crate::{gymnasium, stderr, stdout};
 
@@ -148,6 +148,49 @@ fn watch_rejects_invalid_trajectory_scenes_before_terminal_setup() {
             "trajectory load errors must precede terminal setup: {error}"
         );
     }
+}
+
+/// Host Flappy observes a `[1, 16, 16]` pixel frame rather than a state row, so every recorded
+/// frame must still reconstruct a scene. Without a terminal, watch indexes and reconstructs the
+/// whole recording and only then stops at the terminal gate, so reaching that gate proves load.
+#[test]
+#[cfg(all(feature = "dataset", feature = "ratatui"))]
+fn watch_reconstructs_host_flappy_pixel_frames_before_terminal_setup() {
+    let path = temp_path("gymnasium-watch-flappy", "jsonl");
+    let record = gymnasium(&[
+        "record",
+        "rs/classic_control/flappy",
+        path.to_str().unwrap(),
+        "--steps",
+        "24",
+        "--seed",
+        "5",
+    ]);
+    assert!(record.status.success(), "stderr: {}", stderr(&record));
+    let recorded = stdout(&record);
+    assert!(
+        recorded.contains("reset: shape=[1, 16, 16]"),
+        "stdout: {recorded}"
+    );
+    let contents = std::fs::read_to_string(&path).unwrap();
+    assert!(
+        contents.contains("rs/classic_control/flappy"),
+        "recording lacks the env ID: {contents}"
+    );
+
+    let watch = gymnasium(&["watch", path.to_str().unwrap(), "--format", "trajectory"]);
+    std::fs::remove_file(&path).unwrap();
+
+    assert!(!watch.status.success(), "stdout: {}", stdout(&watch));
+    let error = stderr(&watch);
+    assert!(
+        !error.contains("cannot reconstruct a supported scene"),
+        "stderr: {error}"
+    );
+    assert!(
+        error.contains("interactive terminal viewing"),
+        "watch must load the recording and stop only at the terminal gate: {error}"
+    );
 }
 
 #[test]

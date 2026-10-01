@@ -33,9 +33,13 @@ const SPEED_REALTIME_MAX = 16;
 // moves at the display's rate instead of in visible jumps.
 const SMOOTH_MAX_RATE = 30;
 const TURBO_BUDGET_MS = 10;
+// How long a refused parameter write stays reported on the lab stage.
+const NOTICE_MS = 4000;
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
-// `?still=N`: step the hero wall N frames, paint once and stop (deterministic captures).
-const STILL_FRAMES = Number(new URLSearchParams(location.search).get("still")) || 0;
+// `?still=N`: step the hero wall N frames (at most STILL_MAX), paint once and stop (deterministic
+// captures).
+const STILL_MAX = 2000;
+const STILL_FRAMES = Math.min(STILL_MAX, Math.max(0, Math.floor(Number(new URLSearchParams(location.search).get("still")) || 0)));
 const MAP_SIDE = 32;
 // Stop stepping a map once every cell has completed this many episodes.
 const MAP_EPISODES = 3;
@@ -43,6 +47,9 @@ const MAP_BUDGET_MS = 8;
 // Hero shockwaves: ring speed in CSS px per frame, and the frame of the automatic opening wave.
 const WAVE_SPEED = 15;
 const INTRO_WAVE_FRAME = 75;
+
+// Whether `id` names one of the page's environments (not an inherited key such as `constructor`).
+const isEnv = (id) => typeof id === "string" && Object.hasOwn(ENV_INFO, id);
 
 let wasm = null;
 let paused = false;
@@ -141,7 +148,11 @@ function sceneEnd(buf, off) {
   const count = buf[off++];
   for (let p = 0; p < count; p++) {
     const tag = buf[off++];
-    off += tag === 0 ? 9 : tag === 1 ? 7 : tag === 2 ? 8 : 5 + 2 * buf[off];
+    if (tag === 0) off += 9;
+    else if (tag === 1) off += 7;
+    else if (tag === 2) off += 8;
+    else if (tag === 3) off += 5 + 2 * buf[off];
+    else throw new Error(`unknown primitive tag ${tag}`);
   }
   return off;
 }
@@ -400,7 +411,7 @@ function makeWall() {
       let off = 1;
       for (let lane = 0; lane < buf[0]; lane++) {
         offsets.push(off);
-        off = skipScene(buf, off);
+        off = sceneEnd(buf, off);
       }
       return { buf, offsets, aspect: layout.aspects[index] };
     });
@@ -469,19 +480,6 @@ function makeWall() {
   // Read-only handle for the headless site check.
   window.__wall = { kicks: () => kicks, shockwave };
   return tick;
-}
-
-function skipScene(buf, off) {
-  const count = buf[off++];
-  for (let p = 0; p < count; p++) {
-    const tag = buf[off++];
-    if (tag === 0) off += 9;
-    else if (tag === 1) off += 7;
-    else if (tag === 2) off += 8;
-    else if (tag === 3) off += 1 + 2 * buf[off] + 4;
-    else throw new Error(`unknown primitive tag ${tag}`);
-  }
-  return off;
 }
 
 // ---------------------------------------------------------------- catalog cards
@@ -580,7 +578,11 @@ const lab = {
   keys: new Set(),
   flip: 0,
   visible: false,
+  // A failed step stops the lab until the next rebuild; a refused parameter write is only
+  // reported, for NOTICE_MS, and the lab keeps running on its previous value.
   error: null,
+  notice: null,
+  noticeUntil: 0,
   // Share-link state: the (spread, roll) pair that drew the lanes, then explicit writes.
   appliedSpread: 1,
   roll: 0,
@@ -618,9 +620,13 @@ const lab = {
       this.setSpeed(Number(speed.value));
       share.touch("lab");
     });
+    // Moving the variation redraws the copies from the current roll, so the slider, the copies
+    // and a share link always agree.
     const spread = document.getElementById("lab-spread");
     spread.addEventListener("input", () => {
       this.setSpread(Number(spread.value) / 100);
+      this.draw(this.spread, this.roll);
+      this.renderParams(this.appliedSpread > 0);
       share.touch("lab");
     });
     document.getElementById("lab-randomize").addEventListener("click", () => {
@@ -634,7 +640,10 @@ const lab = {
       share.touch("lab");
     });
     const canvas = document.getElementById("lab-canvas");
-    const keyTarget = (e) => this.policy === "manual" && this.visible && e.key.startsWith("Arrow");
+    // Arrow keys drive the copies unless a control that uses them (a slider, a menu, the map) has
+    // focus.
+    const keyTarget = (e) =>
+      this.policy === "manual" && this.visible && e.key.startsWith("Arrow") && !(e.target instanceof Element && e.target.closest("input, select, textarea, [contenteditable], #map-canvas"));
     window.addEventListener("keydown", (e) => {
       if (!keyTarget(e)) return;
       e.preventDefault();
@@ -671,10 +680,17 @@ const lab = {
     document.getElementById("lab-spread-out").textContent = `${percent}%`;
   },
 
-  // Draw every lane's parameters from `(spread, roll)`; explicit writes are discarded.
+  // Draw every lane's parameters from `(spread, roll)`; explicit writes are discarded. A single
+  // copy always runs the defaults, so the page and its share link agree. A failed draw stops the
+  // lab like a failed step, and a successful one does not restart a stopped lab.
   draw(spread, roll) {
-    this.guard(() => this.swarm.randomize(spread, roll));
-    this.appliedSpread = spread;
+    const applied = this.lanes > 1 ? spread : 0;
+    try {
+      this.swarm.randomize(applied, roll);
+    } catch (err) {
+      this.error = String(err && err.message ? err.message : err);
+    }
+    this.appliedSpread = applied;
     this.roll = roll;
     this.overrides = {};
   },
@@ -689,7 +705,7 @@ const lab = {
   },
 
   apply(state) {
-    if (ENV_INFO[state.env]) this.env = state.env;
+    if (isEnv(state.env)) this.env = state.env;
     const lanes = Number(state.lanes);
     if (LANE_CHOICES.includes(lanes)) this.lanes = lanes;
     if (["controller", "random", "manual"].includes(state.policy)) this.policy = state.policy;
@@ -703,11 +719,9 @@ const lab = {
     this.rebuild();
     const roll = Math.floor(Number(state.roll) || 0);
     if (roll > 0 && roll < 2 ** 32) this.draw(this.spread, roll);
+    // A value the environment refuses is skipped and reported; the rest of the link still applies.
     for (const [key, value] of Object.entries(state)) {
-      if (!key.startsWith("p.")) continue;
-      const name = key.slice(2);
-      this.guard(() => this.swarm.setParam(name, Number(value)));
-      if (!this.error) this.overrides[name] = Number(value);
+      if (key.startsWith("p.")) this.writeParam(key.slice(2), Number(value));
     }
     this.renderParams(this.appliedSpread > 0 && this.lanes > 1 && Object.keys(this.overrides).length === 0);
     this.showKeys();
@@ -717,10 +731,10 @@ const lab = {
   rebuild() {
     if (this.swarm) this.swarm.free();
     this.swarm = new wasm.Swarm(this.env, this.lanes, 42);
-    this.draw(this.lanes > 1 ? this.spread : 0, 0);
+    this.error = null;
+    this.draw(this.spread, 0);
     this.aspect = this.swarm.aspectRatio();
     this.fps = this.swarm.renderFps() || 50;
-    this.error = null;
     this.acc = 0;
     this.asked = 0;
     this.done = 0;
@@ -737,6 +751,24 @@ const lab = {
       this.error = null;
     } catch (err) {
       this.error = String(err && err.message ? err.message : err);
+    }
+  },
+
+  // Write one parameter on every copy and record it for share links; returns whether it applied.
+  // A refusal changes no copy (the bridge rolls back) and does not stop the lab.
+  writeParam(name, value) {
+    try {
+      this.swarm.setParam(name, value);
+      this.overrides[name] = value;
+      return true;
+    } catch (err) {
+      // Every refusal of one share link is reported together, and screen readers hear it too.
+      const text = `${name}: ${err && err.message ? err.message : err}`;
+      const live = this.notice && performance.now() <= this.noticeUntil;
+      this.notice = live ? `${this.notice}; ${text}` : text;
+      this.noticeUntil = performance.now() + NOTICE_MS;
+      document.getElementById("lab-status").textContent = `Not applied: ${this.notice}`;
+      return false;
     }
   },
 
@@ -828,9 +860,9 @@ const lab = {
         const input = document.createElement("input");
         input.type = "checkbox";
         input.checked = current >= 0.5;
+        input.setAttribute("aria-label", f.name);
         input.addEventListener("change", () => {
-          this.guard(() => this.swarm.setParam(f.name, input.checked ? 1 : 0));
-          if (!this.error) this.overrides[f.name] = input.checked ? 1 : 0;
+          if (!this.writeParam(f.name, input.checked ? 1 : 0)) input.checked = !input.checked;
           show(this.swarm.param(f.name));
           share.touch("lab");
         });
@@ -847,9 +879,8 @@ const lab = {
         input.value = String(current);
         input.setAttribute("aria-label", f.name);
         input.addEventListener("input", () => {
-          randomized = false;
-          this.guard(() => this.swarm.setParam(f.name, Number(input.value)));
-          if (!this.error) this.overrides[f.name] = Number(input.value);
+          if (this.writeParam(f.name, Number(input.value))) randomized = false;
+          else input.value = String(this.swarm.param(f.name));
           show(this.swarm.param(f.name));
           share.touch("lab");
         });
@@ -876,7 +907,7 @@ const lab = {
     } else {
       // Real time: step what the clock asks for, but never more than REALTIME_BUDGET_MS of a frame.
       // A large batch on a slow machine then runs slower than real time instead of freezing the page.
-      this.acc += dt * this.fps * this.speed;
+      this.acc += this.error ? 0 : dt * this.fps * this.speed;
       const steps = Math.floor(this.acc);
       this.acc -= steps;
       const start = performance.now();
@@ -943,14 +974,21 @@ const lab = {
     }
     if (this.speed > SPEED_REALTIME_MAX) {
       if (this.turboRate) rate += ` · ${formatCount(this.turboRate)} steps/s here`;
+    } else if (this.error) {
+      rate += " · stopped";
     } else if (this.asked > 0 && this.done < this.asked * 0.9) {
       rate += ` · ${((this.speed * this.done) / this.asked).toFixed(1)}× real time (CPU-bound)`;
     }
     document.getElementById("lab-rate").textContent = rate;
-    if (this.error) {
+    if (this.notice && performance.now() > this.noticeUntil) this.notice = null;
+    const message = this.error || this.notice;
+    const status = document.getElementById("lab-status");
+    const spoken = this.error ? `Lab stopped: ${this.error}` : this.notice ? `Not applied: ${this.notice}` : "";
+    if (status.textContent !== spoken) status.textContent = spoken;
+    if (message) {
       ctx.fillStyle = "rgba(255,120,120,0.95)";
       ctx.font = "14px ui-monospace, monospace";
-      ctx.fillText(this.error, 16, h - 16);
+      ctx.fillText(message, 16, h - 16);
     }
     mirrorGlow(canvas, document.getElementById("lab-glow"));
     this.renderStats();
@@ -1204,16 +1242,33 @@ const map = {
       const { x, y } = local(e);
       return this.pick(x, y);
     };
-    // Dragging orbits the terrain; a press that barely moves still counts as a click.
+    // Dragging orbits the terrain; a press that barely moves still counts as a click. On touch
+    // screens (`touch-action: pan-y`) any vertical drag scrolls the page, so a sideways drag
+    // orbits and a pinch tilts: two fingers then orbit about their midpoint, and spreading them
+    // apart looks down from higher up.
+    const touches = new Map();
+    const at = (e) => {
+      if (e.pointerType === "touch" && touches.size > 1) {
+        const [a, b] = touches.values();
+        return { clientX: (a.x + b.x) / 2, clientY: (a.y + b.y) / 2, spread: Math.hypot(a.x - b.x, a.y - b.y) };
+      }
+      return e;
+    };
     canvas.addEventListener("pointerdown", (e) => {
       if (this.view !== "terrain" || e.button !== 0) return;
-      this.drag = { x: e.clientX, y: e.clientY, yaw: this.yaw, pitch: this.pitch, moved: false };
+      if (e.pointerType === "touch") touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
+      const { clientX, clientY, spread } = at(e);
+      this.drag = { x: clientX, y: clientY, spread, yaw: this.yaw, pitch: this.pitch, moved: touches.size > 1 };
+      if (touches.size > 1) canvas.classList.add("dragging");
     });
     canvas.addEventListener("pointermove", (e) => {
+      if (touches.has(e.pointerId)) touches.set(e.pointerId, { x: e.clientX, y: e.clientY });
       const drag = this.drag;
+      if (drag && drag.spent) return;
       if (drag) {
-        const dx = e.clientX - drag.x;
-        const dy = e.clientY - drag.y;
+        const { clientX, clientY, spread } = at(e);
+        const dx = clientX - drag.x;
+        const dy = drag.spread === undefined ? clientY - drag.y : spread - drag.spread;
         if (!drag.moved && Math.hypot(dx, dy) > 4) {
           drag.moved = true;
           canvas.setPointerCapture(e.pointerId);
@@ -1231,7 +1286,15 @@ const map = {
       this.hover = cellAt(e);
     });
     const endDrag = (e) => {
+      const multi = touches.size > 1;
+      touches.delete(e.pointerId);
       const drag = this.drag;
+      // Lifting one of two fingers ends the gesture, and the other finger's lift is no click.
+      if (multi) {
+        this.drag = { spent: true, moved: true };
+        canvas.classList.remove("dragging");
+        return this.drag;
+      }
       this.drag = null;
       canvas.classList.remove("dragging");
       if (drag && drag.moved && canvas.hasPointerCapture(e.pointerId)) canvas.releasePointerCapture(e.pointerId);
@@ -1381,7 +1444,7 @@ const map = {
   },
 
   apply(state) {
-    if (ENV_INFO[state.env]) this.env = state.env;
+    if (isEnv(state.env)) this.env = state.env;
     if (["default", "wide"].includes(state.range)) this.range = state.range;
     if (["controller", "random"].includes(state.policy)) this.policy = state.policy;
     if (["terrain", "flat"].includes(state.view)) this.setView(state.view);
@@ -1413,6 +1476,10 @@ const map = {
     if (this.error) progress.textContent = this.error;
     else if (this.done) progress.textContent = `every cell scored (${minEpisodes}+ episodes each) · still refining · ${formatCount(this.swarm.totalSteps())} steps simulated`;
     else progress.textContent = `simulating · ${filled.toLocaleString("en-US")} of ${episodes.length.toLocaleString("en-US")} cells scored · ${formatCount(this.swarm.totalSteps())} steps simulated`;
+    // The progress line changes every frame; screen readers hear only when the map's phase does.
+    const phase = this.error ? `Map stopped: ${this.error}` : this.done ? "Every cell of the map is scored." : "Simulating the map.";
+    const status = document.getElementById("map-status");
+    if (status.textContent !== phase) status.textContent = phase;
   },
 
   draw(means, episodes) {
@@ -1631,7 +1698,6 @@ const map = {
 // opening such a link restores that setup and scrolls to it.
 const share = {
   sections: { lab: () => lab, map: () => map },
-  touched: null,
   timer: 0,
 
   url(section) {
@@ -1641,7 +1707,6 @@ const share = {
   },
 
   touch(section) {
-    this.touched = section;
     clearTimeout(this.timer);
     this.timer = setTimeout(() => history.replaceState(null, "", this.url(section)), 150);
   },
@@ -1661,6 +1726,13 @@ const share = {
         setTimeout(() => (button.textContent = label), 1800);
       });
     }
+    // The page writes its own links with replaceState, which fires no hashchange; this one comes
+    // from a pasted or followed link.
+    window.addEventListener("hashchange", () => this.restore());
+    this.restore();
+  },
+
+  restore() {
     const match = /^#(lab|map)\?(.*)$/.exec(location.hash);
     if (!match) return;
     const state = Object.fromEntries(new URLSearchParams(match[2]));
@@ -1716,13 +1788,17 @@ function makeOniro() {
     document.body.classList.toggle("paused", paused);
   };
   let last = null;
+  // The title says the trainer is loading until its document has (an 8 MB download on a slow link).
+  iframe.addEventListener("load", () => {
+    if (last && iframe.getAttribute("src")) document.getElementById("oniro-title").textContent = last.title;
+  });
   const open = (src, title) => {
     last = { src, title };
     iframe.src = src;
     iframe.hidden = false;
     poster.hidden = true;
     restart.hidden = false;
-    document.getElementById("oniro-title").textContent = title;
+    document.getElementById("oniro-title").textContent = `${title} · loading…`;
     document.getElementById("oniro-open").href = src;
     running = true;
     syncPause();
@@ -1767,15 +1843,22 @@ function makeOniro() {
   // Read-only handle for the headless site check.
   window.__oniro = { running: () => running, src: () => iframe.getAttribute("src"), presets: CPU_PRESETS.map((p) => p.query) };
   const state = document.getElementById("gpu-state");
+  // The GPU playground cannot run without an adapter, so its launch waits for one.
+  const launch = document.getElementById("gpu-launch");
+  const noGpu = (text) => {
+    state.textContent = text;
+    launch.disabled = true;
+    launch.title = `Needs WebGPU: ${text}`;
+  };
   if (!("gpu" in navigator)) {
-    state.textContent = "WebGPU unavailable in this browser";
+    noGpu("WebGPU unavailable in this browser");
     return;
   }
   navigator.gpu
     .requestAdapter()
     .then((adapter) => {
       if (!adapter) {
-        state.textContent = "no WebGPU adapter";
+        noGpu("no WebGPU adapter");
         return;
       }
       const info = adapter.info || {};
@@ -1783,9 +1866,7 @@ function makeOniro() {
       state.textContent = info.isFallbackAdapter ? "software adapter only" : `adapter ready${name ? ` · ${name}` : ""}`;
       state.classList.add(info.isFallbackAdapter ? "warn" : "ok");
     })
-    .catch(() => {
-      state.textContent = "WebGPU adapter request failed";
-    });
+    .catch(() => noGpu("WebGPU adapter request failed"));
 }
 
 // ---------------------------------------------------------------- misc

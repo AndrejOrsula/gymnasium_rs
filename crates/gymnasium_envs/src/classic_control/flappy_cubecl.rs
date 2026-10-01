@@ -638,6 +638,7 @@ impl WgpuResidentFlappy {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::classic_control::FlappyState;
 
     /// Host replica of the shared `super::resident::hash_draw`'s murmur3 finalizer (mapped to
     /// Flappy's `[3, 13)` gap range), bit-for-bit (WGSL `u32` arithmetic wraps like Rust's
@@ -789,28 +790,63 @@ mod tests {
         }
     }
 
-    /// The host twin steps exactly like the kernel: from one engineered state and one action
-    /// sequence, both report the same state, termination, and pixel frame every step.
+    /// How one host-versus-kernel run ended.
+    #[derive(Debug, PartialEq)]
+    struct TwinRun {
+        /// Steps at which both twins respawned the pipe.
+        respawns: Vec<usize>,
+        /// Step at which both twins terminated, if any, with the bird row it ended on.
+        terminated: Option<(usize, f32)>,
+    }
+
+    /// Step the host twin and the kernel from one engineered state under one parameter set and
+    /// action sequence, asserting they agree on state, termination, and pixels after every step.
     ///
-    /// The sequence starts with the pipe at column 14 and stops before it respawns, because the
-    /// two twins draw new gaps from different random streams by design. Every value is a multiple
-    /// of `0.5`, so `f32` and `f64` agree exactly.
-    #[test]
-    fn the_host_twin_matches_the_kernel_step_for_step() {
-        use crate::classic_control::{FlappyConfig, FlappyEnv, FlappyState};
+    /// A pipe respawn is where the two diverge by design: each draws the new gap from its own
+    /// random stream. At a respawn the helper therefore compares everything the gap does not
+    /// decide (bird row and velocity, the respawn column, termination, which a pipe at the
+    /// right edge cannot affect), checks that each gap lies in the parameterised draw range,
+    /// and then pins the host to the kernel's gap so the comparison continues exactly.
+    ///
+    /// Callers keep every engineered value a multiple of `0.25`, so `f32` and `f64` agree
+    /// exactly until a drawn gap enters; from then on the gap is the kernel's own `f32`.
+    fn run_twins(params: FlappyParams, start: FlappyState, actions: &[u32]) -> TwinRun {
+        use super::super::flappy_params::PIPE_RESPAWN_X;
+        use crate::classic_control::{FlappyConfig, FlappyEnv};
         use gymnasium_core::Env;
 
-        let client = WgpuRuntime::client(&Default::default());
-        let mut device = WgpuResidentFlappy::new(1, 9);
-        let start = FlappyState::new(8.0, 0.0, 14.0, 8.0);
-        device.core.state =
-            client.create_from_slice(f32::as_bytes(&[8.0f32, 0.0f32, 14.0f32, 8.0f32]));
-        device.core.done = client.create_from_slice(u32::as_bytes(&[0u32]));
-        let mut host = FlappyEnv::new(FlappyConfig::default().with_initial_state(start)).unwrap();
-        host.reset().unwrap();
+        let host_env = |state: FlappyState| {
+            let mut env = FlappyEnv::new(
+                FlappyConfig::default()
+                    .with_seed(9)
+                    .with_params(params)
+                    .with_initial_state(state),
+            )
+            .unwrap();
+            let reset = env.reset().unwrap();
+            (env, reset.observation)
+        };
 
-        let actions = [0u32, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0];
+        let client = WgpuRuntime::client(&Default::default());
+        let mut device =
+            WgpuResidentFlappy::try_new_with_params_on(1, 9, params, WgpuDevice::default())
+                .expect("valid Flappy parameters");
+        device.core.state = client.create_from_slice(f32::as_bytes(&[
+            start.bird_y as f32,
+            start.bird_vy as f32,
+            start.pipe_x as f32,
+            start.gap_y as f32,
+        ]));
+        device.core.done = client.create_from_slice(u32::as_bytes(&[0u32]));
+        let (mut host, _) = host_env(start);
+
+        let gap_range = params.gap_draw_low..params.gap_draw_low + params.gap_draw_span;
+        let mut run = TwinRun {
+            respawns: Vec::new(),
+            terminated: None,
+        };
         for (index, &action) in actions.iter().enumerate() {
+            let before = host.state().unwrap();
             let step = device
                 .launch_step(&[action])
                 .expect("valid Flappy action row");
@@ -827,22 +863,127 @@ mod tests {
                 .step(FlappyEnv::action(action as usize).unwrap())
                 .unwrap();
             let state = host.state().unwrap();
-            let host_state =
-                [state.bird_y, state.bird_vy, state.pipe_x, state.gap_y].map(|value| value as f32);
-            assert_eq!(device_state, host_state, "state after step {index}");
             assert_eq!(
                 terminated == 1,
                 out.terminated,
                 "termination at step {index}"
             );
+
+            let respawned = before.pipe_x - params.scroll_speed < 0.0;
+            let host_observation = if respawned {
+                // Everything the gap does not decide must still agree exactly.
+                let host_state = [state.bird_y, state.bird_vy, state.pipe_x].map(|v| v as f32);
+                assert_eq!(&device_state[..3], host_state, "state at respawn {index}");
+                assert_eq!(state.pipe_x, PIPE_RESPAWN_X, "host respawn column");
+                assert!(
+                    gap_range.contains(&state.gap_y),
+                    "host gap {} outside {gap_range:?} at step {index}",
+                    state.gap_y
+                );
+                assert!(
+                    gap_range.contains(&f64::from(device_state[3])),
+                    "kernel gap {} outside {gap_range:?} at step {index}",
+                    device_state[3]
+                );
+                run.respawns.push(index);
+                // Pin the host to the kernel's gap; a pinned reset consumes no draw.
+                let pinned = FlappyState::new(
+                    state.bird_y,
+                    state.bird_vy,
+                    state.pipe_x,
+                    f64::from(device_state[3]),
+                );
+                let (pinned_host, observation) = host_env(pinned);
+                host = pinned_host;
+                observation
+            } else {
+                let host_state =
+                    [state.bird_y, state.bird_vy, state.pipe_x, state.gap_y].map(|v| v as f32);
+                assert_eq!(device_state, host_state, "state after step {index}");
+                out.observation
+            };
             assert_eq!(
                 device_pixels,
-                out.observation.as_slice().unwrap(),
+                host_observation.as_slice().unwrap(),
                 "pixels after step {index}"
             );
             if out.terminated {
+                run.terminated = Some((index, device_state[0]));
                 break;
             }
         }
+        run
+    }
+
+    /// The host twin steps exactly like the kernel at the defaults: from one engineered state and
+    /// one action sequence, both report the same state, termination, and pixel frame every step,
+    /// up to the bird striking the pipe above its gap on step 8 while still inside the frame.
+    #[test]
+    fn the_host_twin_matches_the_kernel_step_for_step() {
+        let run = run_twins(
+            FlappyParams::defaults(),
+            FlappyState::new(8.0, 0.0, 14.0, 8.0),
+            &[0, 0, 1, 0, 0, 0, 1, 0, 0, 0, 0, 1, 0],
+        );
+        assert_eq!(
+            run,
+            TwinRun {
+                respawns: Vec::new(),
+                terminated: Some((8, 0.0)),
+            }
+        );
+    }
+
+    /// Off the defaults the twins still agree, through a pipe respawn and into a floor exit.
+    ///
+    /// The pipe starts left of the bird's band and leaves the frame on step 1, so the respawned
+    /// pipe (drawn from each twin's own stream) is compared honestly. The bird then falls under
+    /// the stronger gravity, touches the floor row exactly on step 7 (inside the inclusive frame,
+    /// so still live), and leaves it on step 8 with the pipe just outside its band.
+    #[test]
+    fn the_host_twin_matches_the_kernel_through_a_respawn_and_a_floor_exit() {
+        let params = FlappyParams {
+            gravity: 1.0,
+            flap_velocity: -2.5,
+            scroll_speed: 1.5,
+            gap_half_height: 2.5,
+            gap_draw_low: 4.0,
+            gap_draw_span: 6.0,
+        };
+        let run = run_twins(
+            params,
+            FlappyState::new(8.0, 0.0, 2.0, 8.0),
+            &[1, 0, 0, 0, 0, 0, 0, 0, 0, 0],
+        );
+        assert_eq!(
+            run,
+            TwinRun {
+                respawns: vec![1],
+                terminated: Some((8, 21.5)),
+            }
+        );
+    }
+
+    /// Repeated flaps under a non-default flap velocity carry the bird out of the top.
+    #[test]
+    fn the_host_twin_matches_the_kernel_through_a_ceiling_exit() {
+        let params = FlappyParams {
+            gravity: 0.25,
+            flap_velocity: -2.75,
+            gap_half_height: 4.0,
+            ..FlappyParams::defaults()
+        };
+        let run = run_twins(
+            params,
+            FlappyState::new(3.0, 0.0, 12.0, 8.0),
+            &[0, 1, 1, 1, 1],
+        );
+        assert_eq!(
+            run,
+            TwinRun {
+                respawns: Vec::new(),
+                terminated: Some((2, -2.25)),
+            }
+        );
     }
 }

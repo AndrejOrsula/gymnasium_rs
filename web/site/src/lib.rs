@@ -23,7 +23,7 @@ use gymnasium::envs::{
 };
 use gymnasium::{
     Env, GymnasiumError, GymnasiumResult, InfoValue, ParamKind, ParamSchema, Primitive, RenderMode,
-    RenderOutput, Scene,
+    RenderOutput, ResetOptions, Scene,
 };
 use wasm_bindgen::prelude::*;
 
@@ -31,6 +31,9 @@ use wasm_bindgen::prelude::*;
 pub const MAX_LANES: usize = 4096;
 /// Longest shove [`Swarm::kick`] applies.
 pub const MAX_KICK_STEPS: u32 = 600;
+/// Longest shove for Flappy, whose push flaps or holds off every step: two flaps from mid-frame
+/// rise four rows, while a longer push carries the bird out of the frame.
+pub const FLAPPY_KICK_STEPS: u32 = 2;
 /// Completed-episode returns retained for the page's statistics.
 const RECENT_RETURNS: usize = 128;
 
@@ -68,15 +71,23 @@ enum LaneEnv {
 
 struct Lane {
     env: LaneEnv,
+    /// Seed of the environment and of the lane's random actions, restored by [`Swarm::reset`].
+    seed: u64,
+    rng: SplitMix64,
     obs: Vec<f32>,
     episode_return: f32,
     episode_steps: u64,
-    /// Completed episodes and the sum of their returns since the last swarm reset.
+    /// Completed episodes and the sum of their returns since the last swarm reset or parameter
+    /// write.
     completed: u32,
     return_sum: f64,
+    /// The episode in flight had already stepped when a parameter write landed, so its return
+    /// describes neither parameter set and is not recorded.
+    straddles_write: bool,
     /// A pending shove from [`Swarm::kick`]; cleared when it runs out or the episode ends.
     shove: Option<Shove>,
-    /// [`controller::act`]'s state for this lane; cleared whenever another policy acts.
+    /// [`controller::act`]'s state for this lane, kept through other policies' steps by
+    /// [`controller::follow`] and cleared when the episode ends.
     memory: controller::Memory,
 }
 
@@ -105,16 +116,16 @@ pub struct Swarm {
     max_episode_steps: Option<u64>,
     lanes: Vec<Lane>,
     seed: u64,
-    rng: SplitMix64,
     total_steps: u64,
     episodes: u64,
     recent_returns: VecDeque<f32>,
-    scratch: Vec<f32>,
+    /// The action [`Swarm::choose`] picked last, reused so a step does not allocate one per lane.
+    action: Vec<f32>,
 }
 
 impl Swarm {
     /// Build `lanes` environments of `env` (short name, canonical ID or alias), seeding lane `i`
-    /// with `seed + i`, and reset them all.
+    /// and its random actions with `seed + i`, and reset them all.
     pub fn new(env: &str, lanes: usize, seed: u64) -> GymnasiumResult<Self> {
         if lanes == 0 || lanes > MAX_LANES {
             return Err(GymnasiumError::ValueError(format!(
@@ -129,8 +140,9 @@ impl Swarm {
         let kind = descriptor.action_kind();
         let mut built = Vec::with_capacity(lanes);
         for lane in 0..lanes {
+            let lane_seed = seed.wrapping_add(lane as u64);
             let cfg = NativeEnvConfig::new(env_id.clone())
-                .with_seed(seed.wrapping_add(lane as u64))
+                .with_seed(lane_seed)
                 .with_render_mode(RenderMode::Scene);
             let env = match kind {
                 NativeActionKind::Discrete => LaneEnv::Discrete(catalog.make_discrete(cfg)?),
@@ -143,15 +155,18 @@ impl Swarm {
             };
             let mut lane = Lane {
                 env,
+                seed: lane_seed,
+                rng: SplitMix64::for_actions(lane_seed),
                 obs: Vec::new(),
                 episode_return: 0.0,
                 episode_steps: 0,
                 completed: 0,
                 return_sum: 0.0,
+                straddles_write: false,
                 shove: None,
                 memory: controller::Memory::Empty,
             };
-            lane.reset()?;
+            lane.reset(None)?;
             built.push(lane);
         }
         Ok(Self {
@@ -162,11 +177,10 @@ impl Swarm {
             domain,
             lanes: built,
             seed,
-            rng: SplitMix64(seed ^ 0x9E37_79B9_7F4A_7C15),
             total_steps: 0,
             episodes: 0,
             recent_returns: VecDeque::with_capacity(RECENT_RETURNS),
-            scratch: Vec::new(),
+            action: Vec::new(),
         })
     }
 
@@ -215,9 +229,9 @@ impl Swarm {
             self.check_manual(action)?;
         }
         for index in 0..self.lanes.len() {
-            let action = self.choose(index, policy);
+            self.choose(index, policy);
             let lane = &mut self.lanes[index];
-            let (reward, terminated) = lane.step(&action)?;
+            let (reward, terminated) = lane.step(&self.action)?;
             lane.episode_return += reward;
             lane.episode_steps += 1;
             self.total_steps += 1;
@@ -225,36 +239,48 @@ impl Swarm {
                 .max_episode_steps
                 .is_some_and(|limit| lane.episode_steps >= limit);
             if terminated || truncated {
-                if self.recent_returns.len() == RECENT_RETURNS {
-                    self.recent_returns.pop_front();
+                if !lane.straddles_write {
+                    if self.recent_returns.len() == RECENT_RETURNS {
+                        self.recent_returns.pop_front();
+                    }
+                    self.recent_returns.push_back(lane.episode_return);
+                    lane.completed += 1;
+                    lane.return_sum += f64::from(lane.episode_return);
                 }
-                self.recent_returns.push_back(lane.episode_return);
                 self.episodes += 1;
-                lane.completed += 1;
-                lane.return_sum += f64::from(lane.episode_return);
-                lane.reset()?;
+                lane.reset(None)?;
             }
         }
         Ok(())
     }
 
-    /// Reset every lane and clear the statistics.
+    /// Reseed every lane and its random actions with its construction seed, reset it, and clear
+    /// the statistics, so a reset swarm replays what a new one with the same parameters would.
     pub fn reset(&mut self) -> GymnasiumResult<()> {
         for lane in &mut self.lanes {
-            lane.reset()?;
-            lane.completed = 0;
-            lane.return_sum = 0.0;
+            lane.reset(Some(lane.seed))?;
+            lane.rng = SplitMix64::for_actions(lane.seed);
         }
         self.total_steps = 0;
         self.episodes = 0;
-        self.recent_returns.clear();
+        self.clear_returns();
         Ok(())
+    }
+
+    /// Forget completed-episode returns, overall and per lane.
+    fn clear_returns(&mut self) {
+        for lane in &mut self.lanes {
+            lane.completed = 0;
+            lane.return_sum = 0.0;
+        }
+        self.recent_returns.clear();
     }
 
     /// Override `lane`'s policy for its next `steps` steps with a push along `(dx, dy)`, each
     /// clamped to `[-1, 1]` in the scene's axes (+x right, +y up): discrete spaces push left or
-    /// right by the sign of `dx`, box spaces map `dx` and `dy` linearly onto their first two
-    /// dimensions. The shove ends early when the lane's episode ends.
+    /// right by the sign of `dx`, except Flappy, which flaps on an upward push and holds off on
+    /// any other for at most [`FLAPPY_KICK_STEPS`]; box spaces map `dx` and `dy` linearly onto
+    /// their first two dimensions. The shove ends early when the lane's episode ends.
     pub fn kick(&mut self, lane: usize, dx: f32, dy: f32, steps: u32) -> GymnasiumResult<()> {
         if !(dx.is_finite() && dy.is_finite()) {
             return Err(GymnasiumError::ValueError(format!(
@@ -262,15 +288,25 @@ impl Swarm {
             )));
         }
         let count = self.lanes.len();
+        let limit = if self.pushes_vertically() {
+            FLAPPY_KICK_STEPS
+        } else {
+            MAX_KICK_STEPS
+        };
         let lane = self.lanes.get_mut(lane).ok_or_else(|| {
             GymnasiumError::ValueError(format!("lane {lane} is out of range for {count} lanes"))
         })?;
         lane.shove = (steps > 0).then_some(Shove {
             dx: dx.clamp(-1.0, 1.0),
             dy: dy.clamp(-1.0, 1.0),
-            steps: steps.min(MAX_KICK_STEPS),
+            steps: steps.min(limit),
         });
         Ok(())
+    }
+
+    /// Whether this environment's discrete actions move it up and down rather than sideways.
+    fn pushes_vertically(&self) -> bool {
+        self.short_name == "flappy"
     }
 
     /// The environment's published parameter schema.
@@ -278,43 +314,92 @@ impl Swarm {
         self.schema
     }
 
-    /// Write one parameter on every lane. The environments validate the value and refuse Static
-    /// fields; nothing is clamped here.
+    /// Write one parameter on every lane, or on none: the environments validate the value and
+    /// refuse Static fields, and if any lane refuses, every lane keeps its previous value.
+    /// Nothing is clamped here. Like every parameter write, it clears the return statistics,
+    /// which describe the old parameters, and leaves the episodes in flight unrecorded.
     pub fn set_param(&mut self, name: &str, value: f64) -> GymnasiumResult<()> {
-        let map = BTreeMap::from([(name.to_owned(), param_value(self.schema, name, value)?)]);
-        for lane in &mut self.lanes {
-            lane.set_params(&map)?;
+        let (name, value) = param_value(self.schema, name, value)?;
+        let map = BTreeMap::from([(name.to_owned(), value)]);
+        self.write_lanes(&vec![map; self.lanes.len()])
+    }
+
+    /// Apply `maps[i]` to lane `i` for every lane, or roll the lanes already written back to
+    /// their previous values of the written fields and return the refusal. Keys must be canonical
+    /// names, which is how the previous values are read back. Each lane validates its whole map
+    /// before storing any of it, and a lane's previous values passed that check, so the rollback
+    /// is not expected to be refused; if it is, every lane is still tried and the error names
+    /// the lanes left changed.
+    fn write_lanes(&mut self, maps: &[BTreeMap<String, InfoValue>]) -> GymnasiumResult<()> {
+        let mut previous = Vec::with_capacity(maps.len());
+        for (index, map) in maps.iter().enumerate() {
+            let lane = &mut self.lanes[index];
+            let current = lane.params_map();
+            let before: BTreeMap<String, InfoValue> = map
+                .keys()
+                .filter_map(|name| Some((name.clone(), current.get(name)?.clone())))
+                .collect();
+            if let Err(error) = lane.set_params(map) {
+                let stuck: Vec<String> = self
+                    .lanes
+                    .iter_mut()
+                    .zip(&previous)
+                    .enumerate()
+                    .filter_map(|(index, (lane, before))| {
+                        lane.set_params(before)
+                            .err()
+                            .map(|rollback| format!("lane {index}: {rollback}"))
+                    })
+                    .collect();
+                if stuck.is_empty() {
+                    return Err(error);
+                }
+                return Err(GymnasiumError::ValueError(format!(
+                    "{error}; restoring the earlier lanes then failed for {}",
+                    stuck.join("; ")
+                )));
+            }
+            previous.push(before);
         }
+        for lane in &mut self.lanes {
+            lane.memory.retune();
+            lane.straddles_write = lane.episode_steps > 0;
+        }
+        self.clear_returns();
         Ok(())
     }
 
     /// Give each lane its own values for every Dynamic `F64` field, drawn uniformly from the
     /// schema's default randomization range. `spread` in `[0, 1]` shrinks that range around the
     /// default, so 0 restores the defaults. Draws depend only on the swarm seed and `roll`, so a
-    /// `(spread, roll)` pair always reproduces the same lanes.
+    /// `(spread, roll)` pair always reproduces the same lanes. All lanes change or none do.
     pub fn randomize(&mut self, spread: f64, roll: u64) -> GymnasiumResult<()> {
         let spread = spread.clamp(0.0, 1.0);
         let mut rng = SplitMix64(
             self.seed ^ 0xD1B5_4A32_D192_ED03 ^ roll.wrapping_mul(0x9E37_79B9_7F4A_7C15),
         );
-        for index in 0..self.lanes.len() {
-            let mut map = BTreeMap::new();
-            for field in self.schema.searchable_fields() {
-                let (low, high) = field.default_range;
-                let low = field.default + (low - field.default) * spread;
-                let high = field.default + (high - field.default) * spread;
-                let value = low + (high - low) * rng.unit();
-                map.insert(field.name.to_owned(), InfoValue::F64(value));
-            }
-            self.lanes[index].set_params(&map)?;
-        }
-        Ok(())
+        let maps = (0..self.lanes.len())
+            .map(|_| {
+                self.schema
+                    .searchable_fields()
+                    .map(|field| {
+                        let (low, high) = field.default_range;
+                        let low = field.default + (low - field.default) * spread;
+                        let high = field.default + (high - field.default) * spread;
+                        let value = low + (high - low) * rng.unit();
+                        (field.name.to_owned(), InfoValue::F64(value))
+                    })
+                    .collect()
+            })
+            .collect::<Vec<_>>();
+        self.write_lanes(&maps)
     }
 
     /// Lay the lanes out as a square grid over two Dynamic `F64` parameters: lane `i` takes the
     /// centre of x cell `i % side` and y cell `i / side`, spaced geometrically for log-scale
     /// fields. Every other searchable parameter returns to its default, then all lanes and
-    /// statistics reset. Returns the grid side.
+    /// statistics reset. If any lane refuses its cell, no lane changes and nothing resets.
+    /// Returns the grid side.
     pub fn sweep(&mut self, x: &SweepAxis, y: &SweepAxis) -> GymnasiumResult<usize> {
         let side = self.lanes.len().isqrt();
         if side * side != self.lanes.len() {
@@ -331,20 +416,22 @@ impl Swarm {
         }
         let x_log = self.sweep_axis_is_log(x)?;
         let y_log = self.sweep_axis_is_log(y)?;
-        self.randomize(0.0, 0)?;
-        for index in 0..self.lanes.len() {
-            let map = BTreeMap::from([
-                (
-                    x.name.to_owned(),
-                    InfoValue::F64(axis_value(x, x_log, index % side, side)),
-                ),
-                (
-                    y.name.to_owned(),
-                    InfoValue::F64(axis_value(y, y_log, index / side, side)),
-                ),
-            ]);
-            self.lanes[index].set_params(&map)?;
-        }
+        let defaults: BTreeMap<String, InfoValue> = self
+            .schema
+            .searchable_fields()
+            .map(|field| (field.name.to_owned(), InfoValue::F64(field.default)))
+            .collect();
+        let maps = (0..self.lanes.len())
+            .map(|index| {
+                let mut map = defaults.clone();
+                let cell_x = axis_value(x, x_log, index % side, side);
+                let cell_y = axis_value(y, y_log, index / side, side);
+                map.insert(x.name.to_owned(), InfoValue::F64(cell_x));
+                map.insert(y.name.to_owned(), InfoValue::F64(cell_y));
+                map
+            })
+            .collect::<Vec<_>>();
+        self.write_lanes(&maps)?;
         self.reset()?;
         Ok(side)
     }
@@ -455,85 +542,106 @@ impl Swarm {
         }
     }
 
-    fn choose(&mut self, lane: usize, policy: &Policy) -> Vec<f32> {
-        if !matches!(policy, Policy::Controller) || self.lanes[lane].shove.is_some() {
-            self.lanes[lane].memory.clear();
-        }
-        if let Some(shove) = &mut self.lanes[lane].shove {
-            let (dx, dy) = (shove.dx, shove.dy);
+    /// Pick `lane`'s next action into `self.action` and return it. A step the controller did not
+    /// choose still reaches its memory, so it can take over mid-episode.
+    fn choose(&mut self, lane: usize, policy: &Policy) -> &[f32] {
+        self.action.clear();
+        let vertical = self.pushes_vertically();
+        let shove = self.lanes[lane].shove.as_mut().map(|shove| {
             shove.steps -= 1;
-            if shove.steps == 0 {
-                self.lanes[lane].shove = None;
+            (shove.dx, shove.dy, shove.steps == 0)
+        });
+        let Self {
+            lanes,
+            action,
+            domain,
+            short_name,
+            ..
+        } = self;
+        let lane = &mut lanes[lane];
+        if let Some((dx, dy, spent)) = shove {
+            if spent {
+                lane.shove = None;
             }
-            return self.push_action(dx, dy);
-        }
-        let controlled = match policy {
-            Policy::Manual(action) => return action.clone(),
-            Policy::Controller => {
-                let Lane { obs, memory, .. } = &mut self.lanes[lane];
-                controller::act(self.short_name, obs, memory)
-            }
-            Policy::Random => None,
-        };
-        controlled.unwrap_or_else(|| {
-            self.scratch.clear();
-            self.sample_into_scratch();
-            self.scratch.clone()
-        })
-    }
-
-    fn push_action(&self, dx: f32, dy: f32) -> Vec<f32> {
-        match &self.domain {
-            ActionDomain::Discrete { start, n } => {
-                let pick = match (*n, dx >= 0.0) {
-                    (2, true) => start + 1,
-                    (_, true) => start + n - 1,
-                    (_, false) => *start,
-                };
-                vec![pick as f32]
-            }
-            ActionDomain::Box { low, high } => low
-                .iter()
-                .zip(high)
-                .enumerate()
-                .map(|(dim, (low, high))| {
-                    let push = match dim {
-                        0 => dx,
-                        1 => dy,
-                        _ => 0.0,
-                    };
-                    low + (high - low) * (push + 1.0) / 2.0
-                })
-                .collect(),
-        }
-    }
-
-    fn sample_into_scratch(&mut self) {
-        match &self.domain {
-            ActionDomain::Discrete { start, n } => {
-                let pick = start + ((self.rng.next() % (*n as u64)) as usize);
-                self.scratch.push(pick as f32);
-            }
-            ActionDomain::Box { low, high } => {
-                for (low, high) in low.iter().zip(high) {
-                    let unit = self.rng.unit() as f32;
-                    self.scratch.push(low + (high - low) * unit);
+            push_action(domain, vertical, dx, dy, action);
+        } else {
+            match policy {
+                Policy::Manual(manual) => action.extend_from_slice(manual),
+                Policy::Controller => {
+                    if let Some(chosen) = controller::act(short_name, &lane.obs, &mut lane.memory) {
+                        *action = chosen;
+                        return &self.action;
+                    }
+                    sample_action(domain, &mut lane.rng, action);
                 }
+                Policy::Random => sample_action(domain, &mut lane.rng, action),
+            }
+        }
+        controller::follow(short_name, &lane.obs, action, &mut lane.memory);
+        &self.action
+    }
+}
+
+/// Append the action that pushes along `(dx, dy)`; see [`Swarm::kick`].
+fn push_action(domain: &ActionDomain, vertical: bool, dx: f32, dy: f32, out: &mut Vec<f32>) {
+    match domain {
+        ActionDomain::Discrete { start, n } => {
+            let pick = match (*n, if vertical { dy > 0.0 } else { dx >= 0.0 }) {
+                (2, true) => start + 1,
+                (_, true) => start + n - 1,
+                (_, false) => *start,
+            };
+            out.push(pick as f32);
+        }
+        ActionDomain::Box { low, high } => {
+            out.extend(low.iter().zip(high).enumerate().map(|(dim, (low, high))| {
+                let push = match dim {
+                    0 => dx,
+                    1 => dy,
+                    _ => 0.0,
+                };
+                low + (high - low) * (push + 1.0) / 2.0
+            }));
+        }
+    }
+}
+
+/// Append a uniform sample from the action space, drawn from the lane's own stream.
+fn sample_action(domain: &ActionDomain, rng: &mut SplitMix64, out: &mut Vec<f32>) {
+    match domain {
+        ActionDomain::Discrete { start, n } => {
+            let pick = start + ((rng.next() % (*n as u64)) as usize);
+            out.push(pick as f32);
+        }
+        ActionDomain::Box { low, high } => {
+            for (low, high) in low.iter().zip(high) {
+                let unit = rng.unit() as f32;
+                out.push(low + (high - low) * unit);
             }
         }
     }
 }
 
 impl Lane {
-    fn reset(&mut self) -> GymnasiumResult<()> {
-        let observation = match &mut self.env {
-            LaneEnv::Discrete(env) => env.reset()?.observation,
-            LaneEnv::Continuous(env) => env.reset()?.observation,
+    /// Start a new episode, reseeding the environment first when `seed` is given.
+    fn reset(&mut self, seed: Option<u64>) -> GymnasiumResult<()> {
+        let observation = match (&mut self.env, seed) {
+            (LaneEnv::Discrete(env), None) => env.reset()?.observation,
+            (LaneEnv::Discrete(env), Some(seed)) => {
+                env.reset_with(ResetOptions::new().with_seed(seed))?
+                    .observation
+            }
+            (LaneEnv::Continuous(env), None) => env.reset()?.observation,
+            (LaneEnv::Continuous(env), Some(seed)) => {
+                env.reset_with(ResetOptions::new().with_seed(seed))?
+                    .observation
+            }
         };
         self.obs.clear();
         self.obs.extend(observation.iter().copied());
         self.episode_return = 0.0;
         self.episode_steps = 0;
+        self.straddles_write = false;
         self.shove = None;
         self.memory.clear();
         Ok(())
@@ -628,15 +736,35 @@ fn action_domain(schema: NativeSpaceSchema) -> GymnasiumResult<ActionDomain> {
     Ok(ActionDomain::Box { low, high })
 }
 
-fn param_value(schema: ParamSchema, name: &str, value: f64) -> GymnasiumResult<InfoValue> {
-    let index = schema
-        .index_of(name)
+/// The canonical name of `name` (which may be an alias) and its typed value for a JavaScript
+/// number. Integer fields take integers and boolean fields 0 or 1; anything else, NaN included,
+/// is refused rather than converted.
+fn param_value(
+    schema: ParamSchema,
+    name: &str,
+    value: f64,
+) -> GymnasiumResult<(&'static str, InfoValue)> {
+    let field = schema
+        .field(name)
         .ok_or_else(|| GymnasiumError::ValueError(format!("unknown parameter {name:?}")))?;
-    Ok(match schema.fields()[index].kind {
-        ParamKind::I64 => InfoValue::I64(value.round() as i64),
-        ParamKind::Bool => InfoValue::Bool(value >= 0.5),
-        ParamKind::F64 => InfoValue::F64(value),
-    })
+    let kind = field.kind;
+    let refuse = || {
+        GymnasiumError::ValueError(format!(
+            "{name} takes {} values, got {value}",
+            kind.as_str()
+        ))
+    };
+    let value = match kind {
+        ParamKind::I64 if value.fract() == 0.0 && value.abs() < 9_007_199_254_740_992.0 => {
+            InfoValue::I64(value as i64)
+        }
+        ParamKind::Bool if value.fract() == 0.0 && (0.0..=1.0).contains(&value) => {
+            InfoValue::Bool(value > 0.0)
+        }
+        ParamKind::F64 if value.is_finite() => InfoValue::F64(value),
+        _ => return Err(refuse()),
+    };
+    Ok((field.name, value))
 }
 
 /// Packed primitive tags; see [`pack_scene`].
@@ -699,9 +827,15 @@ pub fn pack_scene(scene: &Scene, out: &mut Vec<f32>) {
 }
 
 /// Deterministic, dependency-free generator for random actions and parameter draws.
+#[derive(Clone, Debug)]
 struct SplitMix64(u64);
 
 impl SplitMix64 {
+    /// The random-action stream of the lane seeded with `seed`.
+    fn for_actions(seed: u64) -> Self {
+        Self(seed ^ 0x9E37_79B9_7F4A_7C15)
+    }
+
     fn next(&mut self) -> u64 {
         self.0 = self.0.wrapping_add(0x9E37_79B9_7F4A_7C15);
         let mut z = self.0;
@@ -781,7 +915,7 @@ pub fn start() {
     console_error_panic_hook::set_once();
 }
 
-/// Canonical IDs of the environments this build can construct, in page order.
+/// Short names of the environments this build can construct, in page order.
 #[wasm_bindgen(js_name = environmentIds)]
 pub fn environment_ids() -> Vec<String> {
     ENVIRONMENTS
@@ -1228,6 +1362,183 @@ mod tests {
         assert!(kicked.kick(0, f32::NAN, 0.0, 1).is_err());
         kicked.kick(1, 1.0, 0.0, u32::MAX).unwrap();
         assert_eq!(kicked.lanes[1].shove.unwrap().steps, MAX_KICK_STEPS);
+    }
+
+    #[test]
+    fn flappy_kicks_push_up_or_down_for_two_steps() {
+        let mut flappy = Swarm::new("flappy", 1, 3).unwrap();
+        flappy.kick(0, 1.0, 0.5, 26).unwrap();
+        assert_eq!(flappy.lanes[0].shove.unwrap().steps, FLAPPY_KICK_STEPS);
+        assert_eq!(flappy.choose(0, &Policy::Controller), [1.0]);
+        flappy.kick(0, 1.0, -0.5, 26).unwrap();
+        assert_eq!(flappy.choose(0, &Policy::Controller), [0.0]);
+    }
+
+    /// Mean completed return over 16 default Flappy lanes in `steps` controller steps, with
+    /// `interrupt` applied every 40 steps.
+    fn flappy_mean_with(steps: usize, interrupt: impl Fn(&mut Swarm)) -> f32 {
+        let mut swarm = Swarm::new("flappy", 16, 9).unwrap();
+        for step in 1..=steps {
+            if step % 40 == 0 {
+                interrupt(&mut swarm);
+            } else {
+                swarm.step(&Policy::Controller).unwrap();
+            }
+        }
+        let means: Vec<f32> = swarm.lane_mean_returns().flatten().collect();
+        assert!(!means.is_empty(), "no Flappy episode finished");
+        means.iter().sum::<f32>() / means.len() as f32
+    }
+
+    #[test]
+    fn the_flappy_controller_takes_over_mid_episode() {
+        // A step another policy chooses reaches the controller's memory: handing it the very
+        // action the controller would have chosen leaves the trajectory unchanged.
+        let mut plain = Swarm::new("flappy", 16, 9).unwrap();
+        let mut handed = Swarm::new("flappy", 16, 9).unwrap();
+        for step in 1..=1500 {
+            if step % 40 == 0 {
+                for index in 0..handed.lanes() {
+                    let lane = &handed.lanes[index];
+                    let mut memory = lane.memory.clone();
+                    let flap = controller::act("flappy", &lane.obs, &mut memory).unwrap()[0];
+                    handed.kick(index, 0.0, flap - 0.5, 1).unwrap();
+                }
+            }
+            plain.step(&Policy::Controller).unwrap();
+            handed.step(&Policy::Controller).unwrap();
+            assert!((0..16).all(|lane| plain.observation(lane) == handed.observation(lane)));
+        }
+        // A real disturbance costs some episodes, but the fit survives it. Before memory
+        // followed other policies, both of these scored about 60.
+        let mean = flappy_mean_with(2000, |swarm| {
+            swarm.step(&Policy::Manual(vec![0.0])).unwrap();
+        });
+        assert!(mean > 200.0, "mean {mean} after manual steps");
+        let mean = flappy_mean_with(2000, |swarm| {
+            for lane in 0..swarm.lanes() {
+                swarm
+                    .kick(lane, 0.0, if lane % 2 == 0 { 1.0 } else { -1.0 }, 1)
+                    .unwrap();
+            }
+            swarm.step(&Policy::Controller).unwrap();
+        });
+        assert!(mean > 150.0, "mean {mean} after shoves");
+    }
+
+    #[test]
+    fn a_refused_write_leaves_every_lane_as_it_was() {
+        let span = |swarm: &Swarm| -> Vec<f64> {
+            (0..swarm.lanes())
+                .map(|lane| swarm.param(lane, "gap_draw_span").unwrap())
+                .collect()
+        };
+        let mut swarm = Swarm::new("flappy", 16, 2).unwrap();
+        swarm.randomize(1.0, 0).unwrap();
+        let before = span(&swarm);
+        // With gap_draw_low drawn from 2-4, a span of 12.25 fits some lanes and not others; the
+        // first lane accepts it, so the refusal comes after a write that must be rolled back.
+        let fits = |lane: usize| swarm.param(lane, "gap_draw_low").unwrap() + 12.25 <= 16.0;
+        assert!(fits(0) && !(0..swarm.lanes()).all(fits));
+        assert!(swarm.set_param("gap_draw_span", 12.25).is_err());
+        assert_eq!(span(&swarm), before);
+
+        // A sweep whose late cells are refused changes no lane and resets nothing.
+        for _ in 0..600 {
+            swarm.step(&Policy::Controller).unwrap();
+        }
+        let (episodes, means): (Vec<u32>, Vec<Option<f32>>) = (
+            swarm.lane_episodes().collect(),
+            swarm.lane_mean_returns().collect(),
+        );
+        let low = SweepAxis {
+            name: "gap_draw_low",
+            low: 2.0,
+            high: 8.0,
+        };
+        let wide = SweepAxis {
+            name: "gap_draw_span",
+            low: 6.0,
+            high: 12.0,
+        };
+        assert!(swarm.sweep(&low, &wide).is_err());
+        assert_eq!(span(&swarm), before);
+        assert_eq!(swarm.lane_episodes().collect::<Vec<_>>(), episodes);
+        assert_eq!(swarm.lane_mean_returns().collect::<Vec<_>>(), means);
+        assert!(swarm.total_steps() > 0);
+
+        // An accepted write clears the returns, which describe the old parameters.
+        swarm.set_param("gravity", 0.6).unwrap();
+        assert!(swarm.lane_episodes().all(|episodes| episodes == 0));
+        assert_eq!(swarm.recent_returns().len(), 0);
+    }
+
+    #[test]
+    fn writes_resolve_aliases_and_skip_episodes_that_straddle_them() {
+        let mut flappy = Swarm::new("flappy", 4, 3).unwrap();
+        flappy.set_param("g", 0.75).unwrap();
+        assert!((0..4).all(|lane| flappy.param(lane, "gravity") == Some(0.75)));
+
+        let mut swarm = Swarm::new("cartpole", 1, 0).unwrap();
+        swarm.step(&Policy::Random).unwrap();
+        swarm.set_param("gravity", 9.0).unwrap();
+        // The episode in flight began under the old gravity: it ends unrecorded.
+        while swarm.episodes() == 0 {
+            swarm.step(&Policy::Random).unwrap();
+        }
+        assert_eq!(swarm.recent_returns().len(), 0);
+        assert_eq!(swarm.lane_episodes().next(), Some(0));
+        while swarm.episodes() == 1 {
+            swarm.step(&Policy::Random).unwrap();
+        }
+        assert_eq!(swarm.recent_returns().len(), 1);
+        assert_eq!(swarm.lane_episodes().next(), Some(1));
+    }
+
+    #[test]
+    fn parameter_values_are_refused_rather_than_converted() {
+        let mut swarm = Swarm::new("cartpole", 2, 0).unwrap();
+        for bad in [f64::NAN, 0.5, 2.0, f64::INFINITY] {
+            assert!(
+                swarm.set_param("sutton_barto_reward", bad).is_err(),
+                "{bad}"
+            );
+        }
+        assert!(swarm.set_param("length", f64::NAN).is_err());
+        swarm.set_param("sutton_barto_reward", 1.0).unwrap();
+        assert_eq!(swarm.param(1, "sutton_barto_reward"), Some(1.0));
+    }
+
+    #[test]
+    fn lanes_draw_random_actions_from_their_own_streams() {
+        let mut twin = Swarm::new("pointmass", 2, 4).unwrap();
+        let mut kicked = Swarm::new("pointmass", 2, 4).unwrap();
+        kicked.kick(0, 1.0, 1.0, 5).unwrap();
+        for _ in 0..20 {
+            twin.step(&Policy::Random).unwrap();
+            kicked.step(&Policy::Random).unwrap();
+        }
+        assert_ne!(twin.observation(0), kicked.observation(0));
+        assert_eq!(twin.observation(1), kicked.observation(1));
+    }
+
+    #[test]
+    fn a_reset_swarm_replays_a_new_one() {
+        for (short, _) in ENVIRONMENTS {
+            let mut used = Swarm::new(short, 3, 8).unwrap();
+            for _ in 0..30 {
+                used.step(&Policy::Random).unwrap();
+            }
+            used.reset().unwrap();
+            let mut fresh = Swarm::new(short, 3, 8).unwrap();
+            for _ in 0..30 {
+                for lane in 0..3 {
+                    assert_eq!(used.observation(lane), fresh.observation(lane), "{short}");
+                }
+                used.step(&Policy::Random).unwrap();
+                fresh.step(&Policy::Random).unwrap();
+            }
+        }
     }
 
     #[test]

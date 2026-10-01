@@ -869,3 +869,51 @@ fn interactive_resident_view_runs_and_restores_the_terminal_under_pty() {
     assert!(status.success(), "resident PTY child status: {status}");
     assert_terminal_sequences(&output, true);
 }
+
+/// A host Flappy recording replays under a real terminal: its pixel-frame observations become
+/// scenes, the replay header names the environment, and quitting restores the terminal.
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui", feature = "dataset"))]
+fn watch_replays_a_host_flappy_recording_under_pty() {
+    let path = crate::temp_path("gymnasium-watch-flappy-pty", "jsonl");
+    let record = crate::gymnasium(&[
+        "record",
+        "rs/classic_control/flappy",
+        path.to_str().unwrap(),
+        "--steps",
+        "24",
+        "--seed",
+        "5",
+    ]);
+    assert!(
+        record.status.success(),
+        "stderr: {}",
+        crate::stderr(&record)
+    );
+
+    let mut harness = PtyHarness::spawn(
+        &["watch", path.to_str().unwrap(), "--format", "trajectory"],
+        None,
+    );
+    let capture = Arc::clone(&harness.capture);
+    capture.wait_from(0, ALT_ENTER, WAIT_TIMEOUT);
+    // Header tokens without spaces: the first draw may cursor-skip blank cells.
+    let frame = capture.wait_from(0, b"env_id=rs/classic_control/flappy", WAIT_TIMEOUT);
+    assert!(
+        contains_bytes(&frame, b"episode_return="),
+        "missing replay header: {}",
+        escape_bytes(&frame)
+    );
+
+    harness.send(b"q");
+    let status = harness.finish();
+    let output = capture.snapshot();
+    std::fs::remove_file(&path).unwrap();
+    assert!(status.success(), "watch PTY child status: {status}");
+    assert!(
+        !contains_bytes(&output, b"cannot reconstruct"),
+        "unexpected reconstruction error: {}",
+        escape_bytes(&output)
+    );
+    assert_terminal_sequences(&output, true);
+}

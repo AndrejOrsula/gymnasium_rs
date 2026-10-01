@@ -165,13 +165,14 @@ h1 {
   cursor: pointer;
   transition: transform 0.15s ease, box-shadow 0.2s ease, border-color 0.2s ease;
 }
-.btn:hover { text-decoration: none; transform: translateY(-1px); border-color: var(--blue); }
+.btn:hover:not(:disabled) { text-decoration: none; transform: translateY(-1px); border-color: var(--blue); }
+.btn:disabled { opacity: 0.5; cursor: not-allowed; transform: none; }
 .btn.primary {
   border-color: transparent;
   background: linear-gradient(135deg, var(--blue), #7a5bff);
   box-shadow: 0 8px 30px rgba(91, 140, 255, 0.35);
 }
-.btn.primary:hover { box-shadow: 0 10px 40px rgba(91, 140, 255, 0.55); }
+.btn.primary:hover:not(:disabled) { box-shadow: 0 10px 40px rgba(91, 140, 255, 0.55); }
 .btn.ghost { background: transparent; }
 .btn.small { padding: 7px 13px; font-size: 13px; border-radius: 10px; }
 .btn-row { display: flex; gap: 8px; margin-top: 10px; flex-wrap: wrap; }
@@ -253,6 +254,7 @@ h3 { margin: 0; font-size: 18px; }
 }
 .lab-stage canvas { position: absolute; inset: 0; width: 100%; height: 100%; display: block; }
 .lab-stage canvas:focus { outline: none; }
+.lab-stage canvas:focus-visible { outline: 2px solid var(--line-strong); outline-offset: -2px; }
 .lab-stage:focus-within { border-color: var(--line-strong); }
 .lab-hud {
   position: absolute;
@@ -489,3 +491,12 @@ input[type="range"] { width: 100%; accent-color: var(--blue); }
 /* ------------------------------------------------------------ footer */
 .foot { max-width: 1240px; margin: 60px auto 0; padding: 30px clamp(16px, 4vw, 40px) 60px; border-top: 1px solid var(--line); color: var(--muted); font-size: 13px; }
 .foot p { margin: 4px 0; }
+
+/* ---- reduced motion: no pulsing or lifting (after the rules it overrides) */
+@media (prefers-reduced-motion: reduce) {
+  .kicker .dot { animation: none; }
+  .btn, .card { transition: none; }
+  .btn:hover, .card:hover { transform: none; }
+}
+
+.sr-only { position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; overflow: hidden; clip: rect(0 0 0 0); white-space: nowrap; border: 0; }

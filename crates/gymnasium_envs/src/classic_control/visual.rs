@@ -561,3 +561,52 @@ pub(super) fn flappy_scene(state: FlappyState, params: &FlappyParams) -> Scene {
         aspect_ratio: 1.0,
     }
 }
+
+/// Edge of Flappy's square observation frame, in pixels; one pixel per world unit.
+const FLAPPY_FRAME: usize = WORLD_HEIGHT as usize;
+
+/// Flappy's observation frame drawn as itself: one square per lit pixel over the floor line.
+///
+/// The frame cannot be decoded back into a [`FlappyState`] faithfully. Bird and pipe pixels share
+/// one value and overlap whenever the pipe passes the bird's column, positions are quantized to
+/// whole pixels, a bird outside the frame leaves no pixels, and velocity is absent. So this draws
+/// exactly the pixels the policy saw rather than a reconstruction that would guess. Each square is
+/// centred on the integer world coordinate the render kernel samples for that pixel, so the
+/// squares cover the span [`flappy_scene`] draws for the same bird and pipe, to within the pixel
+/// quantization. It is the one function here drawn from an observation rather than a state, so
+/// it has no parameters to honour: the frame already carries them. Returns `None` unless `frame`
+/// holds exactly one row-major `16 x 16` frame.
+pub(super) fn flappy_frame_scene(frame: &[f32]) -> Option<Scene> {
+    if frame.len() != FLAPPY_FRAME * FLAPPY_FRAME {
+        return None;
+    }
+    let pixel = (2.0 / WORLD_HEIGHT) as f32;
+    let centre = |index: usize| (index as f64 / WORLD_HEIGHT * 2.0 - 1.0) as f32;
+    let mut primitives = vec![Primitive::Line {
+        x1: -1.0,
+        y1: flappy_axis(WORLD_HEIGHT, true),
+        x2: 1.0,
+        y2: flappy_axis(WORLD_HEIGHT, true),
+        width: 0.01,
+        color: TRACK_GREY,
+    }];
+    for (row, line) in frame.chunks_exact(FLAPPY_FRAME).enumerate() {
+        for (col, &value) in line.iter().enumerate() {
+            // The same lit test the host text renderer applies to this frame.
+            if value > 0.0 {
+                primitives.push(Primitive::Rect {
+                    x: centre(col),
+                    // Rows grow downward in the frame and `+y` is up in the scene.
+                    y: -centre(row),
+                    width: pixel,
+                    height: pixel,
+                    color: BODY_BLUE,
+                });
+            }
+        }
+    }
+    Some(Scene {
+        primitives,
+        aspect_ratio: 1.0,
+    })
+}

@@ -99,6 +99,7 @@
             <div class="lab-stage">
                 <canvas id="lab-glow" class="lab-glow" aria-hidden="true"></canvas>
                 <canvas id="lab-canvas" tabindex="0" aria-label="Swarm lab environment view"></canvas>
+                <p class="sr-only" id="lab-status" role="status"></p>
                 <div class="lab-hud">
                     <span id="lab-id">&ndash;</span>
                     <span id="lab-rate">&ndash;</span>
@@ -184,7 +185,8 @@
                 <div class="field">View
                     <div class="seg" id="map-view" role="radiogroup" aria-label="Map view"></div>
                 </div>
-                <p class="map-progress" id="map-progress" aria-live="polite">&ndash;</p>
+                <p class="map-progress" id="map-progress">&ndash;</p>
+                <p class="sr-only" id="map-status" role="status"></p>
                 <div class="map-inset">
                     <canvas id="map-inset" aria-label="Live view of the selected cell"></canvas>
                     <div class="map-readout" id="map-readout">&ndash;</div>
@@ -243,7 +245,7 @@
                     <h3>Train GPU-resident</h3>
                     <p>The environments and the learning both run on your graphics card, so no data has to
                         travel back to the CPU between steps. Needs a browser with WebGPU and a real GPU.</p>
-                    <div class="presets"><button class="btn small primary" id="gpu-launch" type="button">Launch WebGPU playground</button></div>
+                    <div class="presets"><button class="btn small primary" id="gpu-launch" type="button" aria-describedby="gpu-state">Launch WebGPU playground</button></div>
                 </article>
             </div>
         </div>

@@ -36,6 +36,15 @@ env:
   RUST_VERSION: "1.92.0"
   TRUNK_VERSION: "0.21.14"
   PLAYWRIGHT_VERSION: "1.63.0"
+  # npm's dist.integrity for playwright-core 1.63.0, which has no dependencies.
+  PLAYWRIGHT_INTEGRITY: sha512-rYCsBF/M5HjUch52bbtVONEFjv6Xu8sm8h72dNlR5bzIE1fvC/bxgspzkjSfU+MweEMmPM8KJebG6nnyxo5mCg==
+  # The wasm-bindgen and wasm-opt every Trunk.toml pins, by release tarball
+  # SHA-256 (wasm-bindgen's matches its GitHub release digest; both match the
+  # binaries Trunk itself downloaded earlier).
+  WASM_BINDGEN_VERSION: "0.2.126"
+  WASM_BINDGEN_SHA256: 064948d58e2d6c0a745216477a639ba696216d6309aaa902939d1b865b1d869d
+  WASM_OPT_VERSION: version_123
+  WASM_OPT_SHA256: e959f2170af4c20c552e9de3a0253704d6a9d2766e8fdb88e4d6ac4bae9388fe
   # Playwright 1.63.0, Ubuntu Noble, Linux AMD64; browsers and OS libraries included.
   BROWSER_IMAGE: mcr.microsoft.com/playwright@sha256:bc6ab0d6d44ff4826e4cb8c1e6d801e185bfc42bb0753f8e2a30efc70db054c7
 
@@ -87,8 +96,7 @@ jobs:
       # replace or remove another job's rustup. Keep Rust and the build cache
       # per runner instance and repository; build_site.sh remaps these paths
       # out of the WASM.
-      - &rust-home
-        name: Use runner-private Rust home and build cache
+      - name: Use runner-private Rust home and build cache
         run: |
           set -eu
           rust_home="$RUNNER_WORKSPACE/rust-home"
@@ -96,6 +104,7 @@ jobs:
           echo "CARGO_HOME=$rust_home/cargo" >> "$GITHUB_ENV"
           echo "RUSTUP_HOME=$rust_home/rustup" >> "$GITHUB_ENV"
           echo "DEMO_TARGET_DIR=$RUNNER_WORKSPACE/pages-target" >> "$GITHUB_ENV"
+          echo "BRIDGE_TARGET_DIR=$RUNNER_TEMP/pages-bridge-test" >> "$GITHUB_ENV"
           echo "$rust_home/cargo/bin" >> "$GITHUB_PATH"
           # Per-run scratch for the site, browser evidence and Playwright: other
           # workflows on these hosts leave their own files under RUNNER_TEMP.
@@ -106,23 +115,64 @@ jobs:
         with:
           toolchain: ${{ env.RUST_VERSION }}
           targets: wasm32-unknown-unknown
+          components: clippy, rustfmt
       - &install-trunk
         name: Install pinned Trunk
         uses: taiki-e/install-action@4cef1412cce204788f482e778a0b9187f9626a29 # v2.87.21
         with:
           tool: trunk@${{ env.TRUNK_VERSION }}
+      # Trunk downloads these by version alone. Verified copies on PATH match
+      # the Trunk.toml pins, so Trunk uses them; TRUNK_OFFLINE makes it refuse
+      # to download any other (build_site.sh fetches crates first, because
+      # offline Trunk also runs Cargo offline).
+      - &install-wasm-tools
+        name: Install pinned wasm-bindgen and wasm-opt
+        run: |
+          set -euo pipefail
+          tools="$PAGES_WORK/tools"
+          mkdir -p "$tools/bin"
+          fetch() {
+            curl --fail --silent --show-error --location --retry 3 --output "$1" "$2"
+            printf '%s  %s\n' "$3" "$1" | sha256sum --check --strict --quiet
+          }
+          bindgen="wasm-bindgen-$WASM_BINDGEN_VERSION-x86_64-unknown-linux-musl"
+          fetch "$tools/bindgen.tar.gz" \
+            "https://github.com/wasm-bindgen/wasm-bindgen/releases/download/$WASM_BINDGEN_VERSION/$bindgen.tar.gz" \
+            "$WASM_BINDGEN_SHA256"
+          tar -xzf "$tools/bindgen.tar.gz" -C "$tools/bin" --strip-components=1 "$bindgen/wasm-bindgen"
+          fetch "$tools/binaryen.tar.gz" \
+            "https://github.com/WebAssembly/binaryen/releases/download/$WASM_OPT_VERSION/binaryen-$WASM_OPT_VERSION-x86_64-linux.tar.gz" \
+            "$WASM_OPT_SHA256"
+          tar -xzf "$tools/binaryen.tar.gz" -C "$tools/bin" --strip-components=2 "binaryen-$WASM_OPT_VERSION/bin/wasm-opt"
+          bindgen_version="$("$tools/bin/wasm-bindgen" --version)"
+          opt_version="$("$tools/bin/wasm-opt" --version)"
+          [ "$bindgen_version" = "wasm-bindgen $WASM_BINDGEN_VERSION" ] || { echo "::error::got $bindgen_version"; exit 1; }
+          [ "$opt_version" = "wasm-opt version ${WASM_OPT_VERSION#version_} ($WASM_OPT_VERSION)" ] || { echo "::error::got $opt_version"; exit 1; }
+          echo "$tools/bin" >> "$GITHUB_PATH"
+          echo "TRUNK_OFFLINE=true" >> "$GITHUB_ENV"
+      - &lint-bridge
+        name: Check the WASM bridge's formatting and lints
+        working-directory: gymnasium_rs/web/site
+        env:
+          CARGO_TARGET_DIR: ${{ env.BRIDGE_TARGET_DIR }}
+        run: |
+          set -eu
+          cargo fmt --check
+          cargo clippy --locked --release --all-targets -- -D warnings
+          cargo clippy --locked --release --target wasm32-unknown-unknown -- -D warnings
       - &test-bridge
         name: Test the WASM bridge natively
         working-directory: gymnasium_rs/web/site
         env:
-          CARGO_TARGET_DIR: ${{ runner.temp }}/pages-bridge-test
+          CARGO_TARGET_DIR: ${{ env.BRIDGE_TARGET_DIR }}
         run: cargo test --locked --release
       - &build-site
         name: Build the site
         run: gymnasium_rs/web/build_site.sh --output "$PAGES_WORK/site"
-      # Two containers from one pinned image: the first installs the pinned
-      # playwright-core package (host networking, as the default bridge may lack
-      # DNS), the second runs the check with no network at all.
+      # Two containers from one pinned image: the first fetches playwright-core,
+      # checks it against its pinned integrity and installs it (host networking,
+      # as the default bridge may lack DNS), the second runs the check with no
+      # network at all.
       - &check-site
         name: Check the site in headless Chromium
         run: |
@@ -132,12 +182,17 @@ jobs:
           rm -rf "$evidence" "$playwright"
           mkdir -p "$evidence" "$playwright"
           docker pull --quiet "$BROWSER_IMAGE"
-          docker run --rm --network host \
-            --user "$(id -u):$(id -g)" \
-            --env HOME=/tmp \
-            --volume "$playwright:/pw" \
-            "$BROWSER_IMAGE" \
-            npm install --silent --no-audit --no-fund --no-update-notifier --prefix /pw "playwright-core@$PLAYWRIGHT_VERSION"
+          docker run --rm --network host --user "$(id -u):$(id -g)" --env HOME=/tmp --env PLAYWRIGHT_VERSION \
+            --env PLAYWRIGHT_INTEGRITY --volume "$playwright:/pw" --workdir /pw "$BROWSER_IMAGE" bash -euo pipefail -c '
+              npm pack --silent --no-update-notifier "playwright-core@$PLAYWRIGHT_VERSION" > /dev/null
+              tarball="playwright-core-$PLAYWRIGHT_VERSION.tgz"
+              actual="sha512-$(node -e "process.stdout.write(require(\"crypto\").createHash(\"sha512\").update(require(\"fs\").readFileSync(process.argv[1])).digest(\"base64\"))" "$tarball")"
+              if [ "$actual" != "$PLAYWRIGHT_INTEGRITY" ]; then
+                echo "::error::$tarball has integrity $actual, pinned $PLAYWRIGHT_INTEGRITY" >&2
+                exit 1
+              fi
+              npm install --silent --no-audit --no-fund --no-update-notifier --offline --prefix /pw "./$tarball"
+            '
           docker run --rm --init --network none --shm-size=1g --user "$(id -u):$(id -g)" --env HOME=/tmp \
             --volume "$PAGES_WORK/site:/site:ro" --volume "$PWD/gymnasium_rs/web:/web:ro" \
             --volume "$playwright:/pw:ro" --volume "$evidence:/evidence" "$BROWSER_IMAGE" \
@@ -183,9 +238,46 @@ jobs:
       - *checkout-source
       - *resolve-oniro
       - *checkout-oniro
-      - *rust-home
+      # Pull-request and push jobs run untrusted-until-merged code (dependency
+      # build scripts included) on these same hosts and could leave tools or
+      # build outputs in the shared Rust home and caches. The job that holds
+      # the deploy key builds from nothing: a Rust home, caches and tools of
+      # its own run, removed with the per-run scratch. This does not defend
+      # against a job that gains root on the host (the runner user can start
+      # Docker containers); keep the hosts dedicated to trusted repositories.
+      - name: Use a fresh Rust home and build cache for this run
+        run: |
+          set -eu
+          # Cargo reads .cargo/config.toml and rustup reads rust-toolchain.toml
+          # from every directory above the checkouts (the runner user's home
+          # included), where an earlier job on this host could have left one.
+          # Refuse to build under any.
+          planted=
+          dir="$GITHUB_WORKSPACE"
+          while :; do
+            for file in .cargo/config .cargo/config.toml rust-toolchain rust-toolchain.toml; do
+              if [ -e "$dir/$file" ]; then planted="$planted $dir/$file"; fi
+            done
+            if [ "$dir" = / ]; then break; fi
+            dir="$(dirname "$dir")"
+          done
+          if [ -n "$planted" ]; then
+            echo "refusing to publish under Cargo or rustup configuration outside the checkouts:$planted" >&2
+            exit 1
+          fi
+          work="$RUNNER_TEMP/gymnasium-rs-pages-$GITHUB_RUN_ID-$GITHUB_RUN_ATTEMPT"
+          rm -rf -- "$work"
+          mkdir -p "$work/rust-home/cargo/bin" "$work/rust-home/rustup" "$work/target"
+          echo "PAGES_WORK=$work" >> "$GITHUB_ENV"
+          echo "CARGO_HOME=$work/rust-home/cargo" >> "$GITHUB_ENV"
+          echo "RUSTUP_HOME=$work/rust-home/rustup" >> "$GITHUB_ENV"
+          echo "DEMO_TARGET_DIR=$work/target" >> "$GITHUB_ENV"
+          echo "BRIDGE_TARGET_DIR=$work/bridge-test" >> "$GITHUB_ENV"
+          echo "$work/rust-home/cargo/bin" >> "$GITHUB_PATH"
       - *install-rust
       - *install-trunk
+      - *install-wasm-tools
+      - *lint-bridge
       - *test-bridge
       - *build-site
       - *check-site
@@ -200,8 +292,13 @@ jobs:
           SOURCE_REMOTE: https://github.com/${{ github.repository }}.git
           SOURCE_BRANCH: dev
           SOURCE_TOKEN: ${{ github.token }}
+        # The shell, Git and SSH come from the system, never from a Rust home or
+        # tool directory an earlier step put on PATH, and no startup file or
+        # variable an earlier step exported through GITHUB_ENV runs first.
+        shell: /usr/bin/env -u BASH_ENV -u ENV -u LD_PRELOAD -u LD_LIBRARY_PATH /usr/bin/bash --noprofile --norc -euo pipefail {0}
         run: |
-          set -euo pipefail
+          export PATH=/usr/local/sbin:/usr/local/bin:/usr/sbin:/usr/bin:/sbin:/bin
+          unset GIT_CONFIG_PARAMETERS GIT_CONFIG_COUNT GIT_CONFIG_GLOBAL GIT_CONFIG_SYSTEM GIT_EXEC_PATH GIT_SSH GIT_SSH_COMMAND GIT_PROXY_COMMAND GIT_ASKPASS SSH_ASKPASS
           if [ -z "${PAGES_DEPLOY_KEY:-}" ]; then
             echo "PAGES_DEPLOY_KEY is unavailable; add it to the public-pages environment" >&2
             exit 1

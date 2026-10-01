@@ -958,6 +958,147 @@ mod acrobot {
     }
 }
 
+mod flappy {
+    use super::*;
+    use gymnasium_envs::classic_control::flappy_params::FlappyParams;
+    use gymnasium_envs::{FlappyConfig, FlappyEnv};
+
+    fn env() -> FlappyEnv {
+        FlappyEnv::new(FlappyConfig::default().with_seed(53)).unwrap()
+    }
+
+    fn act(action: usize) -> gymnasium_envs::classic_control::DiscreteAction {
+        FlappyEnv::action(action).unwrap()
+    }
+
+    #[test]
+    fn it_conforms_to_the_parameter_contract() {
+        let mut env = env();
+        env.reset().unwrap();
+        let report = check_parameterized_env(&mut env, CheckOptions::warning()).unwrap();
+        assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+    }
+
+    /// The perturbation narrows the gap draw itself, so a write that leaked into the reset stream
+    /// would show up as a different gap in the continuation.
+    #[test]
+    fn a_parameter_write_leaves_the_reset_stream_untouched() {
+        let mut env = env();
+        let mut perturbation = FlappyParams::defaults();
+        perturbation.gap_draw_span = 6.0;
+        let report = check_params_reset_stability(
+            &mut env,
+            CheckOptions::warning().with_seed(59),
+            perturbation,
+        )
+        .unwrap();
+        assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
+    }
+
+    /// Gravity and scroll speed accrue from the next step, and the flap velocity is assigned by
+    /// the next flap; nothing already integrated moves.
+    #[test]
+    fn a_between_step_parameter_change_takes_effect_on_the_next_step() {
+        let mut baseline = env();
+        let mut retargeted = env();
+        baseline
+            .reset_with(ResetOptions::new().with_seed(61))
+            .unwrap();
+        retargeted
+            .reset_with(ResetOptions::new().with_seed(61))
+            .unwrap();
+
+        // One shared glide, so the states are still equal when the write lands.
+        baseline.step(act(0)).unwrap();
+        retargeted.step(act(0)).unwrap();
+        let shared = retargeted.state().unwrap();
+        assert_eq!(baseline.state().unwrap(), shared);
+
+        retargeted
+            .set_params_map(&BTreeMap::from([
+                ("g".to_string(), InfoValue::F64(1.5)),
+                ("scroll_speed".to_string(), InfoValue::F64(2.0)),
+            ]))
+            .unwrap();
+        assert_eq!(
+            retargeted.state().unwrap(),
+            shared,
+            "a write must not move the state already integrated"
+        );
+
+        let glide_baseline = baseline.step(act(0)).unwrap();
+        let glide_retargeted = retargeted.step(act(0)).unwrap();
+        let next = retargeted.state().unwrap();
+        assert_eq!(next.bird_vy, shared.bird_vy + 1.5);
+        assert_eq!(next.bird_y, shared.bird_y + shared.bird_vy + 1.5);
+        assert_eq!(next.pipe_x, shared.pipe_x - 2.0);
+        assert_eq!(next.gap_y, shared.gap_y, "no respawn is due yet");
+        assert_eq!(
+            baseline.state().unwrap().pipe_x,
+            shared.pipe_x - 1.0,
+            "the baseline keeps the default scroll speed"
+        );
+        assert_ne!(
+            glide_baseline.observation.as_slice().unwrap(),
+            glide_retargeted.observation.as_slice().unwrap(),
+            "stronger gravity and a faster scroll must change the next frame"
+        );
+
+        retargeted
+            .set_params_map(&BTreeMap::from([(
+                "flap_velocity".to_string(),
+                InfoValue::F64(-3.5),
+            )]))
+            .unwrap();
+        baseline.step(act(1)).unwrap();
+        retargeted.step(act(1)).unwrap();
+        assert_eq!(baseline.state().unwrap().bird_vy, -2.0);
+        assert_eq!(
+            retargeted.state().unwrap().bird_vy,
+            -3.5,
+            "a flap assigns the new velocity rather than accumulating it"
+        );
+    }
+
+    /// No per-field domain can see that `gap_draw_low + gap_draw_span` leaves the frame, so the
+    /// cross-field check is the only thing standing between the write and an unsolvable level.
+    /// Both doors must refuse it before touching the parameters or the state.
+    #[test]
+    fn a_gap_draw_leaving_the_frame_is_refused_at_both_doors_without_changing_state() {
+        let mut env = env();
+        env.reset_with(ResetOptions::new().with_seed(67)).unwrap();
+        env.step(act(0)).unwrap();
+        let state = env.state();
+        let params = *env.params();
+
+        // Each field is inside its own domain; only their sum is outside the frame.
+        let out_of_frame = BTreeMap::from([
+            ("gap_draw_low".to_string(), InfoValue::F64(10.0)),
+            ("gap_draw_span".to_string(), InfoValue::F64(8.0)),
+        ]);
+        let error = env.set_params_map(&out_of_frame).unwrap_err().to_string();
+        assert!(error.contains("gap_draw_low"), "{error}");
+        assert!(error.contains("outside the 16-unit frame"), "{error}");
+        assert_eq!(*env.params(), params, "a rejected write changes nothing");
+        assert_eq!(
+            env.state(),
+            state,
+            "a rejected write leaves the state alone"
+        );
+
+        let outcome = env.reset_with(ResetOptions::new().with_seed(71).with_info(BTreeMap::from(
+            [("params".to_string(), InfoValue::Map(out_of_frame))],
+        )));
+        let error = match outcome {
+            Ok(_) => panic!("a reset carrying an unsolvable gap draw must be refused"),
+            Err(error) => error.to_string(),
+        };
+        assert!(error.contains("outside the 16-unit frame"), "{error}");
+        assert_eq!(*env.params(), params, "a rejected reset publishes nothing");
+        assert_eq!(env.state(), state, "a rejected reset installs no state");
+    }
+}
+
 #[test]
 fn pendulum_custom_static_bounds_match_spaces_and_initial_state() {
     use gymnasium_core::Space;
