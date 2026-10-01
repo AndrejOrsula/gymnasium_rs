@@ -202,6 +202,12 @@ impl Swarm {
         self.lanes.get(lane).map(|lane| lane.episode_return)
     }
 
+    /// Whether `lane` has not stepped since its episode began, so its frame does not continue the
+    /// one before its last step.
+    pub fn fresh(&self, lane: usize) -> Option<bool> {
+        self.lanes.get(lane).map(|lane| lane.episode_steps == 0)
+    }
+
     /// Step every lane once. Lanes that terminate, or reach the registered episode limit, record
     /// their return and reset before the call returns.
     pub fn step(&mut self, policy: &Policy) -> GymnasiumResult<()> {
@@ -848,6 +854,15 @@ impl WebSwarm {
         self.inner.episode_return(lane as usize).unwrap_or(0.0)
     }
 
+    /// One byte per lane, for the first `max_lanes` lanes: 1 when [`Swarm::fresh`] holds.
+    #[wasm_bindgen(js_name = freshLanes)]
+    pub fn fresh_lanes(&self, max_lanes: u32) -> Vec<u8> {
+        let lanes = self.inner.lanes().min(max_lanes as usize);
+        (0..lanes)
+            .map(|lane| u8::from(self.inner.fresh(lane).unwrap_or(true)))
+            .collect()
+    }
+
     #[wasm_bindgen(js_name = recentReturns)]
     pub fn recent_returns(&self) -> Vec<f32> {
         self.inner.recent_returns().collect()
@@ -1149,6 +1164,22 @@ mod tests {
                 .is_err(),
             "bool fields are not sweepable"
         );
+    }
+
+    #[test]
+    fn lanes_are_fresh_until_their_episode_takes_a_step() {
+        let mut swarm = Swarm::new("mountaincar", 4, 3).unwrap();
+        assert!((0..4).all(|lane| swarm.fresh(lane) == Some(true)));
+        swarm.step(&Policy::Random).unwrap();
+        assert!((0..4).all(|lane| swarm.fresh(lane) == Some(false)));
+        let limit = swarm.max_episode_steps.unwrap();
+        for _ in 1..limit {
+            swarm.step(&Policy::Random).unwrap();
+        }
+        // Random actions never reach MountainCar's flag, so every lane truncates on this step.
+        assert_eq!(swarm.episodes(), 4);
+        assert!((0..4).all(|lane| swarm.fresh(lane) == Some(true)));
+        assert_eq!(swarm.fresh(4), None);
     }
 
     #[test]

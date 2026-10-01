@@ -29,6 +29,9 @@ const VIEW_HINTS = {
 };
 // Lab speeds above this are "max": time-budgeted stepping instead of a real-time multiple.
 const SPEED_REALTIME_MAX = 16;
+// Below this many steps per second, frames are drawn between the last two steps, so a 5 Hz Acrobot
+// moves at the display's rate instead of in visible jumps.
+const SMOOTH_MAX_RATE = 30;
 const TURBO_BUDGET_MS = 10;
 const reducedMotion = window.matchMedia("(prefers-reduced-motion: reduce)").matches;
 // `?still=N`: step the hero wall N frames, paint once and stop (deterministic captures).
@@ -131,6 +134,130 @@ function paintScene(ctx, buf, off, box, alpha) {
   }
   ctx.globalAlpha = 1;
   return off;
+}
+
+// Index just past the end of the scene that starts at `off` in a `Swarm.scenes()` buffer.
+function sceneEnd(buf, off) {
+  const count = buf[off++];
+  for (let p = 0; p < count; p++) {
+    const tag = buf[off++];
+    off += tag === 0 ? 9 : tag === 1 ? 7 : tag === 2 ? 8 : 5 + 2 * buf[off];
+  }
+  return off;
+}
+
+// Whether two scenes hold the same primitives in the same order.
+function sameShape(a, aOff, b, bOff) {
+  const count = a[aOff++];
+  if (count !== b[bOff++]) return false;
+  for (let p = 0; p < count; p++) {
+    const tag = a[aOff++];
+    if (tag !== b[bOff++]) return false;
+    if (tag === 3 && a[aOff] !== b[bOff]) return false;
+    const len = tag === 0 ? 9 : tag === 1 ? 7 : tag === 2 ? 8 : 5 + 2 * a[aOff];
+    aOff += len;
+    bOff += len;
+  }
+  return true;
+}
+
+// Write into `out` the frame `t` of the way from `prev` to `cur`, two `Swarm.scenes()` buffers with
+// the same lane count. A lane whose episode restarted (`fresh`) or whose primitives changed shows
+// `cur`. A line turns about its start at a blended length, and a line start or circle that sits on
+// an earlier line's end in both frames follows that end, so a jointed arm swings instead of
+// shrinking through its chord.
+function blendScenes(prev, cur, t, fresh, out) {
+  const lanes = cur[0];
+  out[0] = lanes;
+  let p = 1;
+  let c = 1;
+  const ends = [];
+  const lerp = (a, b) => a + (b - a) * t;
+  const follow = (px, py, cx, cy) => {
+    for (let i = 0; i < ends.length; i += 6) {
+      if (ends[i] === px && ends[i + 1] === py && ends[i + 2] === cx && ends[i + 3] === cy) return [ends[i + 4], ends[i + 5]];
+    }
+    return [lerp(px, cx), lerp(py, cy)];
+  };
+  for (let lane = 0; lane < lanes; lane++) {
+    const pEnd = sceneEnd(prev, p);
+    const cEnd = sceneEnd(cur, c);
+    if (!fresh || fresh[lane] !== 0 || !sameShape(prev, p, cur, c)) {
+      out.set(cur.subarray(c, cEnd), c);
+      p = pEnd;
+      c = cEnd;
+      continue;
+    }
+    ends.length = 0;
+    const count = cur[c];
+    out[c++] = count;
+    p++;
+    for (let k = 0; k < count; k++) {
+      const tag = cur[c];
+      out[c++] = tag;
+      p++;
+      let n = 0;
+      if (tag === 0) {
+        const [x1, y1] = follow(prev[p], prev[p + 1], cur[c], cur[c + 1]);
+        const pdx = prev[p + 2] - prev[p], pdy = prev[p + 3] - prev[p + 1];
+        const cdx = cur[c + 2] - cur[c], cdy = cur[c + 3] - cur[c + 1];
+        const from = Math.atan2(pdy, pdx);
+        let turn = Math.atan2(cdy, cdx) - from;
+        turn -= 2 * Math.PI * Math.round(turn / (2 * Math.PI));
+        const angle = from + turn * t;
+        const len = lerp(Math.hypot(pdx, pdy), Math.hypot(cdx, cdy));
+        const x2 = x1 + len * Math.cos(angle), y2 = y1 + len * Math.sin(angle);
+        ends.push(prev[p + 2], prev[p + 3], cur[c + 2], cur[c + 3], x2, y2);
+        out[c] = x1;
+        out[c + 1] = y1;
+        out[c + 2] = x2;
+        out[c + 3] = y2;
+        out[c + 4] = lerp(prev[p + 4], cur[c + 4]);
+        n = 5;
+      } else if (tag === 1) {
+        const [x, y] = follow(prev[p], prev[p + 1], cur[c], cur[c + 1]);
+        out[c] = x;
+        out[c + 1] = y;
+        out[c + 2] = lerp(prev[p + 2], cur[c + 2]);
+        n = 3;
+      } else {
+        const fields = tag === 2 ? 4 : 1 + 2 * cur[c];
+        out[c] = cur[c];
+        for (let i = tag === 2 ? 0 : 1; i < fields; i++) out[c + i] = lerp(prev[p + i], cur[c + i]);
+        n = fields;
+      }
+      for (let i = n; i < n + 4; i++) out[c + i] = cur[c + i];
+      p += n + 4;
+      c += n + 4;
+    }
+  }
+}
+
+// Draws a slow swarm between its last two frames. Call `frame` once per display frame with the
+// steps taken and the fraction of the next step already due; it returns the buffer to paint.
+class Smoother {
+  constructor() {
+    this.clear();
+  }
+
+  clear() {
+    this.prev = null;
+    this.last = null;
+  }
+
+  frame(swarm, lanes, steps, t, smooth) {
+    if (!smooth || steps > 1) this.prev = null;
+    else if (steps === 1) {
+      this.prev = this.last;
+      this.fresh = swarm.freshLanes(lanes);
+    }
+    const cur = swarm.scenes(lanes);
+    this.last = cur;
+    if (!this.prev || this.prev[0] !== cur[0]) return cur;
+    if (!this.out || this.out.length < cur.length) this.out = new Float32Array(cur.length);
+    blendScenes(this.prev, cur, Math.min(1, t), this.fresh, this.out);
+    return this.out;
+  }
 }
 
 // Size a canvas to its CSS box at a capped device-pixel ratio; returns [width, height] in CSS px.
@@ -386,6 +513,7 @@ function makeCards() {
       policy: "controller",
       visible: false,
       acc: 0,
+      smoother: new Smoother(),
     };
     const toggle = el.querySelector(".toggle");
     toggle.addEventListener("click", () => {
@@ -393,6 +521,7 @@ function makeCards() {
       toggle.textContent = state.policy;
       toggle.setAttribute("aria-pressed", String(state.policy === "random"));
       swarm.reset();
+      state.smoother.clear();
     });
     el.querySelector(".open").addEventListener("click", () => {
       lab.select(id);
@@ -414,7 +543,7 @@ function makeCards() {
       if (steps > 0) stepSwarm(card.swarm, card.policy, new Float32Array(0), steps);
       const [w, h, ctx] = fitCanvas(card.canvas);
       ctx.clearRect(0, 0, w, h);
-      const buf = card.swarm.scenes(1);
+      const buf = card.smoother.frame(card.swarm, 1, steps, card.acc, card.fps <= SMOOTH_MAX_RATE);
       paintScene(ctx, buf, 1, letterbox(0, 0, w, h, card.aspect, 8), 1);
       card.el.querySelector(".card-return").textContent = card.swarm.episodeReturn(0).toFixed(1);
     }
@@ -443,6 +572,7 @@ const lab = {
   speed: 1,
   spread: 1,
   acc: 0,
+  smoother: new Smoother(),
   keys: new Set(),
   flip: 0,
   visible: false,
@@ -524,7 +654,8 @@ const lab = {
   setSpeed(value) {
     this.speed = Math.min(SPEED_REALTIME_MAX + 1, Math.max(1, Math.round(value) || 1));
     this.turboRate = 0;
-    this.pace = undefined;
+    this.asked = 0;
+    this.done = 0;
     document.getElementById("lab-speed").value = String(this.speed);
     document.getElementById("lab-speed-out").textContent = this.speed > SPEED_REALTIME_MAX ? "max, as fast as your CPU allows" : `${this.speed}× real time`;
   },
@@ -587,7 +718,9 @@ const lab = {
     this.fps = this.swarm.renderFps() || 50;
     this.error = null;
     this.acc = 0;
-    this.pace = undefined;
+    this.asked = 0;
+    this.done = 0;
+    this.smoother.clear();
     document.getElementById("lab-id").textContent = `${ENV_INFO[this.env].title} · ${this.lanes.toLocaleString("en-US")} ${this.lanes > 1 ? "copies" : "copy"}`;
     this.renderParams(this.appliedSpread > 0);
     this.showKeys();
@@ -726,6 +859,7 @@ const lab = {
   tick(dt) {
     if (paused || !this.visible || !this.swarm) return;
     const action = this.policy === "manual" ? this.manualAction() : new Float32Array(0);
+    let done = 0;
     if (this.speed > SPEED_REALTIME_MAX) {
       // Max speed: step in batches for about TURBO_BUDGET_MS of each frame.
       this.acc = 0;
@@ -739,23 +873,25 @@ const lab = {
       // Real time: step what the clock asks for, but never more than REALTIME_BUDGET_MS of a frame.
       // A large batch on a slow machine then runs slower than real time instead of freezing the page.
       this.acc += dt * this.fps * this.speed;
-      const steps = Math.min(64, Math.floor(this.acc));
+      const steps = Math.floor(this.acc);
       this.acc -= steps;
       const start = performance.now();
-      let done = 0;
-      while (done < steps && !this.error && performance.now() - start < REALTIME_BUDGET_MS) {
+      while (done < Math.min(64, steps) && !this.error && performance.now() - start < REALTIME_BUDGET_MS) {
         this.guard(() => stepSwarm(this.swarm, this.policy, action, 1));
         done++;
       }
       if (done < steps) this.acc = 0;
-      const wanted = dt * this.fps;
-      if (wanted > 0) this.pace = 0.9 * (this.pace === undefined ? this.speed : this.pace) + 0.1 * (done / wanted);
+      // Steps the clock asked for against steps taken, decayed per frame: the ratio is exactly 1
+      // while stepping keeps up, however rarely a slow environment steps.
+      this.asked = 0.95 * this.asked + steps;
+      this.done = 0.95 * this.done + done;
     }
     const canvas = document.getElementById("lab-canvas");
     const [w, h, ctx] = fitCanvas(canvas, 1.5);
     const aspect = this.aspect;
     const lanes = this.swarm.lanes();
     const trails = this.view === "trails" && lanes > 1;
+    const smooth = this.speed <= SPEED_REALTIME_MAX && this.fps * this.speed <= SMOOTH_MAX_RATE;
     if (trails) {
       // Long exposure: fade the previous frames instead of clearing them.
       ctx.save();
@@ -780,7 +916,7 @@ const lab = {
           ctx.fillRect((i % cols) * tileW + gap / 2, Math.floor(i / cols) * tileH + gap / 2, tileW - gap, tileH - gap);
         }
       }
-      const buf = this.swarm.scenes(lanes);
+      const buf = this.smoother.frame(this.swarm, lanes, done, this.acc, smooth);
       let off = 1;
       for (let i = 0; i < lanes; i++) {
         const box = letterbox((i % cols) * tileW, Math.floor(i / cols) * tileH, tileW, tileH, aspect, lanes > 1 ? gap + tileW * 0.04 : 16);
@@ -789,7 +925,7 @@ const lab = {
       rate = lanes > 1 ? `${cols} × ${rows} grid` : "one copy";
     } else {
       const shown = Math.min(lanes, GHOST_DRAW_MAX);
-      const buf = this.swarm.scenes(shown);
+      const buf = this.smoother.frame(this.swarm, shown, done, this.acc, smooth);
       const box = letterbox(0, 0, w, h, aspect, 16);
       // Ghost overlay uses plain alpha blending, so dense regions saturate toward the palette
       // colour, never to white. Long exposure adds light instead: busy paths burn in white-hot.
@@ -803,8 +939,8 @@ const lab = {
     }
     if (this.speed > SPEED_REALTIME_MAX) {
       if (this.turboRate) rate += ` · ${formatCount(this.turboRate)} steps/s here`;
-    } else if (this.pace !== undefined && this.pace < this.speed * 0.9) {
-      rate += ` · ${this.pace.toFixed(1)}× real time (CPU-bound)`;
+    } else if (this.asked > 0 && this.done < this.asked * 0.9) {
+      rate += ` · ${((this.speed * this.done) / this.asked).toFixed(1)}× real time (CPU-bound)`;
     }
     document.getElementById("lab-rate").textContent = rate;
     if (this.error) {

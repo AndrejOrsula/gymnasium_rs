@@ -181,6 +181,28 @@ try {
   ]);
   check("the lab opens on 256 Acrobots in a full 16 × 16 grid", labDefault[0] === "acrobot" && /Acrobot · 256 copies/.test(labDefault[1]) && /^16 × 16 grid/.test(labDefault[2]), labDefault.join(" | "));
   await page.locator(".lab").screenshot({ path: join(evidence, "03a-lab-default.png") });
+  // Acrobot steps at 5 Hz in real time: the picture must still change on nearly every display
+  // frame, and the readout must not flicker between frames.
+  const motion = await page.evaluate(() => new Promise((resolve) => {
+    const canvas = document.getElementById("lab-canvas");
+    const ctx = canvas.getContext("2d");
+    const texts = new Set();
+    let last = -1;
+    let changed = 0;
+    let frames = 0;
+    const probe = () => {
+      const data = ctx.getImageData(0, 0, canvas.width, canvas.height).data;
+      let hash = 0;
+      for (let i = 0; i < data.length; i += 7) hash = (Math.imul(hash, 31) + data[i]) | 0;
+      if (frames > 0 && hash !== last) changed++;
+      last = hash;
+      texts.add(document.getElementById("lab-rate").textContent);
+      if (++frames < 60) requestAnimationFrame(probe);
+      else resolve({ changed, frames: frames - 1, texts: [...texts] });
+    };
+    requestAnimationFrame(probe);
+  }));
+  check("5 Hz Acrobots move on every frame under a steady readout", motion.changed >= motion.frames * 0.8 && motion.texts.length === 1, `${motion.changed}/${motion.frames} frames changed; ${motion.texts.join(" | ")}`);
   for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "mountaincarcontinuous", "pointmass"]) {
     await page.selectOption("#lab-env", env);
     await page.waitForTimeout(700);
