@@ -57,9 +57,8 @@
         <div class="hero-copy">
             <p class="kicker"><span class="dot"></span> Rust-first Gymnasium &middot; compiled to WebAssembly</p>
             <h1>Reinforcement-learning environments,<br /><span class="grad">running natively in your browser.</span></h1>
-            <p class="lede">Every simulation on this page is a gymnasium_rs environment, stepped in
-                WebAssembly on your machine and drawn live in your browser &mdash; including the agent
-                that learns in the training section. No server, no video.</p>
+            <p class="lede">Every simulation on this page is a gymnasium_rs environment running in
+                WebAssembly on your machine, including the agent that learns below. No server, no video.</p>
             <div class="cta-row">
                 <a class="btn primary" href="#lab">Open the swarm lab</a>
                 <a class="btn ghost" href="#train">Train an agent with Oniro &rarr;</a>
@@ -79,9 +78,10 @@
         <div class="section-head">
             <p class="eyebrow">01 &middot; The catalog</p>
             <h2>Six native environments, one contract.</h2>
-            <p>Each card runs its own environment from the Rust catalog. The agents here are
-                small hand-written controllers &mdash; a balance law, energy pumping, a PD pull &mdash;
-                not learned policies. Flip a card to random actions to see how hard each task is.</p>
+            <p>Each card runs one environment from the Rust catalog, driven by a small hand-written
+                controller, not a learned policy.</p>
+            <p class="try"><b>Try</b> Press a card's <i>controller</i> button to switch it to random
+                actions and see how hard the task is.</p>
         </div>
         <div class="cards" id="cards"></div>
     </section>
@@ -90,9 +90,10 @@
         <div class="section-head">
             <p class="eyebrow">02 &middot; Swarm lab</p>
             <h2>Thousands of worlds, each with its own physics.</h2>
-            <p>Run up to 4,096 copies of one environment side by side. Give every copy its own
-                gravity, masses and lengths, then watch one controller cope with physics it was never
-                tuned for &mdash; or take the controls yourself.</p>
+            <p>Up to 4,096 copies of one environment, each with its own gravity, masses and lengths,
+                all driven by one controller tuned for the defaults.</p>
+            <p class="try"><b>Try</b> Press <i>New random physics</i>, or set <i>Who acts</i> to
+                <i>You</i> and steer every copy yourself.</p>
         </div>
         <div class="lab">
             <div class="lab-stage">
@@ -152,11 +153,11 @@
         <div class="section-head">
             <p class="eyebrow">03 &middot; Robustness map</p>
             <h2>Where does the controller break?</h2>
-            <p>1,024 environments on a 32 &times; 32 grid: each cell simulates one combination of two
-                physics parameters and scores the controller by its mean episode return. High, bright
-                cells are where it succeeds; low, dark ones are where it breaks. The colour scale
-                stretches from the worst to the best cell found so far. The beacon marks the default
-                physics the controller was tuned for. Drag to orbit, hover or tap a cell to watch it.</p>
+            <p>1,024 environments on a 32 &times; 32 grid. Each cell sets two physics parameters and
+                scores the controller by its mean episode return: high, bright cells succeed; low, dark
+                cells fail. The beacon marks the default physics.</p>
+            <p class="try"><b>Try</b> Drag to orbit, then hover or tap a cell to watch that
+                environment.</p>
         </div>
         <div class="map">
             <div class="map-stage">
@@ -197,11 +198,11 @@
         <div class="section-head">
             <p class="eyebrow">04 &middot; Train with Oniro</p>
             <h2>Watch an agent learn. In this tab.</h2>
-            <p>Oniro is a Rust reinforcement-learning trainer built on Burn that consumes
-                gymnasium_rs directly. Below, it starts a PPO agent from random weights on 16
-                CartPoles, compiled to WebAssembly and trained on your CPU. The learning curve climbs
-                until the status line reads <b class="solved">SOLVED&nbsp;&#10004;&#xFE0E;</b> &mdash; usually
-                within seconds to a minute, depending on your machine.</p>
+            <p>Oniro, a Rust reinforcement-learning trainer built on Burn, trains a PPO agent from
+                random weights on 16 gymnasium_rs CartPoles, in WebAssembly on your CPU.</p>
+            <p class="try"><b>Try</b> Press <i>Start training</i> (wide screens start by themselves).
+                Within about a minute the status line reads
+                <b class="solved">SOLVED&nbsp;&#10004;&#xFE0E;</b>.</p>
         </div>
         <div class="train">
             <div class="train-bar">
