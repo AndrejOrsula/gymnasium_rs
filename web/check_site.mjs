@@ -14,7 +14,7 @@
 // writes OUT.png (web/site/assets/social-card.png is produced this way); no checks run.
 
 import { createServer } from "node:http";
-import { mkdir, readFile, stat, writeFile } from "node:fs/promises";
+import { mkdir, readdir, readFile, stat, writeFile } from "node:fs/promises";
 import { extname, join, normalize, resolve } from "node:path";
 
 const args = process.argv.slice(2);
@@ -173,6 +173,14 @@ try {
 
   // ------------------------------------------------------------ swarm lab
   await page.locator("#lab").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(1500);
+  const labDefault = await page.evaluate(() => [
+    document.getElementById("lab-env").value,
+    document.getElementById("lab-id").textContent,
+    document.getElementById("lab-rate").textContent,
+  ]);
+  check("the lab opens on 256 Acrobots in a full 16 × 16 grid", labDefault[0] === "acrobot" && /Acrobot · 256 copies/.test(labDefault[1]) && /^16 × 16 grid/.test(labDefault[2]), labDefault.join(" | "));
+  await page.locator(".lab").screenshot({ path: join(evidence, "03a-lab-default.png") });
   for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "mountaincarcontinuous", "pointmass"]) {
     await page.selectOption("#lab-env", env);
     await page.waitForTimeout(700);
@@ -181,6 +189,7 @@ try {
     check(`lab runs ${env}`, px > 2000 && params > 0, `${px} px, ${params} params`);
   }
   await page.selectOption("#lab-env", "cartpole");
+  await page.click('#lab-lanes >> text="64"');
   await page.click("#lab-randomize");
   await page.waitForTimeout(1200);
   await page.locator(".lab").screenshot({ path: join(evidence, "03-lab-grid.png") });
@@ -308,12 +317,35 @@ try {
   const mapLink = await page.evaluate(() => location.href);
   check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=wide&policy=controller&view=flat/.test(mapLink), mapLink);
 
-  await page.locator("#train").scrollIntoViewIfNeeded();
-  await page.waitForTimeout(500);
+  // The trainer stage starts its first preset by itself once it is on screen (desktop widths),
+  // and the page's own simulations pause only while it is visible.
+  await page.locator("#oniro-frame").scrollIntoViewIfNeeded();
+  await page.waitForFunction(() => window.__oniro.running(), null, { timeout: 10000 }).catch(() => {});
+  const trainState = await page.evaluate(() => ({ src: window.__oniro.src(), paused: document.body.classList.contains("paused") }));
+  check(
+    "the trainer starts PPO on CartPole when it scrolls into view and pauses the page",
+    /oniro\/\?algo=ppo&env=cartpole&seed=1&iters=400&envs=16&lanes=16&go=1$/.test(trainState.src ?? "") && trainState.paused,
+    JSON.stringify(trainState),
+  );
+  await page.waitForFunction(() => document.getElementById("oniro-iframe").contentDocument?.readyState === "complete", null, { timeout: 30000 });
+  // The same-origin trainer shares this page's main thread, so wait for its run to finish before
+  // driving the page again (slow CI runners are still training after 20 s).
+  const trainStart = Date.now();
+  const complete = () => log.find((l) => /run complete: iterations=400/.test(l));
+  while (!complete() && Date.now() - trainStart < 180000) await page.waitForTimeout(1000);
+  await page.waitForTimeout(1500);
   await page.screenshot({ path: join(evidence, "06-train.png") });
+  const started = log.find((l) => /run started: algo=ppo env=cartpole seed=1 iterations=400 envs=16/.test(l));
+  check("the embedded trainer accepted the PPO preset", Boolean(started), started ?? log.filter((l) => /oniro|autostart/i.test(l)).slice(-3).join(" | "));
+  check("the embedded PPO run completes its 400 updates", Boolean(complete()), `${((Date.now() - trainStart) / 1000).toFixed(0)} s`);
   await page.locator("#code").scrollIntoViewIfNeeded();
+  await page.waitForTimeout(300);
   await page.screenshot({ path: join(evidence, "07-code.png") });
-  check("landing page has no console errors or failed requests", faults(log).length === 0, faults(log).join(" | "));
+  const resumed = await page.evaluate(() => !document.body.classList.contains("paused"));
+  check("the page resumes once the trainer scrolls out of view", resumed);
+  // The embedded CPU trainer's WebGPU badge probe may log adapter failures under software rendering.
+  const landingFaults = faults(log).filter((l) => !/WebGPU|webgpu|adapter/i.test(l));
+  check("landing page has no console errors or failed requests", landingFaults.length === 0, landingFaults.join(" | "));
   const leftovers = await page.evaluate(() => ({
     stack: document.querySelectorAll(".stack, .layer").length,
     hints: [...document.querySelectorAll("#lab-policy-hint, #lab-view-hint")].map((e) => e.textContent.trim().length),
@@ -387,19 +419,38 @@ try {
   const overflow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   check("mobile layout has no horizontal overflow", overflow <= 1, `${overflow}px`);
   await mobile.screenshot({ path: join(evidence, "08-mobile.png") });
+  await mobile.locator("#oniro-frame").scrollIntoViewIfNeeded();
+  await mobile.waitForTimeout(500);
+  const mobileTrainer = await mobile.evaluate(() => ({ running: window.__oniro.running(), poster: !document.getElementById("oniro-poster").hidden }));
+  check("small screens wait for the Start button instead of loading the trainer", !mobileTrainer.running && mobileTrainer.poster, JSON.stringify(mobileTrainer));
+  await mobile.screenshot({ path: join(evidence, "08b-mobile-train.png") });
   check("mobile page has no errors", faults(mlog).length === 0, faults(mlog).join(" | "));
   await mobile.close();
 
   // ------------------------------------------------------------ Oniro CPU playground
   const oniro = await browser.newPage({ viewport: { width: 1440, height: 900 } });
   const olog = watch(oniro, "oniro");
-  const oresp = await oniro.goto(origin + BASE + "oniro/?algo=ppo&env=cartpole&seed=1&go=1", { waitUntil: "load" });
+  const oresp = await oniro.goto(origin + BASE + "oniro/", { waitUntil: "load" });
   check("Oniro CPU playground responds 200", oresp?.status() === 200, String(oresp?.status()));
-  await oniro.waitForTimeout(20000);
-  await oniro.screenshot({ path: join(evidence, "09-oniro-cpu.png") });
+  // Every one-click preset must be accepted exactly (a rejected link trains nothing and logs nothing).
+  const presets = await page.evaluate(() => window.__oniro.presets);
+  const accepted = [];
+  for (const [i, query] of presets.entries()) {
+    const params = new URLSearchParams(query);
+    await oniro.goto(origin + BASE + `oniro/?${query}`, { waitUntil: "load" });
+    await oniro.waitForTimeout(i === 0 ? 20000 : 6000);
+    if (i === 0) await oniro.screenshot({ path: join(evidence, "09-oniro-cpu.png") });
+    const want = `run started: algo=${params.get("algo")} env=${params.get("env")} seed=${params.get("seed")}`;
+    accepted.push([query, olog.some((l) => l.includes(want) && l.includes("envs=16"))]);
+  }
+  check("every CPU preset starts a run", presets.length === 3 && accepted.every(([, ok]) => ok), JSON.stringify(accepted));
   const ofaults = faults(olog).filter((l) => !/WebGPU|webgpu|adapter/i.test(l));
   check("Oniro CPU playground trains without faults", ofaults.length === 0, ofaults.join(" | "));
   await oniro.close();
+  // The poster quotes the trainer's download size.
+  const wasmFiles = (await readdir(join(siteDir, "oniro"))).filter((f) => f.endsWith("_bg.wasm"));
+  const wasmMb = wasmFiles.length === 1 ? (await stat(join(siteDir, "oniro", wasmFiles[0]))).size / 2 ** 20 : 0;
+  check("the trainer download matches the 8 MB the page quotes", wasmMb >= 7.5 && wasmMb < 8.5, `${wasmMb.toFixed(2)} MiB`);
 
   // ------------------------------------------------------------ Oniro WebGPU playground
   const gpu = await browser.newPage({ viewport: { width: 1440, height: 900 } });

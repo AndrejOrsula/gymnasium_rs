@@ -196,37 +196,55 @@
     <section id="train" class="section">
         <div class="section-head">
             <p class="eyebrow">04 &middot; Train with Oniro</p>
-            <h2>Now learn it. In the same tab.</h2>
-            <p>Oniro is a Rust reinforcement-learning trainer built on Burn that
-                consumes gymnasium_rs directly. Its playgrounds train REINFORCE, PPO, SAC, a Dreamer-style
-                world model and TD-MPC2 in WebAssembly &mdash; on the CPU, or entirely on the GPU through
-                WebGPU. Pick a preset to start training right here.</p>
+            <h2>Watch an agent learn. In this tab.</h2>
+            <p>Oniro is a Rust reinforcement-learning trainer built on Burn that consumes
+                gymnasium_rs directly. Below, it starts a PPO agent from random weights on 16
+                CartPoles, compiled to WebAssembly and trained on your CPU. The learning curve climbs
+                until the status line reads <b class="solved">SOLVED&nbsp;&#10003;</b> &mdash; usually
+                within seconds to a minute, depending on your machine.</p>
         </div>
-        <div class="tiers">
-            <article class="tier">
-                <header><span class="chip">CPU tier</span><span class="chip dim">seeded runs</span></header>
-                <h3>Train on your CPU</h3>
-                <p>Seeded, deterministic training: rerun a preset with the same seed and the same
-                    learning curve comes back.</p>
-                <div class="presets" id="cpu-presets"></div>
-            </article>
-            <article class="tier gpu">
-                <header><span class="chip hot">WebGPU tier</span><span class="chip dim" id="gpu-state">checking adapter&hellip;</span></header>
-                <h3>Train GPU-resident</h3>
-                <p>The environments and the learning both run on your graphics card, so no data has to
-                    travel back to the CPU between steps. Needs a browser with WebGPU and a real GPU.</p>
-                <div class="presets"><button class="btn small primary" id="gpu-launch" type="button">Launch WebGPU playground</button></div>
-            </article>
-        </div>
-        <div class="oniro-frame" id="oniro-frame" hidden>
-            <div class="frame-bar">
-                <span id="oniro-title">Oniro playground</span>
-                <span class="frame-actions">
-                    <a id="oniro-open" href="oniro/" target="_blank" rel="noopener">Open full screen &#8599;</a>
-                    <button class="btn small ghost" id="oniro-close" type="button">Close</button>
-                </span>
+        <div class="train">
+            <div class="train-bar">
+                <div class="field">Experiment
+                    <div class="seg" id="train-preset" role="radiogroup" aria-label="Training experiment"></div>
+                    <p class="hint" id="train-hint"></p>
+                </div>
+                <span class="chip dim">seeded &middot; same seed, same curve</span>
             </div>
-            <iframe id="oniro-iframe" title="Oniro training playground" allow="fullscreen"></iframe>
+            <div class="oniro-frame" id="oniro-frame">
+                <div class="frame-bar">
+                    <span id="oniro-title">Oniro playground</span>
+                    <span class="frame-actions">
+                        <button class="btn small ghost" id="oniro-restart" type="button" hidden>Restart</button>
+                        <a id="oniro-open" href="oniro/" target="_blank" rel="noopener">Open full screen &#8599;</a>
+                    </span>
+                </div>
+                <div class="frame-body">
+                    <iframe id="oniro-iframe" title="Oniro training playground" allow="fullscreen" hidden></iframe>
+                    <div class="frame-poster" id="oniro-poster">
+                        <button class="btn primary play" id="oniro-start" type="button"><span aria-hidden="true">&#9654;</span> <span id="oniro-start-label">Start training</span></button>
+                        <p class="muted">Loads Oniro's 8&nbsp;MB WebAssembly trainer. The rest of this page pauses while
+                            the trainer is on screen, so it gets your whole CPU.</p>
+                    </div>
+                </div>
+            </div>
+            <div class="tiers">
+                <article class="tier">
+                    <header><span class="chip">CPU tier</span><span class="chip dim">all algorithms</span></header>
+                    <h3>Try other algorithms</h3>
+                    <p>The full playground also offers SAC, TD-MPC2 and a Dreamer-style world model, and
+                        lets you set the seed, iterations and number of environments. The model-based
+                        algorithms are heavy for a browser CPU: expect a minute or more per update.</p>
+                    <div class="presets"><a class="btn small ghost" href="oniro/" target="_blank" rel="noopener">Open the CPU playground &#8599;</a></div>
+                </article>
+                <article class="tier gpu">
+                    <header><span class="chip hot">WebGPU tier</span><span class="chip dim" id="gpu-state">checking adapter&hellip;</span></header>
+                    <h3>Train GPU-resident</h3>
+                    <p>The environments and the learning both run on your graphics card, so no data has to
+                        travel back to the CPU between steps. Needs a browser with WebGPU and a real GPU.</p>
+                    <div class="presets"><button class="btn small primary" id="gpu-launch" type="button">Launch WebGPU playground</button></div>
+                </article>
+            </div>
         </div>
     </section>
 

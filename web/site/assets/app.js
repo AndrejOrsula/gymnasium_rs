@@ -434,8 +434,10 @@ const KEYMAP = {
 
 const lab = {
   swarm: null,
-  env: "cartpole",
-  lanes: 64,
+  // Acrobot fills a square 16 x 16 grid with constant motion: the controller pumps energy, reaches
+  // the bar and resets, so every copy keeps swinging.
+  env: "acrobot",
+  lanes: 256,
   policy: "controller",
   view: "grid",
   speed: 1,
@@ -458,6 +460,7 @@ const lab = {
       opt.textContent = ENV_INFO[id].title;
       envSel.appendChild(opt);
     }
+    envSel.value = this.env;
     envSel.addEventListener("change", () => this.select(envSel.value));
     this.lanesSeg = segmented("lab-lanes", LANE_CHOICES.map((n) => [String(n), n.toLocaleString("en-US")]), String(this.lanes), (v) => {
       this.lanes = Number(v);
@@ -1512,42 +1515,101 @@ const share = {
 
 // ---------------------------------------------------------------- Oniro
 
+// One-click CPU runs. Each reaches Oniro's SOLVED bar with seed 1 and keeps the playground
+// responsive (headless check, October 1). SAC, TD-MPC2 and Dreamer are left to the full playground
+// because they need a minute or more per update on a browser CPU; REINFORCE on CartPole stalls
+// frames for seconds while training, and PPO on Acrobot shows four lanes because its 16-lane
+// display slows down after the run ends.
 const CPU_PRESETS = [
-  ["ppo", "cartpole", "PPO · CartPole"],
-  ["sac", "pendulum", "SAC · Pendulum"],
-  ["reinforce", "cartpole", "REINFORCE · CartPole"],
-  ["tdmpc2", "pendulum", "TD-MPC2 · Pendulum"],
-  ["dreamer", "cartpole", "Dreamer · CartPole"],
+  {
+    id: "ppo-cartpole",
+    label: "PPO · CartPole",
+    query: "algo=ppo&env=cartpole&seed=1&iters=400&envs=16&lanes=16&go=1",
+    hint: "Proximal policy optimization learns to balance 16 poles at once: 400 updates, usually solved within a minute.",
+  },
+  {
+    id: "ppo-acrobot",
+    label: "PPO · Acrobot",
+    query: "algo=ppo&env=acrobot&seed=1&iters=400&envs=16&lanes=4&go=1",
+    hint: "The same algorithm learns to swing a two-link arm above the bar from 16 environments (4 shown): usually solved within a minute.",
+  },
+  {
+    id: "reinforce-acrobot",
+    label: "REINFORCE · Acrobot",
+    query: "algo=reinforce&env=acrobot&seed=1&envs=16&lanes=16&go=1",
+    hint: "The simplest policy gradient on the same task: 200 updates, usually solved within a minute.",
+  },
 ];
+// The trainer starts by itself the first time its stage scrolls into view, except on small
+// screens, data-saver connections and still captures, where it waits for the Start button.
+const ONIRO_AUTOSTART = !STILL_FRAMES && !(navigator.connection && navigator.connection.saveData) && window.matchMedia("(min-width: 900px)").matches;
 
 function makeOniro() {
   const frame = document.getElementById("oniro-frame");
   const iframe = document.getElementById("oniro-iframe");
+  const poster = document.getElementById("oniro-poster");
+  const restart = document.getElementById("oniro-restart");
+  const hint = document.getElementById("train-hint");
+  let preset = CPU_PRESETS[0];
+  let running = false;
+  let onScreen = false;
+  let autostarted = false;
+  // The page's own simulations pause only while a running trainer is on screen.
+  const syncPause = () => {
+    paused = running && onScreen;
+    document.body.classList.toggle("paused", paused);
+  };
+  let last = null;
   const open = (src, title) => {
+    last = { src, title };
     iframe.src = src;
+    iframe.hidden = false;
+    poster.hidden = true;
+    restart.hidden = false;
     document.getElementById("oniro-title").textContent = title;
     document.getElementById("oniro-open").href = src;
-    frame.hidden = false;
-    paused = true;
-    document.body.classList.add("paused");
-    frame.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
+    running = true;
+    syncPause();
   };
-  const host = document.getElementById("cpu-presets");
-  for (const [algo, env, label] of CPU_PRESETS) {
-    const b = document.createElement("button");
-    b.type = "button";
-    b.className = "btn small ghost";
-    b.textContent = label;
-    b.addEventListener("click", () => open(`oniro/?algo=${algo}&env=${env}&seed=1&go=1`, `Oniro CPU playground — ${label}`));
-    host.appendChild(b);
-  }
-  document.getElementById("gpu-launch").addEventListener("click", () => open("oniro-gpu/", "Oniro WebGPU playground"));
-  document.getElementById("oniro-close").addEventListener("click", () => {
-    iframe.src = "about:blank";
-    frame.hidden = true;
-    paused = false;
-    document.body.classList.remove("paused");
+  const startPreset = () => open(`oniro/?${preset.query}`, `Oniro CPU playground — ${preset.label}`);
+  const showPreset = () => {
+    hint.textContent = preset.hint;
+    document.getElementById("oniro-start-label").textContent = `Train ${preset.label}`;
+    if (!running) {
+      document.getElementById("oniro-title").textContent = `Oniro CPU playground — ${preset.label}`;
+      document.getElementById("oniro-open").href = `oniro/?${preset.query}`;
+    }
+  };
+  segmented(
+    "train-preset",
+    CPU_PRESETS.map((p) => [p.id, p.label]),
+    preset.id,
+    (id) => {
+      preset = CPU_PRESETS.find((p) => p.id === id);
+      showPreset();
+      startPreset();
+    },
+  );
+  showPreset();
+  document.getElementById("oniro-start").addEventListener("click", startPreset);
+  restart.addEventListener("click", () => open(last.src, last.title));
+  document.getElementById("gpu-launch").addEventListener("click", () => {
+    open("oniro-gpu/", "Oniro WebGPU playground");
+    frame.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
   });
+  new IntersectionObserver(
+    (entries) => {
+      onScreen = entries.some((e) => e.isIntersecting);
+      if (onScreen && ONIRO_AUTOSTART && !autostarted && !running) {
+        autostarted = true;
+        startPreset();
+      }
+      syncPause();
+    },
+    { threshold: 0.35 },
+  ).observe(frame);
+  // Read-only handle for the headless site check.
+  window.__oniro = { running: () => running, src: () => iframe.getAttribute("src"), presets: CPU_PRESETS.map((p) => p.query) };
   const state = document.getElementById("gpu-state");
   if (!("gpu" in navigator)) {
     state.textContent = "WebGPU unavailable in this browser";
