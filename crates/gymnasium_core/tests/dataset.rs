@@ -1488,6 +1488,53 @@ fn arrow_writer_emits_experimental_schema_metadata_and_rows() {
 
 #[test]
 #[cfg(feature = "arrow")]
+fn arrow_writer_closes_after_a_failed_write_so_finish_cannot_complete_a_torn_file() {
+    use std::{cell::Cell, rc::Rc};
+
+    struct FailWhenArmed {
+        bytes: Vec<u8>,
+        armed: Rc<Cell<bool>>,
+    }
+    impl std::io::Write for FailWhenArmed {
+        fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+            if self.armed.get() {
+                return Err(std::io::Error::other("injected write failure"));
+            }
+            self.bytes.extend_from_slice(buf);
+            Ok(buf.len())
+        }
+        fn flush(&mut self) -> std::io::Result<()> {
+            Ok(())
+        }
+    }
+
+    let mut recorder = ScalarTrajectoryRecorder::<CounterEnv>::new(RecorderOptions::new());
+    recorder
+        .record_reset(&observation(&[0.0]), &Info::new())
+        .unwrap();
+    let batch = recorder.into_trajectory_batch(DatasetMetadata::new("torn", "rs/test"));
+    let armed = Rc::new(Cell::new(false));
+    let output = FailWhenArmed {
+        bytes: Vec::new(),
+        armed: Rc::clone(&armed),
+    };
+    let mut writer = ArrowIpcTrajectoryWriter::new(output, &batch).unwrap();
+    writer.write_batch(&batch).unwrap();
+
+    armed.set(true);
+    writer.write_batch(&batch).unwrap_err();
+    // The output recovers, but the failed batch may have left a partial block.
+    armed.set(false);
+    let error = writer.write_batch(&batch).unwrap_err();
+    assert!(
+        error.to_string().contains("after the writer finished"),
+        "{error}"
+    );
+    writer.finish().unwrap_err();
+}
+
+#[test]
+#[cfg(feature = "arrow")]
 fn arrow_writer_rejects_metadata_drift_after_header_creation() {
     let metadata = DatasetMetadata::new("same", "rs/test/same").with_tag("variant", "first");
     let first = TrajectoryBatch::<f32, usize, f32>::new(metadata.clone(), Vec::new());
@@ -2034,6 +2081,32 @@ fn jsonl_reader_rejects_structurally_invalid_episodes_at_ingress_with_line_numbe
     let error = reader.next_batch::<f64, f64, f64>().unwrap_err();
     assert!(error.to_string().contains("line 2"), "{error}");
     assert!(error.to_string().contains("2 element(s)"), "{error}");
+}
+
+#[test]
+fn jsonl_reader_refuses_positional_array_structs_that_would_skip_path_limits() {
+    use std::io::Cursor;
+
+    let limits = gymnasium_core::DatasetLimits::default()
+        .with_max_transitions_per_episode(1)
+        .with_max_tensor_elements(2);
+    let transition = r#"[[[1],[0]],[[5],[1,2,3,4,5]],1.0,false,false,null,{"values":{}}]"#;
+    let payloads = [
+        // The whole episode payload written positionally.
+        format!(
+            r#"[null,"none",{{"observation":[[5],[1,2,3,4,5]],"info":{{"values":{{}}}}}},[{transition},{transition},{transition}]]"#
+        ),
+        // Only one transition written positionally.
+        format!(
+            r#"{{"worker_index":null,"auto_reset_mode":"none","reset":{{"observation":{{"shape":[1],"values":[0.0]}},"info":{{"values":{{}}}}}},"transitions":[{transition}]}}"#
+        ),
+    ];
+    for payload in payloads {
+        let input = format!("{{\"type\":\"episode\",\"payload\":{payload}}}\n");
+        let mut reader = JsonlTrajectoryReader::new_with_limits(Cursor::new(input), limits);
+        let error = reader.next_batch::<f64, f64, f64>().unwrap_err();
+        assert!(error.to_string().contains("found an array"), "{error}");
+    }
 }
 
 #[test]
@@ -3093,4 +3166,67 @@ mod arrow_ingress {
             std::fs::remove_file(path).unwrap();
         }
     }
+}
+
+/// Path selection names leaves: a value that only lies above a selected path is not kept whole,
+/// and a map reached only on the way to a missing leaf is dropped.
+#[test]
+fn info_key_paths_keep_only_the_selected_leaves() {
+    let mut info = Info::new();
+    info.insert("episode", InfoValue::U64(42));
+    info.insert(
+        "history",
+        InfoValue::List(vec![
+            InfoValue::F64(1.0),
+            InfoValue::String("secret".to_string()),
+        ]),
+    );
+    info.insert(
+        "stats",
+        InfoValue::Map(
+            [("other".to_string(), InfoValue::U64(1))]
+                .into_iter()
+                .collect(),
+        ),
+    );
+    let filtered =
+        InfoFilter::key_paths(["episode.length", "history.last", "stats.missing"]).filter(&info);
+    assert!(filtered.is_empty(), "{filtered:?}");
+
+    let filtered = InfoFilter::key_paths(["stats"]).filter(&info);
+    assert!(
+        filtered.is_empty(),
+        "a listed map is not a subtree: {filtered:?}"
+    );
+
+    let filtered = InfoFilter::key_paths(["episode", "stats.other"]).filter(&info);
+    assert_eq!(filtered.get("episode"), Some(&InfoValue::U64(42)));
+    assert!(filtered.get("history").is_none());
+    assert_eq!(
+        filtered.get("stats"),
+        Some(&InfoValue::Map(
+            [("other".to_string(), InfoValue::U64(1))]
+                .into_iter()
+                .collect()
+        ))
+    );
+}
+
+/// A batch loaded through plain `serde` is held to the same schema version as the readers.
+#[test]
+fn deserializing_a_batch_refuses_an_unsupported_schema_version() {
+    let batch: TrajectoryBatch<f32, usize, f32> =
+        TrajectoryBatch::new(DatasetMetadata::new("valid", "rs/test"), Vec::new());
+    let mut value = serde_json::to_value(&batch).unwrap();
+    let round_trip: TrajectoryBatch<f32, usize, f32> =
+        serde_json::from_value(value.clone()).unwrap();
+    assert_eq!(round_trip, batch);
+    value["metadata"]["schema_version"] = serde_json::json!(DATASET_SCHEMA_VERSION + 1);
+    let error = serde_json::from_value::<TrajectoryBatch<f32, usize, f32>>(value).unwrap_err();
+    assert!(
+        error
+            .to_string()
+            .contains("Unsupported dataset schema version"),
+        "{error}"
+    );
 }

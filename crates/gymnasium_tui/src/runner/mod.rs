@@ -234,6 +234,12 @@ impl RunnerState {
             redraw: true,
             ..ActionEffect::default()
         };
+        // A diagnostic answers the key that raised it; the next key supersedes
+        // it, so a footer warning never outlives its cause. A resize only
+        // redraws the same state, so it keeps the warning on screen.
+        if action != RunnerAction::Resize {
+            self.diagnostic = None;
+        }
         match action {
             RunnerAction::Quit => effect.command = AppCommand::Quit,
             RunnerAction::TogglePause => {
@@ -272,7 +278,7 @@ impl RunnerState {
                 RunnerMode::Scalar => effect.command = AppCommand::AddTile,
                 RunnerMode::Vector => {
                     self.diagnostic = Some(format!(
-                        "vector width fixed at {tile_count}; restart with --count to change it"
+                        "vector width is fixed at {tile_count} for this session"
                     ));
                 }
             },
@@ -283,7 +289,7 @@ impl RunnerState {
                 }
                 RunnerMode::Vector => {
                     self.diagnostic = Some(format!(
-                        "vector width fixed at {tile_count}; restart with --count to change it"
+                        "vector width is fixed at {tile_count} for this session"
                     ));
                 }
             },
@@ -438,6 +444,21 @@ mod tests {
         let mut app = RestoreAwareApp::new(ops);
 
         assert!(!app.service().unwrap());
+    }
+
+    #[test]
+    fn a_footer_diagnostic_clears_on_the_next_action() {
+        let mut state = RunnerState::new(1, 0);
+        let _ = state.apply(RunnerAction::StepOnce, RunnerMode::Scalar, 1);
+        assert_eq!(state.status(), Some("pause before single-stepping"));
+
+        let _ = state.apply(RunnerAction::Resize, RunnerMode::Scalar, 1);
+        assert_eq!(state.status(), Some("pause before single-stepping"));
+        let _ = state.apply(RunnerAction::TogglePause, RunnerMode::Scalar, 1);
+        assert_eq!(state.status(), None);
+        let effect = state.apply(RunnerAction::StepOnce, RunnerMode::Scalar, 1);
+        assert!(effect.should_step());
+        assert_eq!(state.status(), None);
     }
 
     #[test]

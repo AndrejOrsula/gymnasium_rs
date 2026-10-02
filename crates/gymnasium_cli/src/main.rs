@@ -86,7 +86,9 @@ fn report_parse_error(error: clap::Error) -> ExitCode {
 }
 
 fn sanitized_parse_error(error: &clap::Error) -> String {
-    formatting::escape_terminal_text(&error.render().to_string())
+    // Clap lays out errors and auto-shown help over several lines. Keep those
+    // line breaks and escape every other control a hostile value could carry.
+    formatting::escape_terminal_text_preserving_newlines(&error.render().to_string())
 }
 
 #[derive(Parser, Debug)]
@@ -1003,8 +1005,21 @@ mod tests {
             "rendered parser error lost the escaped value: {rendered:?}"
         );
         assert!(
-            rendered.chars().all(|character| !character.is_control()),
+            rendered
+                .chars()
+                .all(|character| character == '\n' || !character.is_control()),
             "parser error contains an unsafe terminal control: {rendered:?}"
         );
+    }
+
+    #[test]
+    fn clap_errors_keep_their_line_layout() {
+        let error = Args::try_parse_from(["gymnasium", "--frobnicate"])
+            .expect_err("an unknown flag must be rejected");
+        let rendered = sanitized_parse_error(&error);
+
+        assert!(rendered.contains("\n\nUsage: "), "{rendered:?}");
+        assert!(rendered.ends_with('\n'), "{rendered:?}");
+        assert!(!rendered.contains("\\n"), "{rendered:?}");
     }
 }

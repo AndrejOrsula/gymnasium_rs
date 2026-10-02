@@ -352,3 +352,141 @@ fn a_resident_row_constructs_from_the_catalog_with_an_override_map() {
     };
     assert!(unknown.to_string().contains("nope"), "{unknown}");
 }
+
+/// Opting out of the registered `TimeLimit` builds the same environment without the cap, for a
+/// caller such as the Gymnasium adapter that applies its own; the spec still reports the cap.
+#[test]
+fn a_config_without_the_time_limit_omits_only_the_registered_cap() {
+    let catalog = catalog();
+    let steps_until_truncated = |cfg: NativeEnvConfig| -> Option<usize> {
+        let mut env = catalog.make_continuous(cfg).expect("Pendulum");
+        assert_eq!(env.spec().max_episode_steps(), Some(200));
+        env.reset().expect("reset");
+        (1..=400).find(|_| {
+            let action = env.continuous_action(0.0).expect("zero torque");
+            env.step(action).expect("step").truncated
+        })
+    };
+    let id = "rs/classic_control/pendulum";
+    assert_eq!(steps_until_truncated(NativeEnvConfig::new(id)), Some(200));
+    assert_eq!(
+        steps_until_truncated(NativeEnvConfig::new(id).without_time_limit()),
+        None
+    );
+}
+
+fn disposition_of(error: &gymnasium_core::GymnasiumError) -> gymnasium_core::MutationDisposition {
+    match error {
+        gymnasium_core::GymnasiumError::EnvironmentOperationError { disposition, .. } => {
+            *disposition
+        }
+        other => panic!("expected a labelled environment operation error, got {other}"),
+    }
+}
+
+/// An erased handle reports its lifecycle before judging the request: a closed environment says
+/// `Closed` to a malformed action and to a parameter write, and a refused write on a live one
+/// says `Unchanged`.
+#[test]
+fn an_erased_handle_reports_its_lifecycle_before_refusing_a_request() {
+    use gymnasium_core::MutationDisposition;
+
+    let catalog = catalog();
+    let mut discrete = catalog
+        .make_discrete(NativeEnvConfig::new("rs/classic_control/cartpole").with_seed(3))
+        .expect("CartPole");
+    discrete.reset().expect("reset");
+    let refused = discrete
+        .set_params_map(&BTreeMap::from([(
+            "gravity".to_string(),
+            InfoValue::F64(-1.0),
+        )]))
+        .unwrap_err();
+    assert_eq!(disposition_of(&refused), MutationDisposition::Unchanged);
+    let refused = discrete.set_params_text("tau=0.5").unwrap_err();
+    assert_eq!(disposition_of(&refused), MutationDisposition::Unchanged);
+    discrete
+        .step(discrete.discrete_action(1).expect("action"))
+        .expect("a refused write leaves the environment usable");
+    let bad_action = discrete
+        .discrete_action(7)
+        .expect("an unchecked action value");
+    discrete.close().expect("close");
+    let Err(error) = discrete.step(bad_action) else {
+        panic!("a closed environment stepped");
+    };
+    assert_eq!(disposition_of(&error), MutationDisposition::Closed);
+    let error = discrete
+        .set_params_map(&BTreeMap::from([(
+            "gravity".to_string(),
+            InfoValue::F64(3.0),
+        )]))
+        .unwrap_err();
+    assert_eq!(disposition_of(&error), MutationDisposition::Closed);
+    assert_eq!(
+        discrete.params_map().get("gravity"),
+        Some(&InfoValue::F64(9.8))
+    );
+
+    let mut continuous = catalog
+        .make_continuous(NativeEnvConfig::new("rs/classic_control/pendulum"))
+        .expect("Pendulum");
+    continuous.reset().expect("reset");
+    continuous.close().expect("close");
+    let nan = continuous
+        .continuous_action(f32::NAN)
+        .expect("an unchecked action value");
+    let Err(error) = continuous.step(nan) else {
+        panic!("a closed environment stepped");
+    };
+    assert_eq!(disposition_of(&error), MutationDisposition::Closed);
+    let error = continuous.set_params_text("mass=2.0").unwrap_err();
+    assert_eq!(disposition_of(&error), MutationDisposition::Closed);
+    assert_eq!(
+        continuous.params_map().get("mass"),
+        Some(&InfoValue::F64(1.0))
+    );
+}
+
+/// A poisoned erased handle, not only a closed one, reports its own lifecycle to a malformed
+/// action instead of refusing it as `Unchanged`.
+#[test]
+fn a_poisoned_erased_handle_reports_its_state_before_refusing_an_action() {
+    use gymnasium_core::{MutationDisposition, ResetOptions};
+
+    let catalog = catalog();
+    let mut discrete = catalog
+        .make_discrete(NativeEnvConfig::new("rs/classic_control/cartpole").with_seed(3))
+        .expect("CartPole");
+    // The largest f32-representable pole velocity overflows the next state, a provider failure.
+    discrete
+        .reset_with(ResetOptions::new().with_initial_state(vec![
+            0.0,
+            0.0,
+            0.1,
+            f64::from(f32::MAX),
+        ]))
+        .expect("an f32-representable initial state is admitted");
+    let Err(error) = discrete.step(discrete.discrete_action(1).expect("action")) else {
+        panic!("CartPole published a non-finite state");
+    };
+    assert_eq!(disposition_of(&error), MutationDisposition::ProviderUnknown);
+
+    let bad_action = discrete
+        .discrete_action(7)
+        .expect("an unchecked action value");
+    let Err(error) = discrete.step(bad_action) else {
+        panic!("a poisoned environment stepped");
+    };
+    assert_ne!(
+        disposition_of(&error),
+        MutationDisposition::Unchanged,
+        "a poisoned environment must not report a refused action as leaving it usable: {error}"
+    );
+    discrete
+        .reset()
+        .expect("a full reset recovers the environment");
+    discrete
+        .step(discrete.discrete_action(1).expect("action"))
+        .expect("the recovered environment steps");
+}

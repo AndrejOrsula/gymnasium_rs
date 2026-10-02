@@ -11,7 +11,9 @@ use crate::{
 /// The wrapper accepts the full input domain of the inner action space and clamps each value
 /// before stepping. When that space provides [`Space::unbounded_like`], the wrapper publishes its
 /// unbounded counterpart so accepted out-of-bounds inputs are represented accurately; spaces
-/// without such a counterpart remain unchanged.
+/// without such a counterpart remain unchanged. An unbounded box checks membership but cannot be
+/// sampled, unlike Gymnasium's, which samples a normal distribution: a random policy samples
+/// the inner environment's action space instead.
 pub struct ActionClipping<T: PartialOrd + Copy> {
     /// Minimum value for each action.
     min: T,

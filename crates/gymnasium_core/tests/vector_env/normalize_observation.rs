@@ -525,3 +525,30 @@ fn vector_normalize_observation_normalizes_every_lane_with_the_same_post_batch_s
         "lane 0 must not be normalized with statistics that saw only its own row"
     );
 }
+
+/// A masked reset returns the kept lanes' cached observations. Those rows were counted when they
+/// were first observed, so only the lanes the reset touched may update the statistics; an
+/// all-false mask is a no-op for them too.
+#[test]
+fn vector_normalize_observation_counts_only_the_lanes_a_masked_reset_touched() {
+    let mut wrapped = WrappedVectorEnv::new(
+        split_env(10, 10, VectorAutoResetMode::Disabled),
+        VectorNormalizeObservation::new(),
+    );
+    wrapped.reset(VectorResetOptions::new()).unwrap();
+    assert_eq!(wrapped.wrapper.count(), 2);
+
+    wrapped
+        .reset(VectorResetOptions::new().with_reset_mask(vec![true, false]))
+        .unwrap();
+    assert_eq!(wrapped.wrapper.count(), 3);
+
+    wrapped
+        .reset(VectorResetOptions::new().with_reset_mask(vec![false, false]))
+        .unwrap();
+    assert_eq!(wrapped.wrapper.count(), 3);
+
+    // A step after a masked reset counts every lane again.
+    wrapped.step(actions(&[0, 0])).unwrap();
+    assert_eq!(wrapped.wrapper.count(), 5);
+}

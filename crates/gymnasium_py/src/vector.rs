@@ -129,7 +129,7 @@ impl PyNativeVectorEnv {
 
     #[getter]
     fn metadata(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        metadata_to_py(py, &self.spec)
+        metadata_to_py(py, &self.spec, self.inner.render_fps())
     }
 
     #[getter]
@@ -188,8 +188,20 @@ impl PyNativeVectorEnv {
 
         #[cfg(feature = "envs")]
         {
-            let seeds = parse_vector_seed(seed, self.num_envs)?;
+            let mut seeds = parse_vector_seed(seed, self.num_envs)?;
             let reset_mask = parse_reset_mask(reset_mask, self.num_envs)?;
+            // An int seed expands to `seed + lane` for every lane, as in Gymnasium, which then
+            // ignores the lanes a mask keeps. Only an explicit per-lane seed on a kept lane is
+            // the caller's mistake worth refusing.
+            let seed_is_int = seed.is_some_and(|seed| seed.extract::<u64>().is_ok());
+            if seed_is_int && let (Some(seeds), Some(mask)) = (seeds.as_mut(), reset_mask.as_ref())
+            {
+                for (seed, &selected) in seeds.iter_mut().zip(mask) {
+                    if !selected {
+                        *seed = None;
+                    }
+                }
+            }
             let worker_params = parse_worker_params(params, self.num_envs)?;
             let mut options = VectorResetOptions::new();
             if let Some(reset_mask) = reset_mask {
@@ -429,6 +441,17 @@ impl NativeVecEnv {
             }
             #[cfg(not(feature = "envs"))]
             Self::Unavailable => Err(envs_unavailable_error()),
+        }
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => env.render_fps(),
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => env.render_fps(),
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => None,
         }
     }
 

@@ -333,7 +333,9 @@ impl Env for PointMassEnv {
         // Dense, always <= 0: `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step position (the reward scores
         // the state this step produced) and the RAW action, computed in f64 then narrowed to the
         // f32 reward dtype. The goal is the origin; the env never terminates (the registry's
-        // TimeLimit truncates at 200 steps).
+        // TimeLimit truncates at 200 steps). A finite raw action large enough that the penalty
+        // exceeds `f32::MAX` (a component above about 8e19 at the default cost) narrows to
+        // `-inf`: the f32 reward dtype cannot represent it.
         let distance = (x * x + y * y).sqrt();
         let action_penalty = params.action_cost
             * (f64::from(raw[0]) * f64::from(raw[0]) + f64::from(raw[1]) * f64::from(raw[1]));

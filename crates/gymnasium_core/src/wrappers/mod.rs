@@ -3,7 +3,7 @@ use std::borrow::Cow;
 use crate::{
     EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
     env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn},
-    utils::error::catch_provider_call,
+    utils::error::{catch_provider_call, reports_unchanged},
 };
 
 fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {
@@ -108,12 +108,20 @@ pub mod vector_record_episode_statistics;
 /// Abstraction for wrapping [`Env`] instances with additional functionality.
 pub trait Wrapper<E: Env> {
     /// In-place modification of the input [`Env::ActionSpace`] used by [`Env::step()`].
-    /// This wrapper is applied before [`Wrapper::pre_step()`].
+    /// This wrapper is applied before [`Wrapper::pre_step()`]. Actions pass through the wrapper
+    /// sequence in reverse, from the last-added wrapper (whose action space is published) to the
+    /// first, which hands the action to the environment.
     fn wrap_action(&self, _env: &E, _action: &mut E::ActionTensorLike) -> Result<()> {
         Ok(())
     }
 
-    /// Custom call before [`Env::step()`].
+    /// Custom call before [`Env::step()`], made in the same reverse order as
+    /// [`Wrapper::wrap_action()`].
+    ///
+    /// If the environment then refuses the step and reports
+    /// [`MutationDisposition::Unchanged`], the refusal is
+    /// returned as-is and the wrapped environment stays usable, so this hook must not commit state
+    /// that assumes the step happened; the same holds for the reset hook.
     fn pre_step(&mut self, _env: &E) -> Result<()> {
         Ok(())
     }
@@ -396,19 +404,34 @@ impl<E: Env> WrappedEnv<E> {
     /// Wrapper for [`Env::step()`] that applies all [`Wrapper`] instances in sequence.
     pub fn step(&mut self, action: E::ActionTensorLike) -> Result<StepReturn<E>> {
         self.ensure_operation_allowed(EnvironmentOperation::Step)?;
-        match catch_provider_call(EnvironmentOperation::Step, || self.step_inner(action)) {
+        let mut inner_refused = false;
+        match catch_provider_call(EnvironmentOperation::Step, || {
+            self.step_inner(action, &mut inner_refused)
+        }) {
             Ok(step_return) => Ok(step_return),
+            // The environment refused the step and says nothing changed; the pre-step hooks only
+            // validate, so the stack is as healthy as before.
+            Err(source) if inner_refused => Err(source),
             Err(source) => self.fail_operation(EnvironmentOperation::Step, source),
         }
     }
 
-    fn step_inner(&mut self, mut action: E::ActionTensorLike) -> Result<StepReturn<E>> {
-        for wrapper in &mut self.wrappers {
+    fn step_inner(
+        &mut self,
+        mut action: E::ActionTensorLike,
+        inner_refused: &mut bool,
+    ) -> Result<StepReturn<E>> {
+        // The last-added wrapper faces the caller: its action space is the one published, so the
+        // action passes through the wrappers from the outermost inward, as nested Gymnasium
+        // wrappers would transform it. Outputs then travel back out from the innermost.
+        for wrapper in self.wrappers.iter_mut().rev() {
             wrapper.wrap_action(&self.env, &mut action)?;
             wrapper.pre_step(&self.env)?;
         }
 
-        let mut step_return = self.env.step(action)?;
+        let mut step_return = self.env.step(action).inspect_err(|error| {
+            *inner_refused = reports_unchanged(error);
+        })?;
 
         for wrapper in &mut self.wrappers {
             wrapper.post_step(&self.env)?;
@@ -464,9 +487,7 @@ impl<E: Env> WrappedEnv<E> {
     fn fail_reset<T>(&mut self, source: GymnasiumError, inner_reset_completed: bool) -> Result<T> {
         // A post-reset hook can return the same error variant as option admission. The provider
         // has already reset at that point, so an unpublished result cannot preserve old health.
-        if !inner_reset_completed
-            && matches!(source, GymnasiumError::UnsupportedResetOptions { .. })
-        {
+        if !inner_reset_completed && reports_unchanged(&source) {
             return Err(source);
         }
         self.fail_operation(EnvironmentOperation::Reset, source)
@@ -640,12 +661,62 @@ impl<E: Env> Env for WrappedEnv<E> {
     }
 }
 
-/// Parameters pass straight through a wrapper stack.
+impl<E: Env + crate::ParameterizedEnv> WrappedEnv<E> {
+    /// Install `params` under the wrapper lifecycle.
+    ///
+    /// A write is refused after close. While the provider state is unknown it is still accepted,
+    /// like a reset: a write only stages the parameters the recovering reset will use, and
+    /// [`crate::VectorDomainRandomization`] installs a level before the worker reset that
+    /// recovers it. A candidate the environment refuses to validate reports
+    /// [`MutationDisposition::Unchanged`]; a failure while installing a validated candidate leaves
+    /// the provider state unknown until a reset succeeds.
+    fn set_params_checked(&mut self, params: impl FnOnce(&E) -> Result<E::Params>) -> Result<()> {
+        if self.close_state.started {
+            return Err(environment_operation_error(
+                EnvironmentOperation::SetParams,
+                MutationDisposition::Closed,
+                GymnasiumError::EnvLifecycleError(format!(
+                    "{} called after close",
+                    EnvironmentOperation::SetParams
+                )),
+            ));
+        }
+        let params = catch_provider_call(EnvironmentOperation::SetParams, || params(&self.env))
+            .and_then(|params| {
+                catch_provider_call(EnvironmentOperation::SetParams, || {
+                    self.env.validate_params(&params)
+                })
+                .map(|()| params)
+            })
+            .map_err(|source| {
+                if reports_unchanged(&source) {
+                    source
+                } else {
+                    environment_operation_error(
+                        EnvironmentOperation::SetParams,
+                        MutationDisposition::Unchanged,
+                        source,
+                    )
+                }
+            })?;
+        match catch_provider_call(EnvironmentOperation::SetParams, || {
+            self.env.set_params(params)
+        }) {
+            Ok(()) => Ok(()),
+            Err(source) if reports_unchanged(&source) => Err(source),
+            Err(source) => self.fail_operation(EnvironmentOperation::SetParams, source),
+        }
+    }
+}
+
+/// Parameters pass through a wrapper stack.
 ///
 /// A wrapper changes what an environment's transitions look like, not which environment it is, so
 /// a randomizer or a level driver holding a wrapped environment reaches the same parameters it
 /// would reach unwrapped. Wrappers that need to observe parameter changes do so by reading them,
-/// not by intercepting the write.
+/// not by intercepting the write. Writes still follow the wrapper lifecycle: they are refused
+/// after close (and accepted while the provider state is unknown, to stage the recovering
+/// reset), and a refused candidate reports [`MutationDisposition::Unchanged`].
 impl<E: Env + crate::ParameterizedEnv> crate::ParameterizedEnv for WrappedEnv<E> {
     type Params = E::Params;
 
@@ -666,6 +737,29 @@ impl<E: Env + crate::ParameterizedEnv> crate::ParameterizedEnv for WrappedEnv<E>
     }
 
     fn set_params(&mut self, params: Self::Params) -> crate::utils::result::GymnasiumResult<()> {
-        self.env.set_params(params)
+        self.set_params_checked(|_| Ok(params))
+    }
+
+    fn set_params_map(
+        &mut self,
+        map: &std::collections::BTreeMap<String, crate::InfoValue>,
+    ) -> Result<()> {
+        use crate::EnvParams as _;
+
+        self.set_params_checked(|env| {
+            let mut params = env.params().clone();
+            params.apply_map(map, true)?;
+            Ok(params)
+        })
+    }
+
+    fn set_params_text(&mut self, text: &str) -> Result<()> {
+        use crate::EnvParams as _;
+
+        self.set_params_checked(|env| {
+            let mut params = env.params().clone();
+            params.apply_text(text, true)?;
+            Ok(params)
+        })
     }
 }

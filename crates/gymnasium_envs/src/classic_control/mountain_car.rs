@@ -290,8 +290,10 @@ impl Env for MountainCarEnv {
         })?;
 
         let params = self.cfg.params;
-        let mut velocity = state.velocity + (action as f64 - 1.0) * params.force
-            - (3.0 * state.position).cos() * params.gravity;
+        // Same grouping as Gymnasium: v + ((a - 1) * force + cos(3p) * -gravity).
+        let mut velocity = state.velocity
+            + ((action as f64 - 1.0) * params.force
+                + (3.0 * state.position).cos() * -params.gravity);
         velocity = velocity.clamp(-params.max_speed, params.max_speed);
 
         let mut position = state.position + velocity;

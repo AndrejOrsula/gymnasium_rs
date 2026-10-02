@@ -82,6 +82,21 @@ struct Lane {
     /// [`controller::act`]'s state for this lane, kept through other policies' steps by
     /// [`controller::follow`] and cleared when the episode ends.
     memory: controller::Memory,
+    /// The lane's most recent step since construction or the last [`Swarm::reset`].
+    last: Option<Transition>,
+}
+
+/// One lane's most recent step. It outlives the automatic reset that follows a terminated or
+/// truncated step, so the page can show how the episode ended.
+#[derive(Clone, Debug, Default, PartialEq)]
+pub struct Transition {
+    pub action: Vec<f32>,
+    pub reward: f32,
+    pub terminated: bool,
+    /// The registered episode limit was reached on this step.
+    pub truncated: bool,
+    /// The step's 1-based index within its episode.
+    pub episode_step: u64,
 }
 
 /// One axis of [`Swarm::sweep`]: a Dynamic `F64` parameter and the range its cells cover.
@@ -150,6 +165,7 @@ impl Swarm {
                 return_sum: 0.0,
                 straddles_write: false,
                 memory: controller::Memory::Empty,
+                last: None,
             };
             lane.reset(None)?;
             built.push(lane);
@@ -201,6 +217,11 @@ impl Swarm {
         self.lanes.get(lane).map(|lane| lane.episode_return)
     }
 
+    /// `lane`'s most recent step, or `None` before its first since construction or the last reset.
+    pub fn last_transition(&self, lane: usize) -> Option<&Transition> {
+        self.lanes.get(lane)?.last.as_ref()
+    }
+
     /// Whether `lane` has not stepped since its episode began, so its frame does not continue the
     /// one before its last step.
     pub fn fresh(&self, lane: usize) -> Option<bool> {
@@ -223,6 +244,13 @@ impl Swarm {
             let truncated = self
                 .max_episode_steps
                 .is_some_and(|limit| lane.episode_steps >= limit);
+            let last = lane.last.get_or_insert_with(Transition::default);
+            last.action.clear();
+            last.action.extend_from_slice(&self.action);
+            last.reward = reward;
+            last.terminated = terminated;
+            last.truncated = truncated;
+            last.episode_step = lane.episode_steps;
             if terminated || truncated {
                 if !lane.straddles_write {
                     if self.recent_returns.len() == RECENT_RETURNS {
@@ -245,6 +273,7 @@ impl Swarm {
         for lane in &mut self.lanes {
             lane.reset(Some(lane.seed))?;
             lane.rng = SplitMix64::for_actions(lane.seed);
+            lane.last = None;
         }
         self.total_steps = 0;
         self.episodes = 0;
@@ -357,19 +386,25 @@ impl Swarm {
         self.write_lanes(&maps)
     }
 
-    /// Lay the lanes out as a square grid over two Dynamic `F64` parameters: lane `i` takes the
-    /// centre of x cell `i % side` and y cell `i / side`, spaced geometrically for log-scale
-    /// fields. Every other searchable parameter returns to its default, then all lanes and
-    /// statistics reset. If any lane refuses its cell, no lane changes and nothing resets.
-    /// Returns the grid side.
-    pub fn sweep(&mut self, x: &SweepAxis, y: &SweepAxis) -> GymnasiumResult<usize> {
-        let side = self.lanes.len().isqrt();
-        if side * side != self.lanes.len() {
+    /// Lay the lanes out as a grid `columns` cells wide over two Dynamic `F64` parameters: lane
+    /// `i` takes the centre of x cell `i % columns` and y cell `i / columns`, spaced
+    /// geometrically for log-scale fields. The axes may have different cell counts. Every other
+    /// searchable parameter returns to its default, then all lanes and statistics reset. If any
+    /// lane refuses its cell, no lane changes and nothing resets. Returns the row count.
+    pub fn sweep(
+        &mut self,
+        x: &SweepAxis,
+        y: &SweepAxis,
+        columns: usize,
+    ) -> GymnasiumResult<usize> {
+        let lanes = self.lanes.len();
+        if columns == 0 || !lanes.is_multiple_of(columns) {
             return Err(GymnasiumError::ValueError(format!(
-                "a sweep needs a square lane count, got {}",
-                self.lanes.len()
+                "a sweep needs a lane count divisible by its column count, got {lanes} lanes \
+                 in {columns} columns"
             )));
         }
+        let rows = lanes / columns;
         if x.name == y.name {
             return Err(GymnasiumError::ValueError(format!(
                 "sweep axes must differ, both are {:?}",
@@ -386,8 +421,8 @@ impl Swarm {
         let maps = (0..self.lanes.len())
             .map(|index| {
                 let mut map = defaults.clone();
-                let cell_x = axis_value(x, x_log, index % side, side);
-                let cell_y = axis_value(y, y_log, index / side, side);
+                let cell_x = axis_value(x, x_log, index % columns, columns);
+                let cell_y = axis_value(y, y_log, index / columns, rows);
                 map.insert(x.name.to_owned(), InfoValue::F64(cell_x));
                 map.insert(y.name.to_owned(), InfoValue::F64(cell_y));
                 map
@@ -395,7 +430,7 @@ impl Swarm {
             .collect::<Vec<_>>();
         self.write_lanes(&maps)?;
         self.reset()?;
-        Ok(side)
+        Ok(rows)
     }
 
     /// Whether `axis` names a searchable (Dynamic `F64`) field with log scale; errors for any
@@ -653,9 +688,9 @@ impl Lane {
     }
 }
 
-/// Centre of `cell` out of `side` cells along `axis`.
-fn axis_value(axis: &SweepAxis, log: bool, cell: usize, side: usize) -> f64 {
-    let t = (cell as f64 + 0.5) / side as f64;
+/// Centre of `cell` out of `cells` cells along `axis`.
+fn axis_value(axis: &SweepAxis, log: bool, cell: usize, cells: usize) -> f64 {
+    let t = (cell as f64 + 0.5) / cells as f64;
     if log {
         (axis.low.ln() + t * (axis.high / axis.low).ln()).exp()
     } else {
@@ -946,6 +981,23 @@ impl WebSwarm {
         self.inner.episode_return(lane as usize).unwrap_or(0.0)
     }
 
+    /// `lane`'s last step as `[reward, terminated, truncated, episode step, action...]`, flags as
+    /// 0 or 1; empty before its first step since construction or the last reset.
+    #[wasm_bindgen(js_name = lastTransition)]
+    pub fn last_transition(&self, lane: u32) -> Vec<f64> {
+        let Some(last) = self.inner.last_transition(lane as usize) else {
+            return Vec::new();
+        };
+        let mut out = vec![
+            f64::from(last.reward),
+            f64::from(u8::from(last.terminated)),
+            f64::from(u8::from(last.truncated)),
+            last.episode_step as f64,
+        ];
+        out.extend(last.action.iter().copied().map(f64::from));
+        out
+    }
+
     /// One byte per lane, for the first `max_lanes` lanes: 1 when [`Swarm::fresh`] holds.
     #[wasm_bindgen(js_name = freshLanes)]
     pub fn fresh_lanes(&self, max_lanes: u32) -> Vec<u8> {
@@ -1036,7 +1088,8 @@ impl WebSwarm {
         self.inner.param(lane as usize, name).unwrap_or(f64::NAN)
     }
 
-    /// Grid the lanes over two parameters; see [`Swarm::sweep`]. Returns the grid side.
+    /// Grid the lanes `columns` cells wide over two parameters; see [`Swarm::sweep`]. Returns
+    /// the row count.
     #[allow(clippy::too_many_arguments)]
     pub fn sweep(
         &mut self,
@@ -1046,8 +1099,9 @@ impl WebSwarm {
         y: &str,
         y_low: f64,
         y_high: f64,
+        columns: u32,
     ) -> Result<u32, JsError> {
-        let side = self
+        let rows = self
             .inner
             .sweep(
                 &SweepAxis {
@@ -1060,9 +1114,10 @@ impl WebSwarm {
                     low: y_low,
                     high: y_high,
                 },
+                columns as usize,
             )
             .map_err(|e| js_error(&e))?;
-        Ok(side as u32)
+        Ok(rows as u32)
     }
 
     /// Each lane's mean completed-episode return since the last reset or accepted parameter
@@ -1195,7 +1250,7 @@ mod tests {
             low: 0.001,
             high: 0.005,
         };
-        assert_eq!(swarm.sweep(&x, &y).unwrap(), 4);
+        assert_eq!(swarm.sweep(&x, &y, 4).unwrap(), 4);
         // `force` is log-scale: cell centres are geometric; `gravity` is linear.
         let force = |lane| swarm.param(lane, "force").unwrap();
         let gravity = |lane| swarm.param(lane, "gravity").unwrap();
@@ -1235,25 +1290,98 @@ mod tests {
         let mut square = Swarm::new("pendulum", 4, 0).unwrap();
         let axis = |name, low, high| SweepAxis { name, low, high };
         let mass = axis("mass", 0.5, 2.0);
-        assert!(square.sweep(&mass, &mass).is_err());
-        assert!(square.sweep(&mass, &axis("no_such", 0.0, 1.0)).is_err());
-        assert!(square.sweep(&mass, &axis("length", 2.0, 1.0)).is_err());
+        assert!(square.sweep(&mass, &mass, 2).is_err());
+        assert!(square.sweep(&mass, &axis("no_such", 0.0, 1.0), 2).is_err());
+        assert!(square.sweep(&mass, &axis("length", 2.0, 1.0), 2).is_err());
         assert!(
-            square.sweep(&mass, &axis("length", 0.0, 1.0)).is_err(),
+            square.sweep(&mass, &axis("length", 0.0, 1.0), 2).is_err(),
             "log axis at zero"
         );
-        assert!(square.sweep(&mass, &axis("length", 0.5, f64::NAN)).is_err());
-        assert!(square.sweep(&mass, &axis("gravity", 5.0, 15.0)).is_ok());
+        assert!(
+            square
+                .sweep(&mass, &axis("length", 0.5, f64::NAN), 2)
+                .is_err()
+        );
+        assert!(square.sweep(&mass, &axis("gravity", 5.0, 15.0), 2).is_ok());
+        let gravity = axis("gravity", 5.0, 15.0);
         let mut oblong = Swarm::new("pendulum", 6, 0).unwrap();
-        assert!(oblong.sweep(&mass, &axis("gravity", 5.0, 15.0)).is_err());
+        assert!(
+            oblong.sweep(&mass, &gravity, 4).is_err(),
+            "6 lanes in 4 columns"
+        );
+        assert!(oblong.sweep(&mass, &gravity, 0).is_err(), "no columns");
+        assert_eq!(oblong.sweep(&mass, &gravity, 3).unwrap(), 2);
         let mut cartpole = Swarm::new("cartpole", 4, 0).unwrap();
         let length = axis("length", 0.25, 1.0);
         assert!(
             cartpole
-                .sweep(&length, &axis("sutton_barto_reward", 0.0, 1.0))
+                .sweep(&length, &axis("sutton_barto_reward", 0.0, 1.0), 2)
                 .is_err(),
             "bool fields are not sweepable"
         );
+    }
+
+    #[test]
+    fn sweep_takes_unequal_axis_resolutions() {
+        let mut swarm = Swarm::new("pendulum", 8, 0).unwrap();
+        let mass = SweepAxis {
+            name: "mass",
+            low: 0.5,
+            high: 2.0,
+        };
+        let gravity = SweepAxis {
+            name: "gravity",
+            low: 4.0,
+            high: 12.0,
+        };
+        // Four mass cells across, two gravity cells down.
+        assert_eq!(swarm.sweep(&mass, &gravity, 4).unwrap(), 2);
+        let gravity_of = |lane| swarm.param(lane, "gravity").unwrap();
+        assert!((gravity_of(0) - 6.0).abs() < 1e-12);
+        assert!((gravity_of(3) - 6.0).abs() < 1e-12);
+        assert!((gravity_of(4) - 10.0).abs() < 1e-12);
+        let masses: Vec<f64> = (0..4)
+            .map(|lane| swarm.param(lane, "mass").unwrap())
+            .collect();
+        assert!(
+            masses.windows(2).all(|pair| pair[0] < pair[1]),
+            "{masses:?}"
+        );
+        assert_eq!(
+            swarm.param(5, "mass").unwrap().to_bits(),
+            masses[1].to_bits()
+        );
+        // One column is a single vertical strip.
+        assert_eq!(swarm.sweep(&mass, &gravity, 1).unwrap(), 8);
+        assert!((0..8).all(|lane| swarm.param(lane, "mass") == swarm.param(0, "mass")));
+    }
+
+    #[test]
+    fn last_transition_reports_each_lanes_step_through_its_reset() {
+        let mut swarm = Swarm::new("cartpole", 2, 4).unwrap();
+        assert!(swarm.last_transition(0).is_none());
+        swarm.step(&Policy::Manual(vec![1.0])).unwrap();
+        let first = swarm.last_transition(0).unwrap().clone();
+        assert_eq!(first.action, vec![1.0]);
+        assert_eq!(first.reward, 1.0);
+        assert_eq!(first.episode_step, 1);
+        assert!(!first.terminated && !first.truncated);
+        // Pushing one way until the pole falls ends the episode; the transition still says so
+        // after the lane has reset.
+        let mut steps = 1;
+        while !swarm.last_transition(0).unwrap().terminated {
+            swarm.step(&Policy::Manual(vec![1.0])).unwrap();
+            steps += 1;
+            assert!(steps < 500, "the pole never fell");
+        }
+        let fell = swarm.last_transition(0).unwrap();
+        assert_eq!(fell.episode_step, steps);
+        assert!(swarm.fresh(0).unwrap(), "the lane reset after terminating");
+        swarm.step(&Policy::Manual(vec![0.0])).unwrap();
+        assert_eq!(swarm.last_transition(0).unwrap().episode_step, 1);
+        assert!(swarm.last_transition(2).is_none());
+        swarm.reset().unwrap();
+        assert!(swarm.last_transition(0).is_none());
     }
 
     #[test]
@@ -1356,7 +1484,7 @@ mod tests {
             low: 6.0,
             high: 12.0,
         };
-        assert!(swarm.sweep(&low, &wide).is_err());
+        assert!(swarm.sweep(&low, &wide, 4).is_err());
         assert_eq!(span(&swarm), before);
         assert_eq!(swarm.lane_episodes().collect::<Vec<_>>(), episodes);
         assert_eq!(swarm.lane_mean_returns().collect::<Vec<_>>(), means);

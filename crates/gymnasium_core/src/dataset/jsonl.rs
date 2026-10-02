@@ -17,6 +17,7 @@ pub struct JsonlTrajectoryWriter<W: Write> {
     writer: Option<BufWriter<W>>,
     needs_separator: bool,
     publisher: Option<AtomicFilePublisher>,
+    limits: DatasetLimits,
 }
 
 /// Streaming reader for batches written by [`JsonlTrajectoryWriter`].
@@ -148,6 +149,7 @@ impl JsonlTrajectoryWriter<File> {
             writer: Some(BufWriter::new(writer)),
             needs_separator: false,
             publisher: Some(publisher),
+            limits: DatasetLimits::default(),
         })
     }
 
@@ -168,6 +170,7 @@ impl JsonlTrajectoryWriter<File> {
             writer: Some(BufWriter::new(writer)),
             needs_separator,
             publisher: None,
+            limits: DatasetLimits::default(),
         })
     }
 }
@@ -182,7 +185,23 @@ where
             writer: Some(BufWriter::new(writer)),
             needs_separator: false,
             publisher: None,
+            limits: DatasetLimits::default(),
         }
+    }
+
+    /// Sets the per-record budget every written record must satisfy.
+    ///
+    /// The writer refuses, before writing any byte of the batch, a record that
+    /// a reader with these limits would refuse, so a successful write never
+    /// publishes a record the matching reader cannot read. The default is
+    /// [`DatasetLimits::default`], the default reader budget; a caller writing
+    /// larger records widens both sides together. Stream-wide budgets (total
+    /// bytes, record and episode counts) depend on the whole file and remain
+    /// the reader's to enforce.
+    #[must_use]
+    pub fn with_limits(mut self, limits: impl Into<DatasetLimits>) -> Self {
+        self.limits = limits.into();
+        self
     }
 
     pub fn write_batch<O, A, R>(&mut self, batch: &TrajectoryBatch<O, A, R>) -> GymnasiumResult<()>
@@ -191,6 +210,7 @@ where
         A: serde::Serialize,
         R: serde::Serialize,
     {
+        let mut wrote_bytes = false;
         let result = (|| {
             validate_dataset_metadata_version(batch.metadata(), None)?;
             let writer = self.writer.as_mut().ok_or_else(|| {
@@ -199,6 +219,25 @@ where
                 )
             })?;
 
+            // Serialize every record once into a bounded buffer first and run
+            // the reader's preflight on it. A refused value, such as a
+            // non-finite float, or a record the reader's budget would refuse,
+            // then fails the batch before any byte reaches the output, so a
+            // direct stream never holds a partial line.
+            check_written_record(
+                &JsonlRecord::<&DatasetMetadata, &Episode<O, A, R>>::Metadata(batch.metadata()),
+                &self.limits,
+                "metadata",
+            )?;
+            for episode in batch.episodes() {
+                check_written_record(
+                    &JsonlRecord::<&DatasetMetadata, &Episode<O, A, R>>::Episode(episode),
+                    &self.limits,
+                    "episode",
+                )?;
+            }
+
+            wrote_bytes = true;
             if self.needs_separator {
                 // Blank lines are format-valid and ignored by the reader. Writing
                 // one unconditional separator preserves append-only permissions
@@ -235,6 +274,23 @@ where
                     "trajectory batch write completed"
                 );
                 Ok(())
+            }
+            Err(error) if wrote_bytes && self.publisher.is_none() => {
+                // A direct stream may now end inside a record. Discard the
+                // unflushed tail and refuse later batches rather than append
+                // records the reader could never reach.
+                if let Some(writer) = self.writer.take() {
+                    drop(writer.into_parts());
+                }
+                let note = "the output may end in a partial record and the writer is closed";
+                Err(match error {
+                    // An I/O failure keeps its type, so callers can still match on it.
+                    GymnasiumError::IoError(io) => GymnasiumError::IoError(std::io::Error::new(
+                        io.kind(),
+                        format!("{io}; {note}"),
+                    )),
+                    other => GymnasiumError::ValueError(format!("{other}; {note}")),
+                })
             }
             Err(error) => Err(fail_transactional_writer(
                 &mut self.writer,
@@ -628,6 +684,59 @@ fn limit_error(
     }
 }
 
+/// A buffer that stops accepting bytes once a record exceeds the byte budget.
+struct BoundedRecord {
+    bytes: Vec<u8>,
+    limit: usize,
+    exceeded: bool,
+}
+
+impl Write for BoundedRecord {
+    fn write(&mut self, buf: &[u8]) -> std::io::Result<usize> {
+        if self.bytes.len().saturating_add(buf.len()) > self.limit {
+            self.exceeded = true;
+            return Err(std::io::Error::other("dataset record byte budget exceeded"));
+        }
+        self.bytes.extend_from_slice(buf);
+        Ok(buf.len())
+    }
+
+    fn flush(&mut self) -> std::io::Result<()> {
+        Ok(())
+    }
+}
+
+/// Serializes one record as the writer will and refuses it if a reader with
+/// `limits` would, before any byte reaches the output.
+fn check_written_record<T: serde::Serialize>(
+    record: &T,
+    limits: &DatasetLimits,
+    what: &str,
+) -> GymnasiumResult<()> {
+    let mut buffer = BoundedRecord {
+        bytes: Vec::new(),
+        limit: limits.max_record_bytes(),
+        exceeded: false,
+    };
+    let serialized = serde_json::to_writer(&mut buffer, &Finite(record))
+        .and_then(|()| buffer.write_all(b"\n").map_err(serde_json::Error::io));
+    if buffer.exceeded {
+        let limit = u64::try_from(limits.max_record_bytes()).unwrap_or(u64::MAX);
+        return Err(limit_error(
+            DatasetLimit::RecordBytes,
+            limit,
+            limit.saturating_add(1),
+            None,
+        ));
+    }
+    serialized
+        .map_err(|err| GymnasiumError::ValueError(format!("Failed to serialize {what}: {err}")))?;
+    let line = std::str::from_utf8(&buffer.bytes).map_err(|err| {
+        GymnasiumError::ValueError(format!("Serialized {what} is not UTF-8: {err}"))
+    })?;
+    preflight_json(line, limits, None).map(|_| ())
+}
+
 fn line_number_overflow() -> GymnasiumError {
     GymnasiumError::ValueError("JSONL physical line number overflow".to_string())
 }
@@ -952,6 +1061,23 @@ impl<'a> JsonPreflightScanner<'a> {
             )
         })?;
         self.check_limit(DatasetLimit::JsonDepth, depth, self.limits.max_json_depth())?;
+        // serde also accepts a struct written as a positional array. The path
+        // budgets above follow object keys only, so an episode's structs must be
+        // objects or their transition and tensor limits would go unchecked.
+        if self.enforce_episode_paths
+            && matches!(
+                context,
+                JsonContext::Record
+                    | JsonContext::Payload
+                    | JsonContext::Reset
+                    | JsonContext::Transition
+                    | JsonContext::Tensor
+                    | JsonContext::Info
+            )
+        {
+            return self
+                .syntax_error("expected a JSON object in an episode record, found an array");
+        }
         self.position += 1;
         self.skip_whitespace();
         let mut length = 0_usize;
@@ -1436,6 +1562,93 @@ mod jsonl_reader_tests {
             }
         }
         bytes
+    }
+
+    /// A successful write never publishes a record the matching reader refuses: the writer
+    /// applies the reader's per-record budget before any byte of the batch is written.
+    /// A sink that accepts `capacity` bytes and then fails, as a full disk would.
+    struct FailingSink {
+        capacity: usize,
+    }
+
+    impl io::Write for FailingSink {
+        fn write(&mut self, buf: &[u8]) -> io::Result<usize> {
+            if self.capacity == 0 {
+                return Err(io::Error::new(io::ErrorKind::StorageFull, "sink full"));
+            }
+            let accepted = buf.len().min(self.capacity);
+            self.capacity -= accepted;
+            Ok(accepted)
+        }
+
+        fn flush(&mut self) -> io::Result<()> {
+            Ok(())
+        }
+    }
+
+    #[test]
+    fn an_io_failure_after_a_partial_direct_write_keeps_its_type() {
+        let mut writer = JsonlTrajectoryWriter::new(FailingSink { capacity: 16 });
+        let error = writer.write_batch(&batch("io", 1, 1.0)).unwrap_err();
+        match &error {
+            GymnasiumError::IoError(io) => {
+                assert_eq!(io.kind(), io::ErrorKind::StorageFull);
+                assert!(io.to_string().contains("partial record"), "{io}");
+            }
+            other => panic!("expected a typed I/O error, got {other:?}"),
+        }
+        assert!(writer.write_batch(&batch("after", 2, 1.0)).is_err());
+    }
+
+    #[test]
+    fn the_writer_refuses_a_record_its_reader_budget_would_refuse() {
+        let mut wide = episode(1, 1.0);
+        wide.reset.info.insert(
+            "wide",
+            crate::InfoValue::List(vec![crate::InfoValue::I64(7); 64]),
+        );
+        let wide = TrajectoryBatch::new(
+            DatasetMetadata::new("wide", "rs/classic_control/cart_pole"),
+            vec![wide],
+        );
+        let lines = write_batches(&[&wide]);
+        let lines = std::str::from_utf8(&lines).unwrap().split_inclusive('\n');
+        let lengths = lines.map(str::len).collect::<Vec<_>>();
+        assert!(lengths[0] < lengths[1], "{lengths:?}");
+
+        for limits in [
+            DatasetLimits::new().with_max_json_elements(32),
+            DatasetLimits::new().with_max_record_bytes(lengths[1] - 1),
+        ] {
+            let mut bytes = Vec::new();
+            let error = JsonlTrajectoryWriter::new(&mut bytes)
+                .with_limits(limits)
+                .write_batch(&wide)
+                .unwrap_err();
+            assert!(error.to_string().contains("limit exceeded"), "{error}");
+            assert!(bytes.is_empty(), "a refused batch wrote bytes");
+            assert!(
+                JsonlTrajectoryReader::new_with_limits(
+                    Cursor::new(write_batches(&[&wide])),
+                    limits
+                )
+                .next_batch::<i64, i64, f64>()
+                .is_err(),
+                "the reader with the same budget refuses the record"
+            );
+        }
+
+        let mut bytes = Vec::new();
+        let limits = DatasetLimits::new().with_max_record_bytes(lengths[1]);
+        JsonlTrajectoryWriter::new(&mut bytes)
+            .with_limits(limits)
+            .write_batch(&wide)
+            .unwrap();
+        let read = JsonlTrajectoryReader::new_with_limits(Cursor::new(bytes), limits)
+            .next_batch::<i64, i64, f64>()
+            .unwrap()
+            .unwrap();
+        assert_eq!(read, wide);
     }
 
     struct ShrinkingChunkReader {
@@ -2233,6 +2446,43 @@ mod publication_failure_tests {
         super::super::TrajectoryBatch::new(DatasetMetadata::new("failure", "rs/test"), vec![])
     }
 
+    fn reset_only_batch(observations: &[f64]) -> super::super::TrajectoryBatch<f64, i64, f64> {
+        use super::super::{AutoResetMode, Episode, ResetRecord, TensorRecord};
+
+        let episodes = observations
+            .iter()
+            .map(|&value| Episode {
+                worker_index: None,
+                auto_reset_mode: AutoResetMode::None,
+                reset: ResetRecord {
+                    observation: TensorRecord::new(vec![1], vec![value]).unwrap(),
+                    info: crate::Info::new(),
+                },
+                transitions: Vec::new(),
+            })
+            .collect();
+        super::super::TrajectoryBatch::new(DatasetMetadata::new("refused", "rs/test"), episodes)
+    }
+
+    #[test]
+    fn a_refused_direct_batch_writes_nothing_and_later_batches_stay_readable() {
+        let mut output = Vec::new();
+        let mut writer = JsonlTrajectoryWriter::new(&mut output);
+        // The second episode cannot be written, so none of the batch may be.
+        writer
+            .write_batch(&reset_only_batch(&[1.0, f64::NAN]))
+            .unwrap_err();
+        writer.write_batch(&reset_only_batch(&[2.0])).unwrap();
+        writer.finish().unwrap();
+        drop(writer);
+
+        let mut reader = super::JsonlTrajectoryReader::new(output.as_slice());
+        let batch = reader.next_batch::<f64, i64, f64>().unwrap().unwrap();
+        assert_eq!(batch.len(), 1);
+        assert_eq!(batch.episodes()[0].reset().observation().values(), &[2.0]);
+        assert!(reader.next_batch::<f64, i64, f64>().unwrap().is_none());
+    }
+
     #[test]
     fn write_failure_preserves_destination_and_cleans_temp() {
         let path = destination();
@@ -2247,6 +2497,7 @@ mod publication_failure_tests {
             })),
             needs_separator: false,
             publisher: Some(publisher),
+            limits: crate::DatasetLimits::default(),
         };
 
         let error = writer.write_batch(&empty_batch()).unwrap_err();
@@ -2271,6 +2522,7 @@ mod publication_failure_tests {
             })),
             needs_separator: false,
             publisher: Some(publisher),
+            limits: crate::DatasetLimits::default(),
         };
 
         writer.write_batch(&empty_batch()).unwrap();

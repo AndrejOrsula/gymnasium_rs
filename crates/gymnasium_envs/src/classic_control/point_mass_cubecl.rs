@@ -13,7 +13,8 @@
 //! PointMass never self-terminates, so a lane resets at a fixed step cap (200) via the same
 //! `done`-driven NextStep autoreset the resident Pendulum uses (the public transition maps the
 //! internal done signal to `truncated`); fresh init states are drawn on-device via the shared
-//! in-kernel murmur3 (`‖p‖ ∈ [1.5, 2.5)`, angle `∈ [-π, π)`, `v = 0`).
+//! in-kernel murmur3 (`‖p‖ ∈ [reset_radius_low, reset_radius_high)`, by default `[1.5, 2.5)`;
+//! angle `∈ [-π, π)`; `v = 0`).
 //!
 //! Physics mirrors the CPU [`super::point_mass::PointMassEnv`] exactly, but in f32 (WGSL has no
 //! f64): per-dimension clip into each dimension's OWN bounds before the dynamics while the
@@ -72,12 +73,14 @@ const PM_CUBE_BLOCK: u32 = 64;
 /// pattern), so the two can never drift.
 const PM_STEP_CAP: u32 = 200;
 
-/// Fully on-device PointMass step WITH step-cap autoreset. A live lane steps the physics
+/// Fully on-device PointMass step WITH step-cap autoreset. The bounds and coefficients quoted
+/// below are the defaults; each is read per lane from `params`. A live lane steps the physics
 /// (per-dimension thrust clip — `ax` to `[-1, 1]`, `ay` to `[-2, 2]` — drag-damped velocity
 /// clamped per component to `[-5, 5]`, position clamped to the `[-3, 3]²` arena with an
 /// inelastic per-component wall stop) + the dense reward `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step
 /// position and the RAW action; a lane whose `in_done` is set (it hit the 200-step cap last
-/// step) is RESET instead — fresh `‖p‖ ∈ [1.5, 2.5)`, angle `∈ [-π, π)`, `v = 0` drawn
+/// step) is RESET instead — fresh `‖p‖` in the lane's reset-radius range (by default
+/// `[1.5, 2.5)`), angle `∈ [-π, π)`, `v = 0` drawn
 /// on-device, `reward = 0`, `first = 1`, per-lane `episode` (counter slot 0) advanced +
 /// `step_count` (slot 1) zeroed.
 /// The action buffer is `[N, 2]` lane-major: lane `i`'s thrust dims at `in_action[i*2 + k]` —
@@ -536,21 +539,22 @@ impl ResidentContinuousEnv for WgpuResidentPointMass {
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
         self.core
             .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        validate_device_continuous_action_buffer(
+        let validated = validate_device_continuous_action_buffer(
             &action,
             &[self.core.num_envs, Self::ACT_DIM],
             self.core.device(),
             self.core.action_validation(),
         )
         .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator above established all action metadata and values.
-        unsafe { self.step_device_unchecked(action) }
+        // SAFETY: the checked validator established all action metadata and values, and returned
+        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
+        unsafe { self.step_device_unchecked(validated) }
     }
 
     async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
         self.core
             .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        validate_device_continuous_action_buffer_async(
+        let validated = validate_device_continuous_action_buffer_async(
             &action,
             &[self.core.num_envs, Self::ACT_DIM],
             self.core.device(),
@@ -558,8 +562,9 @@ impl ResidentContinuousEnv for WgpuResidentPointMass {
         )
         .await
         .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator above established all action metadata and values.
-        unsafe { self.step_device_unchecked(action) }
+        // SAFETY: the checked validator established all action metadata and values, and returned
+        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
+        unsafe { self.step_device_unchecked(validated) }
     }
 }
 
@@ -583,6 +588,14 @@ impl WgpuResidentPointMass {
     /// lease metadata can itself be forged through its unsafe constructor, so the caller owns
     /// these raw-handle, shape, dtype, and value proofs. Violating them can bind foreign memory or
     /// propagate invalid values through physics.
+    ///
+    /// "Alive for the launch" lasts until the step has run, not until this call returns: this
+    /// environment queues its work on the CubeCL stream of the thread that built it, and CubeCL
+    /// does not keep a queued launch's inputs reserved. An action allocated from any other thread
+    /// must be kept until a read of this step's output has submitted the step.
+    ///
+    /// The checked doors meet the aliasing rule by passing a fresh copy that their validation
+    /// launch wrote and nothing else retains.
     pub unsafe fn step_device_unchecked(
         &mut self,
         action: CubeClWgpuBuffer,

@@ -54,7 +54,8 @@ impl Display for RenderMode {
             Self::Image => write!(f, "rgb_array"),
             Self::Text => write!(f, "ansi"),
             Self::Scene => write!(f, "scene"),
-            Self::Other(s) => write!(f, "{}", s.to_lowercase()),
+            // Gymnasium matches mode names case-sensitively, so a custom name keeps its case.
+            Self::Other(s) => write!(f, "{s}"),
             _ => write!(f, "{}", format!("{:?}", self).to_lowercase()),
         }
     }
@@ -119,6 +120,8 @@ impl RenderFrame {
         }
     }
 
+    /// `(width, height, 3)` for an RGB frame. This is not numpy's `(height, width, 3)` array
+    /// order; the pixel buffer itself is row-major, `height` rows of `width` pixels.
     #[must_use]
     pub const fn rgb_shape(&self) -> Option<(usize, usize, usize)> {
         match self {
@@ -248,6 +251,8 @@ impl RenderOutput {
         }
     }
 
+    /// `(width, height, 3)` for an RGB frame. This is not numpy's `(height, width, 3)` array
+    /// order; the pixel buffer itself is row-major, `height` rows of `width` pixels.
     #[must_use]
     pub const fn rgb_shape(&self) -> Option<(usize, usize, usize)> {
         match self {

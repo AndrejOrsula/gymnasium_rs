@@ -585,3 +585,36 @@ fn render_frame_covers_core_non_gui_outputs() {
     ));
     assert!(RenderFrame::rgb_array(vec![0, 1], 1, 1).is_err());
 }
+
+/// Each wrapper's action space is computed from the one added before it, so the last-added
+/// wrapper faces the caller and must transform the action first, as nested Gymnasium wrappers
+/// would.
+#[test]
+fn actions_pass_through_wrappers_from_the_last_added_inward() {
+    enum Op {
+        Add(f32),
+        Scale(f32),
+        Record(Rc<RefCell<Vec<f32>>>),
+    }
+    impl Wrapper<TestEnv> for Op {
+        fn wrap_action(&self, _env: &TestEnv, action: &mut ArrayF32) -> GymnasiumResult<()> {
+            match self {
+                Self::Add(value) => action.mapv_inplace(|x| x + value),
+                Self::Scale(value) => action.mapv_inplace(|x| x * value),
+                Self::Record(seen) => seen.borrow_mut().extend(action.iter().copied()),
+            }
+            Ok(())
+        }
+    }
+
+    let seen = Rc::new(RefCell::new(Vec::new()));
+    let mut env = WrappedEnv::new(TestEnv::new(TestEnvConfig).unwrap())
+        .with_wrapper(Op::Record(Rc::clone(&seen)))
+        .with_wrapper(Op::Add(1.0))
+        .with_wrapper(Op::Scale(10.0));
+    env.reset().unwrap();
+    env.step(array(vec![1.0])).unwrap();
+
+    // Scale (outermost) then Add: 1 * 10 + 1.
+    assert_eq!(*seen.borrow(), [11.0]);
+}

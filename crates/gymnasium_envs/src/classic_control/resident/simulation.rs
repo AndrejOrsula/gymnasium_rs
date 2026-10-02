@@ -7,6 +7,7 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
+use cubecl::stream_id::StreamId;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition};
 use std::collections::HashSet;
@@ -14,7 +15,7 @@ use std::collections::HashSet;
 use super::DeviceStep;
 use super::lease::{ActionValidationCache, ActionValidationSpec};
 use super::runtime::{
-    catch_provider_panic, fold_seed, fresh_u32_flag_buffer, launch_dims, runtime_client,
+    catch_provider_panic, fold_seed, fresh_u32_flag_buffer, launch_dims, stream_client,
     validate_buffer_bytes, validate_launch_elements,
 };
 
@@ -229,9 +230,11 @@ pub(crate) struct ResidentCore {
     /// that drives the reset PRNG; slot 1, when present, is the environment's second counter
     /// (`step_count` for the continuous envs, `pipe_serial` for Flappy).
     ///
-    /// The two counters share one buffer because WebGPU allows ten storage buffers per stage and
-    /// those kernels were already at ten. Merging them frees the slot the per-lane parameter
-    /// buffer needs.
+    /// The two counters share one buffer to free the slot the per-lane parameter buffer needs.
+    /// Every resident step kernel binds 10 arrays, and CubeCL adds a read-only metadata (`info`)
+    /// binding, so each step pipeline needs 11 storage buffers per shader stage (counted in the
+    /// compiled WGSL). CubeCL requests the adapter's own limits, so an adapter exposing fewer
+    /// (WebGPU's default is 8) cannot create these pipelines.
     pub counters: Handle,
     /// Number of `u32` counter slots each lane owns: 1 (episode only) or 2.
     counter_slots: usize,
@@ -252,6 +255,9 @@ pub(crate) struct ResidentCore {
     action_validation: ActionValidationCache,
     /// WGPU device selector used for every allocation and launch owned by this environment.
     device: WgpuDevice,
+    /// The CubeCL stream this environment was built on, which queues all of its work (see
+    /// [`stream_client`]).
+    stream: StreamId,
     /// Shared resident provider-health owner. All five families route stateful operation gating
     /// and failure disposition through this field.
     health: ResidentHealth,
@@ -335,7 +341,8 @@ impl ResidentCore {
         catch_provider_panic(
             "resident runtime acquisition and initial allocation",
             || {
-                let client = runtime_client(&device);
+                let stream = StreamId::current();
+                let client = stream_client(&device, stream);
                 let zeros_state = vec![0u8; state_bytes];
                 // One lane's parameters, tiled across every lane. A per-lane write is a later
                 // step's door; construction gives every lane the same level.
@@ -345,6 +352,7 @@ impl ResidentCore {
                 }
                 let action_validation = ActionValidationCache::try_new(
                     &client,
+                    stream,
                     num_envs,
                     action_validation,
                     action_validation_bytes,
@@ -362,6 +370,7 @@ impl ResidentCore {
                     seed_handle: client.create_from_slice(u32::as_bytes(&[fold_seed(seed)])),
                     action_validation,
                     device,
+                    stream,
                     health: ResidentHealth::new(),
                     #[cfg(test)]
                     failure_stage: None,
@@ -376,10 +385,10 @@ impl ResidentCore {
         )
     }
 
-    /// WGPU client for this environment's selected device (acquired through the resident area's
-    /// one private [`runtime_client`] acquisition point).
+    /// WGPU client for this environment's selected device, queuing on this environment's own
+    /// stream from any thread (see [`stream_client`]).
     pub fn client(&self) -> ComputeClient<WgpuRuntime> {
-        runtime_client(&self.device)
+        stream_client(&self.device, self.stream)
     }
 
     /// WGPU device selector used by this environment.
@@ -565,8 +574,9 @@ impl ResidentCore {
     /// autoresets every lane) and every counter slot all-0s. Flag-buffer replacement is a synchronous
     /// provider boundary: a provider error or recoverable panic is classified as
     /// `ProviderUnknown` and gates the environment because CubeCL exposes no rollback proof.
-    /// The caller then launches one zero-action step (its own kernel) to draw fresh on-device init
-    /// states. Re-zeroing the merged counter buffer covers the continuous envs' `step_count` and
+    /// The caller then launches one zero-action step (its own kernel) to draw on-device init
+    /// states. Zeroing the episode counter (slot 0) makes that draw repeat the construction's
+    /// first-episode starts for the same seed. Re-zeroing the merged counter buffer covers the continuous envs' `step_count` and
     /// Flappy's `pipe_serial` as well, because those share this buffer's second slot.
     pub fn reset_flags(&mut self) -> GymnasiumResult<()> {
         self.ensure_ready(EnvironmentOperation::Reset)?;
@@ -884,6 +894,50 @@ mod tests {
     fn read_params(handle: Handle) -> Vec<f32> {
         let client = WgpuRuntime::client(&WgpuDevice::default());
         f32::from_bytes(&client.read_one_unchecked(handle)).to_vec()
+    }
+
+    /// Stands in for a step kernel: the next state is the current one.
+    #[cube(launch)]
+    fn copy_state(source: &Array<f32>, destination: &mut Array<f32>) {
+        if ABSOLUTE_POS < source.len() {
+            destination[ABSOLUTE_POS] = source[ABSOLUTE_POS];
+        }
+    }
+
+    /// An environment stepped from another thread than the one it was built on frees its old
+    /// state while that step is still queued. The building thread's next allocation of the same
+    /// size may reuse that memory, so the step must still be ordered before the reuse.
+    #[test]
+    fn a_step_taken_on_another_thread_reads_the_state_it_was_given() {
+        let mut core = core();
+        let elements = core.num_envs * core.state_dim;
+        std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    core.step(64, |client, _, _, buffers| unsafe {
+                        copy_state::launch::<WgpuRuntime>(
+                            client,
+                            CubeCount::Static(1, 1, 1),
+                            CubeDim::new_1d(elements as u32),
+                            ArrayArg::from_raw_parts(buffers.in_state.clone(), elements),
+                            ArrayArg::from_raw_parts(buffers.out_state.clone(), elements),
+                        );
+                    })
+                    .expect("a healthy resident step");
+                })
+                .join()
+                .expect("the stepping thread");
+        });
+        let client = WgpuRuntime::client(&WgpuDevice::default());
+        for _ in 0..4 {
+            let reused = client.create_from_slice(f32::as_bytes(&vec![9.0; elements]));
+            let _ = client.read_one_unchecked(reused);
+        }
+        assert_eq!(
+            read_params(core.state.clone()),
+            vec![0.0; elements],
+            "the step read memory its building thread had reused"
+        );
     }
 
     #[test]

@@ -9,8 +9,9 @@ use std::{
 use gymnasium_core::{
     ActionRepeat, Env, EnvConfig, EnvExt, EnvLifecycleState, EnvironmentOperation, GymnasiumError,
     GymnasiumResult, Info, MutationDisposition, RenderOutput, ResetOptions, ResetReturn,
-    StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorResetOptions, VectorResetReturn,
-    VectorWrapper, WrappedEnv, WrappedVectorEnv, Wrapper, backend::TensorLike, space::BoxSpace,
+    StepReturn, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorResetOptions,
+    VectorResetReturn, VectorWrapper, WrappedEnv, WrappedVectorEnv, Wrapper, backend::TensorLike,
+    space::BoxSpace,
 };
 
 type Tensor = ndarray::Array<f32, ndarray::IxDyn>;
@@ -240,6 +241,8 @@ struct Control {
     panic_step: Option<usize>,
     elapsed: Option<u64>,
     fail_close: bool,
+    preflight_refuses_seed: bool,
+    refuse_reset_unchanged: bool,
     steps: usize,
     resets: usize,
     close_attempts: usize,
@@ -332,6 +335,13 @@ impl Env for TestEnv {
         Self: Sized,
     {
         let mut control = self.control.borrow_mut();
+        if control.refuse_reset_unchanged {
+            return Err(GymnasiumError::EnvironmentOperationError {
+                operation: EnvironmentOperation::Reset,
+                disposition: MutationDisposition::Unchanged,
+                source: Box::new(GymnasiumError::ValueError("refused reset".to_string())),
+            });
+        }
         control.resets += 1;
         if control.fail_reset {
             return Err(GymnasiumError::ValueError(
@@ -343,6 +353,16 @@ impl Env for TestEnv {
             observation: tensor(0.0),
             info: Info::new(),
         })
+    }
+
+    fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
+        if self.control.borrow().preflight_refuses_seed && options.seed().is_some() {
+            return Err(GymnasiumError::UnsupportedResetOptions {
+                seed_requested: true,
+                info_keys: Vec::new(),
+            });
+        }
+        Ok(())
     }
 
     fn render(&mut self) -> gymnasium_core::GymnasiumResult<RenderOutput> {
@@ -884,4 +904,137 @@ fn action_repeat_failed_close_is_terminal_and_not_retried() {
         MutationDisposition::Closed,
     );
     assert_eq!(control.borrow().close_attempts, 1);
+}
+
+/// An inner refusal that reports `Unchanged` passes through a wrapper unchanged: relabelling it
+/// `ProviderUnknown` would force a full reset that discards every other lane's episode.
+#[test]
+fn wrappers_pass_an_unchanged_inner_refusal_through_and_stay_usable() {
+    let control = Rc::new(RefCell::new(Control::default()));
+    let inner = SyncVectorEnv::from_envs(
+        vec![env(control.clone()), env(control.clone())],
+        VectorAutoResetMode::Disabled,
+    )
+    .unwrap();
+    let mut wrapped = WrappedVectorEnv::new(
+        inner,
+        UnsupportedResetHook {
+            stage: ResetHookStage::Pre,
+            enabled: Rc::new(Cell::new(false)),
+        },
+    );
+    let actions = |first: f32| {
+        Tensor::from_shape_vec(ndarray::IxDyn(&[2, 1]), vec![first, 0.0]).expect("actions")
+    };
+    wrapped.reset(VectorResetOptions::new()).unwrap();
+    wrapped.step(actions(0.0)).unwrap();
+    let steps = control.borrow().steps;
+    match expect_error(wrapped.step(actions(5.0))) {
+        GymnasiumError::VectorOperationError { disposition, .. } => {
+            assert_eq!(disposition, MutationDisposition::Unchanged);
+        }
+        other => panic!("expected the vector refusal, got {other:?}"),
+    }
+    assert_eq!(
+        control.borrow().steps,
+        steps,
+        "the refusal reached no worker"
+    );
+    assert_eq!(wrapped.disposition(), MutationDisposition::Unchanged);
+    wrapped.step(actions(0.0)).unwrap();
+    wrapped
+        .reset(VectorResetOptions::new().with_reset_mask(vec![true, false]))
+        .expect("a masked reset stays available");
+
+    // A first action clone that fails is ActionRepeat's typed `Unchanged` refusal.
+    let control = Rc::new(RefCell::new(Control::default()));
+    let clones = Rc::new(CloneControl::default());
+    let repeated = ActionRepeat::try_new(
+        CloneEnv {
+            inner: env(control.clone()),
+            terminal_at: None,
+        },
+        3,
+    )
+    .unwrap();
+    let mut scalar = WrappedEnv::new(repeated).checked();
+    scalar.reset().unwrap();
+    clones.fail_at.set(Some(1));
+    assert_environment_error(
+        expect_error(scalar.step(clone_action(&clones))),
+        EnvironmentOperation::Step,
+        MutationDisposition::Unchanged,
+    );
+    assert_eq!(control.borrow().steps, 0);
+    assert_eq!(scalar.disposition(), MutationDisposition::Unchanged);
+    assert_eq!(scalar.inner().disposition(), MutationDisposition::Unchanged);
+    clones.fail_at.set(None);
+    scalar
+        .step(clone_action(&clones))
+        .expect("no recovery reset is needed");
+}
+
+/// A worker that refuses its reset options leaves the vector untouched: the refusal comes from
+/// the preflight before any worker resets, or from the first worker before anything commits.
+#[test]
+fn a_refused_worker_reset_option_changes_no_worker_and_keeps_the_vector_usable() {
+    for (preflight_refuses_seed, seeds, failed) in [
+        (false, vec![Some(1), None], 0),
+        (true, vec![None, Some(1)], 1),
+    ] {
+        let control = Rc::new(RefCell::new(Control::default()));
+        let mut envs = SyncVectorEnv::from_envs(
+            vec![env(control.clone()), env(control.clone())],
+            VectorAutoResetMode::NextStep,
+        )
+        .unwrap();
+        let actions = || Tensor::zeros(ndarray::IxDyn(&[2, 1]));
+        envs.reset(VectorResetOptions::new()).unwrap();
+        envs.step(actions()).unwrap();
+        control.borrow_mut().preflight_refuses_seed = preflight_refuses_seed;
+        let (resets, steps) = (control.borrow().resets, control.borrow().steps);
+        match expect_error(envs.reset(VectorResetOptions::new().with_worker_seeds(seeds))) {
+            GymnasiumError::VectorOperationError {
+                failed_worker,
+                committed_workers,
+                disposition,
+                ..
+            } => {
+                assert_eq!(failed_worker, Some(failed));
+                assert!(committed_workers.is_empty());
+                assert_eq!(disposition, MutationDisposition::Unchanged);
+            }
+            other => panic!("expected a vector reset refusal, got {other:?}"),
+        }
+        assert_eq!(control.borrow().resets, resets, "no worker reset");
+        assert_eq!(control.borrow().steps, steps);
+        envs.step(actions()).expect("the vector is not poisoned");
+    }
+}
+
+/// A reset the environment refuses without change keeps every lifecycle layer as it was.
+#[test]
+fn an_unchanged_reset_refusal_keeps_checked_and_repeated_envs_usable() {
+    let control = Rc::new(RefCell::new(Control::default()));
+    let mut env = ActionRepeat::try_new(env(control.clone()), 2)
+        .unwrap()
+        .checked();
+    env.reset().unwrap();
+    env.step(action()).unwrap();
+    control.borrow_mut().refuse_reset_unchanged = true;
+    assert_environment_error(
+        expect_error(env.reset()),
+        EnvironmentOperation::Reset,
+        MutationDisposition::Unchanged,
+    );
+    assert_environment_error(
+        expect_error(env.reset_with(ResetOptions::new())),
+        EnvironmentOperation::Reset,
+        MutationDisposition::Unchanged,
+    );
+    assert_eq!(env.state(), EnvLifecycleState::Ready);
+    assert_eq!(env.disposition(), MutationDisposition::Unchanged);
+    assert_eq!(env.inner().disposition(), MutationDisposition::Unchanged);
+    control.borrow_mut().refuse_reset_unchanged = false;
+    env.step(action()).expect("the episode continues");
 }

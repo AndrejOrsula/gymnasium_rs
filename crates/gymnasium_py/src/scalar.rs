@@ -180,6 +180,8 @@ pub(crate) struct PyNativeEnv {
     env_id: String,
     render_mode: RenderMode,
     spec: EnvSpec,
+    // Whether construction applies the registered `TimeLimit`; a seeded reset rebuilds alike.
+    time_limit: bool,
     inner: NativeEnv,
     // A failed old-owner close is terminally unknown: the owner is retained
     // for deterministic drop, but no later provider operation is permitted.
@@ -188,40 +190,46 @@ pub(crate) struct PyNativeEnv {
 
 #[pymethods]
 impl PyNativeEnv {
+    /// `time_limit=False` omits the registered `TimeLimit` so the caller can apply its own, as
+    /// the Gymnasium registration does through `gym.make`.
     #[new]
-    #[pyo3(signature = (env_id, *, seed=None, render_mode=None, params=None))]
+    #[pyo3(signature = (env_id, *, seed=None, render_mode=None, params=None, time_limit=true))]
     #[cfg(feature = "envs")]
     fn new(
         env_id: &str,
         seed: Option<u64>,
         render_mode: Option<String>,
         params: Option<&Bound<'_, PyAny>>,
+        time_limit: bool,
     ) -> PyResult<Self> {
         let render_mode = parse_render_mode(render_mode.as_deref())?;
         let overrides = match params {
             Some(params) => crate::params::params_from_py(params)?,
             None => std::collections::BTreeMap::new(),
         };
-        let (inner, spec) = make_native_env(env_id, seed, render_mode.clone(), &overrides)?;
+        let (inner, spec) =
+            make_native_env(env_id, seed, render_mode.clone(), &overrides, time_limit)?;
         Ok(Self {
             env_id: spec.id().to_string(),
             render_mode,
             spec,
+            time_limit,
             inner,
             state_unknown: false,
         })
     }
 
     #[new]
-    #[pyo3(signature = (env_id, *, seed=None, render_mode=None, params=None))]
+    #[pyo3(signature = (env_id, *, seed=None, render_mode=None, params=None, time_limit=None))]
     #[cfg(not(feature = "envs"))]
     fn new(
         env_id: &Bound<'_, PyAny>,
         seed: Option<&Bound<'_, PyAny>>,
         render_mode: Option<&Bound<'_, PyAny>>,
         params: Option<&Bound<'_, PyAny>>,
+        time_limit: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Self> {
-        let _ = (env_id, seed, render_mode, params);
+        let _ = (env_id, seed, render_mode, params, time_limit);
         Err(envs_unavailable_error())
     }
 
@@ -237,7 +245,7 @@ impl PyNativeEnv {
 
     #[getter]
     fn metadata(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        metadata_to_py(py, &self.spec)
+        metadata_to_py(py, &self.spec, self.inner.render_fps())
     }
 
     #[getter]
@@ -325,6 +333,7 @@ impl PyNativeEnv {
                         seed,
                         self.render_mode.clone(),
                         &current_params,
+                        self.time_limit,
                     ),
                     |inner| {
                         inner.reset_py_with(
@@ -606,6 +615,17 @@ impl NativeEnv {
         }
     }
 
+    fn render_fps(&self) -> Option<u32> {
+        match self {
+            #[cfg(feature = "envs")]
+            Self::Discrete(env) => env.render_fps(),
+            #[cfg(feature = "envs")]
+            Self::Continuous(env) => env.render_fps(),
+            #[cfg(not(feature = "envs"))]
+            Self::Unavailable => None,
+        }
+    }
+
     fn close_py(&mut self) -> PyResult<()> {
         match self {
             #[cfg(feature = "envs")]
@@ -624,16 +644,20 @@ pub(crate) fn make_native_env(
     seed: Option<u64>,
     render_mode: RenderMode,
     params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
+    time_limit: bool,
 ) -> PyResult<(NativeEnv, EnvSpec)> {
     let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
     // Render-mode support is validated by the catalog's construction owner
     // against the registered spec; unsupported modes fail before construction
     // and surface as Python ValueError.
     let descriptor = catalog.descriptor(env_id).map_err(gymnasium_error_to_py)?;
-    let cfg = gymnasium::envs::NativeEnvConfig::new(env_id)
+    let mut cfg = gymnasium::envs::NativeEnvConfig::new(env_id)
         .with_optional_seed(seed)
         .with_render_mode(render_mode)
         .with_params_map(params.clone());
+    if !time_limit {
+        cfg = cfg.without_time_limit();
+    }
     let env = match descriptor.action_kind() {
         gymnasium::envs::NativeActionKind::Discrete => {
             NativeEnv::Discrete(catalog.make_discrete(cfg).map_err(gymnasium_error_to_py)?)
@@ -663,6 +687,7 @@ pub(crate) fn make_native_env(
     _seed: Option<u64>,
     _render_mode: RenderMode,
     _params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
+    _time_limit: bool,
 ) -> PyResult<(NativeEnv, EnvSpec)> {
     Err(envs_unavailable_error())
 }
@@ -1020,6 +1045,7 @@ mod replacement_tests {
             env_id: spec.id().to_owned(),
             render_mode: RenderMode::None,
             spec,
+            time_limit: true,
             inner: NativeEnv::Unavailable,
             state_unknown: true,
         };
@@ -1065,13 +1091,18 @@ mod replacement_tests {
                     None,
                 )
                 .unwrap();
-            let error =
-                match PyNativeEnv::new(&hostile, Some(&hostile), Some(&hostile), Some(&hostile)) {
-                    Ok(_) => {
-                        panic!("the unavailable constructor must fail before argument parsing")
-                    }
-                    Err(error) => error,
-                };
+            let error = match PyNativeEnv::new(
+                &hostile,
+                Some(&hostile),
+                Some(&hostile),
+                Some(&hostile),
+                Some(&hostile),
+            ) {
+                Ok(_) => {
+                    panic!("the unavailable constructor must fail before argument parsing")
+                }
+                Err(error) => error,
+            };
             assert!(error.is_instance_of::<PyRuntimeError>(py));
         });
     }

@@ -11,6 +11,8 @@ use cubecl::prelude::*;
 #[cfg(feature = "cubecl-wgpu")]
 use cubecl::server::Handle;
 #[cfg(feature = "cubecl-wgpu")]
+use cubecl::stream_id::StreamId;
+#[cfg(feature = "cubecl-wgpu")]
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 #[cfg(feature = "cubecl-wgpu")]
 use gymnasium_core::DeviceDType;
@@ -28,6 +30,28 @@ use std::panic::{AssertUnwindSafe, catch_unwind};
 #[cfg(feature = "cubecl-wgpu")]
 pub(crate) fn runtime_client(device: &WgpuDevice) -> ComputeClient<WgpuRuntime> {
     WgpuRuntime::client(device)
+}
+
+/// The runtime client for `device`, queuing all of its work on `stream`.
+///
+/// Each resident environment queues everything on the stream it was built on, whatever thread
+/// it is driven from. CubeCL 0.10 otherwise queues on one stream per calling thread, each with its
+/// own memory pool, and a queued task does not keep the memory it binds reserved: an environment
+/// moved to another thread (an async door resuming elsewhere, a worker pool) could free a buffer
+/// its still-unsubmitted step reads, and work on the buffer's home stream could reuse and rewrite
+/// that memory first. On one stream every free is ordered after the work queued before it.
+#[cfg(feature = "cubecl-wgpu")]
+pub(crate) fn stream_client(device: &WgpuDevice, stream: StreamId) -> ComputeClient<WgpuRuntime> {
+    let mut client = runtime_client(device);
+    // SAFETY: CubeCL 0.10 reads the pinned id only where it would otherwise read
+    // `StreamId::current()` to choose the stream a client call queues on (`client.rs:85`); every
+    // server call takes that id explicitly. The device channel also forwards the calling thread's
+    // id to its device thread, but no server code reads it there. The one client call that reads
+    // the current stream itself is `memory_persistent_allocation`, which this crate never calls.
+    // Pinning is therefore the same as making every call from the thread `stream` belongs to, as
+    // the safe `StreamId::executes` also allows.
+    unsafe { client.set_stream(stream) };
+    client
 }
 
 /// Turn a synchronous panic from CubeCL's currently infallible runtime/allocation API into a

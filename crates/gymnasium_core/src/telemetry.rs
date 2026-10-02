@@ -11,7 +11,8 @@
 //! process boundaries (the CLI, downstream applications) own filtering,
 //! formatting, and export. Telemetry is always advisory: every mandatory
 //! failure travels the `Result` error path, and ERROR-level events only
-//! duplicate such failures for diagnostics. A disabled, missing, or
+//! duplicate such failures for diagnostics (see Severity for the one
+//! drop-time exception). A disabled, missing, or
 //! misconfigured subscriber must never change behavior or hide an error.
 //!
 //! The CLI writes telemetry to stderr under `RUST_LOG`; stdout remains
@@ -80,7 +81,10 @@
 //! # Severity
 //!
 //! - ERROR: the operation failed; the same failure is delivered on the
-//!   mandatory `Result` path. Telemetry is never the only carrier.
+//!   mandatory `Result` path. Telemetry is never the only carrier, with one
+//!   exception: best-effort cleanup in a `Drop` guard has no `Result` path, so
+//!   a close failure there (after an earlier error already returned) is
+//!   reported only as an ERROR event.
 //! - WARN: degraded-but-continuing behavior or provider-supplied anomalies.
 //! - INFO: lifecycle boundaries and completion summaries.
 //! - DEBUG: construction, validation, and IO diagnostics.

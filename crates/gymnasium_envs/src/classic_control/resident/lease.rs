@@ -5,6 +5,7 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
+use cubecl::stream_id::StreamId;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult};
 
@@ -12,7 +13,7 @@ use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
 
 use super::host::{read_device_values, read_device_values_async};
-use super::runtime::{catch_provider_panic, launch_dims, runtime_client, validate_buffer_bytes};
+use super::runtime::{catch_provider_panic, launch_dims, stream_client, validate_buffer_bytes};
 
 #[cfg(test)]
 use core::cell::Cell;
@@ -126,6 +127,8 @@ pub(crate) struct ActionValidationCache {
     invalid: Handle,
     elements: usize,
     kind: ActionValidationKind,
+    /// The owning environment's stream, which every validation launch and read queues on.
+    stream: StreamId,
     provider_failed: Arc<AtomicBool>,
     #[cfg(test)]
     failure: Cell<Option<bool>>,
@@ -137,6 +140,7 @@ impl ActionValidationCache {
     /// constructor so all configuration checks precede provider acquisition.
     pub(super) fn try_new(
         client: &ComputeClient<WgpuRuntime>,
+        stream: StreamId,
         num_envs: usize,
         spec: ActionValidationSpec,
         invalid_bytes: usize,
@@ -168,6 +172,7 @@ impl ActionValidationCache {
             invalid,
             elements,
             kind,
+            stream,
             provider_failed: Arc::new(AtomicBool::new(false)),
             #[cfg(test)]
             failure: Cell::new(None),
@@ -177,6 +182,13 @@ impl ActionValidationCache {
     /// Provider failure survives a cancelled caller because the read drain retains this latch.
     pub(super) fn provider_failed(&self) -> bool {
         self.provider_failed.load(Ordering::Acquire)
+    }
+
+    /// The client every validation launch and read uses, on the owning environment's stream.
+    fn client(&self, device: &WgpuDevice) -> GymnasiumResult<ComputeClient<WgpuRuntime>> {
+        self.provider_result(catch_provider_panic("action validation client", || {
+            Ok(stream_client(device, self.stream))
+        }))
     }
 
     fn provider_result<T>(&self, result: GymnasiumResult<T>) -> GymnasiumResult<T> {
@@ -246,11 +258,20 @@ impl ActionValidationCache {
 }
 
 /// Allocate one validation-owned provider buffer. The test-only counter is source-owned evidence
-/// that construction performs the fixed allocation set and hot validation performs none.
+/// that construction performs the fixed allocation set and hot validation only its fresh snapshot.
 fn validation_empty(client: &ComputeClient<WgpuRuntime>, bytes: usize) -> Handle {
     #[cfg(test)]
     VALIDATION_PROVIDER_ALLOCATIONS.with(|count| count.set(count.get() + 1));
     client.empty(bytes)
+}
+
+/// Allocate the private copy one validation launch writes and its step reads.
+///
+/// It is fresh per call rather than cached like `invalid`: the step consumes it as its action
+/// lease, and `step_device_unchecked` requires that nothing else retains that lease. A fresh
+/// handle has exactly one writer and one reader. Both action dtypes are four bytes wide.
+fn snapshot_empty(client: &ComputeClient<WgpuRuntime>, elements: usize) -> Handle {
+    validation_empty(client, elements * core::mem::size_of::<u32>())
 }
 
 /// Upload one immutable validation buffer. Kept separate from the hot validator so its test-only
@@ -382,11 +403,20 @@ fn validate_continuous_bounds(low: &[f32], high: &[f32]) -> GymnasiumResult<()> 
 
 /// Device-side validation kernels. `CubeClWgpuBuffer` deliberately carries metadata, not host
 /// values, so the exact value check must inspect the provider buffer itself. Each invocation
-/// writes a private flag slot; there is no shared atomic/racy accumulator.
+/// writes a private flag slot; there is no shared atomic/racy accumulator. It also copies the value
+/// it checked into the private snapshot the environment steps on, so the stepped value is the
+/// checked one even if the caller's buffer changes afterwards.
 #[cube(launch)]
-fn validate_u32_action_values(action: &Array<u32>, invalid: &mut Array<u32>, n_actions: u32) {
+fn validate_u32_action_values(
+    action: &Array<u32>,
+    invalid: &mut Array<u32>,
+    snapshot: &mut Array<u32>,
+    n_actions: u32,
+) {
     if ABSOLUTE_POS < action.len() {
-        invalid[ABSOLUTE_POS] = select(action[ABSOLUTE_POS] < n_actions, 0u32, 1u32);
+        let value = action[ABSOLUTE_POS];
+        snapshot[ABSOLUTE_POS] = value;
+        invalid[ABSOLUTE_POS] = select(value < n_actions, 0u32, 1u32);
     }
 }
 
@@ -396,10 +426,12 @@ fn validate_f32_action_values(
     low: &Array<f32>,
     high: &Array<f32>,
     invalid: &mut Array<u32>,
+    snapshot: &mut Array<f32>,
 ) {
     if ABSOLUTE_POS < action.len() {
         let dimension = ABSOLUTE_POS % low.len();
         let value = action[ABSOLUTE_POS];
+        snapshot[ABSOLUTE_POS] = value;
         let non_finite = select(value.is_nan(), 1u32, select(value.is_inf(), 1u32, 0u32));
         let out_of_bounds = select(
             value < low[dimension],
@@ -466,6 +498,26 @@ fn checked_action_elements(expected_shape: &[usize], label: &str) -> GymnasiumRe
     Ok(elements)
 }
 
+/// The lease a checked door steps on: this call's fresh snapshot, which its validation launch
+/// filled with the values it accepted.
+fn validated_snapshot(
+    snapshot: Handle,
+    expected_shape: &[usize],
+    dtype: DeviceDType,
+    expected_device: &WgpuDevice,
+) -> GymnasiumResult<CubeClWgpuBuffer> {
+    // SAFETY: the validation launch allocated the snapshot with the runtime client of
+    // `expected_device`, the device it validates for (pinned to the owner's stream).
+    unsafe {
+        CubeClWgpuBuffer::try_from_handle(
+            snapshot,
+            expected_shape.to_vec(),
+            dtype,
+            expected_device.clone(),
+        )
+    }
+}
+
 /// Validate discrete values in a device-resident action without copying the action itself to the
 /// host. A provider validation kernel writes per-element validity flags; only those flags are read
 /// back, and the environment kernel is launched only after every flag is clear.
@@ -497,26 +549,27 @@ fn discrete_validation_inputs(
 }
 
 fn launch_discrete_validation(
+    client: &ComputeClient<WgpuRuntime>,
     action_handle: Handle,
     invalid_handle: Handle,
     elements: usize,
     n_actions: u32,
-    expected_device: &WgpuDevice,
-) -> GymnasiumResult<ComputeClient<WgpuRuntime>> {
+) -> GymnasiumResult<Handle> {
     catch_provider_panic("discrete action validation", || {
-        let client = runtime_client(expected_device);
+        let snapshot_handle = snapshot_empty(client, elements);
         let (cubes, dim) = launch_dims(elements as u32, 64);
         unsafe {
             validate_u32_action_values::launch::<WgpuRuntime>(
-                &client,
+                client,
                 cubes,
                 dim,
                 ArrayArg::from_raw_parts(action_handle, elements),
                 ArrayArg::from_raw_parts(invalid_handle.clone(), elements),
+                ArrayArg::from_raw_parts(snapshot_handle.clone(), elements),
                 n_actions,
             );
         }
-        Ok(client)
+        Ok(snapshot_handle)
     })
 }
 
@@ -534,15 +587,16 @@ pub(crate) fn validate_device_discrete_action_buffer(
     expected_shape: &[usize],
     expected_device: &WgpuDevice,
     cache: &ActionValidationCache,
-) -> GymnasiumResult<()> {
+) -> GymnasiumResult<CubeClWgpuBuffer> {
     let (action_handle, invalid_handle, elements, n_actions) =
         discrete_validation_inputs(action, expected_shape, expected_device, cache)?;
-    let client = cache.provider_result(launch_discrete_validation(
+    let client = cache.client(expected_device)?;
+    let snapshot_handle = cache.provider_result(launch_discrete_validation(
+        &client,
         action_handle,
         invalid_handle.clone(),
         elements,
         n_actions,
-        expected_device,
     ))?;
     #[cfg(test)]
     cache.read_failure_hook()?;
@@ -552,7 +606,13 @@ pub(crate) fn validate_device_discrete_action_buffer(
         elements,
         "discrete action validation",
     ))?;
-    interpret_discrete_validation(&invalid, n_actions)
+    interpret_discrete_validation(&invalid, n_actions)?;
+    validated_snapshot(
+        snapshot_handle,
+        expected_shape,
+        DeviceDType::U32,
+        expected_device,
+    )
 }
 
 /// Async counterpart to [`validate_device_discrete_action_buffer`]. Metadata and launch checks
@@ -562,15 +622,16 @@ pub(crate) async fn validate_device_discrete_action_buffer_async(
     expected_shape: &[usize],
     expected_device: &WgpuDevice,
     cache: &ActionValidationCache,
-) -> GymnasiumResult<()> {
+) -> GymnasiumResult<CubeClWgpuBuffer> {
     let (action_handle, invalid_handle, elements, n_actions) =
         discrete_validation_inputs(action, expected_shape, expected_device, cache)?;
-    let client = cache.provider_result(launch_discrete_validation(
+    let client = cache.client(expected_device)?;
+    let snapshot_handle = cache.provider_result(launch_discrete_validation(
+        &client,
         action_handle,
         invalid_handle.clone(),
         elements,
         n_actions,
-        expected_device,
     ))?;
     #[cfg(test)]
     cache.read_failure_hook()?;
@@ -582,7 +643,13 @@ pub(crate) async fn validate_device_discrete_action_buffer_async(
         cache.provider_failed.clone(),
     )
     .await?;
-    interpret_discrete_validation(&invalid, n_actions)
+    interpret_discrete_validation(&invalid, n_actions)?;
+    validated_snapshot(
+        snapshot_handle,
+        expected_shape,
+        DeviceDType::U32,
+        expected_device,
+    )
 }
 
 type ContinuousValidationInputs = (
@@ -637,29 +704,30 @@ fn continuous_validation_inputs(
 }
 
 fn launch_continuous_validation(
+    client: &ComputeClient<WgpuRuntime>,
     action_handle: Handle,
     invalid_handle: Handle,
     low_handle: Handle,
     high_handle: Handle,
     elements: usize,
     low_len: usize,
-    expected_device: &WgpuDevice,
-) -> GymnasiumResult<ComputeClient<WgpuRuntime>> {
+) -> GymnasiumResult<Handle> {
     catch_provider_panic("continuous action validation", || {
-        let client = runtime_client(expected_device);
+        let snapshot_handle = snapshot_empty(client, elements);
         let (cubes, dim) = launch_dims(elements as u32, 64);
         unsafe {
             validate_f32_action_values::launch::<WgpuRuntime>(
-                &client,
+                client,
                 cubes,
                 dim,
                 ArrayArg::from_raw_parts(action_handle, elements),
                 ArrayArg::from_raw_parts(low_handle, low_len),
                 ArrayArg::from_raw_parts(high_handle, low_len),
                 ArrayArg::from_raw_parts(invalid_handle.clone(), elements),
+                ArrayArg::from_raw_parts(snapshot_handle.clone(), elements),
             );
         }
-        Ok(client)
+        Ok(snapshot_handle)
     })
 }
 
@@ -686,17 +754,18 @@ pub(crate) fn validate_device_continuous_action_buffer(
     expected_shape: &[usize],
     expected_device: &WgpuDevice,
     cache: &ActionValidationCache,
-) -> GymnasiumResult<()> {
+) -> GymnasiumResult<CubeClWgpuBuffer> {
     let (action_handle, invalid_handle, low_handle, high_handle, elements, low, high) =
         continuous_validation_inputs(action, expected_shape, expected_device, cache)?;
-    let client = cache.provider_result(launch_continuous_validation(
+    let client = cache.client(expected_device)?;
+    let snapshot_handle = cache.provider_result(launch_continuous_validation(
+        &client,
         action_handle,
         invalid_handle.clone(),
         low_handle,
         high_handle,
         elements,
         low.len(),
-        expected_device,
     ))?;
     #[cfg(test)]
     cache.read_failure_hook()?;
@@ -706,7 +775,13 @@ pub(crate) fn validate_device_continuous_action_buffer(
         elements,
         "continuous action validation",
     ))?;
-    interpret_continuous_validation(&invalid, low, high)
+    interpret_continuous_validation(&invalid, low, high)?;
+    validated_snapshot(
+        snapshot_handle,
+        expected_shape,
+        DeviceDType::F32,
+        expected_device,
+    )
 }
 
 /// Async counterpart to [`validate_device_continuous_action_buffer`]. Metadata, bounds, launch,
@@ -716,17 +791,18 @@ pub(crate) async fn validate_device_continuous_action_buffer_async(
     expected_shape: &[usize],
     expected_device: &WgpuDevice,
     cache: &ActionValidationCache,
-) -> GymnasiumResult<()> {
+) -> GymnasiumResult<CubeClWgpuBuffer> {
     let (action_handle, invalid_handle, low_handle, high_handle, elements, low, high) =
         continuous_validation_inputs(action, expected_shape, expected_device, cache)?;
-    let client = cache.provider_result(launch_continuous_validation(
+    let client = cache.client(expected_device)?;
+    let snapshot_handle = cache.provider_result(launch_continuous_validation(
+        &client,
         action_handle,
         invalid_handle.clone(),
         low_handle,
         high_handle,
         elements,
         low.len(),
-        expected_device,
     ))?;
     #[cfg(test)]
     cache.read_failure_hook()?;
@@ -738,7 +814,13 @@ pub(crate) async fn validate_device_continuous_action_buffer_async(
         cache.provider_failed.clone(),
     )
     .await?;
-    interpret_continuous_validation(&invalid, low, high)
+    interpret_continuous_validation(&invalid, low, high)?;
+    validated_snapshot(
+        snapshot_handle,
+        expected_shape,
+        DeviceDType::F32,
+        expected_device,
+    )
 }
 
 #[cfg(test)]
@@ -749,8 +831,145 @@ mod tests {
         validate_host_discrete_action_row, validation_provider_allocations,
     };
     use cubecl::prelude::*;
+    use cubecl::stream_id::StreamId;
     use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
     use gymnasium_core::{CubeClWgpuBuffer, DeviceDType};
+
+    /// Stands in for another task writing the caller's action buffer after validation returned.
+    #[cube(launch)]
+    fn overwrite_u32(values: &mut Array<u32>, value: u32) {
+        if ABSOLUTE_POS < values.len() {
+            values[ABSOLUTE_POS] = value;
+        }
+    }
+
+    /// Stands in for a step kernel that reads the validated snapshot.
+    #[cube(launch)]
+    fn copy_u32(source: &Array<u32>, destination: &mut Array<u32>) {
+        if ABSOLUTE_POS < source.len() {
+            destination[ABSOLUTE_POS] = source[ABSOLUTE_POS];
+        }
+    }
+
+    /// A door can run on another thread than the one its environment was built on. Validation and
+    /// step both queue on the environment's stream, so the step still reads the values it was
+    /// given after a later validation reuses the freed snapshot's memory.
+    #[test]
+    fn a_step_queued_on_another_thread_reads_its_own_validated_values() {
+        let device = WgpuDevice::default();
+        let client = WgpuRuntime::client(&device);
+        let cache = ActionValidationCache::try_new(
+            &client,
+            StreamId::current(),
+            2,
+            ActionValidationSpec::Discrete { n_actions: 2 },
+            2 * core::mem::size_of::<u32>(),
+        )
+        .expect("valid discrete validation cache");
+        let lease = |values: [u32; 2]| {
+            unsafe {
+                CubeClWgpuBuffer::try_from_handle(
+                    client.create_from_slice(u32::as_bytes(&values)),
+                    vec![2],
+                    DeviceDType::U32,
+                    device.clone(),
+                )
+            }
+            .expect("typed discrete test action")
+        };
+
+        let first = validate_device_discrete_action_buffer(&lease([1, 1]), &[2], &device, &cache)
+            .expect("an in-domain action validates");
+        // The environment's client, as a door driven from another thread uses it.
+        let owner = cache.client(&device).expect("the owner's client");
+        let stepped = std::thread::scope(|scope| {
+            scope
+                .spawn(|| {
+                    // A step launched from this thread, which then releases the snapshot.
+                    let out = owner.empty(2 * core::mem::size_of::<u32>());
+                    unsafe {
+                        copy_u32::launch::<WgpuRuntime>(
+                            &owner,
+                            CubeCount::Static(1, 1, 1),
+                            CubeDim::new_1d(2),
+                            ArrayArg::from_raw_parts(first.into_handle(), 2),
+                            ArrayArg::from_raw_parts(out.clone(), 2),
+                        );
+                    }
+                    out
+                })
+                .join()
+                .expect("the stepping thread")
+        });
+        for _ in 0..4 {
+            validate_device_discrete_action_buffer(&lease([0, 0]), &[2], &device, &cache)
+                .expect("an in-domain action validates");
+        }
+        assert_eq!(
+            u32::from_bytes(&client.read_one_unchecked(stepped)).to_vec(),
+            vec![1, 1],
+            "the queued step read a later validation's values"
+        );
+    }
+
+    #[test]
+    fn the_checked_door_steps_on_a_private_copy_of_the_values_it_validated() {
+        let client = WgpuRuntime::client(&WgpuDevice::default());
+        let cache = ActionValidationCache::try_new(
+            &client,
+            StreamId::current(),
+            2,
+            ActionValidationSpec::Discrete { n_actions: 2 },
+            2 * core::mem::size_of::<u32>(),
+        )
+        .expect("valid discrete validation cache");
+        let caller = client.create_from_slice(u32::as_bytes(&[1, 0]));
+        let action = unsafe {
+            CubeClWgpuBuffer::try_from_handle(
+                caller.clone(),
+                vec![2],
+                DeviceDType::U32,
+                WgpuDevice::default(),
+            )
+        }
+        .expect("typed discrete test action");
+        let validated =
+            validate_device_discrete_action_buffer(&action, &[2], &WgpuDevice::default(), &cache)
+                .expect("an in-domain action validates");
+
+        unsafe {
+            overwrite_u32::launch::<WgpuRuntime>(
+                &client,
+                CubeCount::Static(1, 1, 1),
+                CubeDim::new_1d(2),
+                ArrayArg::from_raw_parts(caller.clone(), 2),
+                7,
+            );
+        }
+        // A later validation, possibly from another thread whose stream the earlier step's queue
+        // is not flushed against, writes its own copy and leaves the earlier one alone.
+        let next = unsafe {
+            CubeClWgpuBuffer::try_from_handle(
+                client.create_from_slice(u32::as_bytes(&[0, 0])),
+                vec![2],
+                DeviceDType::U32,
+                WgpuDevice::default(),
+            )
+        }
+        .expect("typed discrete test action");
+        let next_validated =
+            validate_device_discrete_action_buffer(&next, &[2], &WgpuDevice::default(), &cache)
+                .expect("an in-domain action validates");
+
+        let read = |handle| u32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
+        assert_eq!(read(caller), vec![7, 7], "the caller's buffer did change");
+        assert_eq!(
+            read(validated.into_handle()),
+            vec![1, 0],
+            "the stepped lease keeps exactly the validated values"
+        );
+        assert_eq!(read(next_validated.into_handle()), vec![0, 0]);
+    }
 
     #[test]
     fn action_validation_cache_layout_is_checked_before_provider_work() {
@@ -770,6 +989,7 @@ mod tests {
         let before = validation_provider_allocations();
         let cache = ActionValidationCache::try_new(
             &client,
+            StreamId::current(),
             2,
             ActionValidationSpec::Continuous {
                 low: &[-1.0, -2.0],
@@ -805,8 +1025,8 @@ mod tests {
         );
         assert_eq!(
             validation_provider_allocations(),
-            hot_before,
-            "invalid hot validation reuses all provider buffers"
+            hot_before + 1,
+            "invalid hot validation reuses its scratch and allocates only its snapshot"
         );
 
         let action = unsafe {
@@ -829,13 +1049,14 @@ mod tests {
         );
         assert_eq!(
             validation_provider_allocations(),
-            hot_before,
-            "valid hot validation reuses all provider buffers"
+            hot_before + 2,
+            "valid hot validation reuses its scratch and allocates only its snapshot"
         );
 
         let discrete_before = validation_provider_allocations();
         let discrete = ActionValidationCache::try_new(
             &client,
+            StreamId::current(),
             2,
             ActionValidationSpec::Discrete { n_actions: 2 },
             2 * core::mem::size_of::<u32>(),
@@ -867,8 +1088,8 @@ mod tests {
         );
         assert_eq!(
             validation_provider_allocations(),
-            discrete_hot_before,
-            "discrete hot validation reuses its scratch buffer"
+            discrete_hot_before + 1,
+            "discrete hot validation reuses its scratch and allocates only its snapshot"
         );
     }
 

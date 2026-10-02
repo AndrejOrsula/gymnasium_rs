@@ -8,7 +8,7 @@ use num_traits::{Float, ToPrimitive};
 use crate::{
     GymnasiumError, Result,
     backend::TensorLike,
-    env::VectorEnv,
+    env::{VectorEnv, VectorResetReturn},
     space::Space,
     wrappers::{
         normalize::NormalizeObservationState,
@@ -19,9 +19,9 @@ use crate::{
 
 /// Which rows of a batch a normalization pass touches, and whether it advances statistics.
 enum Pass<'a> {
-    /// Primary observations: every worker row updates the shared estimator, then every row is
-    /// normalized with the resulting statistics.
-    Primary,
+    /// Primary observations: the selected worker rows (every row when `None`) update the shared
+    /// estimator, then every row is normalized with the resulting statistics.
+    Primary(Option<&'a [bool]>),
     /// Final observations: transform-only. Only rows selected by the mask are normalized, with
     /// the current statistics, and no row advances the estimator.
     FinalOnly(&'a [bool]),
@@ -35,21 +35,27 @@ enum Pass<'a> {
 /// Sharing is the entire point of this type. Attaching the scalar wrapper inside each worker of a
 /// [`SyncVectorEnv`](crate::env::SyncVectorEnv) would give every worker its own estimator, each
 /// seeing only `1 / num_envs` of the trajectory stream; the estimator here folds every worker row
-/// of every batch into a single set of statistics, matching Gymnasium's vector
-/// `NormalizeObservation`.
+/// of every batch into a single set of statistics, as Gymnasium's vector `NormalizeObservation`
+/// does. Unlike Gymnasium's `RunningMeanStd`, which starts at mean 0, variance 1 and count `1e-4`,
+/// the statistics start empty, so the first rows normalize to roughly ±1 (a single row to 0);
+/// see the scalar wrapper.
 ///
 /// # Semantics
 ///
 /// - Both [`VectorEnv::step`] and [`VectorEnv::reset`] observations are updated and normalized:
 ///   [`WrappedVectorEnv`](super::vector::WrappedVectorEnv) routes both through
 ///   [`VectorWrapper::wrap_batched_observation`].
-/// - Within one batch, *all* `num_envs` rows update the estimator first (in worker order), and
-///   only then is every row normalized with the resulting statistics. Autoreset lanes are
-///   included: the scalar wrapper normalizes reset observations too, so excluding them would
-///   break single-worker equivalence with it.
+/// - Within one batch, the counted rows update the estimator first (in worker order), and only
+///   then is every row normalized with the resulting statistics. A step counts every row,
+///   including autoreset lanes: the scalar wrapper normalizes reset observations too. A masked
+///   reset counts only the lanes it reset; the kept lanes' cached observations were counted when
+///   first observed, and an all-false mask counts nothing.
 /// - [`VectorWrapper::wrap_final_observations`] is transform-only: masked rows are normalized with
 ///   the statistics as of *after* the primary batch update, but contribute no update of their own.
-///   A final observation was already counted when it was that worker's primary observation.
+///   Under `NextStep` a final observation was already counted as that worker's primary
+///   observation. Under `SameStep` the terminal observation appears only as a final observation,
+///   so it is never counted, and a one-lane `SameStep` vector does not match the scalar wrapper.
+///   Gymnasium's vector wrapper supports `NextStep` only.
 /// - Statistics accumulate across episodes and are never reset, matching the scalar wrapper and
 ///   Gymnasium.
 /// - Running vectors are sized lazily from the first batch's row length. A later batch whose row
@@ -68,6 +74,9 @@ pub struct VectorNormalizeObservation<V: VectorEnv> {
     stats: RunningMeanStd,
     epsilon: f64,
     update_running_mean: bool,
+    /// The mask of the reset whose observations come next. A partial reset returns the cached
+    /// observations of the lanes it kept, which were counted when first observed.
+    reset_mask: Option<Vec<bool>>,
     marker: PhantomData<fn() -> V>,
 }
 
@@ -79,6 +88,7 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
             stats: RunningMeanStd::new(),
             epsilon: 1e-8,
             update_running_mean: true,
+            reset_mask: None,
             marker: PhantomData,
         }
     }
@@ -233,7 +243,7 @@ where
     V::DType: Float,
 {
     fn validate_pass(num_envs: usize, pass: &Pass<'_>) -> Result<()> {
-        if let Pass::FinalOnly(mask) = pass
+        if let Pass::FinalOnly(mask) | Pass::Primary(Some(mask)) = pass
             && mask.len() != num_envs
         {
             return Err(GymnasiumError::ValueError(format!(
@@ -247,7 +257,7 @@ where
 
     fn pass_selects(pass: &Pass<'_>, worker_index: usize) -> bool {
         match pass {
-            Pass::Primary => true,
+            Pass::Primary(_) => true,
             Pass::FinalOnly(mask) => mask.get(worker_index).copied().unwrap_or(false),
         }
     }
@@ -308,12 +318,14 @@ where
         // The primary pass stages the update on a copy of the running statistics. The
         // final-observation pass is transform-only and pays no statistics clone.
         let staged = match pass {
-            Pass::Primary => {
+            Pass::Primary(update_mask) => {
                 let mut staged = self.stats.clone();
-                // Every worker row updates the shared estimator before any row is normalized, so
-                // all lanes of one batch are normalized with the same statistics.
-                for row in staged_values.chunks(row_len) {
-                    staged.update(row)?;
+                // Every counted worker row updates the shared estimator before any row is
+                // normalized, so all lanes of one batch are normalized with the same statistics.
+                for (worker_index, row) in staged_values.chunks(row_len).enumerate() {
+                    if update_mask.is_none_or(|mask| mask[worker_index]) {
+                        staged.update(row)?;
+                    }
                 }
                 Some(staged)
             }
@@ -532,11 +544,22 @@ where
     V::DType: Float,
 {
     fn pre_step(&mut self, _env: &V) -> Result<()> {
+        self.reset_mask = None;
         self.validate_configuration()
     }
 
     fn pre_reset(&mut self, _env: &V) -> Result<()> {
+        self.reset_mask = None;
         self.validate_configuration()
+    }
+
+    fn wrap_reset_return(
+        &mut self,
+        _env: &V,
+        reset_return: &mut VectorResetReturn<V>,
+    ) -> Result<()> {
+        self.reset_mask = Some(reset_return.reset_mask.clone());
+        Ok(())
     }
 
     fn wrap_batched_observation(
@@ -544,7 +567,8 @@ where
         env: &V,
         observations: &mut V::BatchedTensorLike,
     ) -> Result<()> {
-        self.normalize_batch(env, observations, Pass::Primary)
+        let reset_mask = self.reset_mask.take();
+        self.normalize_batch(env, observations, Pass::Primary(reset_mask.as_deref()))
     }
 
     fn wrap_final_observations(

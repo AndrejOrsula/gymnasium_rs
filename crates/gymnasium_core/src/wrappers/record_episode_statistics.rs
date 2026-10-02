@@ -12,7 +12,8 @@ use crate::{
 
 /// A [`Wrapper`] that accumulates the per-episode return and length, injecting them into the
 /// step [`Info`] as a nested `"episode"` map with `"r"`/`"l"` entries on the step that ends the
-/// episode (`terminated || truncated`). The analogue of Gymnasium's `RecordEpisodeStatistics`.
+/// episode (`terminated || truncated`). The analogue of Gymnasium's `RecordEpisodeStatistics`,
+/// without its wall-clock `"t"` entry, so the payload depends only on the transitions.
 ///
 /// Requires `E::InfoType == Info`: the dynamic, backend-agnostic info type used to move info
 /// across the wrapper/vector/dataset boundary, the same bound
@@ -126,6 +127,13 @@ impl<E: Env<InfoType = Info>> Wrapper<E> for RecordEpisodeStatistics<E> {
 
     fn wrap_step_return(&self, _env: &E, step_return: &mut StepReturn<E>) -> Result<()> {
         if step_return.terminated || step_return.truncated {
+            // Gymnasium refuses rather than replace a provider's own `episode` entry.
+            if step_return.info.contains_key("episode") {
+                return Err(GymnasiumError::ValueError(
+                    "RecordEpisodeStatistics cannot add `episode`: the step info already has it"
+                        .to_string(),
+                ));
+            }
             // `wrap_step_return` runs before this wrapper's own `wrap_reward` (see
             // `WrappedEnv::step`), so `self.episode_return` here has not yet folded in this
             // step's reward. Read it straight off `step_return` instead of reporting a total
@@ -279,6 +287,18 @@ mod tests {
 
         assert_eq!(wrapper.episode_length(), 3);
         assert_eq!(wrapper.episode_return(), 6.0);
+    }
+
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn refuses_to_replace_a_provider_episode_entry() {
+        let env = TestEnv::new(TestEnvConfig).expect("env construction");
+        let wrapper = RecordEpisodeStatistics::<TestEnv>::new();
+        let mut step = step_return(1.0, true, false);
+        step.info.insert("episode", "provider");
+        let error = wrapper.wrap_step_return(&env, &mut step).unwrap_err();
+        assert!(error.to_string().contains("already has it"), "{error}");
+        assert_eq!(step.info.get("episode"), Some(&InfoValue::from("provider")));
     }
 
     #[cfg(feature = "ndarray")]

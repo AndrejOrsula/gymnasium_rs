@@ -46,7 +46,13 @@ pub(crate) fn render_mode_to_python(render_mode: &RenderMode) -> Option<String> 
     }
 }
 
-pub(crate) fn metadata_to_py(py: Python<'_>, spec: &EnvSpec) -> PyResult<Py<PyAny>> {
+/// `render_fps` is the environment's natural cadence, published as Gymnasium's
+/// `metadata["render_fps"]` when the environment declares one.
+pub(crate) fn metadata_to_py(
+    py: Python<'_>,
+    spec: &EnvSpec,
+    render_fps: Option<u32>,
+) -> PyResult<Py<PyAny>> {
     let metadata = PyDict::new(py);
     let render_modes = spec
         .render_modes()
@@ -54,6 +60,9 @@ pub(crate) fn metadata_to_py(py: Python<'_>, spec: &EnvSpec) -> PyResult<Py<PyAn
         .filter_map(render_mode_to_python)
         .collect::<Vec<_>>();
     metadata.set_item("render_modes", render_modes)?;
+    if let Some(render_fps) = render_fps {
+        metadata.set_item("render_fps", render_fps)?;
+    }
     metadata.set_item("gymnasium_rs_id", spec.id())?;
     metadata.set_item("entry_point", spec.entry_point())?;
     if let Some(provider) = spec.provider() {

@@ -836,6 +836,16 @@ fn every_level_schema_is_well_formed_and_searchable() {
         let space = <E as ParameterizedEnv>::level_space()
             .unwrap_or_else(|error| panic!("{name} has no level space: {error}"));
         assert_eq!(space.shape(), &[schema.searchable_names().len()]);
+        let gymnasium_core::space::BoxBounds::Independent(bounds) = space.bounds() else {
+            panic!("{name} level space should carry one bound per field");
+        };
+        for (field, &(low, high)) in schema.searchable_fields().zip(bounds) {
+            for corner in [low, high] {
+                field.check(f64::from(corner)).unwrap_or_else(|error| {
+                    panic!("{name} level space corner {corner} is refused: {error}")
+                });
+            }
+        }
         assert!(
             schema
                 .fields()
@@ -1238,4 +1248,13 @@ fn later_invalid_distribution_is_admitted_before_any_draw() {
             .is_err()
     );
     assert_eq!(rng.random::<u64>(), expected.random::<u64>());
+}
+
+#[test]
+fn closing_a_randomized_env_again_after_a_successful_close_is_a_no_op() {
+    let mut env = DomainRandomization::new(pendulum(), ParamSampler::new());
+    env.reset().unwrap();
+    env.close().unwrap();
+    env.close().unwrap();
+    assert_eq!(env.disposition(), MutationDisposition::Closed);
 }

@@ -45,8 +45,12 @@ const STILL_MAX = 2000;
 const STILL_FRAMES = Math.min(STILL_MAX, Math.max(0, Math.floor(Number(new URLSearchParams(location.search).get("still")) || 0)));
 // Each visit draws its own hero wall (layout, seeds and physics); a still capture keeps seed 0.
 const WALL_SEED = STILL_FRAMES ? 0 : crypto.getRandomValues(new Uint32Array(1))[0];
-const MAP_SIDE = 32;
-// Stop stepping a map once every cell has completed this many episodes.
+// Cells per map axis; the two axes are chosen separately, so a map may be 64 x 8. The largest map
+// is the bridge's 4,096-lane swarm limit.
+const MAP_CELLS = [8, 16, 32, 64];
+const MAP_DEFAULT_CELLS = 32;
+// A map counts as scored once every cell has completed this many episodes; it then keeps
+// refining at a quarter of the step budget.
 const MAP_EPISODES = 3;
 const MAP_BUDGET_MS = 8;
 
@@ -561,7 +565,8 @@ const KEYMAP = {
   cartpole: { discrete: { ArrowLeft: 0, ArrowRight: 1 }, idle: "alternate", hint: "← / → push the cart" },
   mountaincar: { discrete: { ArrowLeft: 0, ArrowRight: 2 }, idle: 1, hint: "← / → accelerate" },
   acrobot: { discrete: { ArrowLeft: 0, ArrowRight: 2 }, idle: 1, hint: "← / → torque the elbow" },
-  pendulum: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply torque" },
+  // Positive torque turns the pendulum counterclockwise, so → (clockwise at the top) is negative.
+  pendulum: { axes: [["ArrowRight", "ArrowLeft"]], hint: "← / → apply torque" },
   flappy: { discrete: { ArrowUp: 1 }, idle: 0, hint: "↑ flaps" },
   pointmass: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrow keys thrust in 2D" },
 };
@@ -581,6 +586,9 @@ const lab = {
   keys: new Set(),
   flip: 0,
   visible: false,
+  // Paused, the lab takes only the steps "Step once" asks for.
+  held: false,
+  pending: 0,
   // A failed step stops the lab until the next rebuild; a refused parameter write is only
   // reported, for NOTICE_MS, and the lab keeps running on its previous value.
   error: null,
@@ -636,6 +644,19 @@ const lab = {
       this.draw(this.spread, this.roll + 1);
       this.renderParams(this.appliedSpread > 0);
       share.touch("lab");
+    });
+    const pause = document.getElementById("lab-pause");
+    const once = document.getElementById("lab-once");
+    pause.addEventListener("click", () => {
+      this.held = !this.held;
+      this.pending = 0;
+      this.acc = 0;
+      pause.textContent = this.held ? "Resume" : "Pause";
+      pause.setAttribute("aria-pressed", String(this.held));
+      once.disabled = !this.held;
+    });
+    once.addEventListener("click", () => {
+      if (this.held) this.pending++;
     });
     document.getElementById("lab-defaults").addEventListener("click", () => {
       this.draw(0, 0);
@@ -795,6 +816,8 @@ const lab = {
 
   showKeys() {
     const host = document.getElementById("lab-keys");
+    // A removed button never sees its pointerup, so drop whatever it was holding.
+    this.keys.clear();
     host.hidden = this.policy !== "manual";
     if (host.hidden) return;
     const map = KEYMAP[this.env];
@@ -873,8 +896,12 @@ const lab = {
       const out = title.querySelector("output");
       row.title = f.doc || f.name;
       row.appendChild(title);
+      // A link or the map can write a value the slider cannot reach; say so instead of showing
+      // the slider pinned at its end as if clamped.
+      const reach = [Math.max(f.domain_low, f.range_low), Math.min(f.domain_high, f.range_high)];
       const show = (v) => {
         out.textContent = f.kind === "bool" ? (v >= 0.5 ? "on" : "off") : formatParam(v);
+        if (f.kind !== "bool" && dynamic && (v < reach[0] || v > reach[1])) out.textContent += " · beyond slider";
         // A field written explicitly is uniform again; the others still vary per copy.
         if (randomized && dynamic && f.kind === "f64" && !Object.hasOwn(this.overrides, f.name)) out.textContent += " · copy 1, varies";
       };
@@ -896,8 +923,7 @@ const lab = {
       } else {
         const input = document.createElement("input");
         input.type = "range";
-        const low = Math.max(f.domain_low, f.range_low);
-        const high = Math.min(f.domain_high, f.range_high);
+        const [low, high] = reach;
         input.min = String(low);
         input.max = String(high);
         input.step = f.kind === "i64" ? "1" : String((high - low) / 200 || 0.01);
@@ -917,9 +943,20 @@ const lab = {
 
   tick(dt) {
     if (paused || !this.visible || !this.swarm) return;
-    const action = this.policy === "manual" ? this.manualAction() : new Float32Array(0);
+    // A paused lab reads the keys only for a step it takes (CartPole's idle action alternates).
+    const stepping = !this.held || this.pending > 0;
+    const action = this.policy === "manual" && stepping ? this.manualAction() : new Float32Array(0);
     let done = 0;
-    if (this.speed > SPEED_REALTIME_MAX) {
+    if (this.held) {
+      // Paused: only the requested single steps, drawn as they land.
+      while (this.pending > 0 && !this.error) {
+        this.guard(() => stepSwarm(this.swarm, this.policy, action, 1));
+        this.pending--;
+        done++;
+      }
+      this.pending = 0;
+      this.acc = 0;
+    } else if (this.speed > SPEED_REALTIME_MAX) {
       // Max speed: step in batches for about TURBO_BUDGET_MS of each frame.
       this.acc = 0;
       const start = performance.now();
@@ -950,7 +987,7 @@ const lab = {
     const aspect = this.aspect;
     const lanes = this.swarm.lanes();
     const trails = this.view === "trails" && lanes > 1;
-    const smooth = this.speed <= SPEED_REALTIME_MAX && this.fps * this.speed <= SMOOTH_MAX_RATE;
+    const smooth = !this.held && this.speed <= SPEED_REALTIME_MAX && this.fps * this.speed <= SMOOTH_MAX_RATE;
     if (trails) {
       // Long exposure: fade the previous frames instead of clearing them.
       ctx.save();
@@ -996,10 +1033,12 @@ const lab = {
       const verb = trails ? "exposing" : "overlaying";
       rate = lanes > shown ? `${verb} ${shown.toLocaleString("en-US")} of ${lanes.toLocaleString("en-US")} copies` : `${verb} ${lanes.toLocaleString("en-US")} copies`;
     }
-    if (this.speed > SPEED_REALTIME_MAX) {
-      if (this.turboRate) rate += ` · ${formatCount(this.turboRate)} steps/s here`;
-    } else if (this.error) {
+    if (this.error) {
       rate += " · stopped";
+    } else if (this.held) {
+      rate += " · paused";
+    } else if (this.speed > SPEED_REALTIME_MAX) {
+      if (this.turboRate) rate += ` · ${formatCount(this.turboRate)} steps/s here`;
     } else if (this.asked > 0 && this.done < this.asked * 0.9) {
       rate += ` · ${((this.speed * this.done) / this.asked).toFixed(1)}× real time (CPU-bound)`;
     }
@@ -1018,6 +1057,21 @@ const lab = {
     this.renderStats();
   },
 
+  // Copy 1's last step, in the terms of Gymnasium's `step`: the action taken, the reward and the
+  // two end flags. An ended episode has already restarted, so the next observation is a reset's.
+  renderTransition() {
+    const t = this.swarm.lastTransition(0);
+    let text = "Copy 1 has not stepped yet.";
+    if (t.length) {
+      const [reward, terminated, truncated, step] = t;
+      const action = Array.from(t.slice(4), (v) => (this.swarm.discreteActions() ? String(v) : v.toFixed(2)));
+      const ended = terminated ? "terminated, episode restarted" : truncated ? "truncated at the time limit, episode restarted" : "episode continues";
+      text = `step ${step} · action ${action.length > 1 ? `[${action.join(", ")}]` : action[0]} · reward ${reward.toFixed(3)} · ${ended}`;
+    }
+    const host = document.getElementById("lab-transition");
+    if (host.textContent !== text) host.textContent = text;
+  },
+
   renderStats() {
     document.getElementById("lab-episodes").textContent = formatCount(this.swarm.episodes());
     const returns = this.swarm.recentReturns();
@@ -1025,6 +1079,7 @@ const lab = {
       ? (returns.reduce((a, b) => a + b, 0) / returns.length).toFixed(1)
       : "–";
     drawSpark(document.getElementById("lab-spark"), returns);
+    this.renderTransition();
     const obs = this.swarm.observation(0);
     const host = document.getElementById("lab-obs");
     // A pixel observation draws as its frame; a vector draws one bar per value.
@@ -1203,6 +1258,8 @@ const map = {
   y: null,
   range: "wide",
   policy: "controller",
+  cols: MAP_DEFAULT_CELLS,
+  rows: MAP_DEFAULT_CELLS,
   view: PHONE ? "flat" : "terrain",
   yaw: -0.62,
   pitch: 0.78,
@@ -1257,6 +1314,22 @@ const map = {
       this.setView(v);
       share.touch("map");
     });
+    for (const axis of ["cols", "rows"]) {
+      const sel = document.getElementById(`map-${axis}`);
+      for (const n of MAP_CELLS) {
+        const opt = document.createElement("option");
+        opt.value = String(n);
+        opt.textContent = String(n);
+        sel.appendChild(opt);
+      }
+      sel.value = String(this[axis]);
+      sel.addEventListener("change", () => {
+        this[axis] = Number(sel.value);
+        this.rebuild();
+        share.touch("map");
+      });
+    }
+    document.getElementById("map-watch").addEventListener("click", () => this.watch());
     const canvas = document.getElementById("map-canvas");
     const local = (e) => {
       const rect = canvas.getBoundingClientRect();
@@ -1352,10 +1425,10 @@ const map = {
       const move = moves[e.key];
       if (!move) return;
       e.preventDefault();
-      const at = this.pinned >= 0 ? this.pinned : (MAP_SIDE / 2) * MAP_SIDE + MAP_SIDE / 2;
-      const cx = Math.min(MAP_SIDE - 1, Math.max(0, (at % MAP_SIDE) + move[0]));
-      const cy = Math.min(MAP_SIDE - 1, Math.max(0, Math.floor(at / MAP_SIDE) + move[1]));
-      this.pinned = cy * MAP_SIDE + cx;
+      const at = this.pinned >= 0 ? this.pinned : this.centre();
+      const cx = Math.min(this.cols - 1, Math.max(0, (at % this.cols) + move[0]));
+      const cy = Math.min(this.rows - 1, Math.max(0, Math.floor(at / this.cols) + move[1]));
+      this.pinned = cy * this.cols + cx;
       this.announce = true;
     });
     new IntersectionObserver((entries) => {
@@ -1363,6 +1436,29 @@ const map = {
     }).observe(canvas);
     this.setView(this.view);
     this.rebuild();
+  },
+
+  // The cell the inset shows when none is hovered or pinned.
+  centre() {
+    return Math.floor(this.rows / 2) * this.cols + Math.floor(this.cols / 2);
+  },
+
+  // The cell the inset and readout show: hovered, else pinned, else the centre.
+  shown() {
+    if (this.hover >= 0) return this.hover;
+    return this.pinned >= 0 ? this.pinned : this.centre();
+  },
+
+  // Open the shown cell in the lab: the same environment and policy, every copy on that cell's
+  // physics (its two values, the defaults elsewhere, as the sweep set them).
+  watch() {
+    if (!this.swarm || this.error) return;
+    const lane = this.shown();
+    const state = { env: this.env, policy: this.policy, view: "grid", spread: "0" };
+    for (const name of [this.x, this.y]) state[`p.${name}`] = String(this.swarm.laneParam(lane, name));
+    lab.apply(state);
+    share.touch("lab");
+    document.getElementById("lab").scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth" });
   },
 
   // Cell under a canvas point (CSS px) in the current view, or -1.
@@ -1374,9 +1470,9 @@ const map = {
     }
     const g = this.geometry;
     if (!g) return -1;
-    const cx = Math.floor((x - g.x0) / g.cell);
-    const cy = Math.floor((g.y0 + g.size - y) / g.cell);
-    return cx >= 0 && cy >= 0 && cx < MAP_SIDE && cy < MAP_SIDE ? cy * MAP_SIDE + cx : -1;
+    const cx = Math.floor((x - g.x0) / g.cellW);
+    const cy = Math.floor((g.y0 + g.size - y) / g.cellH);
+    return cx >= 0 && cy >= 0 && cx < this.cols && cy < this.rows ? cy * this.cols + cx : -1;
   },
 
   setView(view) {
@@ -1415,7 +1511,8 @@ const map = {
 
   rebuild() {
     if (this.swarm) this.swarm.free();
-    this.swarm = new wasm.Swarm(this.env, MAP_SIDE * MAP_SIDE, 7);
+    this.swarm = new wasm.Swarm(this.env, this.cols * this.rows, 7);
+    for (const axis of ["cols", "rows"]) document.getElementById(`map-${axis}`).value = String(this[axis]);
     const all = JSON.parse(this.swarm.schemaJson());
     this.fields = all.filter((f) => f.mutability === "dynamic" && f.kind === "f64");
     const names = this.fields.map((f) => f.name);
@@ -1444,7 +1541,7 @@ const map = {
     const sweep = () => {
       this.xb = this.bounds(this.xf);
       this.yb = this.bounds(this.yf);
-      this.swarm.sweep(this.x, this.xb[0], this.xb[1], this.y, this.yb[0], this.yb[1]);
+      this.swarm.sweep(this.x, this.xb[0], this.xb[1], this.y, this.yb[0], this.yb[1], this.cols);
     };
     const reason = (err) => String(err && err.message ? err.message : err);
     try {
@@ -1493,7 +1590,7 @@ const map = {
   },
 
   state() {
-    return { env: this.env, x: this.x, y: this.y, range: this.range, policy: this.policy, view: this.view };
+    return { env: this.env, x: this.x, y: this.y, range: this.range, policy: this.policy, view: this.view, cols: this.cols, rows: this.rows };
   },
 
   apply(state) {
@@ -1501,6 +1598,11 @@ const map = {
     if (["default", "wide"].includes(state.range)) this.range = state.range;
     if (["controller", "random"].includes(state.policy)) this.policy = state.policy;
     if (["terrain", "flat"].includes(state.view)) this.setView(state.view);
+    // Links from before the resolution was configurable name neither and were 32 x 32.
+    for (const axis of ["cols", "rows"]) {
+      const n = state[axis] === undefined ? MAP_DEFAULT_CELLS : Number(state[axis]);
+      this[axis] = MAP_CELLS.includes(n) ? n : MAP_DEFAULT_CELLS;
+    }
     this.x = state.x || null;
     this.y = state.y || null;
     this.rebuild();
@@ -1552,20 +1654,23 @@ const map = {
     const size = Math.max(64, Math.min(w - padL - 12, h - padB - 12));
     const x0 = padL + Math.max(0, (w - padL - 12 - size) / 2);
     const y0 = 12;
-    const cell = size / MAP_SIDE;
-    this.geometry = { x0, y0, size, cell };
+    // The plot stays square; unequal resolutions make its cells oblong.
+    const cellW = size / this.cols;
+    const cellH = size / this.rows;
+    this.geometry = { x0, y0, size, cellW, cellH };
     const [lo, hi] = this.scale;
+    const gap = Math.min(1, cellW / 8, cellH / 8);
     for (let i = 0; i < means.length; i++) {
-      const cx = i % MAP_SIDE;
-      const cy = Math.floor(i / MAP_SIDE);
-      const px = x0 + cx * cell;
-      const py = y0 + size - (cy + 1) * cell;
+      const cx = i % this.cols;
+      const cy = Math.floor(i / this.cols);
+      const px = x0 + cx * cellW;
+      const py = y0 + size - (cy + 1) * cellH;
       if (episodes[i] > 0) {
         ctx.fillStyle = rampColor((means[i] - lo) / (hi - lo));
-        ctx.fillRect(px, py, cell + 0.5, cell + 0.5);
+        ctx.fillRect(px, py, cellW + 0.5, cellH + 0.5);
       } else {
         ctx.fillStyle = "rgba(120,140,200,0.07)";
-        ctx.fillRect(px + 1, py + 1, cell - 2, cell - 2);
+        ctx.fillRect(px + gap, py + gap, cellW - 2 * gap, cellH - 2 * gap);
       }
     }
     // Defaults marker: where the controller was tuned.
@@ -1575,14 +1680,14 @@ const map = {
       ctx.strokeStyle = "rgba(255,255,255,0.9)";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(x0 + tx * size, y0 + size - ty * size, Math.max(6, cell * 0.8), 0, Math.PI * 2);
+      ctx.arc(x0 + tx * size, y0 + size - ty * size, Math.max(6, Math.min(cellW, cellH) * 0.8), 0, Math.PI * 2);
       ctx.stroke();
     }
     const focus = this.hover >= 0 ? this.hover : this.pinned;
     if (focus >= 0) {
       ctx.strokeStyle = "#fff";
       ctx.lineWidth = 1.5;
-      ctx.strokeRect(x0 + (focus % MAP_SIDE) * cell, y0 + size - (Math.floor(focus / MAP_SIDE) + 1) * cell, cell, cell);
+      ctx.strokeRect(x0 + (focus % this.cols) * cellW, y0 + size - (Math.floor(focus / this.cols) + 1) * cellH, cellW, cellH);
     }
     // Axes.
     ctx.fillStyle = "rgba(190,200,230,0.85)";
@@ -1600,7 +1705,7 @@ const map = {
     ctx.fillText(formatParam(this.yb[1]), padL - 8, y0 + 12);
     ctx.fillText(formatParam(this.yb[0]), padL - 8, y0 + size);
     ctx.textAlign = "left";
-    this.drawInset(focus >= 0 ? focus : (MAP_SIDE / 2) * MAP_SIDE + MAP_SIDE / 2, means, episodes);
+    this.drawInset(focus >= 0 ? focus : this.centre(), means, episodes);
   },
 
   // The map as a lit height field: one prism per cell, painted back to front.
@@ -1622,11 +1727,11 @@ const map = {
     const [lo, hi] = this.scale;
     const cells = [];
     for (let i = 0; i < means.length; i++) {
-      const gx = i % MAP_SIDE;
-      const gy = Math.floor(i / MAP_SIDE);
+      const gx = i % this.cols;
+      const gy = Math.floor(i / this.cols);
       const t = episodes[i] > 0 ? Math.min(1, Math.max(0, (means[i] - lo) / (hi - lo))) : -1;
-      const u = ((gx + 0.5) / MAP_SIDE) * 2 - 1;
-      const v = ((gy + 0.5) / MAP_SIDE) * 2 - 1;
+      const u = ((gx + 0.5) / this.cols) * 2 - 1;
+      const v = ((gy + 0.5) / this.rows) * 2 - 1;
       cells.push({ i, t, u, v, depth: u * sin + v * cos });
     }
     cells.sort((a, b) => b.depth - a.depth);
@@ -1647,7 +1752,9 @@ const map = {
       [0, 1, cos],
       [0, -1, -cos],
     ].filter((f) => f[2] < 0);
-    const half = 1 / MAP_SIDE;
+    // Half a cell along each axis of the [-1, 1] plate.
+    const halfU = 1 / this.cols;
+    const halfV = 1 / this.rows;
     const quad = (pts) => {
       ctx.beginPath();
       ctx.moveTo(pts[0], pts[1]);
@@ -1660,10 +1767,10 @@ const map = {
     const tops = new Map();
     for (const cell of cells) {
       const z = cell.t >= 0 ? 0.012 + cell.t * TERRAIN_HEIGHT : 0.004;
-      const u0 = cell.u - half;
-      const u1 = cell.u + half;
-      const v0 = cell.v - half;
-      const v1 = cell.v + half;
+      const u0 = cell.u - halfU;
+      const u1 = cell.u + halfU;
+      const v0 = cell.v - halfV;
+      const v1 = cell.v + halfV;
       if (cell.t >= 0) {
         for (const [nu, nv, nd] of faces) {
           // The two top corners of this face, then down to the ground.
@@ -1732,7 +1839,7 @@ const map = {
     label(formatParam(this.yb[0]), -1.12, -0.92);
     label(formatParam(this.yb[1]), -1.12, 0.92);
     ctx.textAlign = "left";
-    this.drawInset(focus >= 0 ? focus : (MAP_SIDE / 2) * MAP_SIDE + MAP_SIDE / 2, means, episodes);
+    this.drawInset(focus >= 0 ? focus : this.centre(), means, episodes);
   },
 
   drawInset(lane, means, episodes) {
@@ -1832,9 +1939,8 @@ const CPU_PRESETS = [
     hint: "The simplest policy gradient on the same task: 200 updates, usually solved within a minute.",
   },
 ];
-// The trainer starts by itself the first time its stage scrolls into view, except on small
-// screens, data-saver connections and still captures, where it waits for the Start button.
-const ONIRO_AUTOSTART = !STILL_FRAMES && !(navigator.connection && navigator.connection.saveData) && window.matchMedia("(min-width: 900px)").matches;
+// The trainer never starts by itself: it loads only when a button (Start, a preset, Restart or
+// the WebGPU launch) is pressed.
 
 function makeOniro() {
   const frame = document.getElementById("oniro-frame");
@@ -1844,8 +1950,9 @@ function makeOniro() {
   const hint = document.getElementById("train-hint");
   let preset = CPU_PRESETS[0];
   let running = false;
+  // An idle stage shows only the poster, which phones draw compact.
+  frame.classList.add("idle");
   let onScreen = false;
-  let autostarted = false;
   // The page's own simulations pause only while a running trainer is on screen.
   const syncPause = () => {
     paused = running && onScreen;
@@ -1906,6 +2013,7 @@ function makeOniro() {
     document.getElementById("oniro-title").textContent = `${title} · loading…`;
     document.getElementById("oniro-open").href = src;
     running = true;
+    frame.classList.remove("idle");
     syncPause();
   };
   const startPreset = () => open(`oniro/?${preset.query}`, `Oniro CPU playground — ${preset.label}`);
@@ -1934,17 +2042,10 @@ function makeOniro() {
     open("oniro-gpu/", "Oniro WebGPU playground");
     frame.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
   });
-  new IntersectionObserver(
-    (entries) => {
-      onScreen = entries.some((e) => e.isIntersecting);
-      if (onScreen && ONIRO_AUTOSTART && !autostarted && !running) {
-        autostarted = true;
-        startPreset();
-      }
-      syncPause();
-    },
-    { threshold: 0.35 },
-  ).observe(frame);
+  new IntersectionObserver((entries) => {
+    onScreen = entries[entries.length - 1].isIntersecting;
+    syncPause();
+  }).observe(frame);
   // Read-only handle for the headless site check.
   window.__oniro = {
     running: () => running,
@@ -2064,7 +2165,8 @@ async function main() {
   const stopped = new Set();
   let last = performance.now();
   const loop = (now) => {
-    const dt = Math.min(0.1, (now - last) / 1000);
+    // The first frame's timestamp can precede `last`, which was read after the frame began.
+    const dt = Math.min(0.1, Math.max(0, (now - last) / 1000));
     last = now;
     for (const [name, run] of parts) {
       if (stopped.has(name)) continue;

@@ -1,7 +1,7 @@
 use super::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn};
 use crate::{
     EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
-    utils::error::catch_provider_call,
+    utils::error::{catch_provider_call, reports_unchanged},
 };
 
 /// Public lifecycle state tracked by [`CheckedEnv`].
@@ -229,6 +229,8 @@ impl<E: Env> Env for CheckedEnv<E> {
 
         let step = match catch_provider_call(EnvironmentOperation::Step, || self.env.step(action)) {
             Ok(step) => step,
+            // The environment refused the step and says nothing changed: the episode goes on.
+            Err(source) if reports_unchanged(&source) => return Err(source),
             Err(source) => {
                 self.poison();
                 return Err(environment_operation_error(
@@ -264,6 +266,7 @@ impl<E: Env> Env for CheckedEnv<E> {
 
         let reset = match catch_provider_call(EnvironmentOperation::Reset, || self.env.reset()) {
             Ok(reset) => reset,
+            Err(source) if reports_unchanged(&source) => return Err(source),
             Err(source) => {
                 self.poison();
                 return Err(environment_operation_error(
@@ -291,7 +294,7 @@ impl<E: Env> Env for CheckedEnv<E> {
             match catch_provider_call(EnvironmentOperation::Reset, || self.env.reset_with(options))
             {
                 Ok(reset) => reset,
-                Err(source @ GymnasiumError::UnsupportedResetOptions { .. }) => return Err(source),
+                Err(source) if reports_unchanged(&source) => return Err(source),
                 Err(source) => {
                     self.poison();
                     return Err(environment_operation_error(

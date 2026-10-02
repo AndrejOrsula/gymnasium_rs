@@ -3,7 +3,7 @@
 //! reset inside the declared observation space, and non-finite actions are
 //! rejected without mutating state.
 
-use gymnasium_core::{Env, Space};
+use gymnasium_core::{Env, ParameterizedEnv, Space};
 use gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
 use gymnasium_envs::classic_control::mountain_car_params::MountainCarParams;
 use gymnasium_envs::{
@@ -63,7 +63,7 @@ fn continuous_envs_reject_nonfinite_actions_without_mutating_state() {
 
 #[test]
 fn cart_pole_rejects_nonfinite_next_state_without_mutating_state() {
-    let initial_state = CartPoleState::new(0.0, 0.0, 0.0, f64::MAX);
+    let initial_state = CartPoleState::new(0.0, 0.0, 0.1, f64::from(f32::MAX));
     let mut cart_pole =
         CartPoleEnv::new(CartPoleConfig::default().with_initial_state(initial_state)).unwrap();
     cart_pole.reset().unwrap();
@@ -80,6 +80,33 @@ fn cart_pole_rejects_nonfinite_next_state_without_mutating_state() {
         assert!(error.to_string().contains("non-finite"), "{error}");
         assert_eq!(cart_pole.state(), Some(initial_state));
     }
+}
+
+/// A velocity the f32 observation cannot carry is refused at every door that sets an initial
+/// state, rather than published as an infinite observation outside the observation space.
+#[test]
+fn cart_pole_refuses_an_initial_velocity_beyond_the_f32_observation_range() {
+    for state in [
+        CartPoleState::new(0.0, 1e39, 0.0, 0.0),
+        CartPoleState::new(0.0, 0.0, 0.0, -1e39),
+    ] {
+        let error = CartPoleEnv::new(CartPoleConfig::default().with_initial_state(state))
+            .err()
+            .expect("an unrepresentable initial velocity constructs nothing");
+        assert!(
+            error.to_string().contains("f32 observation range"),
+            "{error}"
+        );
+    }
+    let mut cart_pole = CartPoleEnv::new(CartPoleConfig::default()).unwrap();
+    let error = cart_pole
+        .validate_reset_candidate(cart_pole.params(), Some(&[0.0, 1e39, 0.0, 0.0]))
+        .unwrap_err();
+    assert!(
+        error.to_string().contains("f32 observation range"),
+        "{error}"
+    );
+    cart_pole.reset().unwrap();
 }
 
 #[test]

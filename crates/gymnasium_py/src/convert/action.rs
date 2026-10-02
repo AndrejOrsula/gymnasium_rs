@@ -5,7 +5,9 @@
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
-use pyo3::types::{PyAny, PyAnyMethods, PyBool, PyList, PyListMethods, PyTuple, PyTupleMethods};
+use pyo3::types::{
+    PyAny, PyAnyMethods, PyBool, PyInt, PyList, PyListMethods, PyTuple, PyTupleMethods,
+};
 
 use super::{
     error::gymnasium_error_to_py,
@@ -32,6 +34,15 @@ fn discrete_action_from_py_with_budget(
     if let Ok(action) = action.extract::<usize>() {
         budget.charge_elements(1, "discrete action")?;
         return Ok(action);
+    }
+
+    // A negative or oversized integer is a value outside every discrete
+    // space, not a value of the wrong type.
+    if action.is_instance_of::<PyInt>() {
+        return Err(PyValueError::new_err(format!(
+            "Discrete action {} is outside the action space",
+            action.repr()?
+        )));
     }
 
     if let Ok(list) = action.cast::<PyList>() {

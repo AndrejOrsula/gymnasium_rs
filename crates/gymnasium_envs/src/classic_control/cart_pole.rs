@@ -9,7 +9,7 @@ use std::time::Duration;
 use super::cart_pole_params::{CART_POLE_PARAM_SCHEMA, CartPoleParams};
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
-    impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
+    impl_classic_config, observation, render_frame, seeded_rng, validate_observable_config,
     validate_reset_range, validate_state_field,
 };
 
@@ -116,9 +116,9 @@ pub(super) fn validate_cart_pole_config(cfg: &CartPoleConfig) -> GymnasiumResult
     cfg.params.validate()?;
     if let Some(state) = cfg.initial_state {
         validate_state_field("CartPole", "x", state.x, x_domain)?;
-        validate_finite_config("CartPole", "initial_state x_dot", state.x_dot)?;
+        validate_observable_config("CartPole", "initial_state x_dot", state.x_dot)?;
         validate_state_field("CartPole", "theta", state.theta, theta_domain)?;
-        validate_finite_config("CartPole", "initial_state theta_dot", state.theta_dot)?;
+        validate_observable_config("CartPole", "initial_state theta_dot", state.theta_dot)?;
     }
     Ok(())
 }
@@ -195,9 +195,9 @@ impl CartPoleEnv {
                 let theta_domain = -(params.theta_threshold_radians * 2.0)
                     ..=(params.theta_threshold_radians * 2.0);
                 validate_state_field("CartPole", "x", state.x, x_domain)?;
-                validate_finite_config("CartPole", "initial_state x_dot", state.x_dot)?;
+                validate_observable_config("CartPole", "initial_state x_dot", state.x_dot)?;
                 validate_state_field("CartPole", "theta", state.theta, theta_domain)?;
-                validate_finite_config("CartPole", "initial_state theta_dot", state.theta_dot)?;
+                validate_observable_config("CartPole", "initial_state theta_dot", state.theta_dot)?;
                 state
             }
             None => self.reset_state(),
@@ -304,8 +304,7 @@ impl Env for CartPoleEnv {
         } else {
             -params.force_mag
         };
-        let cos_theta = state.theta.cos();
-        let sin_theta = state.theta.sin();
+        let (sin_theta, cos_theta) = super::separate_sin_cos(state.theta);
 
         let total_mass = params.total_mass();
         let polemass_length = params.polemass_length();
@@ -327,7 +326,9 @@ impl Env for CartPoleEnv {
             ("theta", next.theta),
             ("theta_dot", next.theta_dot),
         ] {
-            if !value.is_finite() {
+            // The observation is published as f32, so a finite f64 beyond the f32
+            // range would still reach the caller as an infinity.
+            if !(value as f32).is_finite() {
                 return Err(GymnasiumError::EnvLifecycleError(format!(
                     "CartPole step produced a non-finite {field} value"
                 )));
@@ -465,9 +466,9 @@ impl ParameterizedEnv for CartPoleEnv {
         let theta_domain =
             -(params.theta_threshold_radians * 2.0)..=(params.theta_threshold_radians * 2.0);
         validate_state_field("CartPole", "x", *x, x_domain)?;
-        validate_finite_config("CartPole", "initial_state x_dot", *x_dot)?;
+        validate_observable_config("CartPole", "initial_state x_dot", *x_dot)?;
         validate_state_field("CartPole", "theta", *theta, theta_domain)?;
-        validate_finite_config("CartPole", "initial_state theta_dot", *theta_dot)
+        validate_observable_config("CartPole", "initial_state theta_dot", *theta_dot)
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {

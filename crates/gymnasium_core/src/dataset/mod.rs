@@ -406,12 +406,21 @@ impl InfoFilter {
                     })
                     .collect::<BTreeMap<_, _>>();
 
-                if filtered.is_empty() && !self.kind_allowed(InfoValueKind::Map) {
+                // Path selection names leaves, so a map with no selected leaf beneath it carries
+                // nothing, even when its own path is listed; only a map that is itself empty can
+                // be a selected leaf.
+                let keep_empty = self.kind_allowed(InfoValueKind::Map)
+                    && (self.key_paths.is_none()
+                        || (values.is_empty() && self.leaf_selected(path)));
+                if filtered.is_empty() && !keep_empty {
                     None
                 } else {
                     Some(InfoValue::Map(filtered))
                 }
             }
+            // Path selection names leaves: an ancestor of a selected path is traversed, never
+            // kept whole.
+            _ if !self.leaf_selected(path) => None,
             InfoValue::List(values) => {
                 if !self.kind_allowed(InfoValueKind::List) {
                     return None;
@@ -421,6 +430,13 @@ impl InfoFilter {
             _ if self.kind_allowed(InfoValueKind::from(value)) => Some(value.clone()),
             _ => None,
         }
+    }
+
+    /// Whether `path` itself is selected, rather than only lying above a selected path.
+    fn leaf_selected(&self, path: &str) -> bool {
+        self.key_paths
+            .as_ref()
+            .is_none_or(|paths| paths.contains(path))
     }
 
     fn path_allowed(&self, path: &str) -> bool {
@@ -904,10 +920,31 @@ impl<'a, O, A, R> IntoIterator for &'a Episode<O, A, R> {
     }
 }
 
+/// A dataset batch: its metadata and the episodes it carries.
+///
+/// Deserializing a batch checks its schema version, as the dataset readers
+/// do, so a batch loaded through plain `serde` cannot carry a version this
+/// crate does not understand.
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq)]
+#[serde(try_from = "TrajectoryBatchWire<O, A, R>")]
 pub struct TrajectoryBatch<O, A, R> {
     metadata: DatasetMetadata,
     episodes: Vec<Episode<O, A, R>>,
+}
+
+#[derive(serde::Deserialize)]
+struct TrajectoryBatchWire<O, A, R> {
+    metadata: DatasetMetadata,
+    episodes: Vec<Episode<O, A, R>>,
+}
+
+impl<O, A, R> TryFrom<TrajectoryBatchWire<O, A, R>> for TrajectoryBatch<O, A, R> {
+    type Error = GymnasiumError;
+
+    fn try_from(wire: TrajectoryBatchWire<O, A, R>) -> GymnasiumResult<Self> {
+        validate_dataset_metadata_version(&wire.metadata, None)?;
+        Ok(Self::new(wire.metadata, wire.episodes))
+    }
 }
 
 impl<O, A, R> TrajectoryBatch<O, A, R> {

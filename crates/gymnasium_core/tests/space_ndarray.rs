@@ -322,6 +322,37 @@ fn fixed_tensor_batchability_is_explicit_and_preserves_empty_box_shapes() {
 }
 
 #[test]
+fn composite_spaces_refuse_to_sample_variable_length_members_on_every_draw() {
+    let tuple = TupleSpace::<u8, ArrayU8>::new(vec![DynSpaceSampleUniform::new(
+        TextSpace::<u8>::new(3).unwrap(),
+    )])
+    .unwrap();
+    let dict = DictSpace::<u8, ArrayU8>::new(vec![(
+        "text".to_string(),
+        DynSpaceSampleUniform::new(TextSpace::<u8>::new(3).unwrap()),
+    )])
+    .unwrap();
+
+    // A draw that happens to reach the capacity must not succeed either: the
+    // outcome may not depend on the seed.
+    for seed in 0..32 {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
+        let error = SpaceSampleUniform::<u8, ArrayU8>::sample(&tuple, &mut rng).unwrap_err();
+        assert!(
+            error.to_string().contains("member 0 cannot be sampled"),
+            "{error}"
+        );
+        let error = SpaceSampleUniform::<u8, ArrayU8>::sample(&dict, &mut rng).unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("member \"text\" cannot be sampled"),
+            "{error}"
+        );
+    }
+}
+
+#[test]
 fn box_space_uses_shape_product_for_independent_bounds() {
     let bounds = vec![(0.0, 1.0); 6];
     let space = BoxSpace::new(vec![2, 3], BoxBounds::Independent(bounds)).unwrap();

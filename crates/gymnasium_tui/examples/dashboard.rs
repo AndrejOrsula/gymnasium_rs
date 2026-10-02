@@ -1227,7 +1227,7 @@ mod tests {
         assert!(!effect.should_step());
         assert_eq!(
             state.status(),
-            Some("vector width fixed at 1; restart with --count to change it")
+            Some("vector width is fixed at 1 for this session")
         );
     }
 

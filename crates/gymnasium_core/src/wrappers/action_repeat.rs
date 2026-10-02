@@ -3,7 +3,7 @@ use std::num::NonZeroU64;
 use crate::{
     ELAPSED_STEPS_KEY, Env, EnvironmentOperation, GymnasiumError, Info, InfoValue,
     MutationDisposition, RenderOutput, ResetOptions, ResetReturn, Result, StepReturn,
-    utils::error::catch_provider_call,
+    utils::error::{catch_provider_call, reports_unchanged},
 };
 
 /// Time-aggregating [`Env`] adapter that repeats each action for up to `repeat` inner sub-steps
@@ -242,6 +242,9 @@ where
         let mut step =
             match catch_provider_call(EnvironmentOperation::Step, || self.inner.step(action_now)) {
                 Ok(step) => step,
+                // A first sub-step the environment refused without change leaves this wrapper
+                // unchanged too.
+                Err(source) if reports_unchanged(&source) => return Err(source),
                 Err(source) => {
                     return self.fail_step(MutationDisposition::ProviderUnknown, source);
                 }
@@ -308,6 +311,7 @@ where
         self.ensure_not_closed(EnvironmentOperation::Reset)?;
         let reset = match catch_provider_call(EnvironmentOperation::Reset, || self.inner.reset()) {
             Ok(reset) => reset,
+            Err(source) if reports_unchanged(&source) => return Err(source),
             Err(source) => {
                 self.disposition = MutationDisposition::ProviderUnknown;
                 return Err(environment_operation_error(
@@ -333,7 +337,7 @@ where
             self.inner.reset_with(options)
         }) {
             Ok(reset) => reset,
-            Err(source @ GymnasiumError::UnsupportedResetOptions { .. }) => return Err(source),
+            Err(source) if reports_unchanged(&source) => return Err(source),
             Err(source) => {
                 self.disposition = MutationDisposition::ProviderUnknown;
                 return Err(environment_operation_error(

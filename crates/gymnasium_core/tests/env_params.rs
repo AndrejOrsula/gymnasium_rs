@@ -605,3 +605,20 @@ fn sampler_admission_covers_bounds_kinds_and_rejection_without_rng_consumption()
             .is_err()
     );
 }
+
+/// A default range narrower than one `f32` step, such as a pinned field, still yields a
+/// sampleable box: its single nearest point rather than crossed bounds.
+#[test]
+fn a_default_range_narrower_than_an_f32_step_is_published_as_one_point() {
+    const PINNED: &[ParamField] =
+        &[ParamField::new("drag", ParamKind::F64, 0.1, (0.0, 1.0)).with_default_range(0.1, 0.1)];
+    let space = ParamSchema::new(PINNED)
+        .box_space()
+        .expect("a pinned default range is a valid one-point box");
+    match space.bounds() {
+        gymnasium_core::space::BoxBounds::Independent(bounds) => {
+            assert_eq!(bounds, &vec![(0.1f32, 0.1f32)]);
+        }
+        gymnasium_core::space::BoxBounds::Identical(bounds) => assert_eq!(*bounds, (0.1, 0.1)),
+    }
+}

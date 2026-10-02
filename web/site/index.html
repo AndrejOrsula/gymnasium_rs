@@ -121,9 +121,14 @@
                     <div class="seg" id="lab-view" role="radiogroup" aria-label="View"></div>
                     <p class="hint" id="lab-view-hint"></p>
                 </div>
-                <label class="field"><span class="row-between">Speed <output id="lab-speed-out">1&times; real time</output></span>
+                <div class="field">
+                    <label class="row-between" for="lab-speed">Speed <output id="lab-speed-out">1&times; real time</output></label>
                     <input id="lab-speed" type="range" min="1" max="17" step="1" value="1" />
-                </label>
+                    <div class="btn-row">
+                        <button class="btn small ghost" id="lab-pause" type="button" aria-pressed="false">Pause</button>
+                        <button class="btn small ghost" id="lab-once" type="button" disabled>Step once</button>
+                    </div>
+                </div>
                 <div class="field">
                     <div class="row-between">Physics variation <output id="lab-spread-out">100%</output></div>
                     <input id="lab-spread" type="range" min="0" max="100" step="5" value="100" aria-label="Physics variation" />
@@ -145,6 +150,8 @@
                 <canvas id="lab-spark" class="spark" aria-label="Returns of recently finished episodes"></canvas>
                 <p class="hint">What copy 1 observes right now:</p>
                 <div class="obs" id="lab-obs" aria-label="Observation of copy 1"></div>
+                <p class="hint">Its last step:</p>
+                <p class="transition" id="lab-transition">Copy 1 has not stepped yet.</p>
                 <button class="btn small ghost share" id="lab-share" type="button" data-share="lab">Copy link to this setup</button>
             </aside>
         </div>
@@ -154,11 +161,11 @@
         <div class="section-head">
             <p class="eyebrow">03 &middot; Robustness map</p>
             <h2>Where does the controller break?</h2>
-            <p>1,024 environments on a 32 &times; 32 grid. Each cell sets two physics parameters and
-                scores the controller by its mean episode return: high, bright cells succeed; low, dark
-                cells fail. The beacon marks the default physics.</p>
-            <p class="try"><b>Try</b> Hover or tap a cell to watch that environment; in 3D terrain,
-                drag to orbit.</p>
+            <p>Up to 4,096 environments on a grid, 32 &times; 32 by default. Each cell sets two
+                physics parameters and scores the controller by its mean episode return: high, bright
+                cells succeed; low, dark cells fail. The beacon marks the default physics.</p>
+            <p class="try"><b>Try</b> Hover or tap a cell to watch that environment, then press
+                <i>Watch in the lab</i>; in 3D terrain, drag to orbit.</p>
         </div>
         <div class="map">
             <div class="map-stage">
@@ -179,6 +186,14 @@
                     <div class="seg" id="map-range" role="radiogroup" aria-label="Parameter range"></div>
                     <p class="hint">Default: the span the lab randomizes over. Wide: twice as far each way.</p>
                 </div>
+                <div class="field">Resolution
+                    <div class="res">
+                        <select id="map-cols" aria-label="Cells along the horizontal axis"></select>
+                        <span aria-hidden="true">&times;</span>
+                        <select id="map-rows" aria-label="Cells along the vertical axis"></select>
+                    </div>
+                    <p class="hint">Cells across &times; cells up. More cells take longer to score.</p>
+                </div>
                 <div class="field">Who acts
                     <div class="seg" id="map-policy" role="radiogroup" aria-label="Who acts"></div>
                 </div>
@@ -192,7 +207,10 @@
                     <canvas id="map-inset" aria-label="Live view of the selected cell"></canvas>
                     <div class="map-readout" id="map-readout">&ndash;</div>
                 </div>
-                <button class="btn small ghost share" id="map-share" type="button" data-share="map">Copy link to this map</button>
+                <div class="btn-row">
+                    <button class="btn small primary" id="map-watch" type="button">Watch in the lab &rarr;</button>
+                    <button class="btn small ghost share" id="map-share" type="button" data-share="map">Copy link to this map</button>
+                </div>
             </aside>
         </div>
     </section>
@@ -203,7 +221,7 @@
             <h2>Watch an agent learn. In this tab.</h2>
             <p>Oniro, a Rust reinforcement-learning trainer built on Burn, trains a PPO agent from
                 random weights on 16 gymnasium_rs CartPoles, in WebAssembly on your CPU.</p>
-            <p class="try"><b>Try</b> Press <i>Train</i> (wide screens start by themselves).
+            <p class="try"><b>Try</b> Press <i>Train</i>.
                 Within about a minute the status line reads
                 <b class="solved">SOLVED&nbsp;&#10004;&#xFE0E;</b>.</p>
         </div>

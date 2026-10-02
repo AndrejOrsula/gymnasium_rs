@@ -101,7 +101,7 @@ jobs:
             exit 1
           fi
           docker run --rm "${image}" true
-          docker run --rm "${image}" bash -ceu 'gymnasium list | grep -Fx rs/classic_control/point_mass'
+          docker run --rm "${image}" bash -ceuo pipefail 'gymnasium list | grep -Fx rs/classic_control/point_mass'
           docker run --rm "${image}" python3 .github/scripts/container_smoke.py
           docker run --rm "${image}" cargo test --locked -p gymnasium_envs --no-default-features \
               --features cubecl-wgpu --test resident_contract container_wgpu_runtime_is_operational_or_fails_closed -- \

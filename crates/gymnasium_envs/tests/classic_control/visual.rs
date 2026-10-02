@@ -196,6 +196,58 @@ fn the_published_glyph_strips_are_unchanged() {
     assert_eq!(strip.matches('G').count(), 1, "the goal is marked once");
 }
 
+/// Gymnasium rotates the rod counterclockwise by `theta` from upright, so a positive angle puts
+/// the bob left of the pivot, in the scene and in the text strip alike.
+#[test]
+fn a_positive_pendulum_angle_puts_the_bob_on_the_left() {
+    let mut pendulum = PendulumEnv::new(
+        PendulumConfig::default()
+            .with_seed(7)
+            .with_render_mode(RenderMode::Scene),
+    )
+    .unwrap();
+    pendulum
+        .reset_with(
+            ResetOptions::new().with_info(std::collections::BTreeMap::from([(
+                "initial_state".to_string(),
+                gymnasium_core::InfoValue::List(vec![
+                    gymnasium_core::InfoValue::F64(0.5),
+                    gymnasium_core::InfoValue::F64(0.0),
+                ]),
+            )])),
+        )
+        .unwrap();
+    let scene = scene_of(pendulum.render().unwrap());
+    let Some(Primitive::Line { x2, y2, .. }) = scene.primitives.first() else {
+        panic!("the rod is the first primitive: {scene:?}");
+    };
+    assert!(*x2 < 0.0 && *y2 > 0.0, "tip at ({x2}, {y2})");
+
+    let text = text_of(
+        PendulumEnv::new(
+            PendulumConfig::default()
+                .with_seed(7)
+                .with_render_mode(RenderMode::Text),
+        )
+        .and_then(|mut env| {
+            env.reset_with(
+                ResetOptions::new().with_info(std::collections::BTreeMap::from([(
+                    "initial_state".to_string(),
+                    gymnasium_core::InfoValue::List(vec![
+                        gymnasium_core::InfoValue::F64(0.5),
+                        gymnasium_core::InfoValue::F64(0.0),
+                    ]),
+                )])),
+            )?;
+            env.render()
+        })
+        .unwrap(),
+    );
+    let strip = text.lines().nth(1).unwrap();
+    let bob = strip.find('O').unwrap();
+    assert!(bob < strip.len() / 2, "{strip}");
+}
+
 /// The three glyph strips, pinned so they stay byte-stable. Each keeps
 /// the labelled first line above it, so a reader who wants numbers still has them.
 #[test]

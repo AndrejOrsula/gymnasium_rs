@@ -522,6 +522,42 @@ mod cart_pole {
         assert!(report.is_ok(), "unexpected issues: {:?}", report.issues());
     }
 
+    /// Extreme accepted parameters can drive the f64 state past the f32 range. The step must
+    /// refuse that state rather than publish an infinite f32 observation.
+    #[test]
+    fn a_state_beyond_the_f32_range_is_refused_instead_of_published() {
+        use gymnasium_core::TensorLike;
+
+        let mut params = CartPoleParams::defaults();
+        params.tau = 1.0;
+        params.force_mag = 1e6;
+        params.mass_cart = 1e-6;
+        params.mass_pole = 1e-6;
+        params.length = 1e-6;
+        let mut env =
+            CartPoleEnv::new(CartPoleConfig::default().with_seed(21).with_params(params)).unwrap();
+        env.reset().unwrap();
+
+        let mut refused = false;
+        for _ in 0..8 {
+            match env.step(CartPoleEnv::action(1).unwrap()) {
+                Ok(step) => assert!(
+                    step.observation
+                        .to_vec()
+                        .unwrap()
+                        .iter()
+                        .all(|value| value.is_finite()),
+                    "published a non-finite observation"
+                ),
+                Err(_) => {
+                    refused = true;
+                    break;
+                }
+            }
+        }
+        assert!(refused, "the runaway state was never refused");
+    }
+
     #[test]
     fn a_parameter_write_leaves_the_reset_stream_untouched() {
         let mut env = env();

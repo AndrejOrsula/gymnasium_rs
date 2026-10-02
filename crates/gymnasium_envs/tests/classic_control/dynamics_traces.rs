@@ -205,6 +205,36 @@ fn acrobot_trace_matches_gymnasium_equations() {
     env.render().unwrap();
 }
 
+/// Gymnasium's `**2` on Python floats and numpy scalars is a libm `pow` call, which rounds
+/// differently from `x * x` for some inputs. From this state the two disagree in the last bit
+/// of the second joint velocity after one step; the expected state was minted from Gymnasium
+/// 1.3.0's `AcrobotEnv.step`.
+#[test]
+fn acrobot_dynamics_square_like_the_reference_bit_for_bit() {
+    let mut env = AcrobotEnv::new(
+        AcrobotConfig::default().with_initial_state(AcrobotState::new(
+            2.6250910980189737,
+            -0.5491858564297045,
+            10.135997565307541,
+            -18.341510886586985,
+        )),
+    )
+    .unwrap();
+    env.reset().unwrap();
+    env.step(AcrobotEnv::action(2).unwrap()).unwrap();
+
+    let state = env.state().unwrap();
+    assert_eq!(
+        [state.theta1, state.theta2, state.dtheta1, state.dtheta2],
+        [
+            -1.7615101372158524,
+            2.701209269063475,
+            9.441534924844753,
+            -14.239308687697761,
+        ]
+    );
+}
+
 #[test]
 fn acrobot_trace_matches_python_gymnasium() {
     let actions = [0_usize, 2, 1, 2];

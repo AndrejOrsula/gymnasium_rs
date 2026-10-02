@@ -12,7 +12,8 @@
 //! per-lane serial counts respawns within the current episode, so every successive respawn draws
 //! a fresh gap, deterministically per seed). Reward is a DENSE
 //! `+1` per surviving step (so episodes lengthen as the policy improves, like CartPole);
-//! termination is a collision with the pipe body or the floor/ceiling. NextStep autoreset is
+//! termination is a collision with the pipe body or the floor/ceiling, and the kernel never
+//! truncates (the host row's 500-step cap is a registry `TimeLimit`). NextStep autoreset is
 //! on-device (a terminated lane resets next step with ZERO host sync), mirroring
 //! [`super::cart_pole_cubecl::WgpuResidentCartPole`].
 //!
@@ -78,14 +79,14 @@ use super::resident::{
 /// valid on capped-block GPU backends. Lanes/pixels tile across a `CubeCount` grid.
 const FLAPPY_CUBE_BLOCK: u32 = 64;
 
-// ---- Baked world constants (16×16 frame == coordinate system). --------------------------------
-// Kept in one place as kernel-local `let`s below; these comments document them.
-//   FRAME = 16 (H == W);  BIRD_COL = 4;  GRAVITY = 0.5;  FLAP_VY = -2.0 (y grows downward);
-//   SCROLL = 1.0;  PIPE_HALF_W ≈ 1.5;  GAP_HALF = 3.0;  GAP range = [3, 13];  bird radius ≈ 1.
+// ---- World layout (16×16 frame == coordinate system; y grows downward). -----------------------
+// The frame size is baked; the physics and pipe geometry (gravity, flap velocity, scroll speed,
+// gap half-height, gap draw range, bird half-extent) are per-lane parameters read from the
+// `params` row (see `FlappyParams` and `param_layout`).
 //
-// The pipe-gap centre is drawn via the shared `super::resident::hash_draw(counter, 3.0, 10.0)` —
-// a uniform draw in `[3, 13)` from the same in-kernel murmur3 PRNG every resident env uses,
-// mapped to the pipe-gap range. Draws a fresh pipe gap entirely on-device at each respawn /
+// The pipe-gap centre is drawn via the shared `super::resident::hash_draw(counter, low, span)`
+// with the lane's `gap_draw_low`/`gap_draw_span` — a uniform draw in `[low, low + span)` from the
+// same in-kernel murmur3 PRNG every resident env uses. Draws a fresh pipe gap entirely on-device at each respawn /
 // episode reset. Mid-episode respawn draws additionally mix the per-lane respawn serial
 // (`serial * 2246822519`, xxhash's PRIME32_2, decorrelating it from the lane/episode mixes), so
 // successive respawns within one episode use different counters. Finite hash/float outputs can
@@ -104,9 +105,9 @@ const FLAPPY_CUBE_BLOCK: u32 = 64;
 /// `in_state`/`out_state` are packed `[N, 4]` lane-major (lane `i`'s dims at `state[i*4 + d]`,
 /// d = 0:bird_y, 1:bird_vy, 2:pipe_x, 3:gap_y), mirroring
 /// `cartpole_autoreset_step`'s packing scheme — this keeps the kernel at
-/// 9 storage buffers (state, action, done, seed, the merged counters, out_state,
-/// out_terminated, out_reward, out_first), fitting WebGPU's 10-per-stage limit (the count the
-/// continuous envs' `step_count` kernels already use).
+/// 10 arrays (state, action, done, seed, the merged counters, params, out_state,
+/// out_terminated, out_reward, out_first), the count every resident step kernel uses; CubeCL's
+/// metadata buffer makes 11 storage bindings (see `ResidentCore::counters`).
 ///
 /// `pipe_serial` is the per-lane WITHIN-episode respawn counter: zeroed on an episode reset,
 /// advanced on each mid-episode pipe respawn, and mixed into the respawn gap draw so successive
@@ -212,7 +213,7 @@ fn flappy_autoreset_step(
 /// Render each lane's state to a `[C, H, W]` grayscale frame on-device (C = 1: a SINGLE honest
 /// frame — no baked velocity), packed into one `[N, 1, 16, 16]` row-major buffer. The bird is a
 /// bright dot at a fixed column tracking `bird_y`; the pipe is a bright vertical bar at `pipe_x`
-/// with a hole at the gap `[gap_y ± 3]`. Velocity is deliberately NOT drawn, so the consumer must
+/// with a hole at the gap `[gap_y ± gap_half_height]` (the lane's parameter). Velocity is deliberately NOT drawn, so the consumer must
 /// stack frames to recover it (the wedge's real-image regime). Baked 16×16×1 (must match
 /// `WgpuResidentFlappy::RENDER_{C,H,W}`).
 ///
@@ -275,7 +276,8 @@ pub struct WgpuResidentFlappy {
     /// Shared resident plumbing: the packed `[N, OBS_DIM]` lane-major state (lane `i`'s dims at
     /// `state[i*OBS_DIM + d]`, d = 0:bird_y, 1:bird_vy, 2:pipe_x, 3:gap_y), the `done`/`episode`
     /// autoreset flags and the RNG seed. Packing the four per-dim arrays into one buffer keeps the
-    /// autoreset kernel's storage-buffer count within WebGPU's 10-per-stage limit, mirroring
+    /// autoreset kernel's storage-buffer count down (the per-stage count and the adapter limit it
+    /// must fit are in `ResidentCore::counters`), mirroring
     /// [`super::cart_pole_cubecl::WgpuResidentCartPole`].
     /// The per-lane WITHIN-episode pipe-respawn counter (mixed into the mid-episode respawn gap
     /// draw so successive respawns in one episode draw fresh gaps; zeroed by the kernel's reset
@@ -413,8 +415,8 @@ impl WgpuResidentFlappy {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
         // The respawn serial now shares the core's merged `[N, 2]` counter buffer. The ONE packed
-        // `[N, OBS_DIM]` lane-major output buffer keeps the kernel at 10 storage buffers (WebGPU's
-        // limit).
+        // `[N, OBS_DIM]` lane-major output buffer keeps the kernel at 10 arrays (11 storage bindings
+        // with CubeCL's metadata buffer; see `ResidentCore::counters`).
         let n = self.core.num_envs;
         let step = self
             .core
@@ -559,21 +561,22 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
         self.core
             .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        validate_device_discrete_action_buffer(
+        let validated = validate_device_discrete_action_buffer(
             &action,
             &[self.core.num_envs],
             self.core.device(),
             self.core.action_validation(),
         )
         .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator above established all action metadata and values.
-        unsafe { self.step_device_unchecked(action) }
+        // SAFETY: the checked validator established all action metadata and values, and returned
+        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
+        unsafe { self.step_device_unchecked(validated) }
     }
 
     async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
         self.core
             .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        validate_device_discrete_action_buffer_async(
+        let validated = validate_device_discrete_action_buffer_async(
             &action,
             &[self.core.num_envs],
             self.core.device(),
@@ -581,8 +584,9 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
         )
         .await
         .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator above established all action metadata and values.
-        unsafe { self.step_device_unchecked(action) }
+        // SAFETY: the checked validator established all action metadata and values, and returned
+        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
+        unsafe { self.step_device_unchecked(validated) }
     }
 }
 
@@ -605,6 +609,14 @@ impl WgpuResidentFlappy {
     /// the launch. The typed lease metadata can itself be forged through its unsafe constructor,
     /// so the caller owns these raw-handle, shape, and dtype proofs. Violating them can bind
     /// foreign memory or make the kernel read out of bounds.
+    ///
+    /// "Alive for the launch" lasts until the step has run, not until this call returns: this
+    /// environment queues its work on the CubeCL stream of the thread that built it, and CubeCL
+    /// does not keep a queued launch's inputs reserved. An action allocated from any other thread
+    /// must be kept until a read of this step's output has submitted the step.
+    ///
+    /// The checked doors meet the aliasing rule by passing a fresh copy that their validation
+    /// launch wrote and nothing else retains.
     pub unsafe fn step_device_unchecked(
         &mut self,
         action: CubeClWgpuBuffer,

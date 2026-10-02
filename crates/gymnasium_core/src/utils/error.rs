@@ -21,6 +21,24 @@ where
     }
 }
 
+/// Whether `error` is a typed refusal reporting that nothing changed.
+///
+/// A wrapper that receives one from the environment it wraps passes it through and stays usable:
+/// relabelling it as `ProviderUnknown` would discard the guarantee the inner environment made and
+/// force a needless full reset.
+pub(crate) const fn reports_unchanged(error: &GymnasiumError) -> bool {
+    matches!(
+        error,
+        GymnasiumError::EnvironmentOperationError {
+            disposition: MutationDisposition::Unchanged,
+            ..
+        } | GymnasiumError::VectorOperationError {
+            disposition: MutationDisposition::Unchanged,
+            ..
+        } | GymnasiumError::UnsupportedResetOptions { .. }
+    )
+}
+
 fn panic_message(payload: &(dyn std::any::Any + Send)) -> &str {
     if let Some(message) = payload.downcast_ref::<&'static str>() {
         message

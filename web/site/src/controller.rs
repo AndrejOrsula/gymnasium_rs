@@ -81,7 +81,7 @@ fn pendulum(cos: f32, sin: f32, theta_dot: f32) -> f32 {
     if pump >= 0.0 { MAX_TORQUE } else { -MAX_TORQUE }
 }
 
-/// Critically damped PD pull towards the origin on one axis.
+/// Underdamped PD pull towards the origin on one axis, clamped to the action bound.
 fn point_mass(position: f32, velocity: f32) -> f32 {
     (-(2.0 * position + 1.5 * velocity)).clamp(-1.0, 1.0)
 }

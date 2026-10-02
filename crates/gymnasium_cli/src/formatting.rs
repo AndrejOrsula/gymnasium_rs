@@ -13,8 +13,7 @@ pub(super) fn escape_terminal_text(text: &str) -> String {
 }
 
 /// Escapes terminal controls while retaining LF as the line separator for
-/// intentionally multiline human-readable render output.
-#[cfg_attr(not(any(feature = "envs", feature = "python")), allow(dead_code))]
+/// intentionally multiline human-readable output.
 pub(super) fn escape_terminal_text_preserving_newlines(text: &str) -> String {
     escape_terminal_text_with_newline_policy(text, true)
 }

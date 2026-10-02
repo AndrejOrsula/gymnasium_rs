@@ -176,9 +176,9 @@ pub(super) fn cart_pole_scene(state: CartPoleState, params: &CartPoleParams) -> 
 // --- Pendulum -----------------------------------------------------------------------------
 
 /// The bob's horizontal position, as a text strip. `theta` is measured from upright, so the
-/// strip reads as the shadow the rod casts on the floor.
+/// strip reads as the shadow the rod casts on the floor, on the same side as the scene's bob.
 pub(super) fn pendulum_strip(state: PendulumState) -> String {
-    marker_strip(state.theta.sin(), -1.0, 1.0, 'O', '.', STRIP_WIDTH)
+    marker_strip(-state.theta.sin(), -1.0, 1.0, 'O', '.', STRIP_WIDTH)
 }
 
 /// Pendulum as a scene: a pivot at the origin and a bob at the rod tip.
@@ -188,7 +188,9 @@ pub(super) fn pendulum_scene(state: PendulumState, params: &PendulumParams) -> S
     // physical length away from it, so a longer rod visibly reaches further.
     let len = (0.85 * (params.length / super::pendulum_params::DEFAULT_LENGTH) as f32)
         .clamp(0.02, FRAME_SPAN + 0.05);
-    let tip_x = theta.sin() * len;
+    // Gymnasium draws the rod rotated by `theta` counterclockwise from upright, so a positive
+    // angle puts the bob on the left.
+    let tip_x = -theta.sin() * len;
     let tip_y = theta.cos() * len;
 
     Scene {

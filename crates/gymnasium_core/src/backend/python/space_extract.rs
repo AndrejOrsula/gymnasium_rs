@@ -465,13 +465,24 @@ fn extract_usize_array(object: &Bound<'_, PyAny>, label: &str) -> Result<PythonU
     Ok(PythonUsizeArray { shape, values })
 }
 
+/// Charge one budget node for `object` itself, then infer its shape. A
+/// container charges each of its children as it is entered, so containers and
+/// scalar elements are each counted once.
 fn infer_usize_shape(
     object: &Bound<'_, PyAny>,
     label: &str,
     budget: &mut PythonConversionBudget,
 ) -> Result<Vec<usize>> {
+    budget.charge_elements(1, label)?;
+    infer_usize_node_shape(object, label, budget)
+}
+
+fn infer_usize_node_shape(
+    object: &Bound<'_, PyAny>,
+    label: &str,
+    budget: &mut PythonConversionBudget,
+) -> Result<Vec<usize>> {
     if object.extract::<usize>().is_ok() {
-        budget.charge_elements(1, label)?;
         return Ok(Vec::new());
     }
 
@@ -507,10 +518,10 @@ where
     }
 
     let first = item(0)?;
-    let child_shape = infer_usize_shape(&first, label, budget)?;
+    let child_shape = infer_usize_node_shape(&first, label, budget)?;
     for index in 1..len {
         let next = item(index)?;
-        let next_shape = infer_usize_shape(&next, label, budget)?;
+        let next_shape = infer_usize_node_shape(&next, label, budget)?;
         if next_shape != child_shape {
             return Err(GymnasiumError::TypeError(format!(
                 "{label} has ragged shape: first child {child_shape:?}, child {index} \
@@ -526,14 +537,25 @@ where
     Ok(shape)
 }
 
+/// Charge one budget node for `object` itself, then flatten it with the same
+/// per-node accounting as [`infer_usize_shape`].
 fn flatten_usize_values(
     object: &Bound<'_, PyAny>,
     label: &str,
     values: &mut Vec<usize>,
     budget: &mut PythonConversionBudget,
 ) -> Result<()> {
+    budget.charge_elements(1, label)?;
+    flatten_usize_node_values(object, label, values, budget)
+}
+
+fn flatten_usize_node_values(
+    object: &Bound<'_, PyAny>,
+    label: &str,
+    values: &mut Vec<usize>,
+    budget: &mut PythonConversionBudget,
+) -> Result<()> {
     if let Ok(value) = object.extract::<usize>() {
-        budget.charge_elements(1, label)?;
         values.push(value);
         return Ok(());
     }
@@ -542,7 +564,7 @@ fn flatten_usize_values(
         return budget.with_object(object, label, |budget| {
             budget.charge_elements(list.len(), label)?;
             for index in 0..list.len() {
-                flatten_usize_values(&list.get_item(index)?, label, values, budget)?;
+                flatten_usize_node_values(&list.get_item(index)?, label, values, budget)?;
             }
             Ok(())
         });
@@ -552,7 +574,7 @@ fn flatten_usize_values(
         return budget.with_object(object, label, |budget| {
             budget.charge_elements(tuple.len(), label)?;
             for index in 0..tuple.len() {
-                flatten_usize_values(&tuple.get_item(index)?, label, values, budget)?;
+                flatten_usize_node_values(&tuple.get_item(index)?, label, values, budget)?;
             }
             Ok(())
         });

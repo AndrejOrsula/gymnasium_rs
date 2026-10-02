@@ -225,6 +225,11 @@ jobs:
           cargo run --locked -p ${{ env.LIB_PACKAGE_NAME }} --example episode_metrics --features envs,dataset --verbose
           cargo run --locked -p ${{ env.LIB_PACKAGE_NAME }} --example curriculum_inputs --features envs --verbose
 
+      ## [stable] The facade's `arrow` feature implies `dataset`, including envs recording.
+      - name: stable | facade arrow implies dataset
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: cargo check --locked -p ${{ env.LIB_PACKAGE_NAME }} --no-default-features --features envs,arrow --example episode_metrics --verbose
+
       ## [stable] cargo clippy
       - name: stable | cargo clippy
         if: ${{ matrix.toolchain == 'stable' }}

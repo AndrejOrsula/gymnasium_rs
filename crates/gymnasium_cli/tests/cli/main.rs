@@ -435,7 +435,9 @@ fn cli_parser_escapes_hostile_values() {
         "hostile parser value must be escaped: {stderr:?}"
     );
     assert!(
-        stderr.chars().all(|character| !character.is_control()),
+        stderr
+            .chars()
+            .all(|character| character == '\n' || !character.is_control()),
         "parser diagnostic contains a terminal control: {stderr:?}"
     );
 }

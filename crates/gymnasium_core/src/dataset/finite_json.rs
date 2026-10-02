@@ -1,7 +1,9 @@
-//! Reject non-finite floats during the actual JSON serialization pass. serde_json normally
-//! replaces them with null, losing data that our typed readers cannot recover. Wrapping every
-//! nested Serialize call preserves the existing representation and invokes custom serializers
-//! only once; a separate validation pass could inspect a different value on the second call.
+//! Reject non-finite floats during JSON serialization. serde_json normally replaces them with
+//! null, losing data that our typed readers cannot recover. Wrapping every nested Serialize call
+//! preserves the existing representation. The JSONL writer applies the wrapper both to its
+//! bounded pre-write check and to the pass that writes, so a custom serializer that yields a
+//! different value on the second call is still refused there; on a direct stream that refusal
+//! closes the writer and reports a possible partial record.
 
 use serde::{
     Serialize, Serializer,

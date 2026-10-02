@@ -25,6 +25,7 @@ pub struct NativeEnvConfig {
     seed: Option<u64>,
     render_mode: RenderMode,
     params: BTreeMap<String, InfoValue>,
+    time_limit: bool,
 }
 
 impl NativeEnvConfig {
@@ -35,7 +36,26 @@ impl NativeEnvConfig {
             seed: None,
             render_mode: RenderMode::None,
             params: BTreeMap::new(),
+            time_limit: true,
         }
+    }
+
+    /// Build without the registered `TimeLimit`, for a caller that applies its own.
+    ///
+    /// The built environment's spec still reports the registered `max_episode_steps`, which is
+    /// the default such a caller applies; the Gymnasium adapter does this so that
+    /// `gym.make(..., max_episode_steps=...)` owns the only limit, as it does for Gymnasium's own
+    /// environments.
+    #[must_use]
+    pub const fn without_time_limit(mut self) -> Self {
+        self.time_limit = false;
+        self
+    }
+
+    /// Whether construction applies the registered `TimeLimit`.
+    #[must_use]
+    pub const fn applies_time_limit(&self) -> bool {
+        self.time_limit
     }
 
     #[must_use]

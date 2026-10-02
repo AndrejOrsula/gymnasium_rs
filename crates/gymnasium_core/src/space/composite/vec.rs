@@ -9,6 +9,9 @@ use crate::{
 use std::borrow::Cow;
 
 /// Ordered tuple-style composite space backed by flattened homogeneous tensors.
+///
+/// Every member occupies a fixed segment of the flattened value, so sampling refuses members
+/// without a fixed tensor shape (see [`Space::fixed_tensor_shape`]).
 pub struct TupleSpace<A: DType, T: TensorLike<A>> {
     members: Vec<DynSpaceSampleUniform<A, T>>,
     member_shapes: Vec<Vec<usize>>,
@@ -202,6 +205,14 @@ impl<A: DType, T: TensorLike<A>> SpaceSampleUniform<A, T> for TupleSpace<A, T> {
 
         let mut values = try_reserve_space(element_count, "a TupleSpace sample")?;
         for (index, member) in self.members.iter().enumerate() {
+            // The flattened layout reserves a fixed segment per member, so a
+            // variable-length member (Text) would fit only when it happened to
+            // sample its capacity. Refuse it before drawing instead.
+            if let Err(issue) = member.fixed_tensor_shape() {
+                return Err(GymnasiumError::SpaceError(format!(
+                    "TupleSpace member {index} cannot be sampled into a flattened value: {issue}"
+                )));
+            }
             let sampled = member.sample(rng)?;
             let sampled_shape = sampled.shape();
             if sampled_shape.as_ref() != member_shapes[index].as_slice() {

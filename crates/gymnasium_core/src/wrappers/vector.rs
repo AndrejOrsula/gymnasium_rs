@@ -98,7 +98,7 @@ use crate::{
         RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
         VectorResetReturn, VectorStepReturn,
     },
-    utils::error::catch_provider_call,
+    utils::error::{catch_provider_call, reports_unchanged},
 };
 
 fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {
@@ -130,6 +130,11 @@ pub trait VectorWrapper<V: VectorEnv> {
     }
 
     /// Custom call before [`VectorEnv::step()`].
+    ///
+    /// If the environment then refuses the step and reports
+    /// [`MutationDisposition::Unchanged`], the refusal is
+    /// returned as-is and the wrapped environment stays usable, so this hook must not commit state
+    /// that assumes the step happened; the same holds for the reset hook.
     fn pre_step(&mut self, _env: &V) -> Result<()> {
         Ok(())
     }
@@ -432,9 +437,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     fn fail_reset<T>(&mut self, source: GymnasiumError, inner_reset_completed: bool) -> Result<T> {
         // Once the provider returned a reset, later unsupported-option errors belong to
         // post-processing and cannot establish unchanged admission state.
-        if !inner_reset_completed
-            && matches!(source, GymnasiumError::UnsupportedResetOptions { .. })
-        {
+        if !inner_reset_completed && reports_unchanged(&source) {
             return Err(source);
         }
         self.fail_operation(EnvironmentOperation::Reset, source)
@@ -548,20 +551,32 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         V: Sized,
     {
         self.ensure_operation_allowed(EnvironmentOperation::Step)?;
-        match catch_provider_call(EnvironmentOperation::Step, || self.step_inner(actions)) {
+        let mut inner_refused = false;
+        match catch_provider_call(EnvironmentOperation::Step, || {
+            self.step_inner(actions, &mut inner_refused)
+        }) {
             Ok(step_return) => Ok(step_return),
+            // The vector refused the step and says nothing changed; the pre-step hook only
+            // validates, so the wrapper is as healthy as before and a masked reset stays valid.
+            Err(source) if inner_refused => Err(source),
             Err(source) => self.fail_operation(EnvironmentOperation::Step, source),
         }
     }
 
-    fn step_inner(&mut self, mut actions: V::BatchedActionTensorLike) -> Result<VectorStepReturn<V>>
+    fn step_inner(
+        &mut self,
+        mut actions: V::BatchedActionTensorLike,
+        inner_refused: &mut bool,
+    ) -> Result<VectorStepReturn<V>>
     where
         V: Sized,
     {
         self.wrapper.wrap_actions(&self.env, &mut actions)?;
         self.wrapper.pre_step(&self.env)?;
 
-        let mut step_return = self.env.step(actions)?;
+        let mut step_return = self.env.step(actions).inspect_err(|error| {
+            *inner_refused = reports_unchanged(error);
+        })?;
         step_return.validate_for(&self.env)?;
 
         self.wrapper.post_step(&self.env)?;

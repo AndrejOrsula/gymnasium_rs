@@ -323,13 +323,13 @@ mod tests {
         assert_eq!(app.adds, 1);
         assert_eq!(
             state.status(),
-            Some("vector width fixed at 1; restart with --count to change it")
+            Some("vector width is fixed at 1 for this session")
         );
         apply_action(&mut app, &mut state, RunnerAction::DecreaseCount).unwrap();
         assert_eq!(app.removes, 1);
         assert_eq!(
             state.status(),
-            Some("vector width fixed at 1; restart with --count to change it")
+            Some("vector width is fixed at 1 for this session")
         );
         assert!(
             apply_action(&mut app, &mut state, RunnerAction::Resize)

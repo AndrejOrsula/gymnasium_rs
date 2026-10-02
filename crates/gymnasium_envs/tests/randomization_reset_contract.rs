@@ -608,3 +608,60 @@ fn empty_vector_sampler_preserves_terminal_baseline_trajectory() {
     let second_randomized = randomized.step(pendulum_actions(2)).unwrap();
     assert_pendulum_step_parity(&second_bare, &second_randomized);
 }
+
+/// A vector randomizer installs each worker's level before that worker's reset, so a full reset
+/// must recover a vector whose worker failed: the parameter write that stages the recovering
+/// reset is accepted while the worker's provider state is unknown.
+#[test]
+fn vector_randomization_recovers_a_failed_worker_with_a_full_reset() {
+    use gymnasium_core::{GymnasiumError, Wrapper, space::SpaceSampleUniform};
+    use gymnasium_envs::{PointMassConfig, PointMassEnv};
+    use std::sync::atomic::AtomicBool;
+
+    struct FailOnce(Arc<AtomicBool>);
+
+    impl Wrapper<PointMassEnv> for FailOnce {
+        fn post_step(&mut self, _env: &PointMassEnv) -> gymnasium_core::GymnasiumResult<()> {
+            if self.0.swap(false, Ordering::SeqCst) {
+                return Err(GymnasiumError::ValueError("injected".into()));
+            }
+            Ok(())
+        }
+    }
+
+    let armed = Arc::new(AtomicBool::new(false));
+    let worker = |flag: Arc<AtomicBool>| {
+        WrappedEnv::new(PointMassEnv::new(PointMassConfig::default()).unwrap())
+            .with_wrapper(FailOnce(flag))
+    };
+    let envs = SyncVectorEnv::from_envs(
+        vec![
+            worker(armed.clone()),
+            worker(Arc::new(AtomicBool::new(false))),
+        ],
+        VectorAutoResetMode::Disabled,
+    )
+    .unwrap();
+    let sampler = ParamSampler::new()
+        .with(
+            "drag",
+            ParamDistribution::Uniform {
+                low: 0.05,
+                high: 0.25,
+            },
+        )
+        .unwrap();
+    let mut vector = VectorDomainRandomization::new(envs, sampler).unwrap();
+    vector.reset(VectorResetOptions::default()).unwrap();
+    armed.store(true, Ordering::SeqCst);
+    let actions = vector.batched_action_space().sample_seeded(1).unwrap();
+    assert!(
+        vector.step(actions).is_err(),
+        "the injected failure poisons"
+    );
+    vector
+        .reset(VectorResetOptions::default())
+        .expect("a full reset recovers the failed worker");
+    let actions = vector.batched_action_space().sample_seeded(2).unwrap();
+    vector.step(actions).expect("the recovered vector steps");
+}

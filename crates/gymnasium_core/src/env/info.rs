@@ -299,7 +299,7 @@ impl IntoInfo for HashMap<String, InfoValue> {
 #[cfg(feature = "python")]
 mod python {
     use super::{Info, InfoValue, IntoInfo};
-    use crate::backend::python::limits::PythonConversionBudget;
+    use crate::backend::python::limits::{PythonConversionBudget, extract_shape};
     use crate::{GymnasiumError, Result};
 
     use pyo3::{
@@ -411,9 +411,57 @@ mod python {
             });
         }
 
+        if let Some(value) = numpy_info_value(value, budget)? {
+            return Ok(value);
+        }
+
         Err(GymnasiumError::TypeError(format!(
             "Unsupported Python info value type: {}",
             value.get_type().name()?
         )))
+    }
+
+    /// Gymnasium environments commonly put NumPy scalars and arrays in their info (Taxi's
+    /// `action_mask`, MuJoCo's `np.float32` reward terms). A scalar converts as the Python value
+    /// its `item()` returns; datetimes and durations are refused, because `item()` turns some of
+    /// them into bare integers. An array converts as its `tolist()`, after its shape passes the
+    /// element limit, so the list built is bounded before the converted values are charged.
+    /// NumPy is looked up among the loaded modules only: if it was never imported, no value can
+    /// be a NumPy value.
+    fn numpy_info_value(
+        value: &Bound<'_, PyAny>,
+        budget: &mut PythonConversionBudget,
+    ) -> Result<Option<InfoValue>> {
+        let py = value.py();
+        let modules = py.import("sys")?.getattr("modules")?;
+        let Ok(modules) = modules.cast::<PyDict>() else {
+            return Ok(None);
+        };
+        let Some(numpy) = modules.get_item("numpy")? else {
+            return Ok(None);
+        };
+        if value.is_instance(&numpy.getattr("generic")?)? {
+            if value.is_instance(&numpy.getattr("datetime64")?)?
+                || value.is_instance(&numpy.getattr("timedelta64")?)?
+            {
+                return Ok(None);
+            }
+            let item = value.call_method0("item")?;
+            if item.is_instance(&numpy.getattr("generic")?)? {
+                return Ok(None);
+            }
+            return budget
+                .with_object(value, "info", |budget| py_any_to_info_value(&item, budget))
+                .map(Some);
+        }
+        if value.is_instance(&numpy.getattr("ndarray")?)? {
+            let shape = extract_shape(&value.getattr("shape")?, "info", budget)?;
+            budget.validate_nested_shape(&shape, "info")?;
+            let list = value.call_method0("tolist")?;
+            return budget
+                .with_object(value, "info", |budget| py_any_to_info_value(&list, budget))
+                .map(Some);
+        }
+        Ok(None)
     }
 }

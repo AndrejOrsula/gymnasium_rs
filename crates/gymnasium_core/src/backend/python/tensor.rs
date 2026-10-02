@@ -317,6 +317,10 @@ where
     Ok(())
 }
 
+/// Charge one budget node for `object` itself, then infer its shape. A
+/// container charges each of its children as it is entered, so the total
+/// matches [`PythonConversionBudget::validate_nested_shape`]: containers plus
+/// scalar elements, each counted once.
 fn infer_shape<'py, T>(
     object: &Bound<'py, PyAny>,
     budget: &mut PythonConversionBudget,
@@ -324,8 +328,18 @@ fn infer_shape<'py, T>(
 where
     T: for<'a> FromPyObject<'a, 'py>,
 {
+    budget.charge_elements(1, "tensor")?;
+    infer_node_shape::<T>(object, budget)
+}
+
+fn infer_node_shape<'py, T>(
+    object: &Bound<'py, PyAny>,
+    budget: &mut PythonConversionBudget,
+) -> Result<Vec<usize>>
+where
+    T: for<'a> FromPyObject<'a, 'py>,
+{
     if object.extract::<T>().is_ok() {
-        budget.charge_elements(1, "tensor")?;
         return Ok(Vec::new());
     }
 
@@ -362,10 +376,10 @@ where
     }
 
     let first = item(0)?;
-    let child_shape = infer_shape::<T>(&first, budget)?;
+    let child_shape = infer_node_shape::<T>(&first, budget)?;
     for index in 1..len {
         let next = item(index)?;
-        let next_shape = infer_shape::<T>(&next, budget)?;
+        let next_shape = infer_node_shape::<T>(&next, budget)?;
         if next_shape != child_shape {
             return Err(GymnasiumError::TypeError(format!(
                 "Python sequence has ragged shape: first child {child_shape:?}, child {index} \
@@ -381,6 +395,8 @@ where
     Ok(shape)
 }
 
+/// Charge one budget node for `object` itself, then flatten it with the same
+/// per-node accounting as [`infer_shape`].
 fn flatten_values<'py, T>(
     object: &Bound<'py, PyAny>,
     values: &mut Vec<T>,
@@ -389,8 +405,19 @@ fn flatten_values<'py, T>(
 where
     T: for<'a> FromPyObject<'a, 'py>,
 {
+    budget.charge_elements(1, "tensor")?;
+    flatten_node_values::<T>(object, values, budget)
+}
+
+fn flatten_node_values<'py, T>(
+    object: &Bound<'py, PyAny>,
+    values: &mut Vec<T>,
+    budget: &mut PythonConversionBudget,
+) -> Result<()>
+where
+    T: for<'a> FromPyObject<'a, 'py>,
+{
     if let Ok(value) = object.extract::<T>() {
-        budget.charge_elements(1, "tensor")?;
         values.push(value);
         return Ok(());
     }
@@ -400,7 +427,7 @@ where
             budget.charge_elements(list.len(), "tensor")?;
             for index in 0..list.len() {
                 let item = list.get_item(index)?;
-                flatten_values::<T>(&item, values, budget)?;
+                flatten_node_values::<T>(&item, values, budget)?;
             }
             Ok(())
         });
@@ -411,7 +438,7 @@ where
             budget.charge_elements(tuple.len(), "tensor")?;
             for index in 0..tuple.len() {
                 let item = tuple.get_item(index)?;
-                flatten_values::<T>(&item, values, budget)?;
+                flatten_node_values::<T>(&item, values, budget)?;
             }
             Ok(())
         });

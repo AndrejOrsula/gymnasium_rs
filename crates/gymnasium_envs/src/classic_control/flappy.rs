@@ -11,6 +11,10 @@
 //! actions the two step identically up to `f32` rounding until a pipe respawns; the respawned pipe
 //! enters at the same column, but its gap comes from a different random stream, so from then on
 //! the two diverge. Given the same seed they lay out different levels.
+//!
+//! Neither environment truncates by itself. The registry row's 500-step cap is a `TimeLimit`
+//! applied by `make`; the resident kernel has no step counter, so a resident episode runs until
+//! a collision, as resident CartPole does.
 
 use gymnasium_core::{
     Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,

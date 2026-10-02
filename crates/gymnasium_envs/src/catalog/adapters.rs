@@ -626,6 +626,24 @@ where
     Ok(())
 }
 
+/// Build the registered scalar env, with its `TimeLimit` unless the config opts out.
+fn make_wrapped<E>(
+    registry: &Registry,
+    cfg: &NativeEnvConfig,
+    env_cfg: E::Config,
+) -> GymnasiumResult<WrappedEnv<E>>
+where
+    E: Env + 'static,
+{
+    if cfg.applies_time_limit() {
+        registry.make::<E>(cfg.env_id(), env_cfg)
+    } else {
+        registry
+            .make_raw::<E>(cfg.env_id(), env_cfg)
+            .map(WrappedEnv::new)
+    }
+}
+
 /// Build one scalar env of type `E` from a catalog config, wrapping the result
 /// in the matching `AnyNativeEnvInner` variant. Every discrete env's factory is
 /// this call with a different `E`/`wrap`.
@@ -640,7 +658,7 @@ where
 {
     let mut env_cfg = E::Config::from_seed_render(cfg.seed(), cfg.render_mode().clone());
     apply_param_overrides(&mut env_cfg, cfg.params())?;
-    registry.make::<E>(cfg.env_id(), env_cfg).map(wrap)
+    make_wrapped::<E>(registry, cfg, env_cfg).map(wrap)
 }
 
 /// Vector counterpart of [`make_scalar`]: build one env of type `E` per seed and
@@ -737,7 +755,7 @@ where
 {
     let mut env_cfg = E::Config::from_seed_render(cfg.seed(), cfg.render_mode().clone());
     apply_param_overrides(&mut env_cfg, cfg.params())?;
-    registry.make::<E>(cfg.env_id(), env_cfg).map(wrap)
+    make_wrapped::<E>(registry, cfg, env_cfg).map(wrap)
 }
 
 fn make_continuous_vector<E>(

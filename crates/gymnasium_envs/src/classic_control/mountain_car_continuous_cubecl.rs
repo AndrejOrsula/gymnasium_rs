@@ -12,7 +12,8 @@
 //! Autoreset fires on EITHER a true goal termination (`position ≥ 0.45 ∧ velocity ≥ goal_velocity`)
 //! OR the 999-step cap (Gymnasium's `MountainCarContinuous` `max_episode_steps`) — the same
 //! `done`-driven NextStep autoreset the resident Pendulum/CartPole use; fresh init states
-//! (`position ∈ [-0.6, -0.4)`, `velocity = 0`) are drawn on-device via the shared in-kernel murmur3.
+//! (`position ∈ [reset_low, reset_high)`, by default `[-0.6, -0.4)`; `velocity = 0`) are drawn
+//! on-device via the shared in-kernel murmur3.
 //! Transition signals preserve Gymnasium's boundary distinction: reaching the goal sets
 //! `terminated`, while the 999-step TimeLimit sets `truncated`. Classification stays on-device.
 //!
@@ -74,7 +75,8 @@ const MCC_STEP_CAP: u32 = 999;
 /// clipped to `[-1, 1]`, velocity clamped to `[-0.07, 0.07]`, position clamped to `[-1.2, 0.6]` with
 /// the left-wall inelastic stop) + the reward (`+100` on a goal terminal, always minus `0.1·a²` on
 /// the RAW action); a lane whose `in_done` is set (it terminated / hit the step cap last step) is
-/// RESET instead — fresh `position ∈ [-0.6, -0.4)`, `velocity = 0` drawn on-device, `reward = 0`,
+/// RESET instead — fresh `position` in the lane's `[reset_low, reset_high)` (by default
+/// `[-0.6, -0.4)`), `velocity = 0` drawn on-device, `reward = 0`,
 /// `first = 1`, per-lane `episode` (counter slot 0) advanced + `step_count` (slot 1) zeroed. `in_done` is the prior step's
 /// `out_terminated`, so a K-step rollout resets ended lanes with ZERO host sync.
 #[cube(launch)]
@@ -200,13 +202,16 @@ fn pack_obs_mcc(state: &Array<f32>, out: &mut Array<f32>) {
 }
 
 /// Split the autoreset kernel's internal `done = goal || cap` signal into Gymnasium's public
-/// terminated/truncated channels without adding an 11th storage buffer to that kernel. The
-/// post-step state identifies a goal; a done lane that is not at the goal is a time-limit
-/// truncation. A coincident goal and cap is a true termination, matching TimeLimit semantics.
+/// terminated/truncated channels without adding another storage buffer to that kernel, which
+/// already binds 10 arrays plus CubeCL's metadata buffer. The
+/// post-step state identifies a goal and the retained step counter identifies the cap. A goal on
+/// the capped step reports both, matching Gymnasium's TimeLimit, which sets `truncated` at the
+/// budget whatever the inner environment reported.
 #[cube(launch)]
 fn classify_mcc_boundary(
     state: &Array<f32>,
     done: &Array<u32>,
+    counters: &Array<u32>,
     params: &Array<f32>,
     out_terminated: &mut Array<u32>,
     out_truncated: &mut Array<u32>,
@@ -230,10 +235,13 @@ fn classify_mcc_boundary(
             0u32,
         );
         let ended_at_goal = select(done[idx] == 1u32, goal, 0u32);
+        // A lane that stepped keeps its step count until the next launch resets it, so the cap
+        // is still visible here.
+        let capped = select(counters[idx * 2 + 1] >= MCC_STEP_CAP, 1u32, 0u32);
         out_terminated[idx] = ended_at_goal;
         out_truncated[idx] = select(
             done[idx] == 1u32,
-            select(ended_at_goal == 1u32, 0u32, 1u32),
+            select(ended_at_goal == 1u32, capped, 1u32),
             0u32,
         );
     }
@@ -255,8 +263,8 @@ pub struct WgpuResidentMountainCarContinuous {
     /// Shared resident plumbing: the packed `[N, 2]` lane-major state (lane `i`'s dims at
     /// `state[i*2 + d]`, d = 0:position, 1:velocity), the `done`/`episode` autoreset flags and the
     /// RNG seed. Packing the two per-dim arrays into one buffer drops the autoreset kernel's
-    /// storage-buffer count so it fits WebGPU's 10-per-stage limit (native Vulkan allowed the
-    /// 12-buffer per-dim form).
+    /// storage-buffer count toward the adapter's per-stage limit (see `ResidentCore::counters`;
+    /// native Vulkan allowed the 12-buffer per-dim form).
     /// The per-lane step counter that drives the 999-step-cap autoreset lives in this core's
     /// merged counter buffer, in slot 1.
     core: ResidentCore,
@@ -394,8 +402,9 @@ impl WgpuResidentMountainCarContinuous {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
         // step-cap counter now shares the core's merged `[N, 2]` counter buffer, which with the
-        // ONE packed `[N, 2]` lane-major output buffer keeps the kernel at 9 storage buffers, one
-        // under WebGPU's per-stage limit, leaving a slot for the per-lane parameter buffer.
+        // ONE packed `[N, 2]` lane-major output buffer keeps the kernel at 10 arrays, including the
+        // per-lane parameter buffer; CubeCL adds its read-only metadata binding, so the pipeline
+        // needs 11 storage buffers per stage (see `ResidentCore::counters`).
         let n = self.core.num_envs;
         let step = self
             .core
@@ -437,6 +446,7 @@ impl WgpuResidentMountainCarContinuous {
                         dim,
                         ArrayArg::from_raw_parts(self.core.state.clone(), n * 2),
                         ArrayArg::from_raw_parts(step.terminated.clone(), n),
+                        ArrayArg::from_raw_parts(self.core.counters.clone(), n * 2),
                         ArrayArg::from_raw_parts(
                             self.core.params.clone(),
                             n * MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT,
@@ -586,21 +596,22 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
         self.core
             .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        validate_device_continuous_action_buffer(
+        let validated = validate_device_continuous_action_buffer(
             &action,
             &[self.core.num_envs, Self::ACT_DIM],
             self.core.device(),
             self.core.action_validation(),
         )
         .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator above established all action metadata and values.
-        unsafe { self.step_device_unchecked(action) }
+        // SAFETY: the checked validator established all action metadata and values, and returned
+        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
+        unsafe { self.step_device_unchecked(validated) }
     }
 
     async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
         self.core
             .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        validate_device_continuous_action_buffer_async(
+        let validated = validate_device_continuous_action_buffer_async(
             &action,
             &[self.core.num_envs, Self::ACT_DIM],
             self.core.device(),
@@ -608,8 +619,9 @@ impl ResidentContinuousEnv for WgpuResidentMountainCarContinuous {
         )
         .await
         .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator above established all action metadata and values.
-        unsafe { self.step_device_unchecked(action) }
+        // SAFETY: the checked validator established all action metadata and values, and returned
+        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
+        unsafe { self.step_device_unchecked(validated) }
     }
 }
 
@@ -632,6 +644,14 @@ impl WgpuResidentMountainCarContinuous {
     /// remains alive and unmodified for the launch. The typed lease metadata can itself be forged
     /// through its unsafe constructor, so the caller owns these raw-handle, shape, dtype, and value
     /// proofs. Violating them can bind foreign memory or propagate invalid values through physics.
+    ///
+    /// "Alive for the launch" lasts until the step has run, not until this call returns: this
+    /// environment queues its work on the CubeCL stream of the thread that built it, and CubeCL
+    /// does not keep a queued launch's inputs reserved. An action allocated from any other thread
+    /// must be kept until a read of this step's output has submitted the step.
+    ///
+    /// The checked doors meet the aliasing rule by passing a fresh copy that their validation
+    /// launch wrote and nothing else retains.
     pub unsafe fn step_device_unchecked(
         &mut self,
         action: CubeClWgpuBuffer,

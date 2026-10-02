@@ -63,7 +63,8 @@ impl PendulumState {
     }
 
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        observation([self.theta.cos(), self.theta.sin(), self.thetadot])
+        let (sin_theta, cos_theta) = super::separate_sin_cos(self.theta);
+        observation([cos_theta, sin_theta, self.thetadot])
     }
 }
 
@@ -302,10 +303,11 @@ impl Env for PendulumEnv {
         // Reward is computed on the PRE-step state and the applied torque. The
         // torque term is squared and scaled in f32 (numpy keeps the f32 action
         // dtype through `0.001 * u**2`) before joining the f64 sum — this
-        // grouping reproduces the reference bit-for-bit.
-        let an = angle_normalize(state.theta);
-        let costs = an * an
-            + 0.1 * (state.thetadot * state.thetadot)
+        // grouping reproduces the reference bit-for-bit. The f64 squares are
+        // numpy-scalar `**2`, i.e. `pow` calls.
+        let sq = super::scalar_square;
+        let costs = sq(angle_normalize(state.theta))
+            + 0.1 * sq(state.thetadot)
             + f64::from(0.001_f32 * (torque * torque));
 
         // numpy evaluates `3.0 / (m * l**2) * u` with `u` still float32 (NEP 50:
@@ -317,7 +319,7 @@ impl Env for PendulumEnv {
         let mass = params.mass;
         let length = params.length;
         let dt = params.dt;
-        let torque_accel = f64::from((3.0 / (mass * (length * length))) as f32 * torque);
+        let torque_accel = f64::from((3.0 / (mass * sq(length))) as f32 * torque);
         let newthdot =
             state.thetadot + (3.0 * g / (2.0 * length) * state.theta.sin() + torque_accel) * dt;
         let newthdot = newthdot.clamp(-params.max_speed, params.max_speed);
@@ -390,6 +392,8 @@ impl Env for PendulumEnv {
         )
     }
 
+    /// Real time, one frame per `dt`. Gymnasium publishes 30, which plays faster than the
+    /// simulation runs.
     fn render_fps(&self) -> Option<u32> {
         Some((1.0 / self.cfg.params.dt).round() as u32)
     }

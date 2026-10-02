@@ -11,7 +11,7 @@ use std::{
 #[cfg(unix)]
 use std::os::unix::{
     ffi::OsStrExt,
-    fs::{MetadataExt, OpenOptionsExt},
+    fs::{MetadataExt, OpenOptionsExt, PermissionsExt},
 };
 #[cfg(windows)]
 use std::os::windows::{ffi::OsStrExt, fs::MetadataExt};
@@ -24,7 +24,11 @@ static TEMP_FILE_COUNTER: AtomicU64 = AtomicU64::new(0);
 /// This owner does not protect against a caller or another actor changing that
 /// directory concurrently. The temporary file is created beside the
 /// destination with `create_new`, mode `0600` on Unix, and the trusted
-/// parent's inherited ACL on Windows (no Unix-like `0600` claim). On Unix,
+/// parent's inherited ACL on Windows (no Unix-like `0600` claim). On Unix, the
+/// staging file stays owner-only until publication, when it takes a replaced
+/// destination's permission bits (`rwx` for owner, group and other; ownership
+/// is not copied); a new destination is published at most owner read-write
+/// (`0600`): the umask can narrow that mode but never widens it. On Unix,
 /// `rename` provides atomic same-filesystem replacement. On Windows, the
 /// publisher uses one same-directory OS replacement operation, but makes no
 /// observer-atomicity or crash-atomicity claim. Paths containing `..`, and
@@ -105,14 +109,24 @@ impl AtomicFilePublisher {
     }
 
     pub(crate) fn publish(mut self) -> GymnasiumResult<()> {
-        self.sync_file
-            .take()
-            .ok_or_else(|| {
-                GymnasiumError::ValueError(
-                    "Temporary output sync handle was unavailable; destination was not published"
-                        .to_string(),
-                )
-            })?
+        let sync_file = self.sync_file.take().ok_or_else(|| {
+            GymnasiumError::ValueError(
+                "Temporary output sync handle was unavailable; destination was not published"
+                    .to_string(),
+            )
+        })?;
+        // Replacing a dataset must not change who can read it. The staging file stays
+        // owner-only until its contents are complete; only then does it take the replaced
+        // destination's permission bits.
+        #[cfg(unix)]
+        if let Ok(existing) = fs::symlink_metadata(&self.destination)
+            && existing.is_file()
+        {
+            sync_file
+                .set_permissions(fs::Permissions::from_mode(existing.mode() & 0o777))
+                .map_err(|error| not_published_error("copy destination permissions", error))?;
+        }
+        sync_file
             .sync_all()
             .map_err(|error| not_published_error("sync temporary output", error))?;
         validate_destination_path(&self.destination)?;
@@ -1104,6 +1118,45 @@ mod tests {
                 fs::remove_dir_all(root).unwrap();
             },
         );
+    }
+
+    #[test]
+    fn replacing_a_destination_keeps_its_permissions_and_a_new_one_is_owner_only() {
+        let parent = std::env::temp_dir().join(format!(
+            "gymnasium-rs-writer-mode-{}-{}",
+            std::process::id(),
+            TEMP_FILE_COUNTER.fetch_add(1, Ordering::Relaxed)
+        ));
+        fs::create_dir(&parent).unwrap();
+        let destination = parent.join("trajectory.jsonl");
+        let publish = |contents: &[u8]| {
+            let (mut file, publisher) = AtomicFilePublisher::create(&destination).unwrap();
+            file.write_all(contents).unwrap();
+            drop(file);
+            publisher.publish().unwrap();
+        };
+        let mode = || fs::metadata(&destination).unwrap().mode() & 0o777;
+
+        publish(b"first");
+        assert_eq!(mode(), 0o600);
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o644)).unwrap();
+        publish(b"second");
+        assert_eq!(fs::read(&destination).unwrap(), b"second");
+        assert_eq!(mode(), 0o644);
+
+        // A read-only destination stays read-only and is still replaceable: the mode lands on
+        // the already-open staging handle, not through a path reopen.
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o444)).unwrap();
+        publish(b"third");
+        assert_eq!(fs::read(&destination).unwrap(), b"third");
+        assert_eq!(mode(), 0o444);
+
+        // Only the permission bits are copied: a setuid destination does not hand its special
+        // bits to replacement contents.
+        fs::set_permissions(&destination, fs::Permissions::from_mode(0o4755)).unwrap();
+        publish(b"fourth");
+        assert_eq!(fs::metadata(&destination).unwrap().mode() & 0o7777, 0o755);
+        fs::remove_dir_all(parent).unwrap();
     }
 
     #[test]

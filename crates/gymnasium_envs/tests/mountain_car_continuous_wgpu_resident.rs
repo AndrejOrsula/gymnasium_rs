@@ -246,6 +246,48 @@ fn wgpu_resident_mcc_distinguishes_step_cap_from_goal() {
     assert_eq!(read_lease_u32(reset_step.truncated_buffer())[0], 0);
 }
 
+/// A goal reached on the capped step reports both flags, as Gymnasium's TimeLimit does: the
+/// budget sets `truncated` whatever the inner environment reported.
+#[test]
+fn wgpu_resident_mcc_reports_a_goal_on_the_capped_step_as_terminated_and_truncated() {
+    let mut env = WgpuResidentMountainCarContinuous::new(1, 17);
+    env.reset();
+    let client = WgpuRuntime::client(&Default::default());
+
+    for _ in 0..998usize {
+        let step = env
+            .step_device(force(&client, &[0.0]))
+            .expect("typed resident step");
+        assert_eq!(read_lease_u32(step.terminated_buffer())[0], 0);
+        assert_eq!(read_lease_u32(step.truncated_buffer())[0], 0);
+    }
+
+    // Every state satisfies this goal, so the 999th step reaches it.
+    let defaults = gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams::default();
+    env.set_params(gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams {
+        goal_position: defaults.min_position,
+        goal_velocity: -defaults.max_speed,
+        ..defaults
+    })
+    .expect("valid always-reached goal");
+    let step = env
+        .step_device(force(&client, &[0.0]))
+        .expect("typed resident step");
+    assert_eq!(read_lease_u32(step.terminated_buffer())[0], 1);
+    assert_eq!(read_lease_u32(step.truncated_buffer())[0], 1);
+
+    // A goal before the cap stays a pure termination.
+    let reset_step = env
+        .step_device(force(&client, &[0.0]))
+        .expect("typed resident step");
+    assert_eq!(read_lease_u32(reset_step.first_buffer())[0], 1);
+    let step = env
+        .step_device(force(&client, &[0.0]))
+        .expect("typed resident step");
+    assert_eq!(read_lease_u32(step.terminated_buffer())[0], 1);
+    assert_eq!(read_lease_u32(step.truncated_buffer())[0], 0);
+}
+
 /// Same seed + same action stream reproduce bit-for-bit (on-device init draw + kernel both
 /// deterministic). Exact byte equality, not a tolerance.
 #[test]

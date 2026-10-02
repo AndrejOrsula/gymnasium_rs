@@ -218,6 +218,11 @@ const LEVEL_FIELDS: &[ParamField] = &[
 ];
 
 /// PointMass's declared level schema: what an environment designer proposes.
+///
+/// The schema is type-level, so its initial-state bounds are those of the default arena
+/// (`±3`) and speed limit (`±5`); it cannot follow an `arena_bound` or `max_speed` chosen at
+/// construction. `validate_reset_candidate` checks a candidate against the instance's own
+/// bounds, so a search over a non-default instance must stay inside that instance's arena.
 pub const POINT_MASS_LEVEL_SCHEMA: ParamSchema = ParamSchema::new(LEVEL_FIELDS);
 
 impl Default for PointMassParams {

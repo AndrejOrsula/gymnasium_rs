@@ -14,7 +14,9 @@ use super::{
 use crate::env::{Env, RenderOutput};
 use crate::{
     EnvParams, EnvironmentOperation, GymnasiumError, Info, MutationDisposition, Result, Space,
-    VectorOperation, space::SpaceCompatibility, utils::error::catch_provider_call,
+    VectorOperation,
+    space::SpaceCompatibility,
+    utils::error::{catch_provider_call, reports_unchanged},
 };
 
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -152,9 +154,9 @@ impl<E: Env> Drop for ConstructionGuard<E> {
 
 /// Synchronous vectorization wrapper for ordinary scalar [`Env`] instances.
 ///
-/// A reset/step failure classified as [`MutationDisposition::ProviderUnknown`] or
-/// [`MutationDisposition::Poisoned`] poisons the aggregate. While poisoned, stepping and partial
-/// resets are rejected; a successful full-worker reset is the only in-place recovery and clears
+/// A reset, step or render failure classified as [`MutationDisposition::ProviderUnknown`] or
+/// [`MutationDisposition::Poisoned`] poisons the aggregate. While poisoned, stepping, rendering
+/// and partial resets are rejected; a successful full-worker reset is the only in-place recovery and clears
 /// the poison. Closing remains allowed and attempts every not-yet-attempted worker exactly once.
 /// A failed close is terminal for this aggregate and is never retried, because the provider's
 /// close state is unknown.
@@ -584,6 +586,26 @@ where
                 ));
             }
         }
+        // Admit every selected worker's options before the first one resets, so an option one
+        // worker refuses cannot leave earlier workers reset and the vector poisoned.
+        for (worker_index, should_reset) in reset_mask.iter().copied().enumerate() {
+            if !should_reset {
+                continue;
+            }
+            let options = &plan.worker_options()[worker_index];
+            catch_provider_call(EnvironmentOperation::Reset, || {
+                self.envs[worker_index].preflight_reset_with(options)
+            })
+            .map_err(|source| {
+                vector_operation_error(
+                    VectorOperation::Reset,
+                    Some(worker_index),
+                    Vec::new(),
+                    MutationDisposition::Unchanged,
+                    source,
+                )
+            })?;
+        }
 
         let prepared = catch_provider_call(EnvironmentOperation::SetParams, || {
             prepare(&self.envs, &plan)
@@ -675,6 +697,17 @@ where
                     self.envs[worker_index].reset_with(reset_options)
                 }) {
                     Ok(reset) => reset,
+                    // Nothing has been committed and the worker says it changed nothing (an
+                    // option its preflight did not cover): the vector is as it was.
+                    Err(source) if committed_workers.is_empty() && reports_unchanged(&source) => {
+                        return Err(vector_operation_error(
+                            VectorOperation::Reset,
+                            Some(worker_index),
+                            committed_workers,
+                            MutationDisposition::Unchanged,
+                            source,
+                        ));
+                    }
                     Err(source) => {
                         self.poisoned = true;
                         return Err(vector_operation_error(

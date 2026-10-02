@@ -18,10 +18,16 @@ use crate::{
 /// with a per-dimension running mean/variance maintained by Welford's online algorithm:
 /// `(x - μ) / sqrt(σ² + ε)`. The analogue of Gymnasium's `NormalizeObservation`.
 ///
+/// The statistics start empty. Gymnasium's `RunningMeanStd` instead starts at mean 0, variance 1
+/// and count `1e-4`, a prior that keeps early outputs small: for observations 1, 2, 3 Gymnasium
+/// returns about `0.0071, 0.9999, 1.2247` where this wrapper returns `0, 1, 1.2247`, and two
+/// distinct samples always normalize to ±1 here. The difference fades as the count grows. This
+/// is the observation-side counterpart of the reward normalizer's documented empty start.
+///
 /// The transform is shape-preserving but can produce values outside the inner bounded space. When
 /// the inner space provides [`Space::unbounded_like`], this wrapper therefore publishes that
 /// unbounded counterpart as its observation space; spaces without such a counterpart remain
-/// unchanged. It applies to float observations (`E::DType: Float`) and updates on every
+/// unchanged. That counterpart checks membership but cannot be sampled. It applies to float observations (`E::DType: Float`) and updates on every
 /// observation returned by both
 /// [`Env::reset`] and [`Env::step`], unless updates are frozen via
 /// [`NormalizeObservation::set_update_running_mean`] (transform-only, statistics untouched).

@@ -351,7 +351,9 @@ impl Env for MountainCarContinuousEnv {
 
         // Reward = 100 on the terminal step, minus `0.1 * a^2` on the RAW action,
         // computed in f64 (matching Gymnasium's `math.pow(a, 2) * 0.1` grouping)
-        // then narrowed to the f32 reward dtype.
+        // then narrowed to the f32 reward dtype. A finite raw action above about
+        // 6e19 in magnitude narrows to `-inf`, where Gymnasium's float64 reward
+        // stays finite: the f32 reward dtype cannot represent it.
         let mut reward = if terminated { 100.0_f64 } else { 0.0 };
         reward -= f64::from(raw) * f64::from(raw) * 0.1;
 

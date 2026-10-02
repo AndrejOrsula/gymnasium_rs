@@ -240,10 +240,12 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
 
         // Complete the read-only classification before mutating counters or infos. The commit
         // pass below reclassifies through the same seam without allocating a worker vector.
+        let mut any_episode_ends = false;
         step_return.for_each_worker_step_in_mode(
             num_envs,
             env.auto_reset_mode(),
             |index, worker| {
+                any_episode_ends |= worker.records_transition() && worker.done();
                 if worker.records_transition() {
                     let length = self.episode_lengths.get(index).copied().unwrap_or(0);
                     length.checked_add(1).ok_or_else(|| {
@@ -255,6 +257,13 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
                 Ok(())
             },
         )?;
+        // Gymnasium refuses rather than replace a provider's own `episode` entry.
+        if any_episode_ends && step_return.infos.get("episode").is_some() {
+            return Err(GymnasiumError::ValueError(
+                "VectorRecordEpisodeStatistics cannot add `episode`: the step infos already have it"
+                    .to_string(),
+            ));
+        }
         self.ensure_sized(num_envs)?;
         step_return.for_each_worker_step_mut(num_envs, |index, worker, step_return| {
             // The whole return is validated once before this loop, so no lane can index a short

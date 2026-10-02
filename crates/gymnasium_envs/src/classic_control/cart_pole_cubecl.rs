@@ -40,7 +40,7 @@ use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::CubeClWgpuBuffer;
 use gymnasium_core::{
     BatchSpace, EnvParams, EnvironmentOperation, GymnasiumError, GymnasiumResult, Info,
-    MutationDisposition, RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo,
+    MutationDisposition, RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo, VectorOperation,
     VectorResetOptions, VectorResetReturn, VectorStepReturn, batch_tensors,
     space::{BoxSpace, DiscreteSpace, Space},
     split_batched_tensor,
@@ -545,6 +545,14 @@ fn validate_physics_output(
                 "CartPole physics provider returned a non-finite {column}[{index}] value"
             )));
         }
+        // The observation is published as f32, as the scalar env checks: a finite f64 beyond
+        // the f32 range would otherwise reach the caller as an infinity.
+        if let Some(index) = values.iter().position(|value| !(*value as f32).is_finite()) {
+            return Err(GymnasiumError::DependencyError(format!(
+                "CartPole physics provider returned {column}[{index}] outside the f32 \
+                 observation range"
+            )));
+        }
     }
     Ok((x, x_dot, theta, theta_dot))
 }
@@ -856,8 +864,8 @@ impl WgpuPhysics {
 ///
 /// State is held host-side (one `CartPoleState` per worker); each `step` packs
 /// the live workers into device arrays, launches one kernel over all lanes, and
-/// reads the next f64 state back. Single-cube launch: `num_envs` must fit one
-/// `CubeDim` (fine for the parity suite; large N would tile via `CubeCount`). A physics provider
+/// reads the next f64 state back. The launch tiles the lanes across a `CubeCount` grid within
+/// the constructor's checked extent and index limits. A physics provider
 /// error, panic, or malformed output is returned as `ProviderUnknown`; a recoverable failure or
 /// panic while assembling results after a successful provider call is returned as `Poisoned`.
 /// Both dispositions gate later `step`/`reset` calls; reconstruct the env after either outcome.
@@ -1137,6 +1145,23 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
         let reset_plan = options.resolve(self.num_envs())?;
         reset_plan.require_empty_worker_options()?;
         let (reset_mask, _) = reset_plan.into_parts();
+        // Check every kept lane before drawing any reset, so a refused mask leaves the lanes and
+        // the random stream untouched, as `SyncVectorEnv` does.
+        if let Some(worker_index) = reset_mask
+            .iter()
+            .zip(&self.states)
+            .position(|(&should_reset, state)| !should_reset && state.is_none())
+        {
+            return Err(GymnasiumError::VectorOperationError {
+                operation: VectorOperation::Reset,
+                failed_worker: Some(worker_index),
+                committed_workers: Vec::new(),
+                disposition: MutationDisposition::Unchanged,
+                source: Box::new(GymnasiumError::EnvLifecycleError(format!(
+                    "worker {worker_index} has no cached observation; reset it first"
+                ))),
+            });
+        }
         let mut infos = Vec::with_capacity(self.num_envs());
         let mut observations = Vec::with_capacity(self.num_envs());
 
@@ -1431,8 +1456,8 @@ pub struct WgpuResidentCartPole {
     /// Shared resident plumbing: the packed `[N, OBS_DIM]` lane-major state (lane `i`'s dims at
     /// `state[i*OBS_DIM + d]`, d = 0:x, 1:x_dot, 2:theta, 3:theta_dot), the `done`/`episode`
     /// autoreset flags and the RNG seed. Packing the four per-dim arrays into one buffer halves the
-    /// autoreset kernel's storage-buffer count so it fits WebGPU's 10-per-stage limit (native Vulkan
-    /// allowed the 16-buffer per-dim form).
+    /// autoreset kernel's storage-buffer count toward the adapter's per-stage limit (see
+    /// `ResidentCore::counters`; native Vulkan allowed the 16-buffer per-dim form).
     core: ResidentCore,
 }
 
@@ -1443,7 +1468,8 @@ pub struct WgpuResidentCartPole {
 pub struct ResidentRollout {
     /// `[K][N]` observations, each `[x, x_dot, theta, theta_dot]`.
     pub observations: Vec<Vec<[f32; 4]>>,
-    /// `[K][N]` reward (1.0 on a live step, 0.0 on a reset step).
+    /// `[K][N]` reward: 1.0 on a live step (under `sutton_barto_reward`, 0.0 while balancing and
+    /// -1.0 on the terminating step), 0.0 on a reset step.
     pub rewards: Vec<Vec<f32>>,
     /// `[K][N]` termination flags.
     pub terminated: Vec<Vec<bool>>,
@@ -1713,7 +1739,8 @@ impl WgpuResidentCartPole {
     /// handle comes straight from an on-device policy, never via the host. The shared plumbing
     /// (output-buffer alloc, grid dimensioning, state+done commit, `DeviceStep` assembly) lives in
     /// [`ResidentCore::step`]; only this kernel call stays here. The ONE packed `[N, OBS_DIM]`
-    /// lane-major output buffer keeps the kernel at 9 storage buffers (WebGPU's 10-per-stage limit),
+    /// lane-major output buffer keeps the kernel at 10 arrays (11 storage bindings with CubeCL's
+    /// metadata buffer; see `ResidentCore::counters`),
     /// and it is tiled across a `CubeCount` grid within the constructor's checked extent/index
     /// limits. The kernel guards `ABSOLUTE_POS < in_action.len()`.
     fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep> {
@@ -1788,7 +1815,7 @@ impl WgpuResidentCartPole {
     }
 
     /// Reset all lanes to fresh on-device init states WITHOUT reading the initial obs back to the
-    /// host — the browser-safe counterpart of [`Self::reset`]. `reset`'s `read_one_unchecked` is a
+    /// host — the browser-safe counterpart of [`Self::reset`]. `reset`'s observation readback is a
     /// SYNCHRONOUS GPU→host read that PANICS on wasm ("blocking futures unsupported"); this variant
     /// advances the resident state on-device and returns nothing, so a wasm caller reads the state
     /// later via [`Self::obs_packed_buffer`] (a device lease, no blocking read).
@@ -1941,21 +1968,22 @@ impl super::resident::ResidentPixelEnv for WgpuResidentCartPole {
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
         self.core
             .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        validate_device_discrete_action_buffer(
+        let validated = validate_device_discrete_action_buffer(
             &action,
             &[self.core.num_envs],
             self.device(),
             self.core.action_validation(),
         )
         .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator above established all action metadata and values.
-        unsafe { self.step_device_unchecked(action) }
+        // SAFETY: the checked validator established all action metadata and values, and returned
+        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
+        unsafe { self.step_device_unchecked(validated) }
     }
 
     async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
         self.core
             .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        validate_device_discrete_action_buffer_async(
+        let validated = validate_device_discrete_action_buffer_async(
             &action,
             &[self.core.num_envs],
             self.device(),
@@ -1963,8 +1991,9 @@ impl super::resident::ResidentPixelEnv for WgpuResidentCartPole {
         )
         .await
         .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator above established all action metadata and values.
-        unsafe { self.step_device_unchecked(action) }
+        // SAFETY: the checked validator established all action metadata and values, and returned
+        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
+        unsafe { self.step_device_unchecked(validated) }
     }
 }
 
@@ -1994,6 +2023,14 @@ impl WgpuResidentCartPole {
     /// Violating these preconditions can bind foreign memory or make the kernel read out of
     /// bounds. The method intentionally keeps this contract unsafe because CubeCL cannot prove raw
     /// handle provenance.
+    ///
+    /// "Alive for the launch" lasts until the step has run, not until this call returns: this
+    /// environment queues its work on the CubeCL stream of the thread that built it, and CubeCL
+    /// does not keep a queued launch's inputs reserved. An action allocated from any other thread
+    /// must be kept until a read of this step's output has submitted the step.
+    ///
+    /// The checked doors meet the aliasing rule by passing a fresh copy that their validation
+    /// launch wrote and nothing else retains.
     pub unsafe fn step_device_unchecked(
         &mut self,
         action: CubeClWgpuBuffer,
@@ -2239,6 +2276,32 @@ mod physics_output_tests {
         }
     }
 
+    struct OverflowingPhysics;
+
+    impl CartPolePhysics for OverflowingPhysics {
+        fn new() -> Self {
+            Self
+        }
+
+        fn step(
+            &self,
+            in_x: &[f64],
+            _in_x_dot: &[f64],
+            _in_theta: &[f64],
+            _in_theta_dot: &[f64],
+            _in_action: &[u32],
+        ) -> CartPolePhysicsOutput {
+            let mut x_dot = vec![0.0; in_x.len()];
+            x_dot[1] = 1e39;
+            (
+                in_x.to_vec(),
+                x_dot,
+                vec![0.0; in_x.len()],
+                vec![0.0; in_x.len()],
+            )
+        }
+    }
+
     fn action() -> crate::classic_control::DiscreteAction {
         action_for(2)
     }
@@ -2405,6 +2468,32 @@ mod physics_output_tests {
             }
         ));
         assert!(error.to_string().contains("non-finite x[0]"));
+        assert_eq!(env.states, before);
+        assert_eq!(env.disposition(), MutationDisposition::ProviderUnknown);
+    }
+
+    /// A finite f64 output beyond the f32 range is refused before commit rather than published
+    /// as an infinite observation, as the scalar env refuses it.
+    #[test]
+    fn provider_output_beyond_the_f32_range_is_typed_before_state_commit() {
+        let mut env = CartPoleCubeVectorEnv::<OverflowingPhysics>::new(
+            super::CartPoleConfig::default(),
+            2,
+            VectorAutoResetMode::Disabled,
+        )
+        .expect("valid overflow-output test environment");
+        env.reset(VectorResetOptions::default())
+            .expect("valid overflow-output test reset");
+        let before = env.states.clone();
+
+        let error = match env.step(action()) {
+            Ok(_) => panic!("an infinite observation was published"),
+            Err(error) => error,
+        };
+        assert!(
+            error.to_string().contains("x_dot[1] outside the f32"),
+            "{error}"
+        );
         assert_eq!(env.states, before);
         assert_eq!(env.disposition(), MutationDisposition::ProviderUnknown);
     }

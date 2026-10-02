@@ -266,6 +266,35 @@ fn python_object_tensor_rejects_large_zero_product_shape_before_building_lists()
 
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 #[test]
+fn python_object_tensor_charges_each_element_once_against_the_budget() {
+    use gymnasium_core::backend::python::PYTHON_CONVERSION_MAX_ELEMENTS;
+    use gymnasium_core::{PyTensor, TensorLike};
+    use pyo3::types::PyList;
+
+    pyo3::Python::initialize();
+
+    // One list plus its scalars is the largest flat tensor the structural
+    // budget admits; reading it back and converting the same list must agree.
+    let len = PYTHON_CONVERSION_MAX_ELEMENTS - 1;
+    let tensor = <PyTensor<f32> as TensorLike<f32>>::from_shape_vec(&[len], vec![0.5; len])
+        .expect("a list of max - 1 scalars fits the structural budget");
+    assert_eq!(tensor.to_vec().unwrap().len(), len);
+
+    pyo3::Python::attach(|py| {
+        let list = PyList::new(py, vec![0.5_f32; len]).unwrap();
+        let tensor = PyTensor::<f32>::from_py_any(list.as_any()).unwrap();
+        assert_eq!(tensor.shape().as_ref(), &[len]);
+
+        let list = PyList::new(py, vec![0.5_f32; len + 1]).unwrap();
+        let Err(error) = PyTensor::<f32>::from_py_any(list.as_any()) else {
+            panic!("a list of max scalars plus its container exceeds the budget");
+        };
+        assert!(error.to_string().contains("budget"), "{error}");
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
 fn python_object_tensor_accepts_shared_subobjects() {
     use gymnasium_core::{PyTensor, TensorLike};
     use pyo3::types::{PyList, PyListMethods};
@@ -502,5 +531,82 @@ fn python_string_admission_revalidates_retained_info_after_mutation() {
             current.get("value"),
             Some(&InfoValue::String("updated".to_owned()))
         );
+    });
+}
+
+#[cfg(feature = "python")]
+#[test]
+fn python_info_converts_numpy_scalars_and_arrays_within_the_budget() {
+    use gymnasium_core::{InfoValue, IntoInfo};
+    use pyo3::{ffi::c_str, types::PyDict};
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        let Ok(info) = py.eval(
+            c_str!(
+                "(lambda np: {'mask': np.array([1, 0], dtype=np.int8), 'r': np.float32(0.5), \
+                 'n': np.int64(3), 'done': np.bool_(True), 'grid': np.zeros((2, 1)), \
+                 'zero_d': np.array(7)})(__import__('numpy'))"
+            ),
+            None,
+            None,
+        ) else {
+            eprintln!("Skipping NumPy info conversion because Python NumPy is not installed");
+            return;
+        };
+        let info = info
+            .cast::<PyDict>()
+            .unwrap()
+            .clone()
+            .unbind()
+            .into_info()
+            .expect("NumPy info values convert like their Python counterparts");
+        assert_eq!(
+            info.get("mask"),
+            Some(&InfoValue::List(vec![InfoValue::I64(1), InfoValue::I64(0)]))
+        );
+        assert_eq!(info.get("r"), Some(&InfoValue::F64(0.5)));
+        assert_eq!(info.get("n"), Some(&InfoValue::I64(3)));
+        assert_eq!(info.get("done"), Some(&InfoValue::Bool(true)));
+        assert_eq!(
+            info.get("grid"),
+            Some(&InfoValue::List(vec![
+                InfoValue::List(vec![InfoValue::F64(0.0)]),
+                InfoValue::List(vec![InfoValue::F64(0.0)]),
+            ]))
+        );
+        assert_eq!(info.get("zero_d"), Some(&InfoValue::I64(7)));
+
+        let oversized = py
+            .eval(
+                c_str!("{'big': __import__('numpy').zeros(1_000_001)}"),
+                None,
+                None,
+            )
+            .unwrap();
+        let error = oversized
+            .cast::<PyDict>()
+            .unwrap()
+            .clone()
+            .unbind()
+            .into_info()
+            .expect_err("an array past the element budget is refused before tolist");
+        assert!(error.to_string().contains("budget exceeded"), "{error}");
+
+        let datetime = py
+            .eval(
+                c_str!("{'when': __import__('numpy').datetime64(1, 'ns')}"),
+                None,
+                None,
+            )
+            .unwrap();
+        let error = datetime
+            .cast::<PyDict>()
+            .unwrap()
+            .clone()
+            .unbind()
+            .into_info()
+            .expect_err("a NumPy datetime is not silently an integer");
+        assert!(error.to_string().contains("datetime64"), "{error}");
     });
 }

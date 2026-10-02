@@ -592,3 +592,23 @@ fn vector_record_episode_statistics_set_state_rejects_invalid_states_without_mut
     assert_eq!(fresh.episode_returns(), &[1.5, 0.0, 2.5]);
     assert_eq!(fresh.episode_lengths(), &[2, 0, 1]);
 }
+
+/// Gymnasium refuses to add episode statistics when the infos already carry `episode`; replacing
+/// a provider's entry silently would lose it.
+#[test]
+fn an_existing_episode_info_entry_is_refused_before_any_mutation() {
+    let mut env = staggered_env([1, 3, 3], VectorAutoResetMode::Disabled);
+    env.reset(VectorResetOptions::new()).unwrap();
+    let mut step = env.step(actions(&[0, 0, 0])).unwrap();
+    let mut provider_info = gymnasium_core::Info::new();
+    provider_info.insert("episode", "provider");
+    step.infos.insert_worker_info(2, provider_info).unwrap();
+
+    let mut wrapper = VectorRecordEpisodeStatistics::new();
+    let before = wrapper.state();
+    let infos = step.infos.clone();
+    let error = wrapper.wrap_step_return(&env, &mut step).unwrap_err();
+    assert!(error.to_string().contains("already have it"), "{error}");
+    assert_eq!(wrapper.state(), before);
+    assert_eq!(step.infos, infos);
+}

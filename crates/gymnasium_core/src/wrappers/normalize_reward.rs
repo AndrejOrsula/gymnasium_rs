@@ -28,6 +28,22 @@ use crate::{
 /// [`Wrapper::post_reset`]. Non-finite rewards are rejected before either the reward or running
 /// state is changed.
 ///
+/// The statistics start empty, whereas Gymnasium seeds its estimator with variance 1 at count
+/// `1e-4`. The two agree once samples dominate that prior, but while the observed variance is
+/// still zero (the first reward, or a run of identical returns) this wrapper divides by
+/// `sqrt(epsilon)`: with the default epsilon the first reward is scaled by `1e4`, where
+/// Gymnasium scales a unit reward by about 70.
+///
+/// The return also restarts at a different point. Gymnasium computes
+/// `discounted_return * gamma * (1 - terminated) + reward` and never clears it on reset: a
+/// terminating step contributes its reward alone, that value carries into the next episode's
+/// first step, and a truncated episode's return carries over unchanged. This wrapper adds every
+/// reward to the discounted running return, terminal steps included, and restarts the return
+/// from zero at every reset, after a termination or a truncation. With a constant reward of 1,
+/// `gamma = 0.99` and episodes that terminate after three steps, Gymnasium folds
+/// `1, 1.99, 1, 1.99, 2.9701, 1, ...` into its variance, where this wrapper folds
+/// `1, 1.99, 2.9701, 1, 1.99, 2.9701, ...`.
+///
 /// [`set_update_running_mean(false)`](NormalizeReward::set_update_running_mean) freezes statistics for evaluation.
 /// Changing mode starts a new discounted-return segment; snapshot fields remain unchanged.
 pub struct NormalizeReward<E: Env> {

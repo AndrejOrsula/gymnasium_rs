@@ -101,10 +101,12 @@ jobs:
           set -eu
           rust_home="$RUNNER_WORKSPACE/rust-home"
           mkdir -p "$rust_home/cargo/bin" "$rust_home/rustup" "$RUNNER_WORKSPACE/pages-target"
-          echo "CARGO_HOME=$rust_home/cargo" >> "$GITHUB_ENV"
-          echo "RUSTUP_HOME=$rust_home/rustup" >> "$GITHUB_ENV"
-          echo "DEMO_TARGET_DIR=$RUNNER_WORKSPACE/pages-target" >> "$GITHUB_ENV"
-          echo "BRIDGE_TARGET_DIR=$RUNNER_TEMP/pages-bridge-test" >> "$GITHUB_ENV"
+          {
+            echo "CARGO_HOME=$rust_home/cargo"
+            echo "RUSTUP_HOME=$rust_home/rustup"
+            echo "DEMO_TARGET_DIR=$RUNNER_WORKSPACE/pages-target"
+            echo "BRIDGE_TARGET_DIR=$RUNNER_TEMP/pages-bridge-test"
+          } >> "$GITHUB_ENV"
           echo "$rust_home/cargo/bin" >> "$GITHUB_PATH"
           # Per-run scratch for the site, browser evidence and Playwright: other
           # workflows on these hosts leave their own files under RUNNER_TEMP.
@@ -288,10 +290,12 @@ jobs:
           fi
           work="$PAGES_WORK"
           mkdir -p "$work/rust-home/cargo/bin" "$work/rust-home/rustup" "$work/target"
-          echo "CARGO_HOME=$work/rust-home/cargo" >> "$GITHUB_ENV"
-          echo "RUSTUP_HOME=$work/rust-home/rustup" >> "$GITHUB_ENV"
-          echo "DEMO_TARGET_DIR=$work/target" >> "$GITHUB_ENV"
-          echo "BRIDGE_TARGET_DIR=$work/bridge-test" >> "$GITHUB_ENV"
+          {
+            echo "CARGO_HOME=$work/rust-home/cargo"
+            echo "RUSTUP_HOME=$work/rust-home/rustup"
+            echo "DEMO_TARGET_DIR=$work/target"
+            echo "BRIDGE_TARGET_DIR=$work/bridge-test"
+          } >> "$GITHUB_ENV"
           echo "$work/rust-home/cargo/bin" >> "$GITHUB_PATH"
       - *install-rust
       - *install-trunk

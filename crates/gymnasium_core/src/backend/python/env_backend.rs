@@ -148,15 +148,32 @@ pub(crate) fn render_output(
 }
 
 /// Convert an action tensor into a Python object for `env.step`.
+///
+/// The array carries the Rust element type (`uint64` for a `usize` MultiDiscrete action), which
+/// Gymnasium's `MultiDiscrete.contains` refuses, so it is handed over as
+/// `numpy.asarray(array, dtype=env.action_space.dtype)`, the array an agent would send. A space
+/// without a dtype receives the array unchanged.
 #[cfg(feature = "numpy")]
 pub(crate) fn action_to_py<'py, A>(
     action: &pyo3::Py<numpy::PyArray<A, numpy::IxDyn>>,
-    py: pyo3::Python<'py>,
-) -> pyo3::Bound<'py, pyo3::PyAny>
+    env: &pyo3::Bound<'py, pyo3::PyAny>,
+) -> Result<pyo3::Bound<'py, pyo3::PyAny>>
 where
     A: numpy::Element,
 {
-    action.bind(py).clone().into_any()
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
+
+    let py = env.py();
+    let action = action.bind(py).clone().into_any();
+    let action_space = env.getattr("action_space")?;
+    if !action_space.hasattr("dtype")? {
+        return Ok(action);
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("dtype", action_space.getattr("dtype")?)?;
+    Ok(py
+        .import("numpy")?
+        .call_method("asarray", (action,), Some(&kwargs))?)
 }
 
 /// Copy a NumPy action into the owned tensor consumed by validation and the
@@ -295,6 +312,12 @@ where
 /// mirrors the strictness of the numpy-enabled `render_output` above, whose
 /// `cast_into::<PyArray<u8, _>>` rejects any non-`uint8` dtype outright (but,
 /// like that path, does not additionally constrain the array's shape).
+///
+/// The nested-list frame is charged against the shared conversion element
+/// budget, one node per pixel channel plus one per list, so frames past
+/// [`PYTHON_CONVERSION_MAX_ELEMENTS`](super::PYTHON_CONVERSION_MAX_ELEMENTS)
+/// nodes are refused: a 500x500 RGB frame (Pendulum, Acrobot) needs 1,000,501.
+/// Image rendering of frames that size needs the `numpy` feature.
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 pub(crate) fn render_output(
     env: &pyo3::Py<pyo3::types::PyAny>,
@@ -347,15 +370,41 @@ fn ensure_uint8_render_dtype(
 }
 
 /// Convert an action tensor into a Python object for `env.step`.
+///
+/// The tensor is a nested list, but Gymnasium array actions are NumPy arrays and environments
+/// rely on it (CarRacing calls `action.astype`), so the list is handed over as
+/// `numpy.asarray(list, dtype=env.action_space.dtype)`, the array an agent would send. A Gymnasium
+/// environment always has NumPy loaded and dtyped spaces; without either the list is passed
+/// unchanged.
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 pub(crate) fn action_to_py<'py, A>(
     action: &super::tensor::PyTensor<A>,
-    py: pyo3::Python<'py>,
-) -> pyo3::Bound<'py, pyo3::PyAny>
+    env: &pyo3::Bound<'py, pyo3::PyAny>,
+) -> Result<pyo3::Bound<'py, pyo3::PyAny>>
 where
     A: crate::DType,
 {
-    action.as_py_any(py).clone()
+    use pyo3::types::{PyAnyMethods, PyDict, PyDictMethods};
+
+    let py = env.py();
+    let action = action.as_py_any(py).clone();
+    let modules = py.import("sys")?.getattr("modules")?;
+    let Some(numpy) = modules
+        .cast::<PyDict>()
+        .ok()
+        .map(|modules| modules.get_item("numpy"))
+        .transpose()?
+        .flatten()
+    else {
+        return Ok(action);
+    };
+    let action_space = env.getattr("action_space")?;
+    if !action_space.hasattr("dtype")? {
+        return Ok(action);
+    }
+    let kwargs = PyDict::new(py);
+    kwargs.set_item("dtype", action_space.getattr("dtype")?)?;
+    Ok(numpy.call_method("asarray", (action,), Some(&kwargs))?)
 }
 
 /// Consume the one owned action snapshot captured when a Python object was

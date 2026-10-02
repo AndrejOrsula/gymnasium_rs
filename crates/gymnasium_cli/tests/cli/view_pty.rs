@@ -665,8 +665,7 @@ fn interactive_vector_view_keeps_fixed_width_diagnostic_under_pty() {
         "vector diagnostic should start clear: {}",
         escape_bytes(&paused)
     );
-    const DIAGNOSTIC: &[u8] =
-        b"diagnostic=vector width fixed at 2; restart with --count to change it";
+    const DIAGNOSTIC: &[u8] = b"diagnostic=vector width is fixed at 2 for this session";
     let add_mark = capture.mark();
     harness.send(b"+");
     capture.wait_for_growth(add_mark, WAIT_TIMEOUT);

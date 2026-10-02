@@ -37,6 +37,9 @@ use crate::{
 /// the rescaling is scale-only: the running mean is **not** subtracted (reward normalization
 /// rescales, it does not center).
 ///
+/// The shared statistics start empty, without Gymnasium's variance-1 prior; see
+/// [`super::normalize_reward::NormalizeReward`] for what that means for the first rewards.
+///
 /// The `mean`/`m2`/`count` statistics accumulate across episodes and are never reset; only the
 /// per-lane discounted-return accumulators are zeroed. Non-finite rewards are rejected before the
 /// step return or running state is changed.
@@ -60,8 +63,10 @@ use crate::{
 /// # Divergence from Gymnasium
 ///
 /// Gymnasium's vector `NormalizeReward` zeroes a lane's discounted-return accumulator on
-/// `terminated[i]` only. This wrapper zeroes it on `terminated[i] || truncated[i]`, matching the
-/// scalar [`super::normalize_reward::NormalizeReward`], whose accumulator is zeroed by
+/// `terminated[i]` only, and before adding that step's reward, so the terminal reward starts the
+/// next episode's return. This wrapper zeroes it on `terminated[i] || truncated[i]`, after the
+/// ending step, matching the scalar [`super::normalize_reward::NormalizeReward`], whose
+/// accumulator is zeroed by
 /// [`Wrapper::post_reset`](crate::wrappers::Wrapper::post_reset) and therefore restarts after a
 /// truncation just as it does after a termination. Zeroing happens *after* the lane's reward has
 /// been normalized, so the ending step is still scaled by statistics that include its own return.

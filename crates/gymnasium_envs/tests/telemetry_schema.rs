@@ -9,7 +9,7 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use gymnasium_core::{
@@ -23,6 +23,47 @@ use gymnasium_envs::{
     CART_POLE_ID, NativeEnvCatalog, NativeEnvConfig, NativeRolloutChunking, NativeRolloutConfig,
     NativeRolloutRecorder, NativeVectorEnvConfig, NativeVectorRolloutConfig, POINT_MASS_ID,
 };
+
+/// A second dispatcher kept alive for the whole test binary.
+///
+/// While at most one dispatcher was live at the last dispatcher registration, tracing-core 0.1
+/// takes a newly reached callsite's interest from the reaching thread's default subscriber alone
+/// (`callsite.rs:543-566`). A test reaching an instrumented path without a subscriber while
+/// another test's capture is the only live dispatcher would cache that callsite as never enabled,
+/// and the capture would miss it. With this one alive too, interest is combined across every live
+/// dispatcher instead. One window remains upstream: a registration that read the single-dispatcher
+/// state just before the first capture started can still store its stale interest afterwards.
+static INTEREST_KEEPER: LazyLock<tracing::Dispatch> =
+    LazyLock::new(|| tracing::Dispatch::new(InterestKeeper));
+
+struct InterestKeeper;
+
+impl tracing::Subscriber for InterestKeeper {
+    fn register_callsite(
+        &self,
+        _metadata: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, _event: &tracing::Event<'_>) {}
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
 
 /// Minimal capturing subscriber: records every span's name/fields and every
 /// event's fields exactly as emitted, without filtering.
@@ -112,6 +153,7 @@ impl Recorder {
     fn capture<T>(run: impl FnOnce() -> T) -> (Captured, T) {
         let recorder = Self::default();
         let state = Arc::clone(&recorder.state);
+        LazyLock::force(&INTEREST_KEEPER);
         let output = tracing::subscriber::with_default(recorder, run);
         let captured = std::mem::take(&mut *state.lock().unwrap());
         (captured, output)
@@ -451,9 +493,65 @@ fn tracing_and_aliases_preserve_recorded_trajectories_in_every_route() {
                 Recorder::capture(|| route.run(&recorder, continuous, alias, BTreeMap::new()));
             let traced = traced.unwrap();
             assert!(!traced.is_empty());
-            assert_eq!(traced, disabled, "{route:?}, continuous={continuous}");
+            assert_eq!(
+                without_creation_time(&traced),
+                without_creation_time(&disabled),
+                "{route:?}, continuous={continuous}"
+            );
         }
     }
+}
+
+fn reach_probe_callsite() {
+    tracing::debug_span!("telemetry.first_reached_elsewhere").in_scope(|| {});
+}
+
+/// The callsite is reached first on a thread with no subscriber, while this capture is running.
+#[test]
+fn a_callsite_first_reached_without_a_subscriber_is_still_captured() {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+    let captured = std::thread::scope(|scope| {
+        let capture = scope.spawn(move || {
+            Recorder::capture(|| {
+                entered_tx.send(()).unwrap();
+                reached_rx.recv().unwrap();
+                reach_probe_callsite();
+            })
+            .0
+        });
+        entered_rx.recv().unwrap();
+        reach_probe_callsite();
+        reached_tx.send(()).unwrap();
+        capture.join().unwrap()
+    });
+    assert_eq!(
+        captured
+            .spans_named("telemetry.first_reached_elsewhere")
+            .len(),
+        1,
+        "the capture missed a callsite another thread reached first"
+    );
+}
+
+/// The recording as text with every wall-clock creation second zeroed: two recordings made a
+/// moment apart may straddle a second boundary.
+fn without_creation_time(bytes: &[u8]) -> String {
+    const FIELD: &str = "\"created_unix_seconds\":";
+    let mut rest = std::str::from_utf8(bytes).expect("JSONL recordings are UTF-8");
+    let mut normalized = String::with_capacity(rest.len());
+    while let Some(found) = rest.find(FIELD) {
+        let start = found + FIELD.len();
+        normalized.push_str(&rest[..start]);
+        normalized.push('0');
+        rest = rest[start..].trim_start_matches(|c: char| c.is_ascii_digit());
+    }
+    normalized.push_str(rest);
+    assert!(
+        normalized.contains(FIELD),
+        "a recording carries its metadata"
+    );
+    normalized
 }
 
 #[test]

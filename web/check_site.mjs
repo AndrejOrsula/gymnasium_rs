@@ -357,6 +357,31 @@ try {
   await page.locator("#lab-spread").fill("60");
   const varied = await lengths();
   check("the variation slider redraws the copies", flat === 1 && varied > 1, `${flat} distinct lengths at 0%, ${varied} at 60%`);
+  // Paused, the lab holds still; "Step once" advances every copy by exactly one step and copy 1's
+  // last transition says what that step was.
+  await page.click("#lab-pause");
+  await page.waitForTimeout(100);
+  const pausedFrom = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), t: Array.from(window.__lab.swarm.lastTransition(0)) }));
+  await page.waitForTimeout(600);
+  const pausedTo = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), rate: document.getElementById("lab-rate").textContent }));
+  await page.click("#lab-once");
+  await page.waitForTimeout(200);
+  const stepped = await page.evaluate(() => ({
+    steps: window.__lab.swarm.totalSteps(),
+    lanes: window.__lab.swarm.lanes(),
+    t: Array.from(window.__lab.swarm.lastTransition(0)),
+    text: document.getElementById("lab-transition").textContent,
+  }));
+  await page.click("#lab-pause");
+  await page.waitForTimeout(400);
+  const unpaused = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), once: document.getElementById("lab-once").disabled, rate: document.getElementById("lab-rate").textContent }));
+  const nextStep = pausedFrom.t[1] || pausedFrom.t[2] ? 1 : pausedFrom.t[3] + 1;
+  check(
+    "pause holds the lab and Step once takes exactly one step",
+    pausedTo.steps === pausedFrom.steps && /· paused$/.test(pausedTo.rate) && stepped.steps === pausedFrom.steps + stepped.lanes && stepped.t[3] === nextStep &&
+      new RegExp(`^step ${nextStep} · action -?[\\d.]+ · reward -?[\\d.]+ · `).test(stepped.text) && unpaused.steps > stepped.steps && unpaused.once && !/paused/.test(unpaused.rate),
+    JSON.stringify({ pausedFrom, pausedTo, stepped, unpaused }),
+  );
 
   // ------------------------------------------------------------ robustness map
   await reveal(page, "#map");
@@ -448,7 +473,80 @@ try {
   await page.selectOption("#map-y", "goal_position");
   await page.waitForFunction(() => /y=goal_position/.test(location.hash), null, { timeout: 5000 }).catch(() => {});
   const mapLink = await page.evaluate(() => location.href);
-  check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=wide&policy=controller&view=flat/.test(mapLink), mapLink);
+  check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=wide&policy=controller&view=flat&cols=32&rows=32$/.test(mapLink), mapLink);
+  // "Watch in the lab" puts every lab copy on the shown cell's physics.
+  await page.evaluate(() => (window.__map.pinned = 3 * 32 + 27));
+  await page.waitForTimeout(100);
+  const cell = await page.evaluate(() => ({ force: window.__map.swarm.laneParam(3 * 32 + 27, "force"), goal: window.__map.swarm.laneParam(3 * 32 + 27, "goal_position") }));
+  await page.click("#map-watch");
+  await page.waitForTimeout(800);
+  const watched = await page.evaluate(() => {
+    const s = window.__lab.swarm;
+    const lanes = s.lanes();
+    const same = (name) => new Set(Array.from({ length: lanes }, (_, i) => s.laneParam(i, name))).size === 1;
+    return {
+      env: window.__lab.env,
+      policy: window.__lab.policy,
+      spread: window.__lab.appliedSpread,
+      overrides: window.__lab.overrides,
+      uniform: same("force") && same("goal_position") && same("gravity"),
+      error: window.__lab.error,
+      notice: window.__lab.notice,
+      link: location.hash,
+    };
+  });
+  check(
+    "Watch in the lab puts every copy on the shown cell's physics",
+    watched.env === "mountaincar" && watched.policy === "controller" && watched.spread === 0 && watched.overrides.force === cell.force && watched.overrides.goal_position === cell.goal &&
+      watched.uniform && watched.error === null && watched.notice === null && /^#lab\?env=mountaincar&/.test(watched.link),
+    JSON.stringify({ cell, watched }),
+  );
+  // The resolution is set per axis: 64 cells across and 8 up make a 512-cell map laid out in rows.
+  await reveal(page, "#map");
+  await page.selectOption("#map-cols", "64");
+  await page.selectOption("#map-rows", "8");
+  await page.waitForTimeout(1500);
+  const oblong = await page.evaluate(() => {
+    const m = window.__map;
+    const s = m.swarm;
+    return {
+      lanes: s.lanes(),
+      grid: [m.cols, m.rows],
+      rowStep: s.laneParam(1, m.x) > s.laneParam(0, m.x) && s.laneParam(64, m.x) === s.laneParam(0, m.x),
+      colStep: s.laneParam(64, m.y) > s.laneParam(0, m.y) && s.laneParam(63, m.y) === s.laneParam(0, m.y),
+      progress: document.getElementById("map-progress").textContent,
+    };
+  });
+  const oblongPixels = await painted(page, "#map-canvas");
+  await page.waitForFunction(() => /cols=64&rows=8$/.test(location.hash), null, { timeout: 5000 }).catch(() => {});
+  const oblongLink = await page.evaluate(() => location.hash);
+  check(
+    "the map resolution is set per axis",
+    oblong.lanes === 512 && oblong.grid.join() === "64,8" && oblong.rowStep && oblong.colStep && /of 512 cells|every cell scored/.test(oblong.progress) && oblongPixels > 50000 && /cols=64&rows=8$/.test(oblongLink),
+    JSON.stringify({ ...oblong, oblongPixels, oblongLink }),
+  );
+  // The largest map, 4,096 cells, still draws as 3D terrain at an interactive rate here (CPU
+  // WebAssembly and software canvas).
+  await page.selectOption("#map-rows", "64");
+  await page.click("#map-view >> text=3D terrain");
+  await page.waitForTimeout(1500);
+  const terrainMs = await page.evaluate(
+    () =>
+      new Promise((done) => {
+        const stamps = [];
+        const tick = (t) => {
+          stamps.push(t);
+          if (stamps.length < 21) requestAnimationFrame(tick);
+          else done((stamps[20] - stamps[0]) / 20);
+        };
+        requestAnimationFrame(tick);
+      }),
+  );
+  const bigMap = await page.evaluate(() => ({ lanes: window.__map.swarm.lanes(), faces: window.__map.faces.length, error: window.__map.error }));
+  await page.locator(".map").screenshot({ path: join(evidence, "05b-map-64x64.png") });
+  check("a 64 × 64 terrain map runs", bigMap.lanes === 4096 && bigMap.faces >= 4096 && bigMap.error === null && terrainMs < 250, `${JSON.stringify(bigMap)}; ${terrainMs.toFixed(0)} ms/frame`);
+  await page.selectOption("#map-cols", "32");
+  await page.selectOption("#map-rows", "32");
   // Flappy's gap must stay inside the frame, so a doubled gap range is refused as a whole; the
   // map falls back to the default range and says why instead of stopping.
   await page.selectOption("#map-env", "flappy");
@@ -467,13 +565,22 @@ try {
     JSON.stringify(fallback),
   );
 
-  // The trainer stage starts its first preset by itself once it is on screen (desktop widths),
-  // and the page's own simulations pause only while it is visible.
+  // The trainer stage never starts by itself, even fully on screen at desktop widths; Start runs
+  // the first preset, and the page's own simulations pause only while it is visible.
   await reveal(page, "#oniro-frame");
+  await page.waitForTimeout(1500);
+  const idle = await page.evaluate(() => ({
+    running: window.__oniro.running(),
+    src: window.__oniro.src(),
+    poster: !document.getElementById("oniro-poster").hidden,
+    paused: document.body.classList.contains("paused"),
+  }));
+  check("the trainer waits for the Start button on screen", !idle.running && idle.src === null && idle.poster && !idle.paused, JSON.stringify(idle));
+  await page.click("#oniro-start");
   await page.waitForFunction(() => window.__oniro.running(), null, { timeout: 10000 }).catch(() => {});
   const trainState = await page.evaluate(() => ({ src: window.__oniro.src(), paused: document.body.classList.contains("paused") }));
   check(
-    "the trainer starts PPO on CartPole when it scrolls into view and pauses the page",
+    "Start runs PPO on CartPole and pauses the page",
     /oniro\/\?algo=ppo&env=cartpole&seed=1&iters=400&envs=16&lanes=16&go=1$/.test(trainState.src ?? "") && trainState.paused,
     JSON.stringify(trainState),
   );
@@ -486,7 +593,7 @@ try {
   await page.waitForTimeout(1500);
   await page.screenshot({ path: join(evidence, "06-train.png") });
   const started = log.find((l) => /run started: algo=ppo env=cartpole seed=1 iterations=400 envs=16/.test(l));
-  check("the embedded trainer accepted the PPO preset", Boolean(started), started ?? log.filter((l) => /oniro|autostart/i.test(l)).slice(-3).join(" | "));
+  check("the embedded trainer accepted the PPO preset", Boolean(started), started ?? log.filter((l) => /oniro/i.test(l)).slice(-3).join(" | "));
   check("the embedded PPO run completes its 400 updates", Boolean(complete()), `${((Date.now() - trainStart) / 1000).toFixed(0)} s`);
   // Off screen the trainer's frames are held: a finished run that kept drawing on this page's main
   // thread starved it past screenshot timeouts under CI's software rendering (runs 36770353623,
@@ -494,7 +601,9 @@ try {
   const drawing = await page.evaluate(() => window.__oniro.frames());
   // The code section's top at the viewport's top leaves no part of the trainer stage showing.
   await page.evaluate(() => document.getElementById("code").scrollIntoView({ block: "start", behavior: "instant" }));
-  await page.waitForTimeout(300);
+  // The frame in flight when the stage leaves the screen can take a software-rendered frame time
+  // to finish and request the next one, which is the one that gets parked; wait for it.
+  await page.waitForFunction(() => window.__oniro.frames().parked === 1, null, { timeout: 5000 }).catch(() => {});
   const heldFrom = await page.evaluate(() => ({ ...window.__oniro.frames(), bottom: Math.round(document.getElementById("oniro-frame").getBoundingClientRect().bottom) }));
   await page.waitForTimeout(1500);
   const heldTo = await page.evaluate(() => window.__oniro.frames());
@@ -599,7 +708,16 @@ try {
     document.querySelector("#map-policy [aria-checked=true]").textContent,
     document.querySelector("#map-view [aria-checked=true]").textContent,
   ]);
-  check("a map link restores its setup", mapState.join("|") === "pendulum|length|gravity|Default|Random|Flat", mapState.join("|"));
+  const oldGrid = await restored.evaluate(() => [window.__map.cols, window.__map.rows, window.__map.swarm.lanes()]);
+  check("a map link restores its setup", mapState.join("|") === "pendulum|length|gravity|Default|Random|Flat" && oldGrid.join() === "32,32,1024", `${mapState.join("|")}; grid ${oldGrid}`);
+  await restored.goto(origin + BASE + "?visit=8#map?env=acrobot&cols=16&rows=64&view=flat", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  const linkedGrid = await restored.evaluate(() => [window.__map.cols, window.__map.rows, window.__map.swarm.lanes(), document.getElementById("map-cols").value, document.getElementById("map-rows").value]);
+  check("a map link restores its resolution", linkedGrid.join() === "16,64,1024,16,64", linkedGrid.join());
+  await restored.goto(origin + BASE + "?visit=9#map?env=acrobot&cols=7&rows=99999", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  const badGrid = await restored.evaluate(() => [window.__map.cols, window.__map.rows, window.__map.error]);
+  check("a map link with an unsupported resolution keeps 32 × 32", badGrid.join() === "32,32,", badGrid.join());
   // Editing the address bar by hand restores that state without a reload.
   await restored.evaluate(() => (location.hash = "#lab?env=cartpole&lanes=64&policy=random"));
   await restored.waitForTimeout(500);
@@ -609,7 +727,10 @@ try {
   await restored.goto(origin + BASE + "?visit=4#lab?env=constructor&lanes=16&policy=random&p.gravity=abc&p.nope=1&p.link_length_1=1.5", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   const obs0 = await restored.evaluate(() => Array.from(window.__lab.swarm.observation(0)).join());
-  await restored.waitForTimeout(800);
+  // The restore scrolls smoothly down to the lab, which steps only once visible; a 5 Hz Acrobot's
+  // first step can then land past a fixed wait, so wait for it (the obs check below still holds).
+  await restored.waitForFunction(() => window.__lab.swarm.totalSteps() > 0, null, { timeout: 10000 }).catch(() => {});
+  await restored.waitForTimeout(300);
   const bad = await restored.evaluate(() => ({
     env: window.__lab.env,
     lanes: window.__lab.lanes,
@@ -666,8 +787,13 @@ try {
   await mobile.screenshot({ path: join(evidence, "08-mobile.png") });
   await reveal(mobile, "#oniro-frame");
   await mobile.waitForTimeout(500);
-  const mobileTrainer = await mobile.evaluate(() => ({ running: window.__oniro.running(), poster: !document.getElementById("oniro-poster").hidden }));
+  const mobileTrainer = await mobile.evaluate(() => ({
+    running: window.__oniro.running(),
+    poster: !document.getElementById("oniro-poster").hidden,
+    height: Math.round(document.querySelector("#oniro-frame .frame-body").getBoundingClientRect().height),
+  }));
   check("small screens wait for the Start button instead of loading the trainer", !mobileTrainer.running && mobileTrainer.poster, JSON.stringify(mobileTrainer));
+  check("an idle trainer stage is compact on a phone", mobileTrainer.height > 200 && mobileTrainer.height <= 340, `${mobileTrainer.height} px`);
   const noGpu = await mobile.evaluate(() => {
     const button = document.getElementById("gpu-launch");
     return { gpu: "gpu" in navigator, disabled: button.disabled, title: button.title, state: document.getElementById("gpu-state").textContent };

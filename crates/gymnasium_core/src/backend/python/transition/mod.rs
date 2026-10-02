@@ -256,7 +256,23 @@ where
                 })?;
             Ok(RenderOutput::opaque(render_output.unbind()))
         }),
-        RenderMode::Human | RenderMode::Other(_) => Python::attach(|py| {
+        // A custom mode (for example Gymnasium's `rgb_array_list`) returns whatever the
+        // provider produced; only human rendering discards it.
+        RenderMode::Other(_) => Python::attach(|py| {
+            let env = env.bind(py);
+            let render_output = env
+                .call_method0("render")
+                .map_err(GymnasiumError::from)
+                .map_err(|err| {
+                    operation_error(
+                        EnvironmentOperation::Render,
+                        MutationDisposition::ProviderUnknown,
+                        err,
+                    )
+                })?;
+            Ok(RenderOutput::opaque(render_output.unbind()))
+        }),
+        RenderMode::Human => Python::attach(|py| {
             let env = env.bind(py);
             let _render_output = env
                 .call_method0("render")

@@ -538,10 +538,34 @@ impl ParamSchema {
     /// The bound is the DEFAULT range, not the hard domain: the domain says what the environment
     /// will accept, the default range says what is worth searching, and an optimiser handed the
     /// domain would spend its budget on worlds nobody wants.
+    ///
+    /// Each bound is rounded inward to `f32`, so every point of the box, widened back to `f64`,
+    /// lies inside the default range. Rounding to nearest could put a corner such as `PI` one
+    /// `f32` step outside a domain that ends at the default range.
+    /// A range narrower than one `f32` step contains no `f32`; it is published as the single
+    /// nearest point, which widened back may lie that one step outside the range.
     pub fn box_space(&self) -> Result<crate::space::BoxSpace<f32>> {
         let bounds: Vec<(f32, f32)> = self
             .searchable_fields()
-            .map(|field| (field.default_range.0 as f32, field.default_range.1 as f32))
+            .map(|field| {
+                let (low, high) = field.default_range;
+                let mut low_f32 = low as f32;
+                if f64::from(low_f32) < low {
+                    low_f32 = low_f32.next_up();
+                }
+                let mut high_f32 = high as f32;
+                if f64::from(high_f32) > high {
+                    high_f32 = high_f32.next_down();
+                }
+                if low_f32 > high_f32 {
+                    // Narrower than one f32 step (a pinned `low == high` field, say): no f32 lies
+                    // inside, so publish the nearest single point rather than crossed bounds.
+                    let point = (low + (high - low) / 2.0) as f32;
+                    (point, point)
+                } else {
+                    (low_f32, high_f32)
+                }
+            })
             .collect();
         crate::space::BoxSpace::new_independent_bounds(vec![bounds.len()], bounds)
     }

@@ -19,6 +19,18 @@ import gymnasium_rs
 _MISSING = object()
 
 
+@pytest.fixture(autouse=True)
+def _fake_ids_have_no_native_limit(monkeypatch: pytest.MonkeyPatch) -> None:
+    """The ``rs/test/...`` IDs below are not in the native catalog."""
+
+    real = gymnasium_rs._registered_max_episode_steps
+    monkeypatch.setattr(
+        gymnasium_rs,
+        "_registered_max_episode_steps",
+        lambda native_id: None if native_id.startswith("rs/test/") else real(native_id),
+    )
+
+
 @contextmanager
 def _isolated_registry_ids(*ids: str) -> Iterator[None]:
     """Restore only the IDs touched by a registration test."""

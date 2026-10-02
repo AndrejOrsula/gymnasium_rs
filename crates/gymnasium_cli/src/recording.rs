@@ -156,12 +156,14 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
         .with_tag("source", "gymnasium_cli")
         .with_params_map(param_overrides);
 
+    let writer_limits = recording_writer_limits(request.max_active_episode_transitions);
     let report = match (request.num_envs > 1, continuous) {
         (true, false) => {
             let mut writer = streaming_writer::<usize>(
                 pinned_record_path.as_ref(),
                 pinned_arrow_path.as_ref(),
                 metadata,
+                writer_limits,
             )?;
             let report = recorder.record_vector_rollout_to_with_observer(
                 cfg,
@@ -178,6 +180,7 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
                 pinned_record_path.as_ref(),
                 pinned_arrow_path.as_ref(),
                 metadata,
+                writer_limits,
             )?;
             let report = recorder.record_continuous_vector_rollout_to_with_observer(
                 cfg,
@@ -194,6 +197,7 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
                 pinned_record_path.as_ref(),
                 pinned_arrow_path.as_ref(),
                 metadata,
+                writer_limits,
             )?;
             let report = recorder.record_rollout_to_with_observer(
                 scalar_cfg,
@@ -210,6 +214,7 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
                 pinned_record_path.as_ref(),
                 pinned_arrow_path.as_ref(),
                 metadata,
+                writer_limits,
             )?;
             let report = recorder.record_continuous_rollout_to_with_observer(
                 scalar_cfg,
@@ -343,6 +348,30 @@ fn print_vector_reset(
         }
     }
     Ok(())
+}
+
+/// The per-record budget the JSONL writer enforces for one `record` run.
+///
+/// The library writer refuses a record its reader budget would refuse. For `record` the
+/// recorder's `--max-episode-transitions` and `--max-episode-bytes` caps are the admission
+/// policy instead: they bound each episode before it is written, and a writer refusal at a later
+/// chunk would discard the whole run. The logical-byte cap is not a serialized-size bound (an
+/// `f32` costs 4 logical bytes and up to about 15 JSON bytes), so the writer applies no byte,
+/// element or string budget of its own, keeps the transition budget at the recorder's cap, and
+/// keeps the reader's nesting-depth bound. Reading a large file back needs matching `watch`
+/// limits.
+#[cfg(all(feature = "envs", feature = "dataset"))]
+fn recording_writer_limits(max_episode_transitions: usize) -> gymnasium::DatasetLimits {
+    gymnasium::DatasetLimits::default()
+        .with_max_transitions_per_episode(
+            max_episode_transitions
+                .max(gymnasium::DatasetLimits::DEFAULT_MAX_TRANSITIONS_PER_EPISODE),
+        )
+        .with_max_record_bytes(usize::MAX)
+        .with_max_total_bytes(u64::MAX)
+        .with_max_json_elements(usize::MAX)
+        .with_max_tensor_elements(usize::MAX)
+        .with_max_string_bytes(usize::MAX)
 }
 
 #[cfg(all(feature = "envs", feature = "dataset"))]
@@ -509,6 +538,7 @@ fn streaming_writer<A>(
     record_path: Option<&PathBuf>,
     _arrow_path: Option<&PathBuf>,
     _metadata: gymnasium::DatasetMetadata,
+    limits: gymnasium::DatasetLimits,
 ) -> CliResult<DynTrajectoryWriter<A>>
 where
     A: gymnasium::DType + serde::Serialize + 'static,
@@ -517,7 +547,7 @@ where
         CliError::unsupported("a JSONL output path is required when the arrow feature is disabled")
     })?;
     Ok(DynTrajectoryWriter(Box::new(
-        gymnasium::JsonlTrajectoryWriter::create(path)?,
+        gymnasium::JsonlTrajectoryWriter::create(path)?.with_limits(limits),
     )))
 }
 
@@ -695,16 +725,18 @@ fn streaming_writer<A>(
     record_path: Option<&PathBuf>,
     arrow_path: Option<&PathBuf>,
     metadata: gymnasium::DatasetMetadata,
+    limits: gymnasium::DatasetLimits,
 ) -> CliResult<DynTrajectoryWriter<A>>
 where
     A: gymnasium::DType + serde::Serialize + 'static,
 {
     let writer = match (record_path, arrow_path) {
         (Some(record_path), Some(arrow_path)) => {
-            let jsonl =
-                gymnasium::JsonlTrajectoryWriter::create(record_path).map_err(|source| {
+            let jsonl = gymnasium::JsonlTrajectoryWriter::create(record_path)
+                .map_err(|source| {
                     aggregate_publication_error(Vec::new(), Some(record_path.clone()), source)
-                })?;
+                })?
+                .with_limits(limits);
             StreamingOutputWriter::Both {
                 jsonl_path: record_path.clone(),
                 arrow_path: arrow_path.clone(),
@@ -712,9 +744,9 @@ where
                 arrow: DelayedArrowWriter::new(arrow_path, metadata),
             }
         }
-        (Some(record_path), None) => {
-            StreamingOutputWriter::Jsonl(gymnasium::JsonlTrajectoryWriter::create(record_path)?)
-        }
+        (Some(record_path), None) => StreamingOutputWriter::Jsonl(
+            gymnasium::JsonlTrajectoryWriter::create(record_path)?.with_limits(limits),
+        ),
         (None, Some(arrow_path)) => {
             StreamingOutputWriter::Arrow(DelayedArrowWriter::new(arrow_path, metadata))
         }
@@ -851,14 +883,91 @@ mod tests {
         }
     }
 
+    fn long_episode(transitions: usize) -> gymnasium::Episode<f32, usize, f32> {
+        let transitions: Vec<_> = (0..transitions)
+            .map(|step| {
+                serde_json::json!({
+                    "action": {"shape": [], "values": [0]},
+                    "observation": {"shape": [1], "values": [step]},
+                    "reward": 1.0,
+                    "terminated": step + 1 == transitions,
+                    "truncated": false,
+                    "final_observation": null,
+                    "info": {"values": {}},
+                })
+            })
+            .collect();
+        serde_json::from_value(serde_json::json!({
+            "worker_index": null,
+            "auto_reset_mode": "none",
+            "reset": {"observation": {"shape": [1], "values": [0.0]}, "info": {"values": {}}},
+            "transitions": transitions,
+        }))
+        .unwrap()
+    }
+
+    #[test]
+    fn a_raised_episode_budget_widens_the_jsonl_writer_to_match() {
+        // No byte budget of the writer's own, including the stream budget a single record is
+        // also checked against.
+        let limits = recording_writer_limits(1);
+        assert_eq!(limits.max_record_bytes(), usize::MAX);
+        assert_eq!(limits.max_total_bytes(), u64::MAX);
+        let transitions = gymnasium::DatasetLimits::DEFAULT_MAX_TRANSITIONS_PER_EPISODE + 1;
+        let batch = gymnasium::TrajectoryBatch::<f32, usize, f32>::new(
+            gymnasium::DatasetMetadata::new("test", "rs/test"),
+            vec![long_episode(transitions)],
+        );
+
+        let default_path = test_path("default-budget");
+        let mut writer = streaming_writer::<usize>(
+            Some(&default_path),
+            None,
+            gymnasium::DatasetMetadata::new("test", "rs/test"),
+            recording_writer_limits(gymnasium::DatasetLimits::DEFAULT_MAX_TRANSITIONS_PER_EPISODE),
+        )
+        .unwrap();
+        let error = writer.write_batch(&batch).unwrap_err();
+        assert!(
+            error.to_string().contains("transitions"),
+            "unexpected refusal: {error}"
+        );
+        drop(writer);
+        assert!(!default_path.exists());
+
+        let widened_path = test_path("widened-budget");
+        let mut writer = streaming_writer::<usize>(
+            Some(&widened_path),
+            None,
+            gymnasium::DatasetMetadata::new("test", "rs/test"),
+            recording_writer_limits(transitions),
+        )
+        .unwrap();
+        writer.write_batch(&batch).unwrap();
+        writer.finish().unwrap();
+        let mut reader = gymnasium::JsonlTrajectoryReader::open_with_limits(
+            &widened_path,
+            gymnasium::DatasetLimits::default().with_max_transitions_per_episode(transitions),
+        )
+        .unwrap();
+        let read = reader.next_batch::<f32, usize, f32>().unwrap().unwrap();
+        assert_eq!(read.len(), 1);
+        assert!(reader.next_batch::<f32, usize, f32>().unwrap().is_none());
+        fs::remove_file(widened_path).unwrap();
+    }
+
     #[test]
     fn both_writer_reports_jsonl_creation_failure_with_failed_path() {
         let jsonl_path = PathBuf::from("\0jsonl");
         let arrow_path = test_path("create-arrow");
         let metadata = gymnasium::DatasetMetadata::new("test", "rs/test");
 
-        let error = match streaming_writer::<usize>(Some(&jsonl_path), Some(&arrow_path), metadata)
-        {
+        let error = match streaming_writer::<usize>(
+            Some(&jsonl_path),
+            Some(&arrow_path),
+            metadata,
+            gymnasium::DatasetLimits::default(),
+        ) {
             Ok(_) => panic!("a JSONL creation failure must be reported"),
             Err(error) => error,
         };

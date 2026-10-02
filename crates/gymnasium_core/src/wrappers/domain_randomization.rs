@@ -21,7 +21,7 @@ use super::param_sampler::{ParamSampler, SamplerRng, sampler_rng};
 use crate::{
     EnvParams, EnvironmentOperation, GymnasiumError, MutationDisposition, ParameterizedEnv, Result,
     env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn},
-    utils::error::catch_provider_call,
+    utils::error::{catch_provider_call, reports_unchanged},
 };
 
 /// An environment that draws a fresh parameter set at every reset.
@@ -35,6 +35,7 @@ where
     rng: SamplerRng,
     disposition: MutationDisposition,
     close_started: bool,
+    close_succeeded: bool,
 }
 
 impl<E> DomainRandomization<E>
@@ -57,6 +58,7 @@ where
             rng: sampler_rng(None),
             disposition: MutationDisposition::Unchanged,
             close_started: false,
+            close_succeeded: false,
         }
     }
 
@@ -76,6 +78,11 @@ where
     }
 
     /// The parameters every draw starts from.
+    ///
+    /// The base is fixed at construction. [`ParameterizedEnv::set_params`] replaces only the
+    /// current level: the next reset that draws starts from this base again, so a field the
+    /// sampler does not draw returns to its construction value. A reset's params map overlays
+    /// one draw; to change a field for every later draw, wrap an environment built with it.
     pub const fn base_params(&self) -> &E::Params {
         &self.base
     }
@@ -203,6 +210,7 @@ where
         self.ensure_operable(EnvironmentOperation::Step)?;
         let step = match catch_provider_call(EnvironmentOperation::Step, || self.env.step(action)) {
             Ok(step) => step,
+            Err(source) if reports_unchanged(&source) => return Err(source),
             Err(source) => return self.fail_operation(EnvironmentOperation::Step, source),
         };
         Ok(StepReturn {
@@ -252,6 +260,10 @@ where
             self.env.reset_with(reset_options)
         }) {
             Ok(reset) => reset,
+            // Nothing was installed, so an inner refusal that changed nothing leaves this
+            // wrapper as it was, as for `step`. After an install the level did change, so the
+            // refusal no longer describes this wrapper and it poisons.
+            Err(source) if !install && reports_unchanged(&source) => return Err(source),
             Err(source) => return self.fail_operation(EnvironmentOperation::Reset, source),
         };
         self.disposition = MutationDisposition::Unchanged;
@@ -276,6 +288,12 @@ where
 
     fn close(&mut self) -> Result<()> {
         if self.close_started {
+            // Closing again after a successful close is a no-op, as for `WrappedEnv`; only a
+            // failed close stays an error. A failed close also leaves the disposition `Closed`,
+            // so success is tracked on its own.
+            if self.close_succeeded {
+                return Ok(());
+            }
             return Err(GymnasiumError::EnvironmentOperationError {
                 operation: EnvironmentOperation::Close,
                 disposition: MutationDisposition::Closed,
@@ -288,6 +306,7 @@ where
         match catch_provider_call(EnvironmentOperation::Close, || self.env.close()) {
             Ok(()) => {
                 self.disposition = MutationDisposition::Closed;
+                self.close_succeeded = true;
                 Ok(())
             }
             Err(source) => self.fail_operation(EnvironmentOperation::Close, source),
@@ -329,6 +348,7 @@ where
             self.env.set_params(params)
         }) {
             Ok(()) => Ok(()),
+            Err(source) if reports_unchanged(&source) => Err(source),
             Err(source) => self.fail_operation(EnvironmentOperation::SetParams, source),
         }
     }

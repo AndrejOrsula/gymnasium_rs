@@ -4,7 +4,7 @@ use crate::{
     wrappers::{WrappedEnv, time_limit::TimeLimit},
 };
 use std::{
-    any::{Any, type_name},
+    any::{Any, TypeId, type_name},
     collections::HashMap,
     num::NonZeroU32,
     sync::{Arc, OnceLock, RwLock, RwLockReadGuard, RwLockWriteGuard},
@@ -383,7 +383,15 @@ struct RegistryEntry {
     constructor: Constructor,
 }
 
-type Constructor = Arc<dyn Fn(Box<dyn Any>) -> Box<dyn Any> + Send + Sync>;
+/// A type-erased constructor and the environment type it builds. The type is compared before the
+/// constructor runs, so a request for the wrong type never creates (and then drops) a provider.
+#[derive(Clone)]
+struct Constructor {
+    env_type: TypeId,
+    build: Arc<ErasedBuild>,
+}
+
+type ErasedBuild = dyn Fn(Box<dyn Any>) -> Box<dyn Any> + Send + Sync;
 
 /// Creates one concrete environment from its typed configuration.
 ///
@@ -446,7 +454,7 @@ impl Registry {
         self.validate_available(&spec)?;
 
         let expected_config = type_name::<E::Config>();
-        let constructor: Constructor = Arc::new(move |cfg: Box<dyn Any>| {
+        let build = Arc::new(move |cfg: Box<dyn Any>| -> Box<dyn Any> {
             let cfg = match cfg.downcast::<E::Config>() {
                 Ok(cfg) => *cfg,
                 Err(_) => {
@@ -460,6 +468,10 @@ impl Registry {
             };
             Box::new(factory.create(cfg))
         });
+        let constructor = Constructor {
+            env_type: TypeId::of::<E>(),
+            build,
+        };
 
         tracing::debug!(
             environment_id = spec.id(),
@@ -565,7 +577,7 @@ impl Registry {
     /// `E` type parameter.
     fn lookup(&self, id: &str) -> Result<(EnvSpec, Constructor)> {
         let entry = self.entry(id)?;
-        Ok((entry.spec.clone(), Arc::clone(&entry.constructor)))
+        Ok((entry.spec.clone(), entry.constructor.clone()))
     }
 
     fn entry(&self, id_or_alias: &str) -> Result<&RegistryEntry> {
@@ -637,7 +649,16 @@ where
         requested_type = type_name::<E>(),
     );
     let _entered = span.enter();
-    let output = constructor(cfg);
+    if constructor.env_type != TypeId::of::<E>() {
+        tracing::warn!("requested environment type does not match the registration");
+        return Err(GymnasiumError::TypeError(format!(
+            "Environment ID '{}' is registered as '{}' but cannot be downcast into '{}'",
+            spec.id(),
+            spec.entry_point(),
+            type_name::<E>(),
+        )));
+    }
+    let output = (constructor.build)(cfg);
     result = output.downcast::<Result<E>>();
     match result {
         Ok(env) => match *env {

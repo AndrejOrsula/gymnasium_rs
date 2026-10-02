@@ -45,14 +45,9 @@ impl AcrobotState {
     }
 
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        observation([
-            self.theta1.cos(),
-            self.theta1.sin(),
-            self.theta2.cos(),
-            self.theta2.sin(),
-            self.dtheta1,
-            self.dtheta2,
-        ])
+        let (sin_t1, cos_t1) = super::separate_sin_cos(self.theta1);
+        let (sin_t2, cos_t2) = super::separate_sin_cos(self.theta2);
+        observation([cos_t1, sin_t1, cos_t2, sin_t2, self.dtheta1, self.dtheta2])
     }
 }
 
@@ -376,6 +371,8 @@ impl Env for AcrobotEnv {
         )
     }
 
+    /// Real time, one frame per `dt`. Gymnasium publishes 15, which plays faster than the
+    /// simulation runs.
     fn render_fps(&self) -> Option<u32> {
         Some((1.0 / self.cfg.params.dt).round() as u32)
     }
@@ -488,9 +485,9 @@ fn rk4_step(y0: [f64; 4], torque: f64, params: &AcrobotParams) -> [f64; 4] {
 
 /// Time derivative of the Acrobot state under a constant torque.
 ///
-/// Returns `[dtheta1, dtheta2, ddtheta1, ddtheta2]`. The arithmetic grouping
-/// (explicit squares, association order) is chosen to match Gymnasium's numpy
-/// expression bit-for-bit — numpy's `x**2` fast path is `x*x`.
+/// Returns `[dtheta1, dtheta2, ddtheta1, ddtheta2]`. The association order matches
+/// Gymnasium's expression, and every `**2` is a `pow` call as it is on Gymnasium's
+/// Python and numpy scalars, so the derivative matches bit-for-bit.
 fn dsdt(s: [f64; 4], torque: f64, params: &AcrobotParams) -> [f64; 4] {
     let m1 = params.link_mass_1;
     let m2 = params.link_mass_2;
@@ -503,18 +500,18 @@ fn dsdt(s: [f64; 4], torque: f64, params: &AcrobotParams) -> [f64; 4] {
     let g = params.gravity;
     let [theta1, theta2, dtheta1, dtheta2] = s;
 
-    let cos_t2 = theta2.cos();
-    let sin_t2 = theta2.sin();
+    let (sin_t2, cos_t2) = super::separate_sin_cos(theta2);
+    let sq = super::scalar_square;
 
-    let d1 = m1 * (lc1 * lc1) + m2 * (l1 * l1 + lc2 * lc2 + 2.0 * l1 * lc2 * cos_t2) + i1 + i2;
-    let d2 = m2 * (lc2 * lc2 + l1 * lc2 * cos_t2) + i2;
+    let d1 = m1 * sq(lc1) + m2 * (sq(l1) + sq(lc2) + 2.0 * l1 * lc2 * cos_t2) + i1 + i2;
+    let d2 = m2 * (sq(lc2) + l1 * lc2 * cos_t2) + i2;
     let phi2 = m2 * lc2 * g * (theta1 + theta2 - PI / 2.0).cos();
-    let phi1 = -m2 * l1 * lc2 * (dtheta2 * dtheta2) * sin_t2
+    let phi1 = -m2 * l1 * lc2 * sq(dtheta2) * sin_t2
         - 2.0 * m2 * l1 * lc2 * dtheta2 * dtheta1 * sin_t2
         + (m1 * lc1 + m2 * l1) * g * (theta1 - PI / 2.0).cos()
         + phi2;
-    let ddtheta2 = (torque + d2 / d1 * phi1 - m2 * l1 * lc2 * (dtheta1 * dtheta1) * sin_t2 - phi2)
-        / (m2 * (lc2 * lc2) + i2 - (d2 * d2) / d1);
+    let ddtheta2 = (torque + d2 / d1 * phi1 - m2 * l1 * lc2 * sq(dtheta1) * sin_t2 - phi2)
+        / (m2 * sq(lc2) + i2 - sq(d2) / d1);
     let ddtheta1 = -(d2 * ddtheta2 + phi1) / d1;
 
     [dtheta1, dtheta2, ddtheta1, ddtheta2]

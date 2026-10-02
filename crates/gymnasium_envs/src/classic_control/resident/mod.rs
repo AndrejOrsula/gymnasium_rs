@@ -31,8 +31,9 @@
 //! trait would be an interface without a second adapter):
 //!
 //! - `runtime` — provider runtime acquisition (`runtime::runtime_client` is the one WGPU
-//!   client-acquisition point), synchronous-panic containment, launch dimensioning, and
-//!   launch-extent/allocation preflight validation.
+//!   client-acquisition point; `runtime::stream_client` pins it to the stream an environment was
+//!   built on), synchronous-panic containment, launch dimensioning, and launch-extent/allocation
+//!   preflight validation.
 //! - `lease` — typed device-lease minting (`runtime`-allocated handles → `CubeClWgpuBuffer`)
 //!   and host/device action validation, so invalid actions fail before resident mutation.
 //! - `simulation` — the shared simulation policy: the resident state/autoreset buffer lifecycle
@@ -104,6 +105,11 @@ use gymnasium_core::{
 /// dtype and device selector the raw CubeCL handles do not carry. The handles themselves are
 /// `pub(super)` producer state: the resident environments in this module tree assemble and read
 /// them directly, nothing outside does.
+///
+/// The buffers, like every resident output lease, live on the CubeCL stream of the thread that
+/// built the environment, and CubeCL does not keep a queued launch's inputs reserved. Work that
+/// reads one from another thread must be submitted before the lease is dropped: a read or flush on
+/// that thread does it, and so does a step whose action that thread allocated.
 #[cfg(feature = "cubecl-wgpu")]
 #[derive(Debug, Clone)]
 pub struct DeviceStep {
@@ -343,6 +349,10 @@ pub trait ResidentPixelEnv {
 
     /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step). No
     /// host read — the next render/step sees the fresh states.
+    ///
+    /// The draw is keyed on `(seed, lane, episode)` and a reset zeroes the episode counters, so
+    /// every reset replays the construction's first-episode starts; later autoresets continue
+    /// the stream from there. Construct the environment with another seed for different starts.
     fn reset_env(&mut self);
 
     /// The CURRENT state RENDERED as pixels — one `[N, RENDER_C, RENDER_H, RENDER_W]` row-major
@@ -394,10 +404,14 @@ pub trait ResidentPixelEnv {
     /// The device-lease door is the one a trainer uses: its actions come from a policy that is
     /// already on the device, and a host round-trip there would be pure loss. A viewer, a script,
     /// or a smoke test has its actions on the host instead, and without this door each of them
-    /// would have to reach for CubeCL directly to upload a handful of integers. The upload is
-    /// this environment's own client, so the resulting lease is on the right device by
-    /// construction, and validation is still the checked door's.
+    /// would have to reach for CubeCL directly to upload a handful of integers. The upload uses
+    /// the runtime client of this environment's device, on the calling thread's stream, so the
+    /// resulting lease is on the right device by construction; validation binds it, which submits
+    /// that stream first, and is still the checked door's.
     /// Empty or overflowing lane layouts are rejected before upload.
+    ///
+    /// The step behind it is the blocking [`Self::step_device`], so this door is native-only; a
+    /// browser caller uploads its row and awaits [`Self::step_device_async`] instead.
     fn step_host_actions(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep>
     where
         Self: Sized,
@@ -565,6 +579,10 @@ pub trait ResidentContinuousEnv {
 
     /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step). No
     /// host read — the next `obs_packed_buffer`/`step_device` sees the fresh states.
+    ///
+    /// The draw is keyed on `(seed, lane, episode)` and a reset zeroes the episode counters, so
+    /// every reset replays the construction's first-episode starts; later autoresets continue
+    /// the stream from there. Construct the environment with another seed for different starts.
     fn reset(&mut self);
 
     /// The CURRENT resident state packed into one row-major `[N, OBS_DIM]` `f32` device obs lease,
@@ -602,6 +620,9 @@ pub trait ResidentContinuousEnv {
     /// has one: a viewer or a script holds its actions on the host, and without this door it
     /// would have to reach for CubeCL to upload them.
     /// Empty or overflowing lane/action layouts are rejected before upload.
+    ///
+    /// The step behind it is the blocking [`Self::step_device`], so this door is native-only; a
+    /// browser caller uploads its row and awaits [`Self::step_device_async`] instead.
     fn step_host_actions(&mut self, actions: &[f32]) -> GymnasiumResult<DeviceStep>
     where
         Self: Sized,

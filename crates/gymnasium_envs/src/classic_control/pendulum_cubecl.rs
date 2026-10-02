@@ -81,7 +81,8 @@ const PENDULUM_STEP_CAP: u32 = 200;
 /// Fully on-device Pendulum step WITH step-cap autoreset. A live lane steps the physics (torque
 /// clamped to `[-2, 2]`, `θ̇` clamped to `[-8, 8]`) + the dense cost reward `-(θ² + 0.1·θ̇² +
 /// 0.001·u²)` on the current (normalised) state; a lane whose `in_done` is set (it hit the 200-step
-/// cap last step) is RESET instead — fresh `θ ∈ [-π, π]`, `θ̇ ∈ [-1, 1]` drawn on-device, `reward =
+/// cap last step) is RESET instead — fresh `θ` within `±reset_theta_bound` and `θ̇` within
+/// `±reset_thetadot_bound` (by default `[-π, π]` and `[-1, 1]`) drawn on-device, `reward =
 /// 0`, `first = 1`, per-lane `episode` (counter slot 0) advanced + `step_count` (slot 1) zeroed. `in_done` is the prior step's
 /// internal `out_terminated`, so a K-step rollout resets capped lanes with ZERO host sync. The
 /// public transition exposes that internal done signal as `truncated`.
@@ -214,8 +215,8 @@ pub struct WgpuResidentPendulum {
     /// Shared resident plumbing: the packed `[N, 2]` lane-major state (lane `i`'s dims at
     /// `state[i*2 + d]`, d = 0:theta, 1:theta_dot), the `done`/`episode` autoreset flags and the RNG
     /// seed. Packing the two per-dim arrays into one buffer drops the autoreset kernel's
-    /// storage-buffer count so it fits WebGPU's 10-per-stage limit (native Vulkan allowed the
-    /// 12-buffer per-dim form).
+    /// storage-buffer count toward the adapter's per-stage limit (see `ResidentCore::counters`;
+    /// native Vulkan allowed the 12-buffer per-dim form).
     /// The per-lane step counter that drives the 200-step-cap autoreset lives in this core's
     /// merged counter buffer, in slot 1.
     core: ResidentCore,
@@ -340,8 +341,9 @@ impl WgpuResidentPendulum {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
         // The ONE packed `[N, 2]` lane-major output buffer and the merged `[N, 2]` counter buffer
-        // together keep the kernel at 9 storage buffers, one under WebGPU's per-stage limit, so
-        // the per-lane parameter buffer has a slot to occupy.
+        // together keep the kernel at 10 arrays, including the per-lane parameter buffer; CubeCL
+        // adds its read-only metadata binding, so the pipeline needs 11 storage buffers per stage
+        // (see `ResidentCore::counters`).
         let n = self.core.num_envs;
         let step = self
             .core
@@ -489,21 +491,22 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
         self.core
             .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        validate_device_continuous_action_buffer(
+        let validated = validate_device_continuous_action_buffer(
             &action,
             &[self.core.num_envs, Self::ACT_DIM],
             self.core.device(),
             self.core.action_validation(),
         )
         .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator above established all action metadata and values.
-        unsafe { self.step_device_unchecked(action) }
+        // SAFETY: the checked validator established all action metadata and values, and returned
+        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
+        unsafe { self.step_device_unchecked(validated) }
     }
 
     async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
         self.core
             .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        validate_device_continuous_action_buffer_async(
+        let validated = validate_device_continuous_action_buffer_async(
             &action,
             &[self.core.num_envs, Self::ACT_DIM],
             self.core.device(),
@@ -511,8 +514,9 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
         )
         .await
         .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator above established all action metadata and values.
-        unsafe { self.step_device_unchecked(action) }
+        // SAFETY: the checked validator established all action metadata and values, and returned
+        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
+        unsafe { self.step_device_unchecked(validated) }
     }
 }
 
@@ -535,6 +539,14 @@ impl WgpuResidentPendulum {
     /// remains alive and unmodified for the launch. The typed lease metadata can itself be forged
     /// through its unsafe constructor, so the caller owns these raw-handle, shape, dtype, and value
     /// proofs. Violating them can bind foreign memory or propagate invalid values through physics.
+    ///
+    /// "Alive for the launch" lasts until the step has run, not until this call returns: this
+    /// environment queues its work on the CubeCL stream of the thread that built it, and CubeCL
+    /// does not keep a queued launch's inputs reserved. An action allocated from any other thread
+    /// must be kept until a read of this step's output has submitted the step.
+    ///
+    /// The checked doors meet the aliasing rule by passing a fresh copy that their validation
+    /// launch wrote and nothing else retains.
     pub unsafe fn step_device_unchecked(
         &mut self,
         action: CubeClWgpuBuffer,

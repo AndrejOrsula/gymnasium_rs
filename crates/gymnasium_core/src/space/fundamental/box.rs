@@ -228,6 +228,11 @@ where
     /// - non-finite float bounds: valid for construction and membership
     ///   (mirroring Python Gymnasium's unbounded `Box`), but uniform sampling is
     ///   rejected with a typed error.
+    /// - finite float bounds whose span `high - low` overflows the dtype, such
+    ///   as `-f32::MAX..f32::MAX`: also valid for construction and membership,
+    ///   and also rejected by uniform sampling. Python Gymnasium samples a
+    ///   float32 `Box` in float64 and so can draw from such a span; it cannot
+    ///   for float64 either.
     pub fn new(shape: Vec<usize>, bounds: BoxBounds<V>) -> Result<Self> {
         bounds.validate()?;
         let num_elements = num_elements(&shape)?;
@@ -516,6 +521,17 @@ mod tests {
             err.to_string().contains("not finite"),
             "unexpected error: {err}"
         );
+    }
+
+    #[test]
+    fn a_finite_span_beyond_the_dtype_range_is_a_typed_sampling_error() {
+        let wide = BoxSpace::<f32>::new_identical_bounds(vec![2], -f32::MAX, f32::MAX)
+            .expect("finite bounds are valid for construction");
+        let value = F32Tensor::from_shape_vec(ndarray::IxDyn(&[2]), vec![-1e38, 1e38])
+            .expect("valid tensor");
+        assert!(wide.contains(&value), "membership still holds");
+        SpaceSampleUniform::<f32, F32Tensor>::sample_seeded(&wide, 0)
+            .expect_err("a span that overflows f32 cannot be sampled uniformly");
     }
 
     #[test]

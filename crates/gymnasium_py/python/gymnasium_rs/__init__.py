@@ -130,12 +130,17 @@ class RustEnv(gym.Env):
         seed: int | None = None,
         render_mode: str | None = None,
         params: dict | None = None,
+        _time_limit: bool = True,
         **param_kwargs,
     ) -> None:
         _require_envs()
         params = _merge_params(params, param_kwargs)
         self._inner = NativeEnv(
-            env_id, seed=seed, render_mode=render_mode, params=params
+            env_id,
+            seed=seed,
+            render_mode=render_mode,
+            params=params,
+            time_limit=_time_limit,
         )
         self.metadata = self._inner.metadata
         self.render_mode = self._inner.render_mode
@@ -171,15 +176,26 @@ class RustEnv(gym.Env):
             _, params, initial_state, tag = _validate_reset_options(
                 options, allow_reset_mask=False
             )
-        return self._inner.reset(
+        result = self._inner.reset(
             seed=seed, params=params, initial_state=initial_state, tag=tag
         )
+        # The native environment owns its own RNG; seed the Python-side
+        # ``np_random`` from the same seed, as ``gymnasium.Env.reset`` does, once
+        # the native reset has succeeded.
+        super().reset(seed=seed)
+        return result
 
     def step(self, action):
         return self._inner.step(action)
 
     def render(self):
-        return self._inner.render()
+        frame = self._inner.render()
+        # Gymnasium's human mode displays the frame and returns None. Native
+        # frames are text, so the display is this process's stdout.
+        if self.render_mode == "human":
+            print(frame)
+            return None
+        return frame
 
     def close(self) -> None:
         self._inner.close()
@@ -273,7 +289,14 @@ class RustVectorEnv(gym.vector.VectorEnv):
         return self._inner.step(actions)
 
     def render(self):
-        return self._inner.render()
+        frames = self._inner.render()
+        # As RustEnv.render: human mode displays each worker's text frame and
+        # reports None per worker, like SyncVectorEnv over human-mode envs.
+        if self.render_mode == "human":
+            for frame in frames:
+                print(frame)
+            return tuple(None for _ in frames)
+        return frames
 
     def close(self, **kwargs) -> None:
         if self.closed:
@@ -452,10 +475,17 @@ def _native_id_to_public_id(native_id: str) -> str:
 
 
 def _entry_point_for(native_id: str):
+    # The registered spec carries the native limit, so ``gym.make`` applies the
+    # only ``TimeLimit`` and its ``max_episode_steps`` override (including -1)
+    # behaves as it does for Gymnasium's own environments.
     def _entry_point(**kwargs):
-        return make(native_id, **kwargs)
+        return RustEnv(native_id, _time_limit=False, **kwargs)
 
     return _entry_point
+
+
+def _registered_max_episode_steps(native_id: str) -> int | None:
+    return _sys._max_episode_steps(native_id)
 
 
 def _is_owned_spec(spec: object, native_id: str, public_id: str) -> bool:
@@ -510,6 +540,7 @@ def _rollback_registrations(
 def _register_public_env_ids() -> None:
     with _REGISTRATION_LOCK:
         pairs: list[tuple[str, str]] = []
+        max_steps: dict[str, int | None] = {}
         native_for_public: dict[str, str] = {}
         for native_id in available_env_ids():
             public_id = _native_id_to_public_id(native_id)
@@ -521,6 +552,7 @@ def _register_public_env_ids() -> None:
                 )
             native_for_public[public_id] = native_id
             pairs.append((native_id, public_id))
+            max_steps[public_id] = _registered_max_episode_steps(native_id)
 
         # Complete collision preflight before changing the process-global
         # registry.  Owned entries are accepted only when the private ledger
@@ -544,7 +576,11 @@ def _register_public_env_ids() -> None:
 
                 entry_point = _entry_point_for(native_id)
                 try:
-                    gym.register(id=public_id, entry_point=entry_point)
+                    gym.register(
+                        id=public_id,
+                        entry_point=entry_point,
+                        max_episode_steps=max_steps[public_id],
+                    )
                 except BaseException:
                     # A custom/monkeypatched register may insert a spec and
                     # then raise.  Capture it only when its entry point is the

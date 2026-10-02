@@ -52,10 +52,11 @@ pub struct PythonEnv<T: crate::DType + ObsElement> {
     pub action_space: ObsDynSpace<T>,
     pub observation_space: ObsDynSpace<T>,
     pub dtype: std::marker::PhantomData<T>,
-    /// The configured seed, consumed (via [`Option::take`]) on the first
-    /// `reset()` call. Mirrors Python Gymnasium: the configured seed applies
-    /// only to the first reset; subsequent resets advance the environment's
-    /// own internal RNG instead of pinning it back to the same seed.
+    /// The configured seed, cleared by the first reset that reaches the
+    /// provider. Mirrors Python Gymnasium: the configured seed applies only to
+    /// the first reset; subsequent resets advance the environment's own
+    /// internal RNG instead of pinning it back to the same seed. A reset
+    /// refused before the provider runs (`Unchanged`) keeps it.
     pending_seed: Option<u64>,
 }
 
@@ -332,8 +333,15 @@ where
 
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
+            let action = action_to_py(&action, env).map_err(|err| {
+                operation_error(
+                    EnvironmentOperation::Step,
+                    MutationDisposition::Unchanged,
+                    err,
+                )
+            })?;
             let output = env
-                .call_method1("step", (action_to_py(&action, py),))
+                .call_method1("step", (action,))
                 .map_err(GymnasiumError::from)
                 .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
             python_step_tail(output, &self.observation_space, "PythonEnv")
@@ -448,8 +456,15 @@ where
 
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
+            let action = action_to_py(&action, env).map_err(|err| {
+                operation_error(
+                    EnvironmentOperation::Step,
+                    MutationDisposition::Unchanged,
+                    err,
+                )
+            })?;
             let output = env
-                .call_method1("step", (action_to_py(&action, py),))
+                .call_method1("step", (action,))
                 .map_err(GymnasiumError::from)
                 .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
             python_step_tail(
@@ -707,8 +722,15 @@ where
 
         pyo3::Python::attach(|py| {
             let env = self.env.bind(py);
+            let action = action_to_py(&action, env).map_err(|err| {
+                operation_error(
+                    EnvironmentOperation::Step,
+                    MutationDisposition::Unchanged,
+                    err,
+                )
+            })?;
             let output = env
-                .call_method1("step", (action_to_py(&action, py),))
+                .call_method1("step", (action,))
                 .map_err(GymnasiumError::from)
                 .map_err(|err| provider_unknown(EnvironmentOperation::Step, err))?;
             python_step_tail(

@@ -199,6 +199,22 @@ pub(crate) fn validate_finite_config(
     Ok(())
 }
 
+/// Validate a configured state value that is published directly as an `f32` observation: it must
+/// be finite AND inside the `f32` range, since a finite `f64` beyond it would reach the caller as
+/// an infinity outside the observation space.
+pub(crate) fn validate_observable_config(
+    env_name: &str,
+    field: &str,
+    value: f64,
+) -> gymnasium_core::GymnasiumResult<()> {
+    if !value.is_finite() || !(value as f32).is_finite() {
+        return Err(gymnasium_core::GymnasiumError::InvalidConfigError(format!(
+            "{env_name} {field} must be finite and within the f32 observation range, got {value}",
+        )));
+    }
+    Ok(())
+}
+
 /// Validate a `[low, high)` reset-draw range at the env's owning interface:
 /// finite, non-empty, and inside the inclusive state `domain` that the env's
 /// declared observation space bounds.
@@ -328,6 +344,19 @@ pub(crate) fn render_frame(
             "{env_name} render mode '{mode}' is not supported",
         ))),
     }
+}
+
+/// `x**2` as numpy evaluates it on a float64 scalar: a libm `pow` call, which is not always
+/// the correctly rounded `x * x` (numpy arrays square by multiplication; scalars do not).
+/// The opaque exponent keeps LLVM from folding the call into a multiplication.
+pub(crate) fn scalar_square(x: f64) -> f64 {
+    x.powf(std::hint::black_box(2.0))
+}
+
+/// `(sin x, cos x)` as two separate libm calls, as the reference makes them. Optimized builds
+/// otherwise fuse the pair into one `sincos` call, which glibc does not round identically.
+pub(crate) fn separate_sin_cos(x: f64) -> (f64, f64) {
+    (x.sin(), std::hint::black_box(x).cos())
 }
 
 pub(crate) fn observation(

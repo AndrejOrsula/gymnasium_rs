@@ -308,10 +308,22 @@ reset draws and default trajectories retain their behavior.
 
 CubeClWgpuBuffer leases retain device-selector, shape and dtype metadata. Checked
 `step_device` validates synchronously; `step_device_async(actions).await` awaits
-the same validation before stepping. Both resident traits provide the async door;
+the same validation before stepping. Both checked doors step on the validator's
+private copy of the values it accepted, so a later write to the caller's buffer
+cannot reach the step. Both resident traits provide the async door;
 third-party implementations default to a typed unsupported-capability error.
-Browser callers must use the async door. Unsafe unchecked doors require caller
-proof of device, shape, dtype, domain, alias and lifetime. Fresh outputs preserve
+Browser callers must use the async door; the host-action convenience door steps
+through the blocking one and is native-only. Each resident environment queues its
+own allocations and launches on the CubeCL stream of the thread that built it
+(host-action uploads and host readbacks use the caller's), so driving it
+from another thread (an async door resuming elsewhere, a worker pool) keeps its
+queued steps ordered before any reuse of the memory they read. Its output leases
+live on that stream too: work that reads one from another thread must be
+submitted (a read, a flush, or a step whose action that thread allocated) before
+the lease is dropped. Unsafe unchecked
+doors require caller proof of device, shape, dtype, domain, alias and lifetime;
+an action allocated on another thread must outlive the step's execution, not only
+the call. Fresh outputs preserve
 old leases. ProviderUnknown/Poisoned resident failures require reconstruction;
 observed provider validation failures also gate reuse, including errors from
 cancelled readback drains. Invalid actions and healthy cancellation remain
@@ -335,6 +347,12 @@ include 8 MiB per record, 256 MiB total, 4,096 transitions per episode, depth 64
 8 MiB cache, 10,000,000 indexed frames, 256 metric series, 100,000 points per
 series and 1,000,000 total points. Recording defaults to chunks of 64 completed
 episodes and active-episode caps of 4,096 transitions/64 MiB logical bytes.
+The JSONL writer refuses, before writing the batch, any record its
+`with_limits` budget (the reader defaults unless widened) would refuse, so an
+episode within the recording caps but beyond the reader's per-record budget is
+an error at write time, not an unreadable file. `gymnasium_cli record` instead
+admits what its recording caps admit (it keeps only the transition and nesting
+depth bounds), so reading a large recording back needs matching `watch` limits.
 Explicit format selection does not disable limits. Materialized completed
 collections retain all trajectories; Arrow may retain both an immutable snapshot
 and decoder buffers. None is a total-process-memory guarantee. Writers reject

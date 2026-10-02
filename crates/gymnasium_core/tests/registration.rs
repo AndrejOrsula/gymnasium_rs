@@ -284,6 +284,73 @@ fn registry_reports_unknown_ids_and_wrong_config_types() {
     assert!(wrong_config.contains(std::any::type_name::<CounterConfig>()));
 }
 
+/// A second environment type sharing `CounterConfig`, so only the requested type differs.
+struct SameConfigEnv(CounterEnv);
+
+impl Env for SameConfigEnv {
+    type DType = f32;
+    type TensorLike = ArrayF32;
+    type ActionDType = f32;
+    type ActionTensorLike = ArrayF32;
+    type Config = CounterConfig;
+    type ActionSpace = BoxSpace<f32>;
+    type ObservationSpace = BoxSpace<f32>;
+    type RewardType = f32;
+    type InfoType = ();
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        self.0.action_space()
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        self.0.observation_space()
+    }
+
+    fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
+        CounterEnv::new(cfg).map(Self)
+    }
+
+    fn step(&mut self, _action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
+        unreachable!("never stepped")
+    }
+
+    fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+        unreachable!("never reset")
+    }
+}
+
+#[test]
+fn registry_refuses_a_wrong_environment_type_before_running_the_factory() {
+    use std::sync::{
+        Arc,
+        atomic::{AtomicUsize, Ordering},
+    };
+
+    let calls = Arc::new(AtomicUsize::new(0));
+    let factory_calls = Arc::clone(&calls);
+    let mut registry = Registry::new();
+    registry
+        .register_with_factory::<CounterEnv, _>(rust_spec("rs/registration/typed"), move |config| {
+            factory_calls.fetch_add(1, Ordering::SeqCst);
+            CounterEnv::new(config)
+        })
+        .unwrap();
+
+    let error =
+        error_string(registry.make_raw::<SameConfigEnv>("rs/registration/typed", CounterConfig));
+    assert!(error.contains("cannot be downcast"), "{error}");
+    assert_eq!(
+        calls.load(Ordering::SeqCst),
+        0,
+        "the provider was created and dropped"
+    );
+
+    registry
+        .make_raw::<CounterEnv>("rs/registration/typed", CounterConfig)
+        .unwrap();
+    assert_eq!(calls.load(Ordering::SeqCst), 1);
+}
+
 #[test]
 fn registry_make_applies_time_limit_without_changing_raw_constructors() {
     let mut registry = Registry::new();

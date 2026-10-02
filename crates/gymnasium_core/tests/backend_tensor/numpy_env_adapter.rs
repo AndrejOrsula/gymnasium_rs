@@ -689,6 +689,8 @@ class MultiDiscreteEnv:
         return np.array([0.0, 0.5], dtype=np.float32), {"seed": seed}
 
     def step(self, action):
+        # Gymnasium environments commonly assert this; it refuses a uint64 MultiDiscrete array.
+        assert self.action_space.contains(action), action.dtype
         self.last_action = action
         return np.array([float(action[0][0]), float(action[1][1])], dtype=np.float32), 0.0, False, False, {}
 

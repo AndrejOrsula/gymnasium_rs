@@ -39,8 +39,10 @@ impl DeviceDType {
 ///
 /// Cloning this value shares the underlying allocation. Shape, dtype, and device metadata are
 /// copied with the lease. The buffer remains device-resident; construction and access perform no
-/// synchronization or host transfer. CubeCL stream dependencies remain attached to the raw
-/// [`Handle`].
+/// synchronization or host transfer. The raw [`Handle`] records the CubeCL stream it was
+/// allocated on, but CubeCL does not keep it reserved for tasks still queued on other streams:
+/// work that reads a lease from another thread's stream must be submitted before the lease is
+/// dropped.
 ///
 /// [`CubeClWgpuBuffer::try_from_handle`] validates the byte extent against shape and dtype. CubeCL
 /// does not encode the originating [`WgpuDevice`] in a public `Handle`, so importing a raw handle

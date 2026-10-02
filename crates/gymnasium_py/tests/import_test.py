@@ -407,6 +407,60 @@ def test_gym_make_constructs_a_registered_native_env_and_round_trips_a_step():
         env.close()
 
 
+def _steps_until_done(env, limit: int) -> tuple[int, bool]:
+    for step in range(1, limit + 1):
+        _, _, terminated, truncated, _ = env.step(np.zeros(1, dtype=np.float32))
+        if terminated or truncated:
+            return step, bool(truncated)
+    return limit, False
+
+
+def test_gym_make_owns_the_time_limit_like_gymnasium_environments():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    public_id = "rs/ClassicControlPendulum-v0"
+    assert gym.spec(public_id).max_episode_steps == 200
+
+    # The registered limit applies by default and an override replaces it, in
+    # either direction and across a seeded reset that rebuilds the native env.
+    for max_episode_steps, expected in ((None, 200), (300, 300), (50, 50)):
+        env = gym.make(public_id, max_episode_steps=max_episode_steps)
+        try:
+            assert env.spec.max_episode_steps == expected
+            for seed in (0, 1):
+                env.reset(seed=seed)
+                assert _steps_until_done(env, 400) == (expected, True)
+        finally:
+            env.close()
+
+    # -1 disables the limit, as it does for Gymnasium's own environments.
+    env = gym.make(public_id, max_episode_steps=-1)
+    try:
+        env.reset(seed=0)
+        assert _steps_until_done(env, 400) == (400, False)
+    finally:
+        env.close()
+
+    envs = gym.make_vec(public_id, num_envs=2, max_episode_steps=300)
+    try:
+        envs.reset(seed=0)
+        for step in range(1, 301):
+            _, _, terminated, truncated, _ = envs.step(np.zeros((2, 1), dtype=np.float32))
+            assert not terminated.any()
+            assert truncated.all() == (step == 300)
+    finally:
+        envs.close()
+
+    # The direct constructor keeps the native limit.
+    env = gymnasium_rs.make("rs/classic_control/pendulum")
+    try:
+        env.reset(seed=0)
+        assert _steps_until_done(env, 400) == (200, True)
+    finally:
+        env.close()
+
+
 def test_rust_cart_pole_vector_env_matches_gymnasium_vector_contract():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
@@ -519,6 +573,15 @@ def test_vector_partial_reset_forwards_per_worker_seeds_without_reconstruction()
                 seed=[None, 103],
                 options={"reset_mask": np.array([True, False], dtype=np.bool_)},
             )
+
+        # An int seed expands per lane; the kept lane's share is ignored, as in Gymnasium.
+        expected, _ = reference.reset(seed=105)
+        observations, _ = envs.reset(
+            seed=105,
+            options={"reset_mask": np.array([True, False], dtype=np.bool_)},
+        )
+        assert np.array_equal(observations[0], expected)
+        assert np.array_equal(observations[1], before[1])
     finally:
         reference.close()
         envs.close()
@@ -746,6 +809,43 @@ def test_invalid_action_becomes_python_value_error():
     env.close()
 
 
+def test_rejected_actions_leave_the_episode_usable():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    env = gymnasium_rs.make("rs/classic_control/cart_pole", seed=3)
+    env.reset(seed=3)
+    with pytest.raises(ValueError, match="unchanged"):
+        env.step(2)
+    for action in (-1, 2**70):
+        with pytest.raises(ValueError, match="outside the action space"):
+            env.step(action)
+    _, _, terminated, truncated, _ = env.step(0)
+    assert not terminated and not truncated
+    env.close()
+
+    env = gymnasium_rs.make("rs/classic_control/pendulum", seed=3)
+    env.reset(seed=3)
+    with pytest.raises(ValueError, match="finite"):
+        env.step(np.array([np.nan], dtype=np.float32))
+    # Gymnasium clips an out-of-range torque instead of rejecting it.
+    env.step(np.array([3.0], dtype=np.float32))
+    env.close()
+
+
+def test_seeded_reset_seeds_the_python_np_random():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    env = gymnasium_rs.make("rs/classic_control/cart_pole")
+    env.reset(seed=3)
+    assert env.np_random_seed == 3
+    first = env.np_random.integers(1 << 30)
+    env.reset(seed=3)
+    assert env.np_random.integers(1 << 30) == first
+    env.close()
+
+
 def test_recursive_action_cycle_is_rejected_without_process_failure():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
@@ -765,3 +865,32 @@ def test_recursive_action_cycle_is_rejected_without_process_failure():
             env.step(first)
     finally:
         env.close()
+
+
+def test_human_rendering_follows_the_gymnasium_checker_contract(capsys):
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    with warnings.catch_warnings(record=True) as caught:
+        warnings.simplefilter("always")
+        env = gym.make("rs/ClassicControlCartPole-v0", render_mode="human")
+        try:
+            env.reset(seed=0)
+            assert env.render() is None
+        finally:
+            env.close()
+    messages = [str(warning.message) for warning in caught]
+    assert not [m for m in messages if "render" in m.lower()], messages
+    assert env.unwrapped.metadata["render_fps"] == 50
+    assert "CartPole" in capsys.readouterr().out
+
+    envs = gymnasium_rs.make_vec(
+        "rs/classic_control/cart_pole", num_envs=2, seed=7, render_mode="human"
+    )
+    try:
+        envs.reset()
+        assert envs.render() == (None, None)
+        assert envs.metadata["render_fps"] == 50
+    finally:
+        envs.close()
+    assert capsys.readouterr().out.count("CartPole") == 2

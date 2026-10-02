@@ -4,7 +4,9 @@
 //! valid even on hosts whose optional CubeCL provider is unavailable.
 #![cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 
-use gymnasium_core::{Env, VectorAutoResetMode};
+use gymnasium_core::{
+    Env, GymnasiumError, MutationDisposition, VectorAutoResetMode, VectorEnv, VectorResetOptions,
+};
 use gymnasium_envs::{
     CartPoleConfig, CartPoleEnv, CartPoleState,
     classic_control::cart_pole_cubecl::{CartPoleCubeVectorEnv, CartPolePhysics},
@@ -105,6 +107,57 @@ fn assert_shared_config_validation<P: CartPolePhysics>() {
             "all CartPole implementations must use one configuration validator"
         );
     }
+}
+
+/// Resets run on the host, so this needs no provider. A mask that keeps a lane with no cached
+/// state is refused before any lane resets or the random stream moves.
+fn assert_refused_masked_reset_changes_nothing<P: CartPolePhysics>() {
+    let make = || {
+        CartPoleCubeVectorEnv::<P>::new(
+            CartPoleConfig::default().with_seed(7),
+            2,
+            VectorAutoResetMode::Disabled,
+        )
+        .unwrap()
+    };
+    let mut env = make();
+    let Err(error) = env.reset(VectorResetOptions::new().with_reset_mask(vec![true, false])) else {
+        panic!("a mask keeping a never-reset lane must be refused");
+    };
+    assert!(
+        matches!(
+            error,
+            GymnasiumError::VectorOperationError {
+                failed_worker: Some(1),
+                disposition: MutationDisposition::Unchanged,
+                ..
+            }
+        ),
+        "{error:?}"
+    );
+
+    let after_refusal = env.reset(VectorResetOptions::new()).unwrap().observations;
+    let fresh = make()
+        .reset(VectorResetOptions::new())
+        .unwrap()
+        .observations;
+    assert_eq!(after_refusal, fresh);
+}
+
+#[cfg(feature = "cubecl-cpu")]
+#[test]
+fn cpu_cube_cart_pole_refused_masked_reset_changes_nothing() {
+    use gymnasium_envs::classic_control::cart_pole_cubecl::CpuPhysics;
+
+    assert_refused_masked_reset_changes_nothing::<CpuPhysics>();
+}
+
+#[cfg(feature = "cubecl-wgpu")]
+#[test]
+fn wgpu_cube_cart_pole_refused_masked_reset_changes_nothing() {
+    use gymnasium_envs::classic_control::cart_pole_cubecl::WgpuPhysics;
+
+    assert_refused_masked_reset_changes_nothing::<WgpuPhysics>();
 }
 
 #[cfg(feature = "cubecl-cpu")]

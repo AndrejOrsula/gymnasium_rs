@@ -15,7 +15,7 @@
 //! reward scale, and every one of them either fixes the `[1, 16, 16]` observation shape or the
 //! published reward range. They stay named constants here rather than becoming `Static` schema
 //! fields, because a `Static` field still occupies a slot in the per-lane parameter buffer that
-//! the WebGPU 10-storage-buffer limit makes scarce, and no consumer can ever vary them.
+//! the per-stage storage-buffer limit makes scarce, and no consumer can ever vary them.
 //!
 //! # Two fields share the default `3.0`, deliberately
 //!

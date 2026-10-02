@@ -851,3 +851,158 @@ bad_env = Float32ImageEnv()
         );
     });
 }
+
+#[cfg(feature = "python")]
+#[test]
+fn python_custom_render_mode_returns_the_provider_frames() {
+    use gymnasium_core::{Env, PythonEnv, PythonEnvConfig, RenderMode};
+    use pyo3::{
+        Py,
+        ffi::c_str,
+        types::{PyAny, PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        if py.import("numpy").is_err() {
+            eprintln!("Skipping custom render smoke because Python NumPy is not installed");
+            return;
+        }
+
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class Env:
+    metadata = {"render_modes": ["ansi"]}
+
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = np.array([-1.0], dtype=np.float32)
+        self.action_space.high = np.array([1.0], dtype=np.float32)
+        self.observation_space = Box()
+        self.observation_space.shape = (1,)
+        self.observation_space.low = np.array([-1.0], dtype=np.float32)
+        self.observation_space.high = np.array([1.0], dtype=np.float32)
+
+    def reset(self, seed=None):
+        return np.array([0.0], dtype=np.float32), {}
+
+    def step(self, action):
+        return np.array([0.0], dtype=np.float32), 0.0, False, False, {}
+
+    def render(self):
+        # Gymnasium's RenderCollection returns every frame collected since the last call.
+        return ["frame-0", "frame-1"]
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "custom-render-list".to_string(),
+                seed: None,
+                render_mode: "Ansi_List".parse::<RenderMode>().unwrap(),
+            },
+            env_object,
+        )
+        .unwrap();
+        assert_eq!(
+            "Ansi_List".parse::<RenderMode>().unwrap().to_string(),
+            "Ansi_List",
+            "a custom mode name keeps its case"
+        );
+
+        let output = env.render().unwrap();
+        let frames = output
+            .opaque_ref::<Py<PyAny>>()
+            .expect("a custom mode returns the provider's own output");
+        let frames: Vec<String> = frames.bind(py).extract().unwrap();
+        assert_eq!(frames, ["frame-0", "frame-1"]);
+    });
+}
+
+#[cfg(all(feature = "python", not(feature = "numpy")))]
+#[test]
+fn python_object_box_actions_reach_python_as_arrays_of_the_space_dtype() {
+    use gymnasium_core::{Env, PyTensor, PythonEnv, PythonEnvConfig, RenderMode, TensorLike};
+    use pyo3::{
+        ffi::c_str,
+        types::{PyAnyMethods, PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+    pyo3::Python::attach(|py| {
+        if py.import("gymnasium").is_err() {
+            eprintln!("Skipping Box action smoke because gymnasium is not installed");
+            return;
+        }
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import gymnasium as gym
+import numpy as np
+
+class Env(gym.Env):
+    def __init__(self):
+        self.action_space = gym.spaces.Box(-1.0, 1.0, (2,), np.float32)
+        self.observation_space = gym.spaces.Box(-10.0, 10.0, (2,), np.float32)
+        self.last_dtype = None
+
+    def reset(self, seed=None, options=None):
+        super().reset(seed=seed)
+        return np.zeros(2, dtype=np.float32), {}
+
+    def step(self, action):
+        # CarRacing does the same; a list has no `astype`.
+        self.last_dtype = str(action.dtype)
+        return action.astype(np.float32), 0.0, False, False, {}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "object-box-astype".to_string(),
+                seed: None,
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+        env.reset().unwrap();
+        let action =
+            <PyTensor<f32> as TensorLike<f32>>::from_shape_vec(&[2], vec![0.25, -0.5]).unwrap();
+        let step = env
+            .step(action)
+            .expect("a Box action reaches Python as an array");
+        assert_eq!(step.observation.to_vec().unwrap(), vec![0.25, -0.5]);
+        let dtype = env
+            .env
+            .bind(py)
+            .getattr("last_dtype")
+            .unwrap()
+            .extract::<String>()
+            .unwrap();
+        assert_eq!(dtype, "float32");
+    });
+}

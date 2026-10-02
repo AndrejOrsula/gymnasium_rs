@@ -170,9 +170,15 @@ where
                 "Cannot write an Arrow batch after the writer finished".to_string(),
             )
         })?;
-        writer.write(batch).map_err(|err| {
-            GymnasiumError::ValueError(format!("Failed to write Arrow batch: {err}"))
-        })?;
+        if let Err(err) = writer.write(batch) {
+            // The output may now end inside a record batch, and the footer would
+            // not index it. Close the writer so later batches and `finish` fail
+            // instead of completing a file the reader would reject.
+            self.writer = None;
+            return Err(GymnasiumError::ValueError(format!(
+                "Failed to write Arrow batch: {err}; the writer is closed"
+            )));
+        }
         tracing::debug!(
             format = "arrow",
             episode_count,
@@ -1245,6 +1251,32 @@ fn arrow_limit_error(
     }
 }
 
+/// Arrow's `Utf8` type addresses one column's bytes with `i32` offsets.
+const ARROW_UTF8_MAX_COLUMN_BYTES: usize = i32::MAX as usize;
+
+/// Builds a `Utf8` column, refusing one whose bytes overflow the offset range,
+/// where `StringArray`'s constructors would panic instead.
+fn string_column<S: AsRef<str>>(
+    name: &str,
+    values: impl IntoIterator<Item = Option<S>>,
+    max_bytes: usize,
+) -> GymnasiumResult<ArrayRef> {
+    let values = values.into_iter().collect::<Vec<_>>();
+    let mut bytes = 0_usize;
+    for value in values.iter().flatten() {
+        bytes = bytes
+            .checked_add(value.as_ref().len())
+            .filter(|&total| total <= max_bytes)
+            .ok_or_else(|| {
+                GymnasiumError::ValueError(format!(
+                    "Arrow `{name}` column exceeds the {max_bytes}-byte Utf8 offset range; \
+                     write the episodes in smaller batches"
+                ))
+            })?;
+    }
+    Ok(Arc::new(values.into_iter().collect::<StringArray>()))
+}
+
 fn reserve_arrow_column<T>(capacity: usize, name: &str) -> GymnasiumResult<Vec<T>> {
     let mut values = Vec::new();
     values.try_reserve_exact(capacity).map_err(|error| {
@@ -1372,22 +1404,54 @@ where
         let arrays: Vec<ArrayRef> = vec![
             Arc::new(UInt64Array::from(episode_indices)),
             Arc::new(UInt64Array::from(step_indices)),
-            Arc::new(StringArray::from(row_types)),
+            string_column(
+                "row_type",
+                row_types.into_iter().map(Some),
+                ARROW_UTF8_MAX_COLUMN_BYTES,
+            )?,
             Arc::new(UInt64Array::from(worker_indices)),
-            Arc::new(StringArray::from(auto_reset_modes)),
-            Arc::new(StringArray::from(reset_observation_shapes)),
-            Arc::new(StringArray::from(reset_observation_values)),
-            Arc::new(StringArray::from(reset_infos)),
+            string_column(
+                "auto_reset_mode",
+                auto_reset_modes.into_iter().map(Some),
+                ARROW_UTF8_MAX_COLUMN_BYTES,
+            )?,
+            string_column(
+                "reset_observation_shape",
+                reset_observation_shapes,
+                ARROW_UTF8_MAX_COLUMN_BYTES,
+            )?,
+            string_column(
+                "reset_observation_values",
+                reset_observation_values,
+                ARROW_UTF8_MAX_COLUMN_BYTES,
+            )?,
+            string_column("reset_info", reset_infos, ARROW_UTF8_MAX_COLUMN_BYTES)?,
             Arc::new(Float64Array::from(rewards)),
             Arc::new(BooleanArray::from(terminated)),
             Arc::new(BooleanArray::from(truncated)),
-            Arc::new(StringArray::from(observation_shapes)),
-            Arc::new(StringArray::from(observation_values)),
-            Arc::new(StringArray::from(action_shapes)),
-            Arc::new(StringArray::from(action_values)),
-            Arc::new(StringArray::from(final_observation_shapes)),
-            Arc::new(StringArray::from(final_observation_values)),
-            Arc::new(StringArray::from(infos)),
+            string_column(
+                "observation_shape",
+                observation_shapes,
+                ARROW_UTF8_MAX_COLUMN_BYTES,
+            )?,
+            string_column(
+                "observation_values",
+                observation_values,
+                ARROW_UTF8_MAX_COLUMN_BYTES,
+            )?,
+            string_column("action_shape", action_shapes, ARROW_UTF8_MAX_COLUMN_BYTES)?,
+            string_column("action_values", action_values, ARROW_UTF8_MAX_COLUMN_BYTES)?,
+            string_column(
+                "final_observation_shape",
+                final_observation_shapes,
+                ARROW_UTF8_MAX_COLUMN_BYTES,
+            )?,
+            string_column(
+                "final_observation_values",
+                final_observation_values,
+                ARROW_UTF8_MAX_COLUMN_BYTES,
+            )?,
+            string_column("info", infos, ARROW_UTF8_MAX_COLUMN_BYTES)?,
         ];
 
         RecordBatch::try_new(schema, arrays)
@@ -3083,6 +3147,17 @@ mod publication_tests {
                 "injected parent-directory sync failure",
             ))),
         }
+    }
+
+    #[test]
+    fn a_string_column_past_the_offset_range_is_an_error_not_a_panic() {
+        let values = [Some("abc".to_string()), None, Some("de".to_string())];
+        assert_eq!(string_column("info", values.clone(), 5).unwrap().len(), 3);
+        let error = string_column("info", values, 4).unwrap_err();
+        assert!(
+            error.to_string().contains("`info` column exceeds"),
+            "{error}"
+        );
     }
 
     #[test]

@@ -61,6 +61,8 @@ impl EnvParams for DropParams {
     }
 
     fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
+        // A gravity of exactly 42 stands in for a parameter type whose rebuild panics.
+        assert!(values[0] != 42.0, "params rebuild panic injection");
         Ok(Self {
             gravity: values[0],
             spawn_height: values[1],
@@ -105,6 +107,10 @@ enum Fault {
     ChangesObservationShape,
     RefusesWrite,
     PanicsOnWrite,
+    /// Refuses every reset as `Unchanged` after its preflight passed.
+    RefusesReset,
+    /// Fails `close`.
+    FailsClose,
 }
 
 impl DropEnv {
@@ -164,6 +170,13 @@ impl Env for DropEnv {
     }
 
     fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
+        if self.fault == Fault::RefusesReset {
+            return Err(GymnasiumError::EnvironmentOperationError {
+                operation: gymnasium_core::EnvironmentOperation::Reset,
+                disposition: gymnasium_core::MutationDisposition::Unchanged,
+                source: Box::new(GymnasiumError::ValueError("reset refused".to_string())),
+            });
+        }
         let request = options.native_scalar_reset()?;
         if let Some(map) = request.params {
             let mut params = self.params.clone();
@@ -213,6 +226,11 @@ impl Env for DropEnv {
     }
 
     fn close(&mut self) -> GymnasiumResult<()> {
+        if self.fault == Fault::FailsClose {
+            return Err(GymnasiumError::EnvLifecycleError(
+                "close failed".to_string(),
+            ));
+        }
         Ok(())
     }
 }
@@ -593,6 +611,75 @@ fn parameters_reach_through_wrapper_and_checker_stacks() {
         )]))
         .unwrap();
     assert_eq!(wrapped.params().gravity, 6.0);
+}
+
+/// A domain randomization that installed nothing passes an inner `Unchanged` reset refusal
+/// through and stays usable, and a failed close stays an error when retried.
+#[test]
+fn domain_randomization_keeps_unchanged_reset_refusals_and_failed_closes_truthful() {
+    use gymnasium_core::{DomainRandomization, MutationDisposition, ParamSampler};
+
+    let mut refusing = DomainRandomization::new(
+        DropEnv::with_fault(Fault::RefusesReset),
+        ParamSampler::new(),
+    );
+    for _ in 0..2 {
+        let Err(error) = refusing.reset() else {
+            panic!("the refusing environment reset");
+        };
+        match error {
+            GymnasiumError::EnvironmentOperationError {
+                disposition,
+                source,
+                ..
+            } => {
+                assert_eq!(disposition, MutationDisposition::Unchanged);
+                assert!(source.to_string().contains("reset refused"), "{source}");
+            }
+            other => panic!("expected the inner refusal, got {other}"),
+        }
+        assert_eq!(refusing.disposition(), MutationDisposition::Unchanged);
+    }
+
+    let mut failing =
+        DomainRandomization::new(DropEnv::with_fault(Fault::FailsClose), ParamSampler::new());
+    failing.reset().unwrap();
+    assert!(failing.close().is_err());
+    assert!(
+        failing.close().is_err(),
+        "a retried failed close must not report success"
+    );
+}
+
+/// A panic while a wrapper stages a parameter map or text is contained: the caller gets a typed
+/// `SetParams` error, the parameters are untouched, and the environment stays usable.
+#[test]
+fn a_panic_while_staging_a_parameter_write_is_contained() {
+    use gymnasium_core::{EnvironmentOperation, MutationDisposition};
+
+    let mut wrapped = gymnasium_core::wrappers::WrappedEnv::new(DropEnv::new(DropConfig).unwrap());
+    wrapped.reset().unwrap();
+    for result in [
+        wrapped.set_params_map(&BTreeMap::from([(
+            "gravity".to_string(),
+            InfoValue::F64(42.0),
+        )])),
+        wrapped.set_params_text("gravity=42"),
+    ] {
+        match result.unwrap_err() {
+            GymnasiumError::EnvironmentOperationError {
+                operation: EnvironmentOperation::SetParams,
+                disposition: MutationDisposition::Unchanged,
+                source,
+            } => assert!(source.to_string().contains("panic"), "{source}"),
+            other => panic!("expected a contained SetParams refusal, got {other}"),
+        }
+    }
+    assert_eq!(wrapped.params().gravity, 9.8);
+    wrapped
+        .set_params_text("gravity=5")
+        .expect("the environment stays writable");
+    assert_eq!(wrapped.params().gravity, 5.0);
 }
 
 #[test]

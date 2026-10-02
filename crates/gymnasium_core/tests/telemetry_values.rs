@@ -7,10 +7,51 @@
 
 use std::{
     collections::{BTreeMap, BTreeSet},
-    sync::{Arc, Mutex},
+    sync::{Arc, LazyLock, Mutex},
 };
 
 use gymnasium_core::telemetry::FORBIDDEN_TELEMETRY_FIELDS;
+
+/// A second dispatcher kept alive for the whole test binary.
+///
+/// While at most one dispatcher was live at the last dispatcher registration, tracing-core 0.1
+/// takes a newly reached callsite's interest from the reaching thread's default subscriber alone
+/// (`callsite.rs:543-566`). A test reaching an instrumented path without a subscriber while
+/// another test's capture is the only live dispatcher would cache that callsite as never enabled,
+/// and the capture would miss it. With this one alive too, interest is combined across every live
+/// dispatcher instead. One window remains upstream: a registration that read the single-dispatcher
+/// state just before the first capture started can still store its stale interest afterwards.
+static INTEREST_KEEPER: LazyLock<tracing::Dispatch> =
+    LazyLock::new(|| tracing::Dispatch::new(InterestKeeper));
+
+struct InterestKeeper;
+
+impl tracing::Subscriber for InterestKeeper {
+    fn register_callsite(
+        &self,
+        _metadata: &'static tracing::Metadata<'static>,
+    ) -> tracing::subscriber::Interest {
+        tracing::subscriber::Interest::sometimes()
+    }
+
+    fn enabled(&self, _metadata: &tracing::Metadata<'_>) -> bool {
+        false
+    }
+
+    fn new_span(&self, _span: &tracing::span::Attributes<'_>) -> tracing::span::Id {
+        tracing::span::Id::from_u64(1)
+    }
+
+    fn record(&self, _span: &tracing::span::Id, _values: &tracing::span::Record<'_>) {}
+
+    fn record_follows_from(&self, _span: &tracing::span::Id, _follows: &tracing::span::Id) {}
+
+    fn event(&self, _event: &tracing::Event<'_>) {}
+
+    fn enter(&self, _span: &tracing::span::Id) {}
+
+    fn exit(&self, _span: &tracing::span::Id) {}
+}
 
 #[derive(Clone, Default)]
 struct CaptureSubscriber {
@@ -117,11 +158,11 @@ impl CaptureSubscriber {
     fn run<T>(run: impl FnOnce() -> T) -> (CaptureState, T) {
         let subscriber = Self::default();
         let state = Arc::clone(&subscriber.state);
+        LazyLock::force(&INTEREST_KEEPER);
         let output = tracing::subscriber::with_default(subscriber, run);
-        let state = Arc::try_unwrap(state)
-            .expect("capture subscriber must be dropped after the capture")
-            .into_inner()
-            .unwrap();
+        // Not `Arc::try_unwrap`: registering a callsite on another test thread briefly upgrades
+        // every live dispatcher's weak reference, so the count can still read two here.
+        let state = std::mem::take(&mut *state.lock().unwrap());
         (state, output)
     }
 }
@@ -190,6 +231,38 @@ fn capture_records_later_span_field_updates_by_span_id() {
     assert_eq!(span.updates, 1);
     assert_no_field(&captured, "entry_point");
     assert_payload_free(&captured);
+}
+
+fn reach_probe_callsite() {
+    tracing::debug_span!("telemetry.first_reached_elsewhere").in_scope(|| {});
+}
+
+/// The callsite is reached first on a thread with no subscriber, while this capture is running.
+#[test]
+fn a_callsite_first_reached_without_a_subscriber_is_still_captured() {
+    let (entered_tx, entered_rx) = std::sync::mpsc::channel();
+    let (reached_tx, reached_rx) = std::sync::mpsc::channel();
+    let captured = std::thread::scope(|scope| {
+        let capture = scope.spawn(move || {
+            CaptureSubscriber::run(|| {
+                entered_tx.send(()).unwrap();
+                reached_rx.recv().unwrap();
+                reach_probe_callsite();
+            })
+            .0
+        });
+        entered_rx.recv().unwrap();
+        reach_probe_callsite();
+        reached_tx.send(()).unwrap();
+        capture.join().unwrap()
+    });
+    assert_eq!(
+        captured
+            .spans_named("telemetry.first_reached_elsewhere")
+            .count(),
+        1,
+        "the capture missed a callsite another thread reached first"
+    );
 }
 
 #[cfg(feature = "ndarray")]
@@ -564,7 +637,7 @@ def fake_make(id, max_episode_steps=None, disable_env_checker=None, **kwargs):
                 "Provider/Raw/Custom\u{0085}ID-with-a-long-suffix-xxxxxxxxxxxxxxxx".to_owned();
             let custom_render_input =
                 "CuStOm\u{001f}ReNdEr\u{0085}MoDe-with-a-long-suffix-xxxxxxxxxxxxxxxx".to_owned();
-            let expected_render_arg = custom_render_input.to_lowercase();
+            let expected_render_arg = custom_render_input.clone();
 
             let (captured, result) = CaptureSubscriber::run(|| {
                 PythonEnv::<f32>::new(PythonEnvConfig {
