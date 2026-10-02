@@ -781,10 +781,8 @@ mod tests {
         assert!(matches!(batch_overflow, GymnasiumError::ValueError(_)));
         assert_eq!(batch_overflow.to_string(), single_overflow.to_string());
 
-        assert!(
-            read_device_bytes_batch(&client, Vec::new(), "empty batch")
-                .expect("empty batch")
-                .is_empty()
-        );
+        let empty =
+            read_device_bytes_batch(&client, Vec::new(), "empty batch").expect("empty batch");
+        assert_eq!(empty.len(), 0, "an empty batch reads nothing");
     }
 }
