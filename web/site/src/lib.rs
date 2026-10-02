@@ -1363,7 +1363,7 @@ mod tests {
         swarm.step(&Policy::Manual(vec![1.0])).unwrap();
         let first = swarm.last_transition(0).unwrap().clone();
         assert_eq!(first.action, vec![1.0]);
-        assert_eq!(first.reward, 1.0);
+        assert_eq!(first.reward.to_bits(), 1.0_f32.to_bits());
         assert_eq!(first.episode_step, 1);
         assert!(!first.terminated && !first.truncated);
         // Pushing one way until the pole falls ends the episode; the transition still says so
