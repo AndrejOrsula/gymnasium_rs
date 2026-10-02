@@ -45,7 +45,15 @@ impl AcrobotState {
     }
 
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        let (sin_t1, cos_t1) = super::separate_sin_cos(self.theta1);
+        self.observation_with_theta1_trig(super::separate_sin_cos(self.theta1))
+    }
+
+    /// [`Self::observation`] from an already computed `separate_sin_cos(theta1)`, so a step can
+    /// share `cos(theta1)` with its termination test.
+    fn observation_with_theta1_trig(
+        self,
+        (sin_t1, cos_t1): (f64, f64),
+    ) -> GymnasiumResult<Observation> {
         let (sin_t2, cos_t2) = super::separate_sin_cos(self.theta2);
         observation([cos_t1, sin_t1, cos_t2, sin_t2, self.dtheta1, self.dtheta2])
     }
@@ -297,11 +305,13 @@ impl Env for AcrobotEnv {
             ns[3].clamp(-params.max_vel_2, params.max_vel_2),
         );
 
-        let terminated = -next.theta1.cos() - (next.theta2 + next.theta1).cos() > 1.0;
+        // The observation encodes the same libm `cos(theta1)` the termination test reads.
+        let (sin_t1, cos_t1) = super::separate_sin_cos(next.theta1);
+        let terminated = -cos_t1 - (next.theta2 + next.theta1).cos() > 1.0;
         self.state = Some(next);
 
         Ok(StepReturn {
-            observation: next.observation()?,
+            observation: next.observation_with_theta1_trig((sin_t1, cos_t1))?,
             reward: if terminated { 0.0 } else { -1.0 },
             terminated,
             truncated: false,
@@ -350,7 +360,8 @@ impl Env for AcrobotEnv {
             self.rng = seeded_rng(Some(seed));
         }
         if request.params.is_some() {
-            self.set_params(params)?;
+            // Validated above with the candidate, against these same current parameters.
+            self.cfg.params = params;
         }
         self.reset_core_with(pinned, request.tag)
     }
@@ -471,10 +482,11 @@ fn scale4(a: [f64; 4], s: f64) -> [f64; 4] {
 fn rk4_step(y0: [f64; 4], torque: f64, params: &AcrobotParams) -> [f64; 4] {
     let dt = params.dt;
     let dt2 = dt / 2.0;
-    let k1 = dsdt(y0, torque, params);
-    let k2 = dsdt(add4(y0, scale4(k1, dt2)), torque, params);
-    let k3 = dsdt(add4(y0, scale4(k2, dt2)), torque, params);
-    let k4 = dsdt(add4(y0, scale4(k3, dt)), torque, params);
+    let squares = LinkSquares::new(params);
+    let k1 = dsdt(y0, torque, params, squares);
+    let k2 = dsdt(add4(y0, scale4(k1, dt2)), torque, params, squares);
+    let k3 = dsdt(add4(y0, scale4(k2, dt2)), torque, params, squares);
+    let k4 = dsdt(add4(y0, scale4(k3, dt)), torque, params, squares);
     [
         y0[0] + dt / 6.0 * (k1[0] + 2.0 * k2[0] + 2.0 * k3[0] + k4[0]),
         y0[1] + dt / 6.0 * (k1[1] + 2.0 * k2[1] + 2.0 * k3[1] + k4[1]),
@@ -483,12 +495,36 @@ fn rk4_step(y0: [f64; 4], torque: f64, params: &AcrobotParams) -> [f64; 4] {
     ]
 }
 
+/// The squared link geometry [`dsdt`] reads, which depends only on the parameters.
+///
+/// Each square is the same `pow` call [`dsdt`] would make, made once per RK4 step rather than
+/// once per stage. `pow` is a pure function of its operand, so every stage reads exactly the
+/// value it would have computed itself.
+#[derive(Clone, Copy)]
+struct LinkSquares {
+    lc1: f64,
+    l1: f64,
+    lc2: f64,
+}
+
+impl LinkSquares {
+    fn new(params: &AcrobotParams) -> Self {
+        let sq = super::scalar_square;
+        Self {
+            lc1: sq(params.link_com_pos_1),
+            l1: sq(params.link_length_1),
+            lc2: sq(params.link_com_pos_2),
+        }
+    }
+}
+
 /// Time derivative of the Acrobot state under a constant torque.
 ///
 /// Returns `[dtheta1, dtheta2, ddtheta1, ddtheta2]`. The association order matches
 /// Gymnasium's expression, and every `**2` is a `pow` call as it is on Gymnasium's
-/// Python and numpy scalars, so the derivative matches bit-for-bit.
-fn dsdt(s: [f64; 4], torque: f64, params: &AcrobotParams) -> [f64; 4] {
+/// Python and numpy scalars, so the derivative matches bit-for-bit. The parameter-only
+/// squares arrive precomputed in `squares`.
+fn dsdt(s: [f64; 4], torque: f64, params: &AcrobotParams, squares: LinkSquares) -> [f64; 4] {
     let m1 = params.link_mass_1;
     let m2 = params.link_mass_2;
     let l1 = params.link_length_1;
@@ -500,18 +536,24 @@ fn dsdt(s: [f64; 4], torque: f64, params: &AcrobotParams) -> [f64; 4] {
     let g = params.gravity;
     let [theta1, theta2, dtheta1, dtheta2] = s;
 
+    let LinkSquares {
+        lc1: lc1_sq,
+        l1: l1_sq,
+        lc2: lc2_sq,
+    } = squares;
+
     let (sin_t2, cos_t2) = super::separate_sin_cos(theta2);
     let sq = super::scalar_square;
 
-    let d1 = m1 * sq(lc1) + m2 * (sq(l1) + sq(lc2) + 2.0 * l1 * lc2 * cos_t2) + i1 + i2;
-    let d2 = m2 * (sq(lc2) + l1 * lc2 * cos_t2) + i2;
+    let d1 = m1 * lc1_sq + m2 * (l1_sq + lc2_sq + 2.0 * l1 * lc2 * cos_t2) + i1 + i2;
+    let d2 = m2 * (lc2_sq + l1 * lc2 * cos_t2) + i2;
     let phi2 = m2 * lc2 * g * (theta1 + theta2 - PI / 2.0).cos();
     let phi1 = -m2 * l1 * lc2 * sq(dtheta2) * sin_t2
         - 2.0 * m2 * l1 * lc2 * dtheta2 * dtheta1 * sin_t2
         + (m1 * lc1 + m2 * l1) * g * (theta1 - PI / 2.0).cos()
         + phi2;
     let ddtheta2 = (torque + d2 / d1 * phi1 - m2 * l1 * lc2 * sq(dtheta1) * sin_t2 - phi2)
-        / (m2 * sq(lc2) + i2 - sq(d2) / d1);
+        / (m2 * lc2_sq + i2 - sq(d2) / d1);
     let ddtheta1 = -(d2 * ddtheta2 + phi1) / d1;
 
     [dtheta1, dtheta2, ddtheta1, ddtheta2]

@@ -352,17 +352,16 @@ pub(super) fn point_mass_scene(state: PointMassState, params: &PointMassParams) 
         (1.0, 1.0, -1.0, 1.0),
         (-1.0, 1.0, -1.0, -1.0),
     ];
-    let mut primitives: Vec<Primitive> = border
-        .into_iter()
-        .map(|(x1, y1, x2, y2)| Primitive::Line {
-            x1,
-            y1,
-            x2,
-            y2,
-            width: 0.01,
-            color: TRACK_GREY,
-        })
-        .collect();
+    // The four border lines, then the goal, the velocity line, and the body.
+    let mut primitives = Vec::with_capacity(border.len() + 3);
+    primitives.extend(border.map(|(x1, y1, x2, y2)| Primitive::Line {
+        x1,
+        y1,
+        x2,
+        y2,
+        width: 0.01,
+        color: TRACK_GREY,
+    }));
     primitives.extend([
         Primitive::Circle {
             x: 0.0,
@@ -517,14 +516,16 @@ pub(super) fn flappy_scene(state: FlappyState, params: &FlappyParams) -> Scene {
         flappy_axis(WORLD_HEIGHT, true),
     );
 
-    let mut primitives = vec![Primitive::Line {
+    // The floor, at most the two pipes, and the bird.
+    let mut primitives = Vec::with_capacity(4);
+    primitives.push(Primitive::Line {
         x1: -1.0,
         y1: flappy_axis(WORLD_HEIGHT, true),
         x2: 1.0,
         y2: flappy_axis(WORLD_HEIGHT, true),
         width: 0.01,
         color: TRACK_GREY,
-    }];
+    });
     // The render kernel draws a pipe column wherever `|col - pipe_x| < PIPE_HALF_WIDTH`, so a
     // pipe entering at the respawn column is already partly visible and a pipe leaving on the
     // left is still partly visible. The scene draws it under exactly that condition — its band
@@ -584,18 +585,21 @@ pub(super) fn flappy_frame_scene(frame: &[f32]) -> Option<Scene> {
     }
     let pixel = (2.0 / WORLD_HEIGHT) as f32;
     let centre = |index: usize| (index as f64 / WORLD_HEIGHT * 2.0 - 1.0) as f32;
-    let mut primitives = vec![Primitive::Line {
+    // The same lit test the host text renderer applies to this frame.
+    let lit = |value: f32| value > 0.0;
+    // The floor and one square per lit pixel.
+    let mut primitives = Vec::with_capacity(1 + frame.iter().filter(|&&value| lit(value)).count());
+    primitives.push(Primitive::Line {
         x1: -1.0,
         y1: flappy_axis(WORLD_HEIGHT, true),
         x2: 1.0,
         y2: flappy_axis(WORLD_HEIGHT, true),
         width: 0.01,
         color: TRACK_GREY,
-    }];
+    });
     for (row, line) in frame.chunks_exact(FLAPPY_FRAME).enumerate() {
         for (col, &value) in line.iter().enumerate() {
-            // The same lit test the host text renderer applies to this frame.
-            if value > 0.0 {
+            if lit(value) {
                 primitives.push(Primitive::Rect {
                     x: centre(col),
                     // Rows grow downward in the frame and `+y` is up in the scene.

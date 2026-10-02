@@ -15,11 +15,29 @@ use crate::{GymnasiumError, Result};
 /// [`GymnasiumError::ValueError`] rather than silently discarding the accumulated statistics.
 /// Every sample value must be finite. Validation happens before any dimension, count, or sample
 /// output is changed, so a rejected sample leaves the estimator unchanged.
-#[derive(Debug, Clone, PartialEq)]
+#[derive(Debug, PartialEq)]
 pub(crate) struct RunningMeanStd {
     mean: Vec<f64>,
     m2: Vec<f64>,
     count: u64,
+}
+
+impl Clone for RunningMeanStd {
+    fn clone(&self) -> Self {
+        Self {
+            mean: self.mean.clone(),
+            m2: self.m2.clone(),
+            count: self.count,
+        }
+    }
+
+    /// Refill `self`'s existing buffers, so a staging copy taken every step reuses them
+    /// instead of allocating (the derived impl would clone into fresh vectors).
+    fn clone_from(&mut self, source: &Self) {
+        self.mean.clone_from(&source.mean);
+        self.m2.clone_from(&source.m2);
+        self.count = source.count;
+    }
 }
 
 impl RunningMeanStd {

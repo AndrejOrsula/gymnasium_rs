@@ -161,7 +161,10 @@ where
 
     fn validate_structure_fields(&self, expected: usize) -> Result<()> {
         self.validate_worker_lengths(expected)?;
+        self.validate_final_observation_presence()
+    }
 
+    fn validate_final_observation_presence(&self) -> Result<()> {
         let has_any_final = self.final_observation_mask.iter().any(|value| *value);
         match (has_any_final, self.final_observations.is_some()) {
             (true, false) => {
@@ -209,12 +212,24 @@ where
         S: Space<V::DType, V::BatchedTensorLike>,
     {
         let expected = env.num_envs();
+        let mode = env.auto_reset_mode();
         // Length checks read only field metadata. Keep their diagnostic distinct while sharing
         // the complete structural rules and checking each observation tensor only once.
         self.validate_worker_lengths(expected)
             .map_err(VectorReturnValidationError::Lengths)?;
-        self.validate_structure(expected)
+        self.validate_final_observation_presence()
             .map_err(VectorReturnValidationError::Contract)?;
+        // Classify every worker once. A structural error is reported now, but an autoreset-mode
+        // violation ranks after the observation checks, so only the first one is kept until then.
+        let mut mode_error = None;
+        for worker_index in 0..expected {
+            let worker = self
+                .worker_step_unchecked(worker_index)
+                .map_err(VectorReturnValidationError::Contract)?;
+            if mode_error.is_none() {
+                mode_error = self.check_worker_mode(worker, mode).err();
+            }
+        }
         validate_vector_observations(
             "step observations",
             batched_observation_space,
@@ -230,8 +245,9 @@ where
             .map_err(VectorReturnValidationError::Contract)?;
         }
 
-        self.for_each_worker_step_in_mode(expected, env.auto_reset_mode(), |_, _| Ok(()))
-            .map_err(VectorReturnValidationError::Contract)
+        mode_error.map_or(Ok(()), |error| {
+            Err(VectorReturnValidationError::Contract(error))
+        })
     }
 
     pub fn validate_worker_lengths(&self, expected: usize) -> Result<()> {
@@ -296,25 +312,33 @@ where
         F: FnMut(usize, VectorWorkerStep) -> Result<()>,
     {
         self.for_each_worker_step(expected, |worker_index, worker| {
-            let legal = match mode {
-                VectorAutoResetMode::Disabled => worker.kind() == VectorWorkerStepKind::Transition,
-                VectorAutoResetMode::NextStep => {
-                    worker.kind() != VectorWorkerStepKind::SameStepAutoReset
-                }
-                VectorAutoResetMode::SameStep => {
-                    worker.kind() != VectorWorkerStepKind::NextStepAutoReset
-                        && worker.done() == self.auto_reset_mask[worker_index]
-                }
-            };
-            if !legal {
-                return Err(GymnasiumError::ValueError(format!(
-                    "worker {worker_index} returned '{}' under '{}' autoreset mode",
-                    worker.kind().as_str(),
-                    mode.as_str(),
-                )));
-            }
+            self.check_worker_mode(worker, mode)?;
             visit(worker_index, worker)
         })
+    }
+
+    /// Reject a classified worker whose step kind the producer's autoreset mode cannot emit.
+    fn check_worker_mode(&self, worker: VectorWorkerStep, mode: VectorAutoResetMode) -> Result<()> {
+        let worker_index = worker.worker_index();
+        let legal = match mode {
+            VectorAutoResetMode::Disabled => worker.kind() == VectorWorkerStepKind::Transition,
+            VectorAutoResetMode::NextStep => {
+                worker.kind() != VectorWorkerStepKind::SameStepAutoReset
+            }
+            VectorAutoResetMode::SameStep => {
+                worker.kind() != VectorWorkerStepKind::NextStepAutoReset
+                    && worker.done() == self.auto_reset_mask[worker_index]
+            }
+        };
+        if legal {
+            Ok(())
+        } else {
+            Err(GymnasiumError::ValueError(format!(
+                "worker {worker_index} returned '{}' under '{}' autoreset mode",
+                worker.kind().as_str(),
+                mode.as_str(),
+            )))
+        }
     }
 
     /// Visit each classified worker while allowing the callback to update this return.

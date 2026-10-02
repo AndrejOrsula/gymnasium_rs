@@ -80,8 +80,9 @@ where
     }
 
     /// Stage candidates in ascending lane order. The caller has already
-    /// validated the vector reset plan, so an all-false mask does no sampling
-    /// and cannot reseed the sampler.
+    /// validated the vector reset plan and preflighted every selected lane's
+    /// options, so an all-false mask does no sampling and cannot reseed the
+    /// sampler.
     fn prepare_candidates(
         sampler: &ParamSampler<E::Params>,
         bases: &[E::Params],
@@ -99,14 +100,13 @@ where
             return Ok((0..envs.len()).map(|_| None).collect());
         }
 
-        // Admit every selected provider option before any callback draw. The
-        // staged sampler protects its own stream on later candidate failure;
-        // this first pass also keeps malformed native option payloads from
-        // reaching an earlier selected lane's callback.
+        // Decode every selected lane's reserved options before any callback
+        // draw. Provider preflight already admitted these exact options in
+        // `reset_with_preparation`; this first pass keeps malformed native
+        // option payloads from reaching an earlier selected lane's callback.
         let mut requests = (0..envs.len()).map(|_| None).collect::<Vec<_>>();
         for &worker_index in &indices {
             let options = &plan.worker_options()[worker_index];
-            envs[worker_index].preflight_reset_with(options)?;
             if options.info().is_empty()
                 || options.info().keys().any(|key| {
                     matches!(
@@ -119,13 +119,15 @@ where
             }
         }
 
-        let mut staged_rng = SamplerRng::deserialize_state(&rng.serialize_state());
-        if let Some(seed) = indices
+        // The whole batch draws from one staged stream, published only after
+        // every candidate passes, so each draw advances it in place.
+        let mut staged_rng = match indices
             .iter()
             .find_map(|index| plan.worker_options()[*index].seed())
         {
-            staged_rng = sampler_rng(Some(seed));
-        }
+            Some(seed) => sampler_rng(Some(seed)),
+            None => SamplerRng::deserialize_state(&rng.serialize_state()),
+        };
 
         let mut prepared = (0..envs.len()).map(|_| None).collect::<Vec<_>>();
         for worker_index in indices {
@@ -133,7 +135,7 @@ where
             let mut candidate = if sampler.is_empty() {
                 envs[worker_index].params().clone()
             } else {
-                sampler.sample(&bases[worker_index], &mut staged_rng)?
+                sampler.sample_staged(&bases[worker_index], &mut staged_rng)?
             };
             if let Some(map) = request.as_ref().and_then(|request| request.params) {
                 candidate.apply_map(map, true)?;
@@ -159,6 +161,7 @@ where
         envs: &[E],
         indices: &[usize],
     ) -> Result<Vec<Option<E::Params>>> {
+        // As in `prepare_candidates`: one staged stream, published only on success.
         let mut staged_rng = SamplerRng::deserialize_state(&rng.serialize_state());
         let mut prepared = Vec::with_capacity(indices.len());
         for &worker_index in indices {
@@ -166,7 +169,7 @@ where
                 prepared.push(None);
                 continue;
             }
-            let candidate = sampler.sample(&bases[worker_index], &mut staged_rng)?;
+            let candidate = sampler.sample_staged(&bases[worker_index], &mut staged_rng)?;
             envs[worker_index].validate_reset_candidate(&candidate, None)?;
             prepared.push(Some(candidate));
         }

@@ -32,21 +32,13 @@ where
             });
         }
 
-        with_checked_tensor_values(value, |values| {
-            if values.len() != self.num_elements() {
-                return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
-                    expected: self.num_elements(),
-                    actual: values.len(),
-                });
-            }
+        with_checked_tensor_values(value, |values| self.check_values(values))
+    }
 
-            values
-                .iter()
-                .position(|value| *value > 1)
-                .map_or(SpaceCheck::Valid, |index| {
-                    SpaceCheck::Invalid(SpaceCheckIssue::InvalidValue { index })
-                })
-        })
+    /// Batched validation hands this space one contiguous worker run at a time, so the
+    /// shared value test runs directly on the borrowed slice with no tensor to rebuild.
+    fn check_batched_values(&self, values: &[u8]) -> SpaceCheck {
+        self.check_values(values)
     }
 
     fn semantics(&self) -> SpaceSemantics<u8> {
@@ -80,6 +72,25 @@ where
 }
 
 impl MultiBinarySpace {
+    /// Value-only membership test shared by [`Space::check`] and
+    /// [`Space::check_batched_values`]: the caller has already proven the shape and
+    /// contiguity, so only element count and binary values remain.
+    fn check_values(&self, values: &[u8]) -> SpaceCheck {
+        if values.len() != self.num_elements() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                expected: self.num_elements(),
+                actual: values.len(),
+            });
+        }
+
+        values
+            .iter()
+            .position(|value| *value > 1)
+            .map_or(SpaceCheck::Valid, |index| {
+                SpaceCheck::Invalid(SpaceCheckIssue::InvalidValue { index })
+            })
+    }
+
     pub fn new(shape: Vec<usize>) -> Result<Self> {
         let num_elements = num_elements(&shape)?;
         if num_elements == 0 {

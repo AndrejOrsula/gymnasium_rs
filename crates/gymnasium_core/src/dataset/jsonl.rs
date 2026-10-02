@@ -18,7 +18,16 @@ pub struct JsonlTrajectoryWriter<W: Write> {
     needs_separator: bool,
     publisher: Option<AtomicFilePublisher>,
     limits: DatasetLimits,
+    /// Most serialized bytes of one batch kept from its check for its write; see
+    /// [`STAGED_BATCH_BYTES`].
+    staged_batch_bytes: usize,
 }
+
+/// A batch whose serialized records fit in this many bytes is written from the lines its
+/// pre-write check produced, so it is serialized once. A larger batch is serialized again,
+/// record by record, while it is written, so memory stays near one record rather than growing
+/// with the batch.
+const STAGED_BATCH_BYTES: usize = 64 * 1024 * 1024;
 
 /// Streaming reader for batches written by [`JsonlTrajectoryWriter`].
 ///
@@ -150,6 +159,7 @@ impl JsonlTrajectoryWriter<File> {
             needs_separator: false,
             publisher: Some(publisher),
             limits: DatasetLimits::default(),
+            staged_batch_bytes: STAGED_BATCH_BYTES,
         })
     }
 
@@ -171,6 +181,7 @@ impl JsonlTrajectoryWriter<File> {
             needs_separator,
             publisher: None,
             limits: DatasetLimits::default(),
+            staged_batch_bytes: STAGED_BATCH_BYTES,
         })
     }
 }
@@ -186,6 +197,7 @@ where
             needs_separator: false,
             publisher: None,
             limits: DatasetLimits::default(),
+            staged_batch_bytes: STAGED_BATCH_BYTES,
         }
     }
 
@@ -219,22 +231,35 @@ where
                 )
             })?;
 
-            // Serialize every record once into a bounded buffer first and run
-            // the reader's preflight on it. A refused value, such as a
-            // non-finite float, or a record the reader's budget would refuse,
-            // then fails the batch before any byte reaches the output, so a
-            // direct stream never holds a partial line.
-            check_written_record(
-                &JsonlRecord::<&DatasetMetadata, &Episode<O, A, R>>::Metadata(batch.metadata()),
-                &self.limits,
+            let records = std::iter::once((
+                JsonlRecord::<&DatasetMetadata, &Episode<O, A, R>>::Metadata(batch.metadata()),
                 "metadata",
-            )?;
-            for episode in batch.episodes() {
-                check_written_record(
-                    &JsonlRecord::<&DatasetMetadata, &Episode<O, A, R>>::Episode(episode),
-                    &self.limits,
-                    "episode",
-                )?;
+            ))
+            .chain(
+                batch
+                    .episodes()
+                    .iter()
+                    .map(|episode| (JsonlRecord::Episode(episode), "episode")),
+            )
+            .collect::<Vec<_>>();
+
+            // Serialize every record into a bounded buffer and run the
+            // reader's preflight on it. A refused value, such as a non-finite
+            // float, or a record the reader's budget would refuse, then fails
+            // the batch before any byte reaches the output, so a direct stream
+            // never holds a partial line. The checked lines are kept for the
+            // write while the batch stays within `staged_batch_bytes`.
+            let mut staged = Some(Vec::with_capacity(records.len()));
+            let mut staged_bytes = 0_usize;
+            for (record, what) in &records {
+                let line = serialize_checked_record(record, &self.limits, what)?;
+                staged_bytes = staged_bytes.saturating_add(line.len());
+                if staged_bytes > self.staged_batch_bytes {
+                    staged = None;
+                }
+                if let Some(lines) = staged.as_mut() {
+                    lines.push(line);
+                }
             }
 
             wrote_bytes = true;
@@ -245,21 +270,21 @@ where
                 writer.write_all(b"\n")?;
                 self.needs_separator = false;
             }
-
-            let metadata_record: JsonlRecord<&DatasetMetadata, &Episode<O, A, R>> =
-                JsonlRecord::Metadata(batch.metadata());
-            serde_json::to_writer(&mut *writer, &Finite(&metadata_record)).map_err(|err| {
-                GymnasiumError::ValueError(format!("Failed to serialize metadata: {err}"))
-            })?;
-            writer.write_all(b"\n")?;
-
-            for episode in batch.episodes() {
-                let episode_record: JsonlRecord<&DatasetMetadata, &Episode<O, A, R>> =
-                    JsonlRecord::Episode(episode);
-                serde_json::to_writer(&mut *writer, &Finite(&episode_record)).map_err(|err| {
-                    GymnasiumError::ValueError(format!("Failed to serialize episode: {err}"))
-                })?;
-                writer.write_all(b"\n")?;
+            if let Some(lines) = staged {
+                for line in lines {
+                    writer.write_all(&line)?;
+                }
+            } else {
+                // The same serializer as the check, so the bytes are the ones it accepted.
+                let mut line = Vec::new();
+                for (record, what) in &records {
+                    line.clear();
+                    serde_json::to_writer(&mut line, &Finite(record)).map_err(|err| {
+                        GymnasiumError::ValueError(format!("Failed to serialize {what}: {err}"))
+                    })?;
+                    line.push(b'\n');
+                    writer.write_all(&line)?;
+                }
             }
 
             writer.flush()?;
@@ -706,13 +731,13 @@ impl Write for BoundedRecord {
     }
 }
 
-/// Serializes one record as the writer will and refuses it if a reader with
-/// `limits` would, before any byte reaches the output.
-fn check_written_record<T: serde::Serialize>(
+/// Serializes one record as a newline-terminated JSONL line and refuses it if
+/// a reader with `limits` would, before any byte reaches the output.
+fn serialize_checked_record<T: serde::Serialize>(
     record: &T,
     limits: &DatasetLimits,
     what: &str,
-) -> GymnasiumResult<()> {
+) -> GymnasiumResult<Vec<u8>> {
     let mut buffer = BoundedRecord {
         bytes: Vec::new(),
         limit: limits.max_record_bytes(),
@@ -734,7 +759,8 @@ fn check_written_record<T: serde::Serialize>(
     let line = std::str::from_utf8(&buffer.bytes).map_err(|err| {
         GymnasiumError::ValueError(format!("Serialized {what} is not UTF-8: {err}"))
     })?;
-    preflight_json(line, limits, None).map(|_| ())
+    preflight_json(line, limits, None)?;
+    Ok(buffer.bytes)
 }
 
 fn line_number_overflow() -> GymnasiumError {
@@ -1562,6 +1588,28 @@ mod jsonl_reader_tests {
             }
         }
         bytes
+    }
+
+    /// A batch past the staging budget is serialized again while it is written; the bytes must
+    /// be the ones a staged write produces, separator and appended batches included.
+    #[test]
+    fn a_batch_too_large_to_stage_writes_the_same_bytes() {
+        let first = batch("first", 3, 0.1);
+        let second = TrajectoryBatch::new(
+            DatasetMetadata::new("second", "rs/classic_control/cart_pole"),
+            vec![episode(5, -2.5), episode(8, 1e-7)],
+        );
+        let staged = write_batches(&[&first, &second]);
+        let mut unstaged = Vec::new();
+        {
+            let mut writer = JsonlTrajectoryWriter::new(&mut unstaged);
+            writer.staged_batch_bytes = 0;
+            writer.needs_separator = true;
+            writer.write_batch(&first).unwrap();
+            writer.write_batch(&second).unwrap();
+        }
+        assert_eq!(unstaged.first(), Some(&b'\n'));
+        assert_eq!(&unstaged[1..], staged.as_slice());
     }
 
     /// A successful write never publishes a record the matching reader refuses: the writer
@@ -2498,6 +2546,7 @@ mod publication_failure_tests {
             needs_separator: false,
             publisher: Some(publisher),
             limits: crate::DatasetLimits::default(),
+            staged_batch_bytes: super::STAGED_BATCH_BYTES,
         };
 
         let error = writer.write_batch(&empty_batch()).unwrap_err();
@@ -2523,6 +2572,7 @@ mod publication_failure_tests {
             needs_separator: false,
             publisher: Some(publisher),
             limits: crate::DatasetLimits::default(),
+            staged_batch_bytes: super::STAGED_BATCH_BYTES,
         };
 
         writer.write_batch(&empty_batch()).unwrap();

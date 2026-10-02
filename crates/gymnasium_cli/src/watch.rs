@@ -301,6 +301,15 @@ struct CurrentFrame {
     episode_return: f64,
 }
 
+/// The one decoded episode of a [`TrajectoryWatch`], keyed by its episode slot.
+struct DecodedEpisode {
+    slot: usize,
+    episode: Episode<Value, Value, f64>,
+    /// `returns[i]` is the return through transition `i`, summed left to right from `0.0` as
+    /// ingress sums it, so each frame reads its return instead of re-summing the episode.
+    returns: Vec<f64>,
+}
+
 /// Lazily-indexed trajectory replay.
 ///
 /// Construction streams the input once through the record-level JSONL reader:
@@ -317,8 +326,8 @@ struct TrajectoryWatch<S> {
     episode_returns: ScalarSeries,
     episode_count: usize,
     cursor: usize,
-    /// At most one decoded episode, keyed by its episode slot.
-    decoded: Option<(usize, Episode<Value, Value, f64>)>,
+    /// At most one decoded episode.
+    decoded: Option<DecodedEpisode>,
     /// Deterministic memory proxy: number of on-demand episode decodes.
     episode_loads: usize,
     current: Option<CurrentFrame>,
@@ -501,7 +510,7 @@ where
         if self
             .decoded
             .as_ref()
-            .is_some_and(|(cached_slot, _)| *cached_slot == slot)
+            .is_some_and(|decoded| decoded.slot == slot)
         {
             return Ok(());
         }
@@ -560,7 +569,19 @@ where
         // Do not retain the physical staging copy alongside the decoded cache.
         drop(line);
         self.episode_loads = self.episode_loads.saturating_add(1);
-        self.decoded = Some((slot, episode));
+        let returns = episode
+            .transitions()
+            .iter()
+            .scan(0.0_f64, |episode_return, transition| {
+                *episode_return += *transition.reward();
+                Some(*episode_return)
+            })
+            .collect();
+        self.decoded = Some(DecodedEpisode {
+            slot,
+            episode,
+            returns,
+        });
         Ok(())
     }
 
@@ -569,28 +590,27 @@ where
         let (slot, transition_index) = self.frame_parts(self.cursor);
         let entry = self.episodes[slot];
         self.load_episode(slot)?;
-        let episode = &self
+        let decoded = self
             .decoded
             .as_ref()
-            .expect("load_episode caches the decoded episode")
-            .1;
+            .expect("load_episode caches the decoded episode");
 
         let mut episode_return = 0.0_f64;
-        let mut scene_source = episode.reset().observation();
+        let mut scene_source = decoded.episode.reset().observation();
         if let Some(target) = transition_index {
-            for (index, transition) in episode
-                .transitions()
-                .iter()
-                .take(target.saturating_add(1))
-                .enumerate()
-            {
-                episode_return += *transition.reward();
-                if index == target {
-                    scene_source = transition
-                        .final_observation()
-                        .unwrap_or_else(|| transition.observation());
-                }
+            // A re-read episode shorter than its index entry keeps the reset scene and its whole
+            // return.
+            if let Some(transition) = decoded.episode.transitions().get(target) {
+                scene_source = transition
+                    .final_observation()
+                    .unwrap_or_else(|| transition.observation());
             }
+            episode_return = decoded
+                .returns
+                .get(target)
+                .or_else(|| decoded.returns.last())
+                .copied()
+                .unwrap_or(0.0);
         }
 
         let scene = scene_from_record(
@@ -1420,23 +1440,28 @@ fn scene_from_record(
     episode_index: usize,
     transition_index: Option<usize>,
 ) -> CliResult<Scene> {
-    let context = transition_index.map_or_else(
-        || format!("batch {batch_index} episode {episode_index} reset"),
-        |index| format!("batch {batch_index} episode {episode_index} transition {index}"),
-    );
+    // Only refusals name the frame, so the label is built on the error paths alone.
+    let context = || {
+        transition_index.map_or_else(
+            || format!("batch {batch_index} episode {episode_index} reset"),
+            |index| format!("batch {batch_index} episode {episode_index} transition {index}"),
+        )
+    };
     let expected_len = observation
         .shape()
         .iter()
         .try_fold(1_usize, |size, dimension| size.checked_mul(*dimension))
         .ok_or_else(|| {
             CliError::unsupported(format!(
-                "trajectory {context} observation shape {:?} overflows usize",
+                "trajectory {} observation shape {:?} overflows usize",
+                context(),
                 observation.shape()
             ))
         })?;
     if expected_len != observation.values().len() {
         return Err(CliError::unsupported(format!(
-            "trajectory {context} observation shape {:?} expects {expected_len} values but contains {}",
+            "trajectory {} observation shape {:?} expects {expected_len} values but contains {}",
+            context(),
             observation.shape(),
             observation.values().len()
         )));
@@ -1448,13 +1473,15 @@ fn scene_from_record(
         .map(|(index, value)| {
             let value = value.as_f64().ok_or_else(|| {
                 CliError::unsupported(format!(
-                    "trajectory {context} observation value {index} is not numeric"
+                    "trajectory {} observation value {index} is not numeric",
+                    context()
                 ))
             })?;
             let value = value as f32;
             if !value.is_finite() {
                 return Err(CliError::unsupported(format!(
-                    "trajectory {context} observation value {index} is outside finite f32 range"
+                    "trajectory {} observation value {index} is outside finite f32 range",
+                    context()
                 )));
             }
             Ok(value)
@@ -1463,7 +1490,8 @@ fn scene_from_record(
 
     gymnasium::envs::scene_from_obs(env_id, &values).ok_or_else(|| {
         CliError::unsupported(escape_terminal_text(&format!(
-            "trajectory {context} cannot reconstruct a supported scene for env ID '{env_id}' from observation shape {:?}",
+            "trajectory {} cannot reconstruct a supported scene for env ID '{env_id}' from observation shape {:?}",
+            context(),
             observation.shape()
         )))
     })
@@ -1681,7 +1709,7 @@ mod tests {
             trajectory
                 .decoded
                 .as_ref()
-                .is_some_and(|(slot, _)| *slot == 0)
+                .is_some_and(|decoded| decoded.slot == 0)
         );
 
         trajectory.advance().unwrap();
@@ -1699,7 +1727,7 @@ mod tests {
             trajectory
                 .decoded
                 .as_ref()
-                .is_some_and(|(slot, _)| *slot == 1),
+                .is_some_and(|decoded| decoded.slot == 1),
             "at most one decoded episode stays cached"
         );
 
@@ -1711,6 +1739,57 @@ mod tests {
             trajectory.episode_loads, 3,
             "wrapping back to the first episode re-decodes it"
         );
+    }
+
+    /// Each frame's return is bit-identical to summing the episode's rewards from the first
+    /// transition through the frame's, in either browsing direction.
+    #[test]
+    fn watch_trajectory_frame_returns_match_the_left_to_right_reward_sum() {
+        // Rewards whose sum depends on the order of addition.
+        let rewards = [0.1, 0.2, 0.3, 1e16, 1.0, -1e16, 0.7];
+        let transitions = rewards
+            .iter()
+            .map(|reward| {
+                format!(
+                    r#"{{"action":{{"shape":[],"values":[0]}},"observation":{{"shape":[4],"values":[0.0,0.0,0.0,0.0]}},"reward":{reward:?},"terminated":false,"truncated":false,"final_observation":null,"info":{{"values":{{}}}}}}"#
+                )
+            })
+            .collect::<Vec<_>>()
+            .join(",");
+        let metadata = TRAJECTORY_FIXTURE.lines().next().unwrap();
+        let episode = format!(
+            r#"{{"type":"episode","payload":{{"worker_index":null,"auto_reset_mode":"none","reset":{{"observation":{{"shape":[4],"values":[0.0,0.0,0.0,0.0]}},"info":{{"values":{{}}}}}},"transitions":[{transitions}]}}}}"#
+        );
+        let input = format!("{metadata}\n{episode}\n{episode}\n");
+        let mut trajectory = TrajectoryWatch::from_reader(Cursor::new(input)).unwrap();
+        let frames_per_episode = rewards.len() + 1;
+        assert_eq!(trajectory.total_frames, 2 * frames_per_episode);
+
+        let expected = |cursor: usize| {
+            let mut episode_return = 0.0_f64;
+            for reward in &rewards[..cursor % frames_per_episode] {
+                episode_return += reward;
+            }
+            episode_return
+        };
+        for step in 0..=trajectory.total_frames {
+            let frame = trajectory.current.as_ref().unwrap();
+            assert_eq!(
+                frame.episode_return.to_bits(),
+                expected(trajectory.cursor).to_bits(),
+                "frame {step}"
+            );
+            trajectory.advance().unwrap();
+        }
+        for step in 0..=trajectory.total_frames {
+            trajectory.on_action(RunnerAction::FocusPrevious).unwrap();
+            let frame = trajectory.current.as_ref().unwrap();
+            assert_eq!(
+                frame.episode_return.to_bits(),
+                expected(trajectory.cursor).to_bits(),
+                "frame {step} backwards"
+            );
+        }
     }
 
     #[test]

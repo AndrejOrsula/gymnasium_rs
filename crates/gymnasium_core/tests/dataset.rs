@@ -3212,6 +3212,121 @@ fn info_key_paths_keep_only_the_selected_leaves() {
     );
 }
 
+/// A filter without a key selector keeps every value, and every map whether empty or not, both
+/// with no selector at all and when it only lists the value kinds.
+#[test]
+fn an_unselective_info_filter_keeps_every_value_including_empty_maps() {
+    let empty = InfoValue::Map(Default::default());
+    let mut info = Info::new();
+    info.insert("null", InfoValue::Null);
+    info.insert("flag", true);
+    info.insert("count", 3_u64);
+    info.insert("offset", -2_i64);
+    info.insert("score", 2.5_f64);
+    info.insert("label", "kept");
+    info.insert("empty", empty.clone());
+    info.insert(
+        "nested",
+        InfoValue::Map(
+            [
+                ("empty".to_string(), empty),
+                (
+                    "history".to_string(),
+                    InfoValue::List(vec![InfoValue::U64(1), InfoValue::Map(Default::default())]),
+                ),
+            ]
+            .into_iter()
+            .collect(),
+        ),
+    );
+
+    assert_eq!(InfoFilter::all().filter(&info), info);
+    let every_kind = InfoFilter::all().with_value_kinds([
+        InfoValueKind::Null,
+        InfoValueKind::Bool,
+        InfoValueKind::I64,
+        InfoValueKind::U64,
+        InfoValueKind::F64,
+        InfoValueKind::String,
+        InfoValueKind::List,
+        InfoValueKind::Map,
+    ]);
+    assert_eq!(every_kind.filter(&info), info);
+}
+
+/// Next-step and same-step vector recordings over the counter env, with fixed metadata, so their
+/// serialized bytes are reproducible.
+fn pinned_vector_batches() -> [TrajectoryBatch<f32, usize, f32>; 2] {
+    let metadata: DatasetMetadata = serde_json::from_value(serde_json::json!({
+        "name": "pinned",
+        "env_id": "rs/counter",
+        "gymnasium_rs_version": "0.0.0",
+        "package_version": null,
+        "created_unix_seconds": 0,
+        "schema_version": DATASET_SCHEMA_VERSION,
+        "tags": {"source": "test"},
+    }))
+    .unwrap();
+
+    let mut next_step_env = counter_vector_env(2, VectorAutoResetMode::NextStep);
+    let mut next_step = VectorTrajectoryRecorder::<f32, usize, f32>::new(
+        2,
+        RecorderOptions::new()
+            .with_auto_reset_mode(AutoResetMode::NextStep)
+            .with_info_filter(InfoFilter::all()),
+    );
+    let reset = next_step_env.reset(VectorResetOptions::new()).unwrap();
+    next_step.record_reset(&next_step_env, &reset).unwrap();
+    for _ in 0..4 {
+        let actions = batched_actions(&[0, 1]);
+        let step = next_step_env.step(actions.clone()).unwrap();
+        next_step
+            .record_step(&next_step_env, &actions, &step)
+            .unwrap();
+    }
+
+    let mut same_step_env = counter_vector_env(1, VectorAutoResetMode::SameStep);
+    let mut same_step = VectorTrajectoryRecorder::<f32, usize, f32>::new(
+        2,
+        RecorderOptions::new()
+            .with_auto_reset_mode(AutoResetMode::SameStep)
+            .with_store_final_observation(true)
+            .with_info_filter(InfoFilter::key_paths(["state"])),
+    );
+    let reset = same_step_env.reset(VectorResetOptions::new()).unwrap();
+    same_step.record_reset(&same_step_env, &reset).unwrap();
+    for _ in 0..2 {
+        let actions = batched_actions(&[1, 0]);
+        let step = same_step_env.step(actions.clone()).unwrap();
+        same_step
+            .record_step(&same_step_env, &actions, &step)
+            .unwrap();
+    }
+
+    [
+        next_step.into_trajectory_batch(metadata.clone()),
+        same_step.into_trajectory_batch(metadata),
+    ]
+}
+
+/// Vector recordings keep their exact JSONL bytes: the recorder's per-worker tensor and info
+/// staging and the writer's single serialization pass are pinned against a golden file.
+#[test]
+fn recorded_vector_batches_write_their_pinned_jsonl_bytes() {
+    let mut bytes = Vec::new();
+    {
+        let mut writer = JsonlTrajectoryWriter::new(&mut bytes);
+        for batch in &pinned_vector_batches() {
+            writer.write_batch(batch).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    assert_eq!(
+        String::from_utf8(bytes).unwrap(),
+        include_str!("fixtures/pinned_vector_batches.jsonl")
+    );
+}
+
 /// A batch loaded through plain `serde` is held to the same schema version as the readers.
 #[test]
 fn deserializing_a_batch_refuses_an_unsupported_schema_version() {

@@ -30,23 +30,16 @@ where
             });
         }
 
-        let values = match checked_tensor_values(value) {
-            Ok(values) => values,
-            Err(check) => return check,
-        };
-
-        if values.len() != 1 {
-            return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
-                expected: 1,
-                actual: values.len(),
-            });
+        match checked_tensor_values(value) {
+            Ok(values) => self.check_values(&values),
+            Err(check) => check,
         }
+    }
 
-        if self.range.contains(&values[0]) {
-            SpaceCheck::Valid
-        } else {
-            SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index: 0 })
-        }
+    /// Batched validation hands this space one contiguous worker run at a time, so the
+    /// shared value test runs directly on the borrowed slice with no tensor to rebuild.
+    fn check_batched_values(&self, values: &[usize]) -> SpaceCheck {
+        self.check_values(values)
     }
 
     fn semantics(&self) -> SpaceSemantics<usize> {
@@ -78,6 +71,24 @@ where
 }
 
 impl DiscreteSpace {
+    /// Value-only membership test shared by [`Space::check`] and
+    /// [`Space::check_batched_values`]: the caller has already proven the shape and
+    /// contiguity, so only element count and range remain.
+    fn check_values(&self, values: &[usize]) -> SpaceCheck {
+        if values.len() != 1 {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                expected: 1,
+                actual: values.len(),
+            });
+        }
+
+        if self.range.contains(&values[0]) {
+            SpaceCheck::Valid
+        } else {
+            SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index: 0 })
+        }
+    }
+
     pub fn new(n: usize) -> Result<Self> {
         Self::new_at(0, n)
     }

@@ -156,7 +156,7 @@ where
             self.env.params().clone()
         } else {
             catch_provider_call(EnvironmentOperation::SetParams, || {
-                self.sampler.sample(&self.base, rng)
+                self.sampler.sample_staged(&self.base, rng)
             })?
         };
         if let Some(map) = request.as_ref().and_then(|request| request.params) {
@@ -238,10 +238,10 @@ where
         // reset options only after the candidate has passed parameter and
         // initial-state preflight. Explicit params are consumed after the
         // successful install, so replay wins without a second setter call.
-        let mut staged_rng = SamplerRng::deserialize_state(&self.rng.serialize_state());
-        if let Some(seed) = options.seed() {
-            staged_rng = sampler_rng(Some(seed));
-        }
+        let mut staged_rng = match options.seed() {
+            Some(seed) => sampler_rng(Some(seed)),
+            None => SamplerRng::deserialize_state(&self.rng.serialize_state()),
+        };
         let (params, install) = self.prepare_reset(&options, &mut staged_rng)?;
         self.rng = staged_rng;
         if install

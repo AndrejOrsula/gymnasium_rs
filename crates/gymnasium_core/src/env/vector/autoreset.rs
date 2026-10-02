@@ -571,8 +571,8 @@ where
                 source,
             )
         })?;
-        let reset_mask = plan.reset_mask().to_vec();
-        self.ensure_reset_allowed(&reset_mask)?;
+        let reset_mask = plan.reset_mask();
+        self.ensure_reset_allowed(reset_mask)?;
         for (worker_index, should_reset) in reset_mask.iter().copied().enumerate() {
             if !should_reset && self.last_observations[worker_index].is_none() {
                 return Err(vector_operation_error(
@@ -721,7 +721,8 @@ where
                 };
                 reset_infos[worker_index] = Some(reset.info);
                 reset_observations[worker_index] = Some(reset.observation);
-                if !committed_workers.contains(&worker_index) {
+                // A parameter commit already recorded this worker in the prefix.
+                if !params_committed[worker_index] {
                     committed_workers.push(worker_index);
                 }
             }
@@ -1002,7 +1003,8 @@ where
                                 ));
                             }
                         };
-                        if !committed_workers.contains(&worker_index) {
+                        // The parameter commit above already recorded this worker.
+                        if !committed {
                             committed_workers.push(worker_index);
                         }
                         rewards.push(E::RewardType::zero());

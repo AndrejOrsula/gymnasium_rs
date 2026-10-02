@@ -46,22 +46,13 @@ where
             });
         }
 
-        with_checked_tensor_values(value, |values| {
-            if values.len() != self.nvec.len() {
-                return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
-                    expected: self.nvec.len(),
-                    actual: values.len(),
-                });
-            }
+        with_checked_tensor_values(value, |values| self.check_values(values))
+    }
 
-            values
-                .iter()
-                .zip(self.start.iter().zip(self.end.iter()))
-                .position(|(value, (start, end))| value < start || end <= value)
-                .map_or(SpaceCheck::Valid, |index| {
-                    SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
-                })
-        })
+    /// Batched validation hands this space one contiguous worker run at a time, so the
+    /// shared value test runs directly on the borrowed slice with no tensor to rebuild.
+    fn check_batched_values(&self, values: &[V]) -> SpaceCheck {
+        self.check_values(values)
     }
 
     fn semantics(&self) -> SpaceSemantics<V> {
@@ -105,6 +96,26 @@ where
     V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
+    /// Value-only membership test shared by [`Space::check`] and
+    /// [`Space::check_batched_values`]: the caller has already proven the shape and
+    /// contiguity, so only element count and per-element ranges remain.
+    fn check_values(&self, values: &[V]) -> SpaceCheck {
+        if values.len() != self.nvec.len() {
+            return SpaceCheck::Invalid(SpaceCheckIssue::WrongElementCount {
+                expected: self.nvec.len(),
+                actual: values.len(),
+            });
+        }
+
+        values
+            .iter()
+            .zip(self.start.iter().zip(self.end.iter()))
+            .position(|(value, (start, end))| value < start || end <= value)
+            .map_or(SpaceCheck::Valid, |index| {
+                SpaceCheck::Invalid(SpaceCheckIssue::OutOfBounds { index })
+            })
+    }
+
     pub fn new(nvec: Vec<V>) -> Result<Self> {
         Self::new_at(nvec.clone(), vec![V::zero(); nvec.len()])
     }

@@ -166,13 +166,15 @@ where
             &reset.observations,
             num_workers,
         )?;
-        let infos = reset.infos.to_infos();
 
         let prepared_resets = (0..num_workers)
             .filter(|&worker_index| reset.reset_mask[worker_index])
             .map(|worker_index| {
                 self.workers[worker_index]
-                    .stage_reset(&observations[worker_index], &infos[worker_index])
+                    .stage_worker_reset(
+                        &observations[worker_index],
+                        reset.infos.worker_info(worker_index)?,
+                    )
                     .map(|reset| (worker_index, reset))
             })
             .collect::<GymnasiumResult<Vec<_>>>()?;
@@ -247,9 +249,8 @@ where
             } else {
                 None
             };
-            let infos = step.infos.to_infos();
-            let final_infos = step.final_infos.to_infos();
             for worker_index in 0..num_workers {
+                let worker = &self.workers[worker_index];
                 let worker_step = self.worker_steps[worker_index];
                 let worker_operations = &mut self.prepared_operations[worker_index];
 
@@ -276,19 +277,21 @@ where
                             "worker {worker_index} has no transition info source"
                         ))
                     })?;
+                    // Each worker copies only the info its transition records.
                     let info = match info_source {
-                        VectorStepInfoSource::Infos => &infos[worker_index],
-                        VectorStepInfoSource::FinalInfos => &final_infos[worker_index],
+                        VectorStepInfoSource::Infos => step.infos.worker_info(worker_index)?,
+                        VectorStepInfoSource::FinalInfos => {
+                            step.final_infos.worker_info(worker_index)?
+                        }
                     };
 
-                    let transition = self.workers[worker_index].stage_step(StepRecordRef::new(
+                    let transition = worker.stage_worker_step(
                         &actions[worker_index],
                         observation,
                         step.rewards[worker_index],
-                        worker_step.terminated(),
-                        worker_step.truncated(),
+                        worker_step,
                         info,
-                    ))?;
+                    )?;
                     worker_operations.push(PreparedWorkerOperation::Step(transition));
                 }
 
@@ -298,12 +301,8 @@ where
                             "worker {worker_index} has no reset observation"
                         ))
                     })?;
-                    let info = infos.get(worker_index).ok_or_else(|| {
-                        GymnasiumError::ValueError(format!(
-                            "worker {worker_index} has no reset info"
-                        ))
-                    })?;
-                    let reset = self.workers[worker_index].stage_reset(observation, info)?;
+                    let reset = worker
+                        .stage_worker_reset(observation, step.infos.worker_info(worker_index)?)?;
                     worker_operations.push(PreparedWorkerOperation::Reset(reset));
                 }
             }
@@ -511,9 +510,30 @@ where
     where
         T: TensorLike<O>,
     {
+        self.stage_filtered_reset(observation, self.options.info_filter.filter(info))
+    }
+
+    /// [`Self::stage_reset`] for an info the caller owns, which an unselective filter keeps
+    /// without copying it again.
+    fn stage_worker_reset<T>(&self, observation: &T, info: Info) -> GymnasiumResult<ResetRecord<O>>
+    where
+        T: TensorLike<O>,
+    {
+        self.stage_filtered_reset(observation, self.options.info_filter.filter_owned(info))
+    }
+
+    /// Stages a reset whose info has already passed this recorder's filter.
+    fn stage_filtered_reset<T>(
+        &self,
+        observation: &T,
+        info: Info,
+    ) -> GymnasiumResult<ResetRecord<O>>
+    where
+        T: TensorLike<O>,
+    {
         let reset = ResetRecord {
             observation: TensorRecord::from_tensor(observation)?,
-            info: self.options.info_filter.filter(info),
+            info,
         };
         let observed = empty_episode_logical_bytes::<O, A, R>(&reset);
         self.check_bytes(observed)?;
@@ -572,6 +592,54 @@ where
         OT: TensorLike<O>,
         AT: TensorLike<A>,
     {
+        self.stage_filtered_step(
+            step.action,
+            step.observation,
+            step.reward,
+            step.terminated,
+            step.truncated,
+            self.options.info_filter.filter(step.info),
+        )
+    }
+
+    /// [`Self::stage_step`] for a vector worker whose info the caller owns, which an unselective
+    /// filter keeps without copying it again.
+    fn stage_worker_step<OT, AT>(
+        &self,
+        action: &AT,
+        observation: &OT,
+        reward: R,
+        worker_step: VectorWorkerStep,
+        info: Info,
+    ) -> GymnasiumResult<Transition<O, A, R>>
+    where
+        OT: TensorLike<O>,
+        AT: TensorLike<A>,
+    {
+        self.stage_filtered_step(
+            action,
+            observation,
+            reward,
+            worker_step.terminated(),
+            worker_step.truncated(),
+            self.options.info_filter.filter_owned(info),
+        )
+    }
+
+    /// Stages a transition whose info has already passed this recorder's filter.
+    fn stage_filtered_step<OT, AT>(
+        &self,
+        action: &AT,
+        observation: &OT,
+        reward: R,
+        terminated: bool,
+        truncated: bool,
+        info: Info,
+    ) -> GymnasiumResult<Transition<O, A, R>>
+    where
+        OT: TensorLike<O>,
+        AT: TensorLike<A>,
+    {
         let Some(current) = self.current.as_ref() else {
             return Err(GymnasiumError::EnvLifecycleError(
                 "Cannot record a transition before recording a reset observation".to_string(),
@@ -587,21 +655,21 @@ where
             ));
         }
 
-        let observation = TensorRecord::from_tensor(step.observation)?;
-        let final_observation =
-            if self.options.store_final_observation && (step.terminated || step.truncated) {
-                Some(observation.clone())
-            } else {
-                None
-            };
+        let observation = TensorRecord::from_tensor(observation)?;
+        let final_observation = if self.options.store_final_observation && (terminated || truncated)
+        {
+            Some(observation.clone())
+        } else {
+            None
+        };
         let transition = Transition {
-            action: TensorRecord::from_tensor(step.action)?,
+            action: TensorRecord::from_tensor(action)?,
             observation,
-            reward: step.reward,
-            terminated: step.terminated,
-            truncated: step.truncated,
+            reward,
+            terminated,
+            truncated,
             final_observation,
-            info: self.options.info_filter.filter(step.info),
+            info,
         };
 
         EpisodeContinuity::resume(current)

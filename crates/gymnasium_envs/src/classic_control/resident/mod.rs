@@ -39,8 +39,9 @@
 //! - `simulation` — the shared simulation policy: the resident state/autoreset buffer lifecycle
 //!   (`ResidentCore`), the per-step buffer protocol (`StepBuffers`), and the in-kernel `hash_draw`
 //!   reset/respawn PRNG.
-//! - `host` — host summaries: the one checked device→host readback door (`read_device_values`)
-//!   behind rollout summaries and validation-flag reads.
+//! - `host` — host summaries: the one checked device→host readback door (`read_device_values`,
+//!   and `read_device_bytes_batch` for many handles in one provider read) behind rollout
+//!   summaries and validation-flag reads.
 //! - Rendering stays a per-environment private kernel plus handle producer (e.g. CartPole's
 //!   `render_pixels`, Flappy's `render_flappy`) behind the public
 //!   `ResidentPixelEnv::render_packed_buffer` lease door; there is no shared render owner
@@ -77,9 +78,9 @@ pub(super) use lease::{
 };
 
 #[cfg(feature = "cubecl-wgpu")]
-pub(super) use host::read_device_values;
-#[cfg(feature = "cubecl-wgpu")]
 use host::read_lease_f32;
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) use host::{DeviceRead, read_device_bytes_batch, read_device_values};
 
 #[cfg(all(test, feature = "cubecl-wgpu"))]
 pub(crate) use simulation::ResidentFailureStage;

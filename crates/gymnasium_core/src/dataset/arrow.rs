@@ -30,6 +30,7 @@ use crate::backend::DType;
 use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult, Info};
 use arrow_array::{
     Array, ArrayRef, BooleanArray, Float64Array, RecordBatch, StringArray, UInt64Array,
+    builder::StringBuilder,
 };
 use arrow_ipc::reader::{FileReader, read_footer_length};
 use arrow_ipc::writer::FileWriter;
@@ -1267,14 +1268,84 @@ fn string_column<S: AsRef<str>>(
         bytes = bytes
             .checked_add(value.as_ref().len())
             .filter(|&total| total <= max_bytes)
-            .ok_or_else(|| {
-                GymnasiumError::ValueError(format!(
-                    "Arrow `{name}` column exceeds the {max_bytes}-byte Utf8 offset range; \
-                     write the episodes in smaller batches"
-                ))
-            })?;
+            .ok_or_else(|| utf8_column_overflow(name, max_bytes))?;
     }
     Ok(Arc::new(values.into_iter().collect::<StringArray>()))
+}
+
+fn utf8_column_overflow(name: &str, max_bytes: usize) -> GymnasiumError {
+    GymnasiumError::ValueError(format!(
+        "Arrow `{name}` column exceeds the {max_bytes}-byte Utf8 offset range; \
+         write the episodes in smaller batches"
+    ))
+}
+
+/// A `Utf8` column of JSON payloads, each serialized through one reused buffer
+/// straight into the column rather than into a `String` per cell that the
+/// array then copies.
+///
+/// The text, the null cells and [`string_column`]'s offset-range refusal are
+/// unchanged. A column that overflows stops taking values but keeps
+/// serializing, and reports the overflow only from [`Self::finish`], so a
+/// serialization failure in any row still comes first and overflows are
+/// reported in column order.
+struct JsonColumn {
+    name: &'static str,
+    builder: StringBuilder,
+    bytes: usize,
+    max_bytes: usize,
+    overflowed: bool,
+}
+
+impl JsonColumn {
+    fn new(name: &'static str, rows: usize, max_bytes: usize) -> Self {
+        Self {
+            name,
+            builder: StringBuilder::with_capacity(rows, 0),
+            bytes: 0,
+            max_bytes,
+            overflowed: false,
+        }
+    }
+
+    fn push_null(&mut self) {
+        if !self.overflowed {
+            self.builder.append_null();
+        }
+    }
+
+    fn push_json<T: serde::Serialize>(
+        &mut self,
+        value: T,
+        scratch: &mut Vec<u8>,
+    ) -> GymnasiumResult<()> {
+        scratch.clear();
+        serde_json::to_writer(&mut *scratch, &super::finite_json::Finite(&value)).map_err(
+            |err| GymnasiumError::ValueError(format!("Failed to serialize Arrow field: {err}")),
+        )?;
+        let json = std::str::from_utf8(scratch).map_err(|err| {
+            GymnasiumError::ValueError(format!("Serialized Arrow field is not UTF-8: {err}"))
+        })?;
+        match self
+            .bytes
+            .checked_add(json.len())
+            .filter(|&total| total <= self.max_bytes)
+        {
+            Some(total) if !self.overflowed => {
+                self.bytes = total;
+                self.builder.append_value(json);
+            }
+            _ => self.overflowed = true,
+        }
+        Ok(())
+    }
+
+    fn finish(mut self) -> GymnasiumResult<ArrayRef> {
+        if self.overflowed {
+            return Err(utf8_column_overflow(self.name, self.max_bytes));
+        }
+        Ok(Arc::new(self.builder.finish()))
+    }
 }
 
 fn reserve_arrow_column<T>(capacity: usize, name: &str) -> GymnasiumResult<Vec<T>> {
@@ -1310,28 +1381,26 @@ where
             .ok_or_else(|| {
                 GymnasiumError::ValueError("Arrow trajectory row count overflows usize".to_string())
             })?;
+        let json_column = |name| JsonColumn::new(name, row_count, ARROW_UTF8_MAX_COLUMN_BYTES);
+        let mut scratch = Vec::new();
         let mut episode_indices = reserve_arrow_column(row_count, "episode_index")?;
         let mut step_indices = reserve_arrow_column(row_count, "step_index")?;
         let mut row_types = reserve_arrow_column(row_count, "row_type")?;
         let mut worker_indices = reserve_arrow_column(row_count, "worker_index")?;
         let mut auto_reset_modes = reserve_arrow_column(row_count, "auto_reset_mode")?;
-        let mut reset_observation_shapes =
-            reserve_arrow_column(row_count, "reset_observation_shape")?;
-        let mut reset_observation_values =
-            reserve_arrow_column(row_count, "reset_observation_values")?;
-        let mut reset_infos = reserve_arrow_column(row_count, "reset_info")?;
+        let mut reset_observation_shapes = json_column("reset_observation_shape");
+        let mut reset_observation_values = json_column("reset_observation_values");
+        let mut reset_infos = json_column("reset_info");
         let mut rewards = reserve_arrow_column(row_count, "reward")?;
         let mut terminated = reserve_arrow_column(row_count, "terminated")?;
         let mut truncated = reserve_arrow_column(row_count, "truncated")?;
-        let mut observation_shapes = reserve_arrow_column(row_count, "observation_shape")?;
-        let mut observation_values = reserve_arrow_column(row_count, "observation_values")?;
-        let mut action_shapes = reserve_arrow_column(row_count, "action_shape")?;
-        let mut action_values = reserve_arrow_column(row_count, "action_values")?;
-        let mut final_observation_shapes =
-            reserve_arrow_column(row_count, "final_observation_shape")?;
-        let mut final_observation_values =
-            reserve_arrow_column(row_count, "final_observation_values")?;
-        let mut infos = reserve_arrow_column(row_count, "info")?;
+        let mut observation_shapes = json_column("observation_shape");
+        let mut observation_values = json_column("observation_values");
+        let mut action_shapes = json_column("action_shape");
+        let mut action_values = json_column("action_values");
+        let mut final_observation_shapes = json_column("final_observation_shape");
+        let mut final_observation_values = json_column("final_observation_values");
+        let mut infos = json_column("info");
 
         for (episode_index, episode) in self.episodes().iter().enumerate() {
             let episode_index = u64::try_from(episode_index).map_err(|_| {
@@ -1353,19 +1422,21 @@ where
             row_types.push("reset");
             worker_indices.push(worker_index);
             auto_reset_modes.push(auto_reset_mode_name(episode.auto_reset_mode()));
-            reset_observation_shapes.push(Some(to_json(episode.reset().observation().shape())?));
-            reset_observation_values.push(Some(to_json(episode.reset().observation().values())?));
-            reset_infos.push(Some(to_json(episode.reset().info())?));
+            reset_observation_shapes
+                .push_json(episode.reset().observation().shape(), &mut scratch)?;
+            reset_observation_values
+                .push_json(episode.reset().observation().values(), &mut scratch)?;
+            reset_infos.push_json(episode.reset().info(), &mut scratch)?;
             rewards.push(None);
             terminated.push(None);
             truncated.push(None);
-            observation_shapes.push(None);
-            observation_values.push(None);
-            action_shapes.push(None);
-            action_values.push(None);
-            final_observation_shapes.push(None);
-            final_observation_values.push(None);
-            infos.push(None);
+            observation_shapes.push_null();
+            observation_values.push_null();
+            action_shapes.push_null();
+            action_values.push_null();
+            final_observation_shapes.push_null();
+            final_observation_values.push_null();
+            infos.push_null();
 
             for (step_index, transition) in episode.transitions().iter().enumerate() {
                 let step_index = u64::try_from(step_index).map_err(|_| {
@@ -1378,26 +1449,26 @@ where
                 row_types.push("transition");
                 worker_indices.push(worker_index);
                 auto_reset_modes.push(auto_reset_mode_name(episode.auto_reset_mode()));
-                reset_observation_shapes.push(None);
-                reset_observation_values.push(None);
-                reset_infos.push(None);
+                reset_observation_shapes.push_null();
+                reset_observation_values.push_null();
+                reset_infos.push_null();
                 rewards.push(Some((*transition.reward()).into()));
                 terminated.push(Some(transition.terminated()));
                 truncated.push(Some(transition.truncated()));
-                observation_shapes.push(Some(to_json(transition.observation().shape())?));
-                observation_values.push(Some(to_json(transition.observation().values())?));
-                action_shapes.push(Some(to_json(transition.action().shape())?));
-                action_values.push(Some(to_json(transition.action().values())?));
+                observation_shapes.push_json(transition.observation().shape(), &mut scratch)?;
+                observation_values.push_json(transition.observation().values(), &mut scratch)?;
+                action_shapes.push_json(transition.action().shape(), &mut scratch)?;
+                action_values.push_json(transition.action().values(), &mut scratch)?;
 
                 if let Some(final_observation) = transition.final_observation() {
-                    final_observation_shapes.push(Some(to_json(final_observation.shape())?));
-                    final_observation_values.push(Some(to_json(final_observation.values())?));
+                    final_observation_shapes.push_json(final_observation.shape(), &mut scratch)?;
+                    final_observation_values.push_json(final_observation.values(), &mut scratch)?;
                 } else {
-                    final_observation_shapes.push(None);
-                    final_observation_values.push(None);
+                    final_observation_shapes.push_null();
+                    final_observation_values.push_null();
                 }
 
-                infos.push(Some(to_json(transition.info())?));
+                infos.push_json(transition.info(), &mut scratch)?;
             }
         }
 
@@ -1415,43 +1486,19 @@ where
                 auto_reset_modes.into_iter().map(Some),
                 ARROW_UTF8_MAX_COLUMN_BYTES,
             )?,
-            string_column(
-                "reset_observation_shape",
-                reset_observation_shapes,
-                ARROW_UTF8_MAX_COLUMN_BYTES,
-            )?,
-            string_column(
-                "reset_observation_values",
-                reset_observation_values,
-                ARROW_UTF8_MAX_COLUMN_BYTES,
-            )?,
-            string_column("reset_info", reset_infos, ARROW_UTF8_MAX_COLUMN_BYTES)?,
+            reset_observation_shapes.finish()?,
+            reset_observation_values.finish()?,
+            reset_infos.finish()?,
             Arc::new(Float64Array::from(rewards)),
             Arc::new(BooleanArray::from(terminated)),
             Arc::new(BooleanArray::from(truncated)),
-            string_column(
-                "observation_shape",
-                observation_shapes,
-                ARROW_UTF8_MAX_COLUMN_BYTES,
-            )?,
-            string_column(
-                "observation_values",
-                observation_values,
-                ARROW_UTF8_MAX_COLUMN_BYTES,
-            )?,
-            string_column("action_shape", action_shapes, ARROW_UTF8_MAX_COLUMN_BYTES)?,
-            string_column("action_values", action_values, ARROW_UTF8_MAX_COLUMN_BYTES)?,
-            string_column(
-                "final_observation_shape",
-                final_observation_shapes,
-                ARROW_UTF8_MAX_COLUMN_BYTES,
-            )?,
-            string_column(
-                "final_observation_values",
-                final_observation_values,
-                ARROW_UTF8_MAX_COLUMN_BYTES,
-            )?,
-            string_column("info", infos, ARROW_UTF8_MAX_COLUMN_BYTES)?,
+            observation_shapes.finish()?,
+            observation_values.finish()?,
+            action_shapes.finish()?,
+            action_values.finish()?,
+            final_observation_shapes.finish()?,
+            final_observation_values.finish()?,
+            infos.finish()?,
         ];
 
         RecordBatch::try_new(schema, arrays)
@@ -2141,7 +2188,7 @@ fn parse_tensor_columns(
         false,
         json_budget,
     )?;
-    let values: Vec<serde_json::Value> = parse_json_column(
+    let values: JsonArrayLen = parse_json_column(
         require_utf8(
             values,
             values_name,
@@ -2156,13 +2203,49 @@ fn parse_tensor_columns(
         true,
         json_budget,
     )?;
-    validate_tensor_element_count(&shape, values.len()).map_err(|error| {
+    validate_tensor_element_count(&shape, values.0).map_err(|error| {
         GymnasiumError::ValueError(format!(
             "Arrow {} row {}: {error}",
             context.row_type, context.row_index
         ))
     })?;
     Ok(shape)
+}
+
+/// The length of a JSON array whose elements are each deserialized as a [`serde_json::Value`]
+/// and dropped, so it admits and refuses an element (`1e999`, say) exactly as
+/// `Vec<serde_json::Value>` does without holding the elements.
+struct JsonArrayLen(usize);
+
+impl<'de> serde::Deserialize<'de> for JsonArrayLen {
+    fn deserialize<D>(deserializer: D) -> Result<Self, D::Error>
+    where
+        D: serde::Deserializer<'de>,
+    {
+        struct LenVisitor;
+
+        impl<'de> serde::de::Visitor<'de> for LenVisitor {
+            type Value = JsonArrayLen;
+
+            // `Vec`'s own expectation, so a payload that is not an array gets the same refusal.
+            fn expecting(&self, formatter: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
+                formatter.write_str("a sequence")
+            }
+
+            fn visit_seq<S>(self, mut seq: S) -> Result<JsonArrayLen, S::Error>
+            where
+                S: serde::de::SeqAccess<'de>,
+            {
+                let mut len = 0_usize;
+                while seq.next_element::<serde_json::Value>()?.is_some() {
+                    len += 1;
+                }
+                Ok(JsonArrayLen(len))
+            }
+        }
+
+        deserializer.deserialize_seq(LenVisitor)
+    }
 }
 
 fn validate_auto_reset_mode(
@@ -2669,15 +2752,6 @@ fn auto_reset_mode_name(mode: AutoResetMode) -> &'static str {
     }
 }
 
-fn to_json<T>(value: T) -> GymnasiumResult<String>
-where
-    T: serde::Serialize,
-{
-    serde_json::to_string(&super::finite_json::Finite(&value)).map_err(|err| {
-        GymnasiumError::ValueError(format!("Failed to serialize Arrow field: {err}"))
-    })
-}
-
 /// Shared JSON budget for one Arrow row. Each payload is scanned separately so
 /// no combined JSON value is materialized, while element admission covers the
 /// complete row payload set.
@@ -3146,6 +3220,82 @@ mod publication_tests {
             source: Box::new(GymnasiumError::IoError(std::io::Error::other(
                 "injected parent-directory sync failure",
             ))),
+        }
+    }
+
+    /// Counting tensor values keeps `Vec<serde_json::Value>`'s verdict and error text for every
+    /// payload, including a number the scanner admits but `serde_json` refuses.
+    #[test]
+    fn json_array_length_matches_deserializing_the_values() {
+        for payload in [
+            "[]",
+            "[1, -2.5, true, null]",
+            r#"["a", [1, [2]], {"k": 3}]"#,
+            "[1e999]",
+            "[1, 1e999]",
+            "{}",
+            "1",
+            "[1,]",
+            "[1] [2]",
+        ] {
+            let counted = serde_json::from_str::<JsonArrayLen>(payload)
+                .map(|len| len.0)
+                .map_err(|error| error.to_string());
+            let values = serde_json::from_str::<Vec<serde_json::Value>>(payload)
+                .map(|values| values.len())
+                .map_err(|error| error.to_string());
+            assert_eq!(counted, values, "{payload}");
+        }
+    }
+
+    /// A JSON column holds exactly the text and nulls of `StringArray` built from one
+    /// `serde_json::to_string` per cell, and keeps `string_column`'s byte accounting.
+    #[test]
+    fn a_json_column_matches_a_string_array_of_serialized_cells() {
+        let cells = [
+            Some(vec![1.5_f64, -0.0]),
+            None,
+            Some(Vec::new()),
+            Some(vec![1e300]),
+        ];
+        let mut column = JsonColumn::new("info", cells.len(), ARROW_UTF8_MAX_COLUMN_BYTES);
+        let mut scratch = Vec::new();
+        for cell in &cells {
+            match cell {
+                Some(values) => column.push_json(values, &mut scratch).unwrap(),
+                None => column.push_null(),
+            }
+        }
+        let expected = cells
+            .iter()
+            .map(|cell| {
+                cell.as_ref()
+                    .map(|values| serde_json::to_string(values).unwrap())
+            })
+            .collect::<StringArray>();
+        assert_eq!(column.finish().unwrap().to_data(), expected.to_data());
+
+        // `"abc"` and `"de"` total 9 bytes: a 9-byte limit holds them and 8 refuses the column,
+        // but only at `finish`, after every cell has serialized.
+        for (max_bytes, fits) in [(9, true), (8, false)] {
+            let mut column = JsonColumn::new("info", 2, max_bytes);
+            column.push_json("abc", &mut scratch).unwrap();
+            column.push_json("de", &mut scratch).unwrap();
+            let error = column
+                .push_json(f64::NAN, &mut scratch)
+                .unwrap_err()
+                .to_string();
+            assert!(error.contains("Failed to serialize Arrow field"), "{error}");
+            match column.finish() {
+                Ok(array) => assert!(fits && array.len() == 2),
+                Err(error) => {
+                    assert!(!fits);
+                    assert!(
+                        error.to_string().contains("`info` column exceeds"),
+                        "{error}"
+                    );
+                }
+            }
         }
     }
 

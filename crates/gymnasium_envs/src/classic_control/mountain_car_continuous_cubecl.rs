@@ -202,19 +202,23 @@ fn pack_obs_mcc(state: &Array<f32>, out: &mut Array<f32>) {
 }
 
 /// Split the autoreset kernel's internal `done = goal || cap` signal into Gymnasium's public
-/// terminated/truncated channels without adding another storage buffer to that kernel, which
-/// already binds 10 arrays plus CubeCL's metadata buffer. The
+/// terminated/truncated channels, and pack the post-step observation, without adding storage
+/// buffers to that kernel, which already binds 10 arrays plus CubeCL's metadata buffer. The
 /// post-step state identifies a goal and the retained step counter identifies the cap. A goal on
 /// the capped step reports both, matching Gymnasium's TimeLimit, which sets `truncated` at the
 /// budget whatever the inner environment reported.
+///
+/// Packing here saves the step a separate `pack_obs_mcc` launch over the same lanes. The kernel
+/// binds 7 arrays plus the metadata buffer: 8 storage buffers, WebGPU's default per-stage limit.
 #[cube(launch)]
-fn classify_mcc_boundary(
+fn classify_and_pack_mcc(
     state: &Array<f32>,
     done: &Array<u32>,
     counters: &Array<u32>,
     params: &Array<f32>,
     out_terminated: &mut Array<u32>,
     out_truncated: &mut Array<u32>,
+    out_obs: &mut Array<f32>,
 ) {
     if ABSOLUTE_POS < done.len() {
         let idx = ABSOLUTE_POS;
@@ -244,6 +248,10 @@ fn classify_mcc_boundary(
             select(ended_at_goal == 1u32, capped, 1u32),
             0u32,
         );
+        // The observation IS the state: the same per-lane copy `pack_obs_mcc` makes, into the
+        // FRESH `[N, 2]` obs buffer.
+        out_obs[idx * 2] = position;
+        out_obs[idx * 2 + 1] = velocity;
     }
 }
 
@@ -397,7 +405,8 @@ impl WgpuResidentMountainCarContinuous {
 
     /// Launch one on-device autoreset step from an already-on-device `f32` action handle (`[N]`
     /// f32 bytes), advance the resident state + `done` in place, and return this transition's
-    /// reward/terminated/truncated/first device signals.
+    /// reward/terminated/truncated/first device signals plus its fresh packed `[N, 2]`
+    /// observation (a reset discards all of them).
     fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep> {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
@@ -433,14 +442,17 @@ impl WgpuResidentMountainCarContinuous {
             .core
             .finish_family_step(step, "MountainCarContinuous post-commit output boundary")?;
 
-        let classified =
-            catch_provider_panic("MountainCarContinuous boundary classification", || {
+        let finished = catch_provider_panic(
+            "MountainCarContinuous boundary classification and observation pack",
+            || {
                 let client = self.core.client();
+                let obs_dim = <Self as ResidentContinuousEnv>::OBS_DIM;
                 let out_terminated = client.empty(n * core::mem::size_of::<u32>());
                 let out_truncated = client.empty(n * core::mem::size_of::<u32>());
+                let out_obs = client.empty(n * obs_dim * core::mem::size_of::<f32>());
                 let (cubes, dim) = launch_dims(n as u32, MCC_CUBE_BLOCK);
                 unsafe {
-                    classify_mcc_boundary::launch::<WgpuRuntime>(
+                    classify_and_pack_mcc::launch::<WgpuRuntime>(
                         &client,
                         cubes,
                         dim,
@@ -453,6 +465,7 @@ impl WgpuResidentMountainCarContinuous {
                         ),
                         ArrayArg::from_raw_parts(out_terminated.clone(), n),
                         ArrayArg::from_raw_parts(out_truncated.clone(), n),
+                        ArrayArg::from_raw_parts(out_obs.clone(), n * obs_dim),
                     );
                 }
 
@@ -463,9 +476,10 @@ impl WgpuResidentMountainCarContinuous {
                 {
                     panic!("MountainCarContinuous classification failure injection");
                 }
-                Ok((out_terminated, out_truncated))
-            });
-        let (out_terminated, out_truncated) = match classified {
+                Ok((out_terminated, out_truncated, out_obs))
+            },
+        );
+        let (out_terminated, out_truncated, out_obs) = match finished {
             Ok(buffers) => buffers,
             Err(source) => {
                 return Err(self
@@ -473,7 +487,13 @@ impl WgpuResidentMountainCarContinuous {
                     .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source));
             }
         };
-        Ok(step.with_end_flags(out_terminated, out_truncated))
+        Ok(step
+            .with_end_flags(out_terminated, out_truncated)
+            .with_observation(
+                out_obs,
+                vec![n, <Self as ResidentContinuousEnv>::OBS_DIM],
+                gymnasium_core::DeviceDType::F32,
+            ))
     }
 
     /// The CURRENT resident state as one row-major `[N, 2]` device obs buffer
@@ -658,18 +678,7 @@ impl WgpuResidentMountainCarContinuous {
     ) -> GymnasiumResult<DeviceStep> {
         let result = catch_provider_panic(
             "MountainCarContinuous unchecked resident step launch",
-            || {
-                let step = self.launch_step_handle(action.into_handle())?;
-                let observation = self.obs_packed_handle().map_err(|source| {
-                    self.core
-                        .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)
-                })?;
-                Ok(step.with_observation(
-                    observation,
-                    vec![self.core.num_envs, Self::OBS_DIM],
-                    gymnasium_core::DeviceDType::F32,
-                ))
-            },
+            || self.launch_step_handle(action.into_handle()),
         );
         match result {
             Ok(step) => Ok(step),

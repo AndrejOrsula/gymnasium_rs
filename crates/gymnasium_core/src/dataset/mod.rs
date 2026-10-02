@@ -381,6 +381,9 @@ impl InfoFilter {
 
     #[must_use]
     pub fn filter(&self, info: &Info) -> Info {
+        if self.keeps_everything() {
+            return info.clone();
+        }
         info.iter()
             .filter_map(|(key, value)| {
                 let path = key.as_str();
@@ -388,6 +391,22 @@ impl InfoFilter {
                     .map(|value| (key.clone(), value))
             })
             .collect()
+    }
+
+    /// [`Self::filter`] for an info the caller owns: a filter that keeps everything returns it
+    /// unchanged instead of copying it.
+    pub(crate) fn filter_owned(&self, info: Info) -> Info {
+        if self.keeps_everything() {
+            info
+        } else {
+            self.filter(&info)
+        }
+    }
+
+    /// Whether no selector is set. Every path and kind is then allowed and every map is kept,
+    /// empty or not, so filtering is the identity.
+    fn keeps_everything(&self) -> bool {
+        self.key_paths.is_none() && self.value_kinds.is_none()
     }
 
     fn filter_value(&self, path: &str, value: &InfoValue) -> Option<InfoValue> {
@@ -400,7 +419,12 @@ impl InfoFilter {
                 let filtered = values
                     .iter()
                     .filter_map(|(key, value)| {
-                        let child_path = format!("{path}.{key}");
+                        // Only a key selector reads paths, so skip building them without one.
+                        let child_path = if self.key_paths.is_some() {
+                            format!("{path}.{key}")
+                        } else {
+                            String::new()
+                        };
                         self.filter_value(&child_path, value)
                             .map(|value| (key.clone(), value))
                     })

@@ -88,8 +88,9 @@ impl super::resident::ResidentSceneEnv for WgpuResidentCartPole {
 use super::resident::ResidentFailureStage;
 #[cfg(feature = "cubecl-wgpu")]
 use super::resident::{
-    ActionValidationSpec, ResidentCore, check_resident_params, hash_draw, read_device_values,
-    resident_lease, runtime_client, validate_buffer_bytes, validate_device_discrete_action_buffer,
+    ActionValidationSpec, DeviceRead, ResidentCore, check_resident_params, hash_draw,
+    read_device_bytes_batch, read_device_values, resident_lease, runtime_client,
+    validate_buffer_bytes, validate_device_discrete_action_buffer,
     validate_device_discrete_action_buffer_async, validate_host_discrete_action_row,
     validate_host_discrete_action_rows,
 };
@@ -845,18 +846,19 @@ impl WgpuPhysics {
             );
         }
 
-        let widen = |h| -> Vec<f64> {
-            f32::from_bytes(&client.read_one_unchecked(h))
-                .iter()
-                .map(|&x| x as f64)
-                .collect()
+        let widen = |bytes: &[u8]| -> Vec<f64> {
+            f32::from_bytes(bytes).iter().map(|&x| x as f64).collect()
         };
-        (
-            widen(o_x),
-            widen(o_x_dot),
-            widen(o_theta),
-            widen(o_theta_dot),
-        )
+        // One provider read stages all four columns behind a single host wait. Like the
+        // per-column `read_one_unchecked` it replaces, it panics on a provider failure.
+        let columns = client.read(vec![o_x, o_x_dot, o_theta, o_theta_dot]);
+        let [x, x_dot, theta, theta_dot] = columns.as_slice() else {
+            panic!(
+                "CubeCL returned {} CartPole physics columns, expected 4",
+                columns.len()
+            );
+        };
+        (widen(x), widen(x_dot), widen(theta), widen(theta_dot))
     }
 }
 
@@ -1839,8 +1841,9 @@ impl WgpuResidentCartPole {
         let k = actions.len();
         // Each launch keeps its packed-state + reward + term + first buffers device-resident; they
         // stay alive (the state via the retained clone, the rest via the `DeviceStep`) until the
-        // readback phase below, so device memory scales with K. The phase performs one checked
-        // read per retained observation/signal buffer; it is not a single provider synchronization.
+        // readback phase below, so device memory scales with K. The phase reads every retained
+        // observation/signal buffer in ONE checked provider read (one host synchronization per
+        // rollout), which stages all 4·K buffers at once.
         let mut handles: Vec<(Handle, DeviceStep)> = Vec::with_capacity(k);
         for row in actions {
             let step = self.launch_step(row)?;
@@ -1851,45 +1854,60 @@ impl WgpuResidentCartPole {
         let result = catch_provider_panic("CartPole rollout readback", || {
             let client = self.core.client();
             let n = self.core.num_envs;
+            let d = Self::OBS_DIM;
+            let observation_len = n.checked_mul(d).ok_or_else(|| {
+                GymnasiumError::ValueError(
+                    "resident CartPole observation length overflows".to_string(),
+                )
+            })?;
+            // Per step, in this order: packed state, termination, reward, first.
+            const READS_PER_STEP: usize = 4;
+            let mut reads = Vec::with_capacity(k * READS_PER_STEP);
+            for (out_state, step) in handles {
+                reads.push(DeviceRead::new::<f32>(
+                    out_state,
+                    observation_len,
+                    "CartPole rollout observation",
+                )?);
+                reads.push(DeviceRead::new::<u32>(
+                    step.terminated,
+                    n,
+                    "CartPole rollout termination",
+                )?);
+                reads.push(DeviceRead::new::<f32>(
+                    step.reward,
+                    n,
+                    "CartPole rollout reward",
+                )?);
+                reads.push(DeviceRead::new::<u32>(
+                    step.first,
+                    n,
+                    "CartPole rollout first",
+                )?);
+            }
+            let bytes = read_device_bytes_batch(&client, reads, "CartPole rollout")?;
             let mut observations = Vec::with_capacity(k);
             let mut rewards = Vec::with_capacity(k);
             let mut terminated = Vec::with_capacity(k);
             let mut truncated = Vec::with_capacity(k);
             let mut first = Vec::with_capacity(k);
-            let d = Self::OBS_DIM;
-            for (out_state, step) in handles {
-                // `out_state` is packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
-                let s = read_device_values::<f32>(
-                    &client,
-                    out_state,
-                    n.checked_mul(d).ok_or_else(|| {
-                        GymnasiumError::ValueError(
-                            "resident CartPole observation length overflows".to_string(),
-                        )
-                    })?,
-                    "CartPole rollout observation",
-                )?;
-                let term = read_device_values::<u32>(
-                    &client,
-                    step.terminated,
-                    n,
-                    "CartPole rollout termination",
-                )?;
-                let rew =
-                    read_device_values::<f32>(&client, step.reward, n, "CartPole rollout reward")?;
-                let fst =
-                    read_device_values::<u32>(&client, step.first, n, "CartPole rollout first")?;
+            for step_bytes in bytes.chunks_exact(READS_PER_STEP) {
+                let [s, term, rew, fst] = step_bytes else {
+                    unreachable!("chunks_exact yields {READS_PER_STEP} buffers per step");
+                };
+                // `s` is packed `[N, OBS_DIM]` lane-major: lane `i`'s dims at `[i*OBS_DIM + d]`.
+                let s = f32::from_bytes(s);
                 observations.push(
                     (0..n)
                         .map(|i| [s[i * d], s[i * d + 1], s[i * d + 2], s[i * d + 3]])
                         .collect(),
                 );
-                rewards.push(rew);
-                terminated.push(term.iter().map(|&t| t == 1).collect());
+                rewards.push(f32::from_bytes(rew).to_vec());
+                terminated.push(u32::from_bytes(term).iter().map(|&t| t == 1).collect());
                 // Bare CartPole has no time-limit signal. Synthesize its contractually false
                 // truncation row instead of reading the immutable zero device buffer back.
                 truncated.push(vec![false; n]);
-                first.push(fst.iter().map(|&f| f == 1).collect());
+                first.push(u32::from_bytes(fst).iter().map(|&f| f == 1).collect());
             }
             Ok(ResidentRollout {
                 observations,

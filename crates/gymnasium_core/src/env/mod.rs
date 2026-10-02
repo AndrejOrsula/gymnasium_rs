@@ -350,13 +350,11 @@ impl ResetOptions {
         params::NativeResetRequest::decode_reserved(self.seed, &self.info)
     }
 
-    pub(crate) fn without_reserved_params(&self) -> Self {
-        let mut info = self.info.clone();
-        info.remove(params::PARAMS_KEY);
-        Self {
-            seed: self.seed,
-            info,
-        }
+    /// Drop the reserved parameter map once its level has been installed. Callers own the
+    /// options they forward, so the map is edited in place rather than copied.
+    pub(crate) fn without_reserved_params(mut self) -> Self {
+        self.info.remove(params::PARAMS_KEY);
+        self
     }
 
     /// Return whether this value requests the ordinary no-options reset behavior.

@@ -327,3 +327,66 @@ fn batch_space_unbounded_like_delegates_to_the_single_space() {
     let discrete_batch = BatchSpace::new::<usize, Act>(DiscreteSpace::new(2).unwrap(), 4).unwrap();
     assert!(Space::<usize, Act>::unbounded_like(&discrete_batch).is_none());
 }
+
+/// Check every lane layout of a three-worker batch over `single`: the borrowed per-lane fast
+/// path must name the same offending lane, and the single space's run check must agree with
+/// its tensor check on both runs.
+fn assert_batched_lanes<A, S>(single: S, valid: &[A], invalid: &[A])
+where
+    A: gymnasium_core::backend::DType + Clone,
+    Array<A, IxDyn>: TensorLike<A>,
+    S: Space<A, Array<A, IxDyn>>,
+{
+    const NUM_ENVS: usize = 3;
+    let single_shape = single.shape().to_vec();
+    for run in [valid, invalid] {
+        let tensor = Array::from_shape_vec(IxDyn(&single_shape), run.to_vec()).unwrap();
+        assert_eq!(
+            single.check_batched_values(run).is_valid(),
+            single.check(&tensor).is_valid(),
+            "run check must agree with the tensor check"
+        );
+    }
+    assert!(single.check_batched_values(valid).is_valid());
+
+    let batch = BatchSpace::new::<A, Array<A, IxDyn>>(single, NUM_ENVS).unwrap();
+    let batch_shape = [&[NUM_ENVS][..], &single_shape].concat();
+    let batch_of = |bad_lane: Option<usize>| {
+        let values = (0..NUM_ENVS)
+            .flat_map(|lane| {
+                if Some(lane) == bad_lane {
+                    invalid.to_vec()
+                } else {
+                    valid.to_vec()
+                }
+            })
+            .collect();
+        Array::from_shape_vec(IxDyn(&batch_shape), values).unwrap()
+    };
+    // Precondition: the batch really takes the borrowed per-lane path.
+    assert!(batch_of(None).with_host_read(|_| ()).unwrap().is_some());
+    assert!(Space::<A, Array<A, IxDyn>>::check(&batch, &batch_of(None)).is_valid());
+    for bad_lane in 0..NUM_ENVS {
+        assert_eq!(
+            Space::<A, Array<A, IxDyn>>::check(&batch, &batch_of(Some(bad_lane))).issue(),
+            Some(&SpaceCheckIssue::InvalidValue { index: bad_lane }),
+        );
+    }
+}
+
+#[test]
+fn batch_space_names_the_offending_lane_for_discrete_spaces() {
+    use gymnasium_core::space::{MultiBinarySpace, MultiDiscreteSpace};
+
+    assert_batched_lanes(DiscreteSpace::new_at(2, 3).unwrap(), &[4_usize], &[5]);
+    assert_batched_lanes(DiscreteSpace::new_at(2, 3).unwrap(), &[2_usize], &[1]);
+    let multi_discrete =
+        MultiDiscreteSpace::new_at_with_shape(vec![2], vec![3_usize, 2], vec![1, 5]).unwrap();
+    assert_batched_lanes(multi_discrete.clone(), &[3, 6], &[3, 7]);
+    assert_batched_lanes(multi_discrete, &[1, 5], &[0, 5]);
+    assert_batched_lanes(
+        MultiBinarySpace::new(vec![2, 2]).unwrap(),
+        &[0_u8, 1, 1, 0],
+        &[0, 1, 2, 0],
+    );
+}

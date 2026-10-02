@@ -345,26 +345,31 @@ impl<P: EnvParams> ParamSampler<P> {
     /// Retrying a rejected draw with the same distribution and RNG repeats the rejection;
     /// callers must change the request or deliberately choose another stream position.
     pub fn sample(&self, base: &P, rng: &mut SamplerRng) -> Result<P> {
+        let mut staged = SamplerRng::deserialize_state(&rng.serialize_state());
+        let params = self.sample_staged(base, &mut staged)?;
+        *rng = staged;
+        Ok(params)
+    }
+
+    /// [`Self::sample`] without its own staging copy: `rng` advances in place even when the
+    /// draw is rejected. Only for callers that already draw from a staged stream and discard it
+    /// on any error, so the published stream matches [`Self::sample`] exactly.
+    pub(crate) fn sample_staged(&self, base: &P, rng: &mut SamplerRng) -> Result<P> {
         // Admit every distribution before any field consumes randomness.
         for (_, distribution) in &self.entries {
             distribution.validate_distribution()?;
         }
-        let mut staged = SamplerRng::deserialize_state(&rng.serialize_state());
         let result = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
             let mut values = base.to_values();
             for (index, distribution) in &self.entries {
-                values[*index] = distribution.draw(&mut staged)?;
+                values[*index] = distribution.draw(rng)?;
             }
             // Per-field domains, then the owner's cross-field rule. A rejection is an error: a
             // sampler that repaired the draw would hand back a level nobody asked for.
             P::from_values_checked(&values)
         }));
         match result {
-            Ok(Ok(params)) => {
-                *rng = staged;
-                Ok(params)
-            }
-            Ok(Err(error)) => Err(error),
+            Ok(result) => result,
             Err(_) => Err(GymnasiumError::ValueError(
                 "parameter distribution callback panicked".to_string(),
             )),

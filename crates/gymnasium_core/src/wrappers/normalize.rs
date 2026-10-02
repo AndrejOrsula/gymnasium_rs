@@ -45,6 +45,11 @@ pub struct NormalizeObservation<E: Env> {
     count: u64,
     epsilon: f64,
     update_running_mean: bool,
+    /// Reused scratch, never part of the state: the widened sample and the buffers the next
+    /// staged update is copied into. A commit swaps the outgoing statistics back in here.
+    sample_buffer: Vec<f64>,
+    spare_mean: Vec<f64>,
+    spare_m2: Vec<f64>,
     marker: PhantomData<fn() -> E>,
 }
 
@@ -75,6 +80,9 @@ impl<E: Env> NormalizeObservation<E> {
             count: 0,
             epsilon: 1e-8,
             update_running_mean: true,
+            sample_buffer: Vec::new(),
+            spare_mean: Vec::new(),
+            spare_m2: Vec::new(),
             marker: PhantomData,
         }
     }
@@ -236,8 +244,9 @@ where
     /// The staged statistics are deliberately NOT installed here: the caller commits them only
     /// once the normalized values have actually reached the backend, so an export/import error
     /// cannot advance wrapper state without changing the observation.
-    fn stage_and_normalize(&self, values: &mut [E::DType]) -> Result<RunningMeanStd> {
-        let mut sample = Vec::with_capacity(values.len());
+    fn stage_and_normalize(&mut self, values: &mut [E::DType]) -> Result<RunningMeanStd> {
+        let sample = &mut self.sample_buffer;
+        sample.clear();
         for (index, value) in values.iter().enumerate() {
             if !value.is_finite() {
                 return Err(GymnasiumError::ValueError(format!(
@@ -258,11 +267,15 @@ where
         }
 
         // These parts are only ever written from an already validated estimator
-        // (`set_state` and `commit`), so the staging copy does not re-prove them.
-        let mut staged =
-            RunningMeanStd::from_validated_parts(self.mean.clone(), self.m2.clone(), self.count);
-        staged.update(&sample)?;
-        staged.normalize_in_place(&mut sample, self.epsilon)?;
+        // (`set_state` and `commit`), so the staging copy does not re-prove them. The copy
+        // refills the spare buffers instead of allocating new ones.
+        let mut mean = std::mem::take(&mut self.spare_mean);
+        mean.clone_from(&self.mean);
+        let mut m2 = std::mem::take(&mut self.spare_m2);
+        m2.clone_from(&self.m2);
+        let mut staged = RunningMeanStd::from_validated_parts(mean, m2, self.count);
+        staged.update(sample)?;
+        staged.normalize_in_place(sample, self.epsilon)?;
 
         for (index, normalized) in sample.iter().enumerate() {
             let converted = num_traits::cast::<f64, E::DType>(*normalized).ok_or_else(|| {
@@ -280,19 +293,20 @@ where
         // The validation pass above proves every pure f64-to-dtype cast before any borrowed
         // backend storage is touched. Repeating the same deterministic cast now avoids a full
         // converted-values staging allocation while preserving all-or-nothing mutation.
-        for (index, normalized) in sample.into_iter().enumerate() {
-            values[index] = num_traits::cast::<f64, E::DType>(normalized)
+        for (index, normalized) in sample.iter().enumerate() {
+            values[index] = num_traits::cast::<f64, E::DType>(*normalized)
                 .expect("normalized value cast was validated in the preceding pass");
         }
 
         Ok(staged)
     }
 
-    /// Installs previously staged statistics by consuming their owned buffers.
+    /// Installs previously staged statistics by consuming their owned buffers, keeping the
+    /// outgoing ones as the next update's staging buffers.
     fn commit(&mut self, staged: RunningMeanStd) {
         let (mean, m2, count) = staged.into_parts();
-        self.mean = mean;
-        self.m2 = m2;
+        self.spare_mean = std::mem::replace(&mut self.mean, mean);
+        self.spare_m2 = std::mem::replace(&mut self.m2, m2);
         self.count = count;
     }
 
@@ -671,6 +685,45 @@ mod tests {
                 count: 0,
             }
         );
+    }
+
+    /// The staging buffers are reused across steps; a refused observation between ordinary ones
+    /// must leave no trace in the statistics or in later outputs.
+    #[cfg(feature = "ndarray")]
+    #[test]
+    fn refused_observation_between_updates_matches_an_uninterrupted_run() {
+        let env = TestEnv::<ArrayF32>::new(TestEnvConfig).expect("env construction");
+        let mut interrupted = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+        let mut reference = NormalizeObservation::<TestEnv<ArrayF32>>::new();
+        let inputs = [
+            vec![1.0, -2.0],
+            vec![3.0, 4.0],
+            vec![-1.5, 0.5],
+            vec![2.0, -3.0],
+        ];
+
+        for (step, values) in inputs.into_iter().enumerate() {
+            if step == 2 {
+                let state_before = interrupted.state();
+                interrupted
+                    .wrap_observation(&env, &mut array(vec![5.0, f32::NAN]))
+                    .expect_err("a NaN observation must be rejected");
+                assert_eq!(interrupted.state(), state_before);
+            }
+            let mut interrupted_values = array(values.clone());
+            let mut reference_values = array(values);
+            interrupted
+                .wrap_observation(&env, &mut interrupted_values)
+                .expect("observation must normalize successfully");
+            reference
+                .wrap_observation(&env, &mut reference_values)
+                .expect("observation must normalize successfully");
+            assert_eq!(
+                interrupted_values.mapv(f32::to_bits),
+                reference_values.mapv(f32::to_bits)
+            );
+            assert_eq!(interrupted.state(), reference.state());
+        }
     }
 
     #[cfg(feature = "ndarray")]

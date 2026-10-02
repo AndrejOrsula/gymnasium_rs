@@ -80,17 +80,20 @@ impl FlappyState {
     /// elsewhere, under exactly the tests `render_flappy` applies per pixel.
     #[must_use]
     pub fn pixels(self, params: &FlappyParams) -> Vec<f32> {
+        // Each test reads only its pixel's row or only its column, so evaluate the column tests
+        // once per frame and the row tests once per row.
+        let bird_col: [bool; FRAME] =
+            std::array::from_fn(|col| (col as f64 - BIRD_COLUMN).abs() < BIRD_HALF_EXTENT);
+        let pipe_col: [bool; FRAME] =
+            std::array::from_fn(|col| (col as f64 - self.pipe_x).abs() < PIPE_HALF_WIDTH);
         let mut frame = vec![0.0; FRAME * FRAME];
         for (row, line) in frame.chunks_exact_mut(FRAME).enumerate() {
             let r = row as f64;
             let in_gap = r >= self.gap_y - params.gap_half_height
                 && r <= self.gap_y + params.gap_half_height;
-            for (col, pixel) in line.iter_mut().enumerate() {
-                let c = col as f64;
-                let bird = (c - BIRD_COLUMN).abs() < BIRD_HALF_EXTENT
-                    && (r - self.bird_y).abs() < BIRD_HALF_EXTENT;
-                let pipe = !in_gap && (c - self.pipe_x).abs() < PIPE_HALF_WIDTH;
-                if bird || pipe {
+            let bird_row = (r - self.bird_y).abs() < BIRD_HALF_EXTENT;
+            for ((pixel, bird), pipe) in line.iter_mut().zip(bird_col).zip(pipe_col) {
+                if (bird && bird_row) || (pipe && !in_gap) {
                     *pixel = 1.0;
                 }
             }
@@ -358,7 +361,8 @@ impl Env for FlappyEnv {
             self.rng = seeded_rng(Some(seed));
         }
         if request.params.is_some() {
-            self.set_params(params)?;
+            // Validated above with the candidate, against these same current parameters.
+            self.cfg.params = params;
         }
         self.reset_core_with(pinned, request.tag)
     }

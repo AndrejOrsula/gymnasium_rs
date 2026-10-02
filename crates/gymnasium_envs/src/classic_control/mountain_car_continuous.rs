@@ -415,7 +415,8 @@ impl Env for MountainCarContinuousEnv {
             self.rng = seeded_rng(Some(seed));
         }
         if request.params.is_some() {
-            self.set_params(params)?;
+            // Validated above with the candidate, against these same current parameters.
+            self.cfg.params = params;
         }
         self.reset_core_with(pinned, request.tag)
     }

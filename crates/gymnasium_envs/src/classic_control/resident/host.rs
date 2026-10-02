@@ -1,13 +1,15 @@
 //! PRIVATE host-summary owner for the resident area: the one checked device→host readback door.
 //! Every host-side summary of resident device values — rollout observation/signal readbacks
 //! (e.g. `WgpuResidentCartPole::step_k`'s `ResidentRollout`) and the lease validators'
-//! validity-flag reads — routes through [`read_device_values`], which contains provider panics
-//! and rejects byte-extent mismatches instead of reinterpreting short reads.
+//! validity-flag reads — routes through [`read_device_values`] or, for many handles in one
+//! provider read, [`read_device_bytes_batch`]. Both contain provider panics and reject
+//! byte-extent mismatches instead of reinterpreting short reads.
 
 use core::fmt::Display;
 use core::future::Future;
 use core::pin::Pin;
 use core::task::{Context, Poll};
+use cubecl::bytes::Bytes;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
@@ -19,6 +21,32 @@ use super::runtime::catch_provider_panic;
 
 fn provider_read_error<E: Display>(label: &str, error: E) -> GymnasiumError {
     GymnasiumError::DependencyError(format!("CubeCL/WGPU {label} read failed: {error}"))
+}
+
+/// The byte extent of `expected_len` values of `T`, rejecting an overflowing count.
+fn expected_byte_len<T: CubeElement>(expected_len: usize, label: &str) -> GymnasiumResult<usize> {
+    expected_len
+        .checked_mul(core::mem::size_of::<T>())
+        .ok_or_else(|| {
+            GymnasiumError::ValueError(format!(
+                "resident {label} read length {expected_len} overflows byte count"
+            ))
+        })
+}
+
+/// Reject a provider read whose byte extent differs from the requested one.
+fn check_read_extent(
+    actual_bytes: usize,
+    expected_bytes: usize,
+    label: &str,
+) -> GymnasiumResult<()> {
+    if actual_bytes == expected_bytes {
+        Ok(())
+    } else {
+        Err(GymnasiumError::DependencyError(format!(
+            "CubeCL/WGPU {label} read returned {actual_bytes} bytes, expected {expected_bytes}"
+        )))
+    }
 }
 
 /// Read `expected_len` typed values from a resident device handle back to the host, as a typed
@@ -34,20 +62,70 @@ pub(crate) fn read_device_values<T: CubeElement>(
         let bytes = client
             .read_one(handle)
             .map_err(|error| provider_read_error(label, error))?;
-        let expected_bytes = expected_len
-            .checked_mul(core::mem::size_of::<T>())
-            .ok_or_else(|| {
-                GymnasiumError::ValueError(format!(
-                    "resident {label} read length {expected_len} overflows byte count"
-                ))
-            })?;
-        if bytes.len() != expected_bytes {
+        let expected_bytes = expected_byte_len::<T>(expected_len, label)?;
+        check_read_extent(bytes.len(), expected_bytes, label)?;
+        Ok(T::from_bytes(&bytes).to_vec())
+    })
+}
+
+/// One handle of a [`read_device_bytes_batch`] call: the values it must hold and the label its
+/// own errors carry.
+pub(crate) struct DeviceRead<'a> {
+    handle: Handle,
+    expected_bytes: usize,
+    label: &'a str,
+}
+
+impl<'a> DeviceRead<'a> {
+    /// Request `expected_len` values of `T` from `handle`. The byte count is checked here exactly
+    /// as [`read_device_values`] checks it, so an overflowing request never reaches the provider.
+    pub(crate) fn new<T: CubeElement>(
+        handle: Handle,
+        expected_len: usize,
+        label: &'a str,
+    ) -> GymnasiumResult<Self> {
+        Ok(Self {
+            handle,
+            expected_bytes: expected_byte_len::<T>(expected_len, label)?,
+            label,
+        })
+    }
+}
+
+/// Read many resident device handles back to the host in ONE provider read: CubeCL 0.10's
+/// `read_async` copies every handle into staging, flushes once and waits once, so a host summary
+/// over several buffers pays one synchronization instead of one per buffer.
+///
+/// Returns each handle's bytes in request order; the caller reinterprets entry `i` with the `T`
+/// it requested in `reads[i]`. Every extent is checked against its request — with that request's
+/// label and [`read_device_values`]'s message — before any bytes are returned. A provider error
+/// or panic carries `label`, since it belongs to the whole read. An empty batch submits nothing.
+pub(crate) fn read_device_bytes_batch(
+    client: &ComputeClient<WgpuRuntime>,
+    reads: Vec<DeviceRead<'_>>,
+    label: &str,
+) -> GymnasiumResult<Vec<Bytes>> {
+    if reads.is_empty() {
+        return Ok(Vec::new());
+    }
+    catch_provider_panic(label, || {
+        let (handles, extents): (Vec<_>, Vec<_>) = reads
+            .into_iter()
+            .map(|read| (read.handle, (read.expected_bytes, read.label)))
+            .unzip();
+        let results = cubecl::reader::read_sync(client.read_async(handles))
+            .map_err(|error| provider_read_error(label, error))?;
+        if results.len() != extents.len() {
             return Err(GymnasiumError::DependencyError(format!(
-                "CubeCL/WGPU {label} read returned {} bytes, expected {expected_bytes}",
-                bytes.len()
+                "CubeCL/WGPU {label} read returned {} result buffers, expected {}",
+                results.len(),
+                extents.len()
             )));
         }
-        Ok(T::from_bytes(&bytes).to_vec())
+        for (bytes, &(expected_bytes, read_label)) in results.iter().zip(&extents) {
+            check_read_extent(bytes.len(), expected_bytes, read_label)?;
+        }
+        Ok(results)
     })
 }
 
@@ -220,13 +298,7 @@ pub(crate) async fn read_device_values_async<T: CubeElement>(
     label: &'static str,
     provider_failed: Arc<AtomicBool>,
 ) -> GymnasiumResult<Vec<T>> {
-    let expected_bytes = expected_len
-        .checked_mul(core::mem::size_of::<T>())
-        .ok_or_else(|| {
-            GymnasiumError::ValueError(format!(
-                "resident {label} read length {expected_len} overflows byte count"
-            ))
-        })?;
+    let expected_bytes = expected_byte_len::<T>(expected_len, label)?;
 
     let owned_client = client.clone();
     let provider_label = label;
@@ -242,12 +314,7 @@ pub(crate) async fn read_device_values_async<T: CubeElement>(
             )));
         }
         let bytes = results.pop().expect("one read result checked above");
-        if bytes.len() != expected_bytes {
-            return Err(GymnasiumError::DependencyError(format!(
-                "CubeCL/WGPU {provider_label} read returned {} bytes, expected {expected_bytes}",
-                bytes.len()
-            )));
-        }
+        check_read_extent(bytes.len(), expected_bytes, provider_label)?;
         Ok(T::from_bytes(&bytes).to_vec())
     };
     ReadDrainGuard::new(ObserveProviderRead::new(
@@ -641,5 +708,83 @@ mod tests {
             assert_eq!(polls.load(Ordering::SeqCst), 2);
             assert!(receiver.try_recv().is_err());
         }
+    }
+
+    /// The batched reader returns exactly what one read per handle returns, in request order, and
+    /// reports a malformed extent with the same typed error and message as the single reader.
+    #[test]
+    fn batched_read_matches_individual_reads_and_their_errors() {
+        use super::super::runtime::runtime_client;
+        use super::{DeviceRead, read_device_bytes_batch, read_device_values};
+        use cubecl::prelude::*;
+
+        let client = runtime_client(&Default::default());
+        let state = [1.5f32, -0.0, f32::MIN_POSITIVE, 3.25e7, -2.5, 0.1];
+        let flags = [0u32, 1, 7, u32::MAX];
+        let state_h = client.create_from_slice(f32::as_bytes(&state));
+        let flags_h = client.create_from_slice(u32::as_bytes(&flags));
+
+        let batch = read_device_bytes_batch(
+            &client,
+            vec![
+                DeviceRead::new::<f32>(state_h.clone(), state.len(), "fake state")
+                    .expect("state request"),
+                DeviceRead::new::<u32>(flags_h.clone(), flags.len(), "fake flags")
+                    .expect("flags request"),
+                DeviceRead::new::<f32>(state_h.clone(), state.len(), "fake state again")
+                    .expect("repeated state request"),
+            ],
+            "fake batch",
+        )
+        .expect("batched read");
+        assert_eq!(batch.len(), 3);
+        let single_state = read_device_values::<f32>(&client, state_h.clone(), 6, "fake state")
+            .expect("single state read");
+        let single_flags = read_device_values::<u32>(&client, flags_h.clone(), 4, "fake flags")
+            .expect("single flags read");
+        let bits = |values: &[f32]| values.iter().map(|v| v.to_bits()).collect::<Vec<_>>();
+        assert_eq!(bits(f32::from_bytes(&batch[0])), bits(&single_state));
+        assert_eq!(bits(&single_state), bits(&state));
+        assert_eq!(u32::from_bytes(&batch[1]), single_flags.as_slice());
+        assert_eq!(single_flags, flags);
+        assert_eq!(bits(f32::from_bytes(&batch[2])), bits(&single_state));
+
+        // A wrong expected length on any handle fails the whole batch with that handle's message.
+        let single_error = read_device_values::<u32>(&client, flags_h.clone(), 5, "fake flags")
+            .expect_err("single read rejects a wrong extent");
+        let batch_error = read_device_bytes_batch(
+            &client,
+            vec![
+                DeviceRead::new::<f32>(state_h.clone(), state.len(), "fake state")
+                    .expect("state request"),
+                DeviceRead::new::<u32>(flags_h.clone(), 5, "fake flags").expect("flags request"),
+            ],
+            "fake batch",
+        )
+        .expect_err("batched read rejects a wrong extent");
+        assert!(matches!(single_error, GymnasiumError::DependencyError(_)));
+        assert!(matches!(batch_error, GymnasiumError::DependencyError(_)));
+        assert_eq!(batch_error.to_string(), single_error.to_string());
+        assert_eq!(
+            single_error.to_string(),
+            "Dependency error: CubeCL/WGPU fake flags read returned 16 bytes, expected 20"
+        );
+
+        // An overflowing request is rejected before the provider sees it, as the single read does.
+        let single_overflow =
+            read_device_values::<f32>(&client, state_h.clone(), usize::MAX, "big")
+                .expect_err("single read rejects an overflowing extent");
+        let Err(batch_overflow) = DeviceRead::new::<f32>(state_h, usize::MAX, "big") else {
+            panic!("batched request rejects an overflowing extent");
+        };
+        assert!(matches!(single_overflow, GymnasiumError::ValueError(_)));
+        assert!(matches!(batch_overflow, GymnasiumError::ValueError(_)));
+        assert_eq!(batch_overflow.to_string(), single_overflow.to_string());
+
+        assert!(
+            read_device_bytes_batch(&client, Vec::new(), "empty batch")
+                .expect("empty batch")
+                .is_empty()
+        );
     }
 }

@@ -77,6 +77,11 @@ pub struct VectorNormalizeObservation<V: VectorEnv> {
     /// The mask of the reset whose observations come next. A partial reset returns the cached
     /// observations of the lanes it kept, which were counted when first observed.
     reset_mask: Option<Vec<bool>>,
+    /// Reused scratch, never part of the state: the widened batch and the estimator the next
+    /// staged update is copied into. Installing an update swaps the outgoing statistics back in
+    /// here.
+    batch_buffer: Vec<f64>,
+    spare_stats: RunningMeanStd,
     marker: PhantomData<fn() -> V>,
 }
 
@@ -89,6 +94,8 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
             epsilon: 1e-8,
             update_running_mean: true,
             reset_mask: None,
+            batch_buffer: Vec::new(),
+            spare_stats: RunningMeanStd::new(),
             marker: PhantomData,
         }
     }
@@ -268,12 +275,13 @@ where
     /// the caller only after an owned fallback has been replaced successfully (or immediately
     /// after this helper returns through the borrowed-write path).
     fn normalize_updating_values(
-        &self,
+        &mut self,
         num_envs: usize,
         values: &mut [V::DType],
         pass: &Pass<'_>,
     ) -> Result<(bool, Option<RunningMeanStd>)> {
-        let mut staged_values = Vec::with_capacity(values.len());
+        let staged_values = &mut self.batch_buffer;
+        staged_values.clear();
         for (index, value) in values.iter().enumerate() {
             if !value.is_finite() {
                 return Err(GymnasiumError::ValueError(format!(
@@ -315,11 +323,13 @@ where
             return Ok((false, None));
         }
 
-        // The primary pass stages the update on a copy of the running statistics. The
-        // final-observation pass is transform-only and pays no statistics clone.
+        // The primary pass stages the update on a copy of the running statistics, refilling
+        // the spare estimator's buffers. The final-observation pass is transform-only and pays
+        // no statistics copy.
         let staged = match pass {
             Pass::Primary(update_mask) => {
-                let mut staged = self.stats.clone();
+                let mut staged = std::mem::take(&mut self.spare_stats);
+                staged.clone_from(&self.stats);
                 // Every counted worker row updates the shared estimator before any row is
                 // normalized, so all lanes of one batch are normalized with the same statistics.
                 for (worker_index, row) in staged_values.chunks(row_len).enumerate() {
@@ -402,7 +412,7 @@ where
         {
             let (_, staged) = outcome?;
             if let Some(staged) = staged {
-                self.stats = staged;
+                self.install(staged);
             }
             return Ok(());
         }
@@ -413,9 +423,15 @@ where
             observations.replace_from_vec(values)?;
         }
         if let Some(staged) = staged {
-            self.stats = staged;
+            self.install(staged);
         }
         Ok(())
+    }
+
+    /// Installs previously staged statistics, keeping the outgoing estimator as the next
+    /// update's staging buffers.
+    fn install(&mut self, staged: RunningMeanStd) {
+        self.spare_stats = std::mem::replace(&mut self.stats, staged);
     }
 
     fn frozen_normalize_values(
@@ -881,6 +897,50 @@ mod tests {
         assert!(matches!(error, GymnasiumError::ValueError(_)));
         assert_eq!(flat(&observations), values_before);
         assert_eq!(wrapper.state(), state_before);
+    }
+
+    /// The staging buffers are reused across batches; a refused batch and a transform-only
+    /// final pass between ordinary batches must leave no trace in later statistics or outputs.
+    #[test]
+    fn refused_batch_between_updates_matches_an_uninterrupted_run() {
+        let env = probe_env(2);
+        let mut interrupted = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+        let mut reference = VectorNormalizeObservation::<ProbeVectorEnv>::new();
+        let inputs = [
+            vec![1.0, -2.0, 3.0, 4.0],
+            vec![-1.5, 0.5, 2.0, -3.0],
+            vec![7.0, 1.0, -4.0, 0.25],
+        ];
+
+        for (step, values) in inputs.into_iter().enumerate() {
+            if step == 1 {
+                let state_before = interrupted.state();
+                interrupted
+                    .wrap_batched_observation(&env, &mut batch(2, vec![5.0, 1.0, f32::NAN, 2.0]))
+                    .expect_err("a non-finite batch must be rejected");
+                interrupted
+                    .wrap_final_observations(
+                        &env,
+                        &mut batch(2, vec![9.0, 8.0, 7.0, 6.0]),
+                        &[true, false],
+                    )
+                    .expect("final batch must normalize");
+                assert_eq!(interrupted.state(), state_before);
+            }
+            let mut interrupted_values = batch(2, values.clone());
+            let mut reference_values = batch(2, values);
+            interrupted
+                .wrap_batched_observation(&env, &mut interrupted_values)
+                .expect("batch must normalize");
+            reference
+                .wrap_batched_observation(&env, &mut reference_values)
+                .expect("batch must normalize");
+            assert_eq!(
+                interrupted_values.mapv(f32::to_bits),
+                reference_values.mapv(f32::to_bits)
+            );
+            assert_eq!(interrupted.state(), reference.state());
+        }
     }
 
     #[test]
