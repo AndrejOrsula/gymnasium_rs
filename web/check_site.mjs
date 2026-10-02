@@ -243,10 +243,12 @@ try {
     const input = document.getElementById("lab-lanes");
     return [input.type, input.min, input.max, input.value, document.getElementById("lab-lanes-out").textContent, input.getAttribute("aria-valuetext")];
   });
+  const variation = await page.evaluate(() => [window.__lab.appliedSpread, document.getElementById("lab-spread").value, document.getElementById("lab-spread-out").textContent]);
   check(
-    "the lab opens on 256 Flappys in a full 16 × 16 grid, set by a 1 to 16,384 slider",
-    labDefault[0] === "flappy" && /Flappy · 256 copies/.test(labDefault[1]) && /^16 × 16 grid/.test(labDefault[2]) && lanesSlider.join() === "range,0,14,8,256,256 copies",
-    `${labDefault.join(" | ")}; ${lanesSlider.join()}`,
+    "the lab opens on 256 Pendulums at 50% variation in a full 16 × 16 grid, set by a 1 to 16,384 slider",
+    labDefault[0] === "pendulum" && /Pendulum · 256 copies/.test(labDefault[1]) && /^16 × 16 grid/.test(labDefault[2]) && lanesSlider.join() === "range,0,14,8,256,256 copies" &&
+      variation.join() === "0.5,50,50%",
+    `${labDefault.join(" | ")}; ${lanesSlider.join()}; variation ${variation.join()}`,
   );
   await page.locator(".lab").screenshot({ path: join(evidence, "03a-lab-default.png") });
   // The picture must change on nearly every display frame, and the readout must not flicker
@@ -362,7 +364,16 @@ try {
   await page.waitForTimeout(300);
   const sliderEnd = await slider.inputValue();
   const written = await page.evaluate(() => Object.keys(window.__lab.overrides));
-  check("parameter slider writes are accepted", sliderEnd !== sliderStart && written.length === 1 && faults(log).length === 0, `${sliderStart} -> ${sliderEnd}, overrides ${written}; ${faults(log).join(" | ")}`);
+  // The slider's end is the field's reach, two default spans past its randomization range.
+  const atEnd = await page.evaluate((name) => {
+    const field = JSON.parse(window.__lab.swarm.schemaJson()).find((f) => f.name === name);
+    return { value: window.__lab.swarm.param(name), reach: window.__slider.reach(field), range: [field.range_low, field.range_high], max: document.querySelector("#lab-params input[type=range]").max };
+  }, written[0]);
+  check(
+    "parameter slider writes are accepted up to two spans past the randomization range",
+    sliderEnd !== sliderStart && written.length === 1 && atEnd.value === atEnd.reach[1] && atEnd.reach[1] > atEnd.range[1] && atEnd.max === "1000" && faults(log).length === 0,
+    `${sliderStart} -> ${sliderEnd}, overrides ${written}, ${JSON.stringify(atEnd)}; ${faults(log).join(" | ")}`,
+  );
   // Arrow keys on a focused slider move the slider, not the copies.
   await page.keyboard.down("ArrowLeft");
   const held = await page.evaluate(() => window.__lab.keys.size);
@@ -497,11 +508,11 @@ try {
   await page.selectOption("#map-y", "goal_position");
   await page.waitForFunction(() => /y=goal_position/.test(location.hash), null, { timeout: 5000 }).catch(() => {});
   const mapLink = await page.evaluate(() => location.href);
-  check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=default&policy=controller&view=flat&cells=32$/.test(mapLink), mapLink);
+  check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=default&policy=controller&view=flat&cells=64$/.test(mapLink), mapLink);
   // "Watch in the lab" puts every lab copy on the shown cell's physics.
-  await page.evaluate(() => (window.__map.pinned = 3 * 32 + 27));
+  const shown = await page.evaluate(() => (window.__map.pinned = 3 * window.__map.cells + 27));
   await page.waitForTimeout(100);
-  const cell = await page.evaluate(() => ({ force: window.__map.swarm.laneParam(3 * 32 + 27, "force"), goal: window.__map.swarm.laneParam(3 * 32 + 27, "goal_position") }));
+  const cell = await page.evaluate((lane) => ({ force: window.__map.swarm.laneParam(lane, "force"), goal: window.__map.swarm.laneParam(lane, "goal_position") }), shown);
   await page.click("#map-watch");
   await page.waitForTimeout(800);
   const watched = await page.evaluate(() => {
@@ -531,7 +542,7 @@ try {
     const input = document.getElementById("map-cells");
     return [input.type, input.min, input.max, input.value, document.getElementById("map-cells-out").textContent];
   });
-  check("the map resolution is one 2 to 128 slider", cellsSlider.join() === "range,2,128,32,32 × 32" && (await page.locator("#map-cols, #map-rows").count()) === 0, cellsSlider.join());
+  check("the map resolution is one 2 to 128 slider, 64 by default", cellsSlider.join() === "range,2,128,64,64 × 64" && (await page.locator("#map-cols, #map-rows").count()) === 0, cellsSlider.join());
   await setCells(page, 2);
   await page.waitForTimeout(800);
   const tiny = await page.evaluate(() => {
@@ -574,7 +585,7 @@ try {
   check("a 128 × 128 terrain map runs", bigMap.lanes === 16384 && bigMap.faces >= 16384 && bigMap.error === null && terrainMs < 500, `${JSON.stringify(bigMap)}; ${terrainMs.toFixed(0)} ms/frame`);
   await page.click("#map-view >> text=Flat");
   await setCells(page, 32);
-  // Each axis's range is two sliders, from and to, over one default span past either end.
+  // Each axis's range is two sliders, from and to, over two default spans past either end.
   const spans = await page.evaluate(() =>
     ["x-lo", "x-hi", "y-lo", "y-hi"].map((id) => {
       const input = document.getElementById(`map-${id}`);
@@ -583,32 +594,32 @@ try {
   );
   const defaultSpan = await page.evaluate(() => ({
     out: document.getElementById("map-x-out").textContent,
-    reach: window.__map.reach(window.__map.xf),
+    reach: window.__slider.reach(window.__map.xf),
     xb: [...window.__map.xb],
     pos: [document.getElementById("map-x-lo").value, document.getElementById("map-x-hi").value],
     choices: [...document.querySelectorAll("#map-range button")].map((b) => b.textContent),
   }));
-  // MountainCar's force is log-scale, so one span past either end is a factor of high / low.
+  // MountainCar's force is log-scale, so two spans past either end is a factor of (high / low)^2.
   const [lo, hi] = defaultSpan.xb;
   check(
-    "the map's ranges are sliders reaching one span past the default, with no Wide range",
-    spans.every((t) => t === "range:0:400") && defaultSpan.choices.join() === "Default,Custom" && Math.abs(defaultSpan.reach[0] / ((lo * lo) / hi) - 1) < 1e-12 &&
-      Math.abs(defaultSpan.reach[1] / ((hi * hi) / lo) - 1) < 1e-12 && defaultSpan.pos.join() === "133,267" && defaultSpan.out === defaultSpan.xb.map((v) => String(Number(v.toPrecision(4)))).join(" to "),
+    "the map's ranges are sliders reaching two spans past the default, with no Wide range",
+    spans.every((t) => t === "range:0:1000") && defaultSpan.choices.join() === "Default,Custom" && Math.abs(defaultSpan.reach[0] / (lo / (hi / lo) ** 2) - 1) < 1e-12 &&
+      Math.abs(defaultSpan.reach[1] / (hi * (hi / lo) ** 2) - 1) < 1e-12 && defaultSpan.pos.join() === "400,600" && defaultSpan.out === defaultSpan.xb.map((v) => String(Number(v.toPrecision(4)))).join(" to "),
     JSON.stringify({ spans, defaultSpan }),
   );
   // Moving one end makes the range custom: the sweep spans the slider's value and the end not
   // moved, the other axis keeps its ends, and the link carries all four.
   const before = await page.evaluate(() => ({ xb: [...window.__map.xb], yb: [...window.__map.yb] }));
-  await setSlider(page, "map-x-lo", 150);
+  await setSlider(page, "map-x-lo", 375);
   await page.waitForTimeout(400);
   const custom = await page.evaluate(() => {
     const m = window.__map;
     const s = m.swarm;
-    const xs = Array.from({ length: 32 }, (_, i) => s.laneParam(i, m.x));
+    const xs = Array.from({ length: m.cells }, (_, i) => s.laneParam(i, m.x));
     return {
       range: m.range,
       checked: document.querySelector("#map-range [aria-checked=true]").textContent,
-      want: m.fromPos(m.xf, 150),
+      want: window.__slider.fromPos(m.xf, 375),
       xb: m.xb,
       yb: m.yb,
       lo: document.getElementById("map-x-lo").value,
@@ -622,13 +633,13 @@ try {
   const customLink = await page.evaluate(() => location.hash);
   check(
     "moving a range slider makes a custom range",
-    custom.range === "custom" && custom.checked === "Custom" && custom.xb.join() === [custom.want, before.xb[1]].join() && custom.yb.join() === before.yb.join() && custom.lo === "150" &&
+    custom.range === "custom" && custom.checked === "Custom" && custom.xb.join() === [custom.want, before.xb[1]].join() && custom.yb.join() === before.yb.join() && custom.lo === "375" &&
       custom.out.startsWith(`${custom.want} to `) && custom.inside && custom.error === null && custom.note === null && new URLSearchParams(customLink.split("?")[1]).get("xlo") === String(custom.want),
     JSON.stringify({ before, custom, customLink }),
   );
   // The ends cannot cross: dragging "from" past "to" stops it one position short.
   const hiPos = Number(await page.inputValue("#map-x-hi"));
-  await setSlider(page, "map-x-lo", 400);
+  await setSlider(page, "map-x-lo", 1000);
   await page.waitForTimeout(400);
   const crossed = await page.evaluate(() => ({ range: window.__map.range, error: window.__map.error, note: window.__map.note, xb: window.__map.xb, lo: document.getElementById("map-x-lo").value }));
   check(
@@ -654,8 +665,8 @@ try {
   await page.selectOption("#map-x", "gap_draw_low");
   await page.selectOption("#map-y", "gap_draw_span");
   await page.waitForTimeout(400);
-  await setSlider(page, "map-x-hi", 400);
-  await setSlider(page, "map-y-hi", 400);
+  await setSlider(page, "map-x-hi", 1000);
+  await setSlider(page, "map-y-hi", 1000);
   await page.waitForTimeout(400);
   const fallback = await page.evaluate(() => ({
     range: window.__map.range,
@@ -824,17 +835,17 @@ try {
     first: [window.__map.swarm.laneParam(0, "length"), window.__map.swarm.laneParam(0, "gravity")],
   }));
   // Length is log-scale, so its first cell sits a fourteenth of the way up 0.5 to 1.5 geometrically.
-  // Its sliders reach 0.125 to 8 (geometrically) and gravity's 0 to 25.
+  // Its sliders reach 0.5 / 16 to 2 x 16 (geometrically) and gravity's 0 (its domain's end) to 35.
   check(
     "a map link restores its resolution and custom range",
-    linked.grid.join() === "7,49,7" && linked.range === "custom" && linked.ends.join() === "0.5 to 1.5,5 to 15" && linked.pos.join() === "133,239,80,240" && Math.abs(linked.first[0] - 0.5 * 3 ** (1 / 14)) < 1e-9 && Math.abs(linked.first[1] - (5 + 10 / 14)) < 1e-9,
+    linked.grid.join() === "7,49,7" && linked.range === "custom" && linked.ends.join() === "0.5 to 1.5,5 to 15" && linked.pos.join() === "400,558,143,429" && Math.abs(linked.first[0] - 0.5 * 3 ** (1 / 14)) < 1e-9 && Math.abs(linked.first[1] - (5 + 10 / 14)) < 1e-9,
     JSON.stringify(linked),
   );
   // A link may name ends beyond the sliders' reach: they apply, and the axis says so.
-  await restored.goto(origin + BASE + "?visit=13#map?env=pendulum&x=length&y=gravity&range=custom&xlo=0.05&xhi=1.5&ylo=5&yhi=15&view=flat", { waitUntil: "load" });
+  await restored.goto(origin + BASE + "?visit=13#map?env=pendulum&x=length&y=gravity&range=custom&xlo=0.02&xhi=1.5&ylo=5&yhi=15&view=flat", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   const beyond = await restored.evaluate(() => ({ range: window.__map.range, xb: window.__map.xb, out: document.getElementById("map-x-out").textContent, lo: document.getElementById("map-x-lo").value }));
-  check("a link's range beyond the sliders applies and says so", beyond.range === "custom" && beyond.xb.join() === "0.05,1.5" && beyond.out === "0.05 to 1.5 · beyond slider" && beyond.lo === "0", JSON.stringify(beyond));
+  check("a link's range beyond the sliders applies and says so", beyond.range === "custom" && beyond.xb.join() === "0.02,1.5" && beyond.out === "0.02 to 1.5 · beyond slider" && beyond.lo === "0", JSON.stringify(beyond));
   // A reversed span is refused by the bridge, and the map falls back to the default range; a link
   // from the release with a Wide range opens at the default range.
   for (const [visit, query, note] of [
@@ -850,12 +861,13 @@ try {
       JSON.stringify(refused),
     );
   }
-  // Links from the brief per-axis release name `cols` and `rows`, which no longer apply.
-  for (const [visit, query] of [["9", "cols=16&rows=64"], ["10", "cells=1"], ["11", "cells=129"], ["12", "cells=2.5"]]) {
+  // Links without `cells` (older ones, and the brief per-axis release's `cols` and `rows`) were
+  // 32 x 32 and still open so; a `cells` the slider cannot show opens at the 64 x 64 default.
+  for (const [visit, query, grid] of [["9", "cols=16&rows=64", "32,1024,"], ["10", "cells=1", "64,4096,"], ["11", "cells=129", "64,4096,"], ["12", "cells=2.5", "64,4096,"]]) {
     await restored.goto(origin + BASE + `?visit=${visit}#map?env=acrobot&${query}`, { waitUntil: "load" });
     await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
     const badGrid = await restored.evaluate(() => [window.__map.cells, window.__map.swarm.lanes(), window.__map.error]);
-    check(`a map link with ${query} keeps 32 × 32`, badGrid.join() === "32,1024,", badGrid.join());
+    check(`a map link with ${query} opens at ${grid.split(",")[0]} × ${grid.split(",")[0]}`, badGrid.join() === grid, badGrid.join());
   }
   // Editing the address bar by hand restores that state without a reload.
   await restored.evaluate(() => (location.hash = "#lab?env=cartpole&lanes=64&policy=random"));
@@ -871,7 +883,7 @@ try {
   }
   check("a link's unusable lane count keeps the current one", oddLanes.every((v) => v === "64/6"), oddLanes.join(" "));
   // Unknown names and refused values are skipped; the rest of the link applies and the lab runs.
-  await restored.goto(origin + BASE + "?visit=4#lab?env=constructor&lanes=16&policy=random&p.gravity=abc&p.nope=1&p.scroll_speed=1.5", { waitUntil: "load" });
+  await restored.goto(origin + BASE + "?visit=4#lab?env=constructor&lanes=16&policy=random&p.gravity=abc&p.nope=1&p.reset_theta_bound=1.5", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   const obs0 = await restored.evaluate(() => Array.from(window.__lab.swarm.observation(0)).join());
   // The restore scrolls smoothly down to the lab, which steps only once visible; its first step can
@@ -890,7 +902,7 @@ try {
   }));
   check(
     "a link with an unknown environment and a refused value still runs",
-    bad.env === "flappy" && bad.lanes === 16 && bad.error === null && /^gravity: .*; nope: /.test(bad.notice ?? "") && bad.spoken === `Not applied: ${bad.notice}` && JSON.stringify(bad.overrides) === '{"scroll_speed":1.5}' &&
+    bad.env === "pendulum" && bad.lanes === 16 && bad.error === null && /^gravity: .*; nope: /.test(bad.notice ?? "") && bad.spoken === `Not applied: ${bad.notice}` && JSON.stringify(bad.overrides) === '{"reset_theta_bound":1.5}' &&
       bad.obs !== obs0 && !/stopped|0\.0×/.test(bad.rate),
     JSON.stringify({ ...bad, obs: undefined }),
   );

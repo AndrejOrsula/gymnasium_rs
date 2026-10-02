@@ -52,13 +52,58 @@ const WALL_SEED = STILL_FRAMES ? 0 : crypto.getRandomValues(new Uint32Array(1))[
 // swarm limit.
 const MAP_MIN_CELLS = 2;
 const MAP_MAX_CELLS = 128;
-const MAP_DEFAULT_CELLS = 32;
-// Positions along each range slider, which reaches one default span past either end.
-const MAP_SPAN_STEPS = 400;
+const MAP_DEFAULT_CELLS = 64;
+// Map links from before the resolution was configurable carry no `cells`; they were 32 x 32.
+const MAP_LEGACY_CELLS = 32;
 // A map counts as scored once every cell has completed this many episodes; it then keeps
 // refining at a quarter of the step budget.
 const MAP_EPISODES = 3;
 const MAP_BUDGET_MS = 8;
+// Parameter sliders (the map's range ends and the lab's physics) reach this many default spans
+// past either end of a field's randomization range, in this many positions.
+const SLIDER_SPANS = 2;
+const SLIDER_STEPS = 1000;
+
+// Positions along a real-valued parameter's slider: linear, or geometric for log-scale fields.
+const paramSlider = {
+  // A field's randomization range widened by SLIDER_SPANS spans past either end (by factors of
+  // high / low for log-scale fields), clamped to the field's domain.
+  reach(field) {
+    const [low, high] = [field.range_low, field.range_high];
+    if (field.scale === "log") {
+      const factor = (high / low) ** SLIDER_SPANS;
+      return this.clamp(field, low / factor, high * factor);
+    }
+    return this.clamp(field, low - SLIDER_SPANS * (high - low), high + SLIDER_SPANS * (high - low));
+  },
+
+  clamp(field, low, high) {
+    low = Math.max(low, field.domain_low);
+    high = Math.min(high, field.domain_high);
+    if (field.scale === "log" && low <= 0) low = Math.min(field.range_low, high / 100);
+    return [low, high];
+  },
+
+  // Slider position (0 to SLIDER_STEPS) nearest `value`, and the value at a position. Inner
+  // positions round to four significant digits; the two ends are exact.
+  toPos(field, value) {
+    const t = this.axisT(field, this.reach(field), value);
+    return Math.round(Math.min(1, Math.max(0, t)) * SLIDER_STEPS);
+  },
+
+  fromPos(field, pos) {
+    const [low, high] = this.reach(field);
+    if (pos <= 0) return low;
+    if (pos >= SLIDER_STEPS) return high;
+    const t = pos / SLIDER_STEPS;
+    return Number((field.scale === "log" ? low * (high / low) ** t : low + (high - low) * t).toPrecision(4));
+  },
+
+  // Position of `value` between `low` and `high` in [0, 1].
+  axisT(field, [low, high], value) {
+    return field.scale === "log" ? Math.log(value / low) / Math.log(high / low) : (value - low) / (high - low);
+  },
+};
 
 // Whether `id` names one of the page's environments (not an inherited key such as `constructor`).
 const isEnv = (id) => typeof id === "string" && Object.hasOwn(ENV_INFO, id);
@@ -579,14 +624,14 @@ const KEYMAP = {
 
 const lab = {
   swarm: null,
-  // Flappy fills a square 16 x 16 grid with constant motion: every copy flaps through scrolling
-  // pipes under its own physics.
-  env: "flappy",
+  // 256 Pendulums fill a square 16 x 16 grid; at 50% variation each copy's physics is drawn from
+  // half the randomization range around the defaults.
+  env: "pendulum",
   lanes: 256,
   policy: "controller",
   view: "grid",
   speed: 1,
-  spread: 1,
+  spread: 0.5,
   acc: 0,
   smoother: new Smoother(),
   keys: new Set(),
@@ -601,7 +646,7 @@ const lab = {
   notice: null,
   noticeUntil: 0,
   // Share-link state: the (spread, roll) pair that drew the lanes, then explicit writes.
-  appliedSpread: 1,
+  appliedSpread: 0.5,
   roll: 0,
   overrides: {},
 
@@ -644,6 +689,7 @@ const lab = {
     // Moving the variation redraws the copies from the current roll, so the slider, the copies
     // and a share link always agree.
     const spread = document.getElementById("lab-spread");
+    this.setSpread(this.spread);
     spread.addEventListener("input", () => {
       this.setSpread(Number(spread.value) / 100);
       this.draw(this.spread, this.roll);
@@ -721,7 +767,7 @@ const lab = {
   },
 
   setSpread(value) {
-    this.spread = Math.min(1, Math.max(0, Number.isFinite(value) ? value : 1));
+    this.spread = Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0.5));
     const percent = Math.round(this.spread * 100);
     document.getElementById("lab-spread").value = String(percent);
     document.getElementById("lab-spread-out").textContent = `${percent}%`;
@@ -915,7 +961,8 @@ const lab = {
       row.appendChild(title);
       // A link or the map can write a value the slider cannot reach; say so instead of showing
       // the slider pinned at its end as if clamped.
-      const reach = [Math.max(f.domain_low, f.range_low), Math.min(f.domain_high, f.range_high)];
+      const [low, high] = paramSlider.reach(f);
+      const reach = f.kind === "i64" ? [Math.ceil(low), Math.floor(high)] : [low, high];
       const show = (v) => {
         out.textContent = f.kind === "bool" ? (v >= 0.5 ? "on" : "off") : formatParam(v);
         if (f.kind !== "bool" && dynamic && (v < reach[0] || v > reach[1])) out.textContent += " · beyond slider";
@@ -938,19 +985,26 @@ const lab = {
         row.appendChild(input);
         show(current);
       } else {
+        // Real-valued fields slide over positions (geometric for log-scale fields), integer fields
+        // over whole values.
         const input = document.createElement("input");
         input.type = "range";
-        const [low, high] = reach;
-        input.min = String(low);
-        input.max = String(high);
-        input.step = f.kind === "i64" ? "1" : String((high - low) / 200 || 0.01);
-        input.value = String(current);
+        const integer = f.kind === "i64";
+        const toSlider = (v) => String(integer ? v : paramSlider.toPos(f, v));
+        input.min = String(integer ? reach[0] : 0);
+        input.max = String(integer ? reach[1] : SLIDER_STEPS);
+        input.step = "1";
+        input.value = toSlider(current);
         input.setAttribute("aria-label", f.name);
         input.addEventListener("input", () => {
-          if (!this.writeParam(f.name, Number(input.value))) input.value = String(this.swarm.param(f.name));
-          show(this.swarm.param(f.name));
+          const value = integer ? Number(input.value) : paramSlider.fromPos(f, Number(input.value));
+          if (!this.writeParam(f.name, value)) input.value = toSlider(this.swarm.param(f.name));
+          const now = this.swarm.param(f.name);
+          input.setAttribute("aria-valuetext", formatParam(now));
+          show(now);
           share.touch("lab");
         });
+        input.setAttribute("aria-valuetext", formatParam(current));
         row.appendChild(input);
         show(current);
       }
@@ -1347,11 +1401,11 @@ const map = {
         const [lo, hi] = inputs.map((input) => Number(input.value));
         if (lo >= hi) inputs[k].value = String(k === 0 ? hi - 1 : lo + 1);
         const out = [...this[`${axis}b`]];
-        out[k] = this.fromPos(this[`${axis}f`], Number(inputs[k].value));
+        out[k] = paramSlider.fromPos(this[`${axis}f`], Number(inputs[k].value));
         return out;
       };
       inputs.forEach((input, k) => {
-        input.max = String(MAP_SPAN_STEPS);
+        input.max = String(SLIDER_STEPS);
         input.addEventListener("input", () => this.showSpan(axis, ends(k)));
         input.addEventListener("change", () => {
           const next = ends(k);
@@ -1543,42 +1597,7 @@ const map = {
   // "custom", the ends chosen for it.
   bounds(field) {
     if (this.range === "custom" && this.limits[field.name]) return [...this.limits[field.name]];
-    return this.clamp(field, field.range_low, field.range_high);
-  },
-
-  // How far a field's range sliders reach: its randomization range widened by one span past
-  // either end (geometrically for log-scale fields), clamped to the field's domain.
-  reach(field) {
-    const [low, high] = [field.range_low, field.range_high];
-    if (field.scale === "log") return this.clamp(field, (low * low) / high, (high * high) / low);
-    return this.clamp(field, 2 * low - high, 2 * high - low);
-  },
-
-  clamp(field, low, high) {
-    low = Math.max(low, field.domain_low);
-    high = Math.min(high, field.domain_high);
-    if (field.scale === "log" && low <= 0) low = Math.min(field.range_low, high / 100);
-    return [low, high];
-  },
-
-  // Slider position (0 to MAP_SPAN_STEPS) nearest `value`, and the value at a position. Inner
-  // positions round to four significant digits; the two ends are exact.
-  toPos(field, value) {
-    const t = this.axisT(field, this.reach(field), value);
-    return Math.round(Math.min(1, Math.max(0, t)) * MAP_SPAN_STEPS);
-  },
-
-  fromPos(field, pos) {
-    const [low, high] = this.reach(field);
-    if (pos <= 0) return low;
-    if (pos >= MAP_SPAN_STEPS) return high;
-    const t = pos / MAP_SPAN_STEPS;
-    return Number((field.scale === "log" ? low * (high / low) ** t : low + (high - low) * t).toPrecision(4));
-  },
-
-  // Position of `value` along an axis in [0, 1].
-  axisT(field, [low, high], value) {
-    return field.scale === "log" ? Math.log(value / low) / Math.log(high / low) : (value - low) / (high - low);
+    return paramSlider.clamp(field, field.range_low, field.range_high);
   },
 
   rebuild() {
@@ -1678,7 +1697,7 @@ const map = {
       ["lo", "hi"].forEach((end, k) => {
         const input = document.getElementById(`map-${axis}-${end}`);
         input.disabled = Boolean(this.error);
-        if (!this.error) input.value = String(this.toPos(field, ends[k]));
+        if (!this.error) input.value = String(paramSlider.toPos(field, ends[k]));
       });
       if (this.error) {
         document.getElementById(`map-${axis}-out`).textContent = "–";
@@ -1686,7 +1705,7 @@ const map = {
       }
       // A link can name ends the sliders cannot reach; say so instead of showing a slider pinned
       // at its end as if clamped.
-      const [low, high] = this.reach(field);
+      const [low, high] = paramSlider.reach(field);
       this.showSpan(axis, ends, ends[0] < low || ends[1] > high);
     }
   },
@@ -1707,8 +1726,7 @@ const map = {
     if (["default", "custom"].includes(state.range)) this.range = state.range;
     if (["controller", "random"].includes(state.policy)) this.policy = state.policy;
     if (["terrain", "flat"].includes(state.view)) this.setView(state.view);
-    // Links from before the resolution was configurable have no `cells` and were 32 x 32.
-    const n = state.cells === undefined ? MAP_DEFAULT_CELLS : Number(state.cells);
+    const n = state.cells === undefined ? MAP_LEGACY_CELLS : Number(state.cells);
     this.cells = Number.isInteger(n) && n >= MAP_MIN_CELLS && n <= MAP_MAX_CELLS ? n : MAP_DEFAULT_CELLS;
     this.x = state.x || null;
     this.y = state.y || null;
@@ -1788,8 +1806,8 @@ const map = {
       }
     }
     // Defaults marker: where the controller was tuned.
-    const tx = this.axisT(this.xf, this.xb, this.xf.default);
-    const ty = this.axisT(this.yf, this.yb, this.yf.default);
+    const tx = paramSlider.axisT(this.xf, this.xb, this.xf.default);
+    const ty = paramSlider.axisT(this.yf, this.yb, this.yf.default);
     if (tx >= 0 && tx <= 1 && ty >= 0 && ty <= 1) {
       ctx.strokeStyle = "rgba(255,255,255,0.9)";
       ctx.lineWidth = 2;
@@ -1915,8 +1933,8 @@ const map = {
       }
     }
     // Defaults beacon.
-    const tx = this.axisT(this.xf, this.xb, this.xf.default);
-    const ty = this.axisT(this.yf, this.yb, this.yf.default);
+    const tx = paramSlider.axisT(this.xf, this.xb, this.xf.default);
+    const ty = paramSlider.axisT(this.yf, this.yb, this.yf.default);
     if (tx >= 0 && tx <= 1 && ty >= 0 && ty <= 1) {
       const [bx, by] = project(tx * 2 - 1, ty * 2 - 1, 0);
       const [, topY] = project(tx * 2 - 1, ty * 2 - 1, TERRAIN_HEIGHT * 1.45);
@@ -2257,6 +2275,7 @@ async function main() {
   // Read-only handle for the headless site check.
   window.__lab = lab;
   window.__map = map;
+  window.__slider = paramSlider;
   document.getElementById("boot").hidden = true;
   document.body.classList.add("ready");
   if (STILL_FRAMES > 0) {

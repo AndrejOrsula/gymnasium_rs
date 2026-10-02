@@ -131,8 +131,8 @@
                     </div>
                 </div>
                 <div class="field">
-                    <div class="row-between">Physics variation <output id="lab-spread-out">100%</output></div>
-                    <input id="lab-spread" type="range" min="0" max="100" step="5" value="100" aria-label="Physics variation" />
+                    <div class="row-between">Physics variation <output id="lab-spread-out">50%</output></div>
+                    <input id="lab-spread" type="range" min="0" max="100" step="5" value="50" aria-label="Physics variation" />
                     <p class="hint">How far each copy's physics may differ from the defaults: 0% makes identical
                         copies, 100% uses the environment's full randomization range.</p>
                     <div class="btn-row">
@@ -162,7 +162,7 @@
         <div class="section-head">
             <p class="eyebrow">03 &middot; Robustness map</p>
             <h2>Where does the controller break?</h2>
-            <p>Up to 16,384 environments on a grid, 32 &times; 32 by default. Each cell sets two
+            <p>Up to 16,384 environments on a grid, 64 &times; 64 by default. Each cell sets two
                 physics parameters and scores the controller by its mean episode return: high, bright
                 cells succeed; low, dark cells fail. The beacon marks the default physics.</p>
             <p class="try"><b>Try</b> Hover or tap a cell to watch that environment, then press
@@ -188,23 +188,23 @@
                     <div class="map-span">
                         <div class="row-between"><span>Horizontal</span><output id="map-x-out">&ndash;</output></div>
                         <span aria-hidden="true">from</span>
-                        <input id="map-x-lo" type="range" min="0" max="400" step="1" value="0" aria-label="Horizontal axis from" />
+                        <input id="map-x-lo" type="range" min="0" max="1000" step="1" value="0" aria-label="Horizontal axis from" />
                         <span aria-hidden="true">to</span>
-                        <input id="map-x-hi" type="range" min="0" max="400" step="1" value="400" aria-label="Horizontal axis to" />
+                        <input id="map-x-hi" type="range" min="0" max="1000" step="1" value="1000" aria-label="Horizontal axis to" />
                     </div>
                     <div class="map-span">
                         <div class="row-between"><span>Vertical</span><output id="map-y-out">&ndash;</output></div>
                         <span aria-hidden="true">from</span>
-                        <input id="map-y-lo" type="range" min="0" max="400" step="1" value="0" aria-label="Vertical axis from" />
+                        <input id="map-y-lo" type="range" min="0" max="1000" step="1" value="0" aria-label="Vertical axis from" />
                         <span aria-hidden="true">to</span>
-                        <input id="map-y-hi" type="range" min="0" max="400" step="1" value="400" aria-label="Vertical axis to" />
+                        <input id="map-y-hi" type="range" min="0" max="1000" step="1" value="1000" aria-label="Vertical axis to" />
                     </div>
-                    <p class="hint">Default: the span the lab randomizes over. Custom: drag either end of an
-                        axis; the sliders reach one default span past each end.</p>
+                    <p class="hint">Default: the span the lab randomizes over at 100% variation. Custom: drag
+                        either end of an axis; the sliders reach two default spans past each end.</p>
                 </div>
                 <div class="field">
-                    <label class="row-between" for="map-cells">Resolution <output id="map-cells-out">32 &times; 32</output></label>
-                    <input id="map-cells" type="range" min="2" max="128" step="1" value="32" />
+                    <label class="row-between" for="map-cells">Resolution <output id="map-cells-out">64 &times; 64</output></label>
+                    <input id="map-cells" type="range" min="2" max="128" step="1" value="64" />
                     <p class="hint">Cells along each axis. More cells take longer to score.</p>
                 </div>
                 <div class="field">Who acts
