@@ -90,7 +90,7 @@
         <div class="section-head">
             <p class="eyebrow">02 &middot; Swarm lab</p>
             <h2>Thousands of worlds, each with its own physics.</h2>
-            <p>Up to 4,096 copies of one environment, each with its own gravity, masses and lengths,
+            <p>Up to 16,384 copies of one environment, each with its own gravity, masses and lengths,
                 all driven by one controller tuned for the defaults.</p>
             <p class="try"><b>Try</b> Press <i>New random physics</i>, or set <i>Who acts</i> to
                 <i>You</i> and steer every copy yourself.</p>
@@ -110,8 +110,9 @@
                 <label class="field">Environment
                     <select id="lab-env"></select>
                 </label>
-                <div class="field">Parallel environments
-                    <div class="seg" id="lab-lanes" role="radiogroup" aria-label="Parallel environments"></div>
+                <div class="field">
+                    <label class="row-between" for="lab-lanes">Parallel environments <output id="lab-lanes-out">256</output></label>
+                    <input id="lab-lanes" type="range" min="0" max="14" step="1" value="8" />
                 </div>
                 <div class="field">Who acts
                     <div class="seg" id="lab-policy" role="radiogroup" aria-label="Who acts"></div>
@@ -161,7 +162,7 @@
         <div class="section-head">
             <p class="eyebrow">03 &middot; Robustness map</p>
             <h2>Where does the controller break?</h2>
-            <p>Up to 4,096 environments on a grid, 32 &times; 32 by default. Each cell sets two
+            <p>Up to 16,384 environments on a grid, 32 &times; 32 by default. Each cell sets two
                 physics parameters and scores the controller by its mean episode return: high, bright
                 cells succeed; low, dark cells fail. The beacon marks the default physics.</p>
             <p class="try"><b>Try</b> Hover or tap a cell to watch that environment, then press
@@ -184,15 +185,27 @@
                 </label>
                 <div class="field">Parameter range
                     <div class="seg" id="map-range" role="radiogroup" aria-label="Parameter range"></div>
-                    <p class="hint">Default: the span the lab randomizes over. Wide: twice as far each way.</p>
-                </div>
-                <div class="field">Resolution
-                    <div class="res">
-                        <select id="map-cols" aria-label="Cells along the horizontal axis"></select>
-                        <span aria-hidden="true">&times;</span>
-                        <select id="map-rows" aria-label="Cells along the vertical axis"></select>
+                    <div class="map-span">
+                        <div class="row-between"><span>Horizontal</span><output id="map-x-out">&ndash;</output></div>
+                        <span aria-hidden="true">from</span>
+                        <input id="map-x-lo" type="range" min="0" max="400" step="1" value="0" aria-label="Horizontal axis from" />
+                        <span aria-hidden="true">to</span>
+                        <input id="map-x-hi" type="range" min="0" max="400" step="1" value="400" aria-label="Horizontal axis to" />
                     </div>
-                    <p class="hint">Cells across &times; cells up. More cells take longer to score.</p>
+                    <div class="map-span">
+                        <div class="row-between"><span>Vertical</span><output id="map-y-out">&ndash;</output></div>
+                        <span aria-hidden="true">from</span>
+                        <input id="map-y-lo" type="range" min="0" max="400" step="1" value="0" aria-label="Vertical axis from" />
+                        <span aria-hidden="true">to</span>
+                        <input id="map-y-hi" type="range" min="0" max="400" step="1" value="400" aria-label="Vertical axis to" />
+                    </div>
+                    <p class="hint">Default: the span the lab randomizes over. Custom: drag either end of an
+                        axis; the sliders reach one default span past each end.</p>
+                </div>
+                <div class="field">
+                    <label class="row-between" for="map-cells">Resolution <output id="map-cells-out">32 &times; 32</output></label>
+                    <input id="map-cells" type="range" min="2" max="128" step="1" value="32" />
+                    <p class="hint">Cells along each axis. More cells take longer to score.</p>
                 </div>
                 <div class="field">Who acts
                     <div class="seg" id="map-policy" role="radiogroup" aria-label="Who acts"></div>

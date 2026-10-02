@@ -27,8 +27,9 @@ use gymnasium::{
 };
 use wasm_bindgen::prelude::*;
 
-/// Most lanes one swarm may hold; bounds per-frame work and memory.
-pub const MAX_LANES: usize = 4096;
+/// Most lanes one swarm may hold (a 128 x 128 map, or the lab's largest swarm); bounds
+/// per-frame work and memory.
+pub const MAX_LANES: usize = 16_384;
 /// Completed-episode returns retained for the page's statistics.
 const RECENT_RETURNS: usize = 128;
 

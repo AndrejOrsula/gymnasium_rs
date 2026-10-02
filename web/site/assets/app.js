@@ -12,7 +12,10 @@ const ENV_INFO = {
   flappy: { title: "Flappy", action: "Discrete(2)", obs: "1\u00d716\u00d716", frame: 16, blurb: "Flap through the gap in each pipe. The agent sees one 16 \u00d7 16 pixel frame.", map: ["gravity", "gap_half_height"] },
   pointmass: { title: "PointMass", action: "Box(2,)", obs: 4, blurb: "Thrust a drifting point mass to the origin in two dimensions.", map: ["drag", "reset_radius_high"] },
 };
-const LANE_CHOICES = [1, 16, 64, 256, 1024, 4096];
+// Parallel environments in the lab: a power of two from 1 to 2 ** LANE_EXP_MAX, the bridge's
+// 16,384-lane swarm limit.
+const LANE_EXP_MAX = 14;
+const isLanes = (n) => Number.isInteger(n) && n >= 1 && n <= 2 ** LANE_EXP_MAX && Number.isInteger(Math.log2(n));
 // Overlay views draw at most this many copies; the grid always draws every copy.
 const GHOST_DRAW_MAX = 1024;
 // Real-time lab stepping stops after this much of a frame and falls behind real time instead.
@@ -45,10 +48,13 @@ const STILL_MAX = 2000;
 const STILL_FRAMES = Math.min(STILL_MAX, Math.max(0, Math.floor(Number(new URLSearchParams(location.search).get("still")) || 0)));
 // Each visit draws its own hero wall (layout, seeds and physics); a still capture keeps seed 0.
 const WALL_SEED = STILL_FRAMES ? 0 : crypto.getRandomValues(new Uint32Array(1))[0];
-// Cells per map axis; the two axes are chosen separately, so a map may be 64 x 8. The largest map
-// is the bridge's 4,096-lane swarm limit.
-const MAP_CELLS = [8, 16, 32, 64];
+// Cells per map axis, the same on both; the largest map, 128 x 128, is the bridge's 16,384-lane
+// swarm limit.
+const MAP_MIN_CELLS = 2;
+const MAP_MAX_CELLS = 128;
 const MAP_DEFAULT_CELLS = 32;
+// Positions along each range slider, which reaches one default span past either end.
+const MAP_SPAN_STEPS = 400;
 // A map counts as scored once every cell has completed this many episodes; it then keeps
 // refining at a quarter of the step budget.
 const MAP_EPISODES = 3;
@@ -573,9 +579,9 @@ const KEYMAP = {
 
 const lab = {
   swarm: null,
-  // Acrobot fills a square 16 x 16 grid with constant motion: the controller pumps energy, reaches
-  // the bar and resets, so every copy keeps swinging.
-  env: "acrobot",
+  // Flappy fills a square 16 x 16 grid with constant motion: every copy flaps through scrolling
+  // pipes under its own physics.
+  env: "flappy",
   lanes: 256,
   policy: "controller",
   view: "grid",
@@ -609,8 +615,12 @@ const lab = {
     }
     envSel.value = this.env;
     envSel.addEventListener("change", () => this.select(envSel.value));
-    this.lanesSeg = segmented("lab-lanes", LANE_CHOICES.map((n) => [String(n), n.toLocaleString("en-US")]), String(this.lanes), (v) => {
-      this.lanes = Number(v);
+    // Dragging only relabels the slider; the lab rebuilds once it is released.
+    const lanesInput = document.getElementById("lab-lanes");
+    lanesInput.max = String(LANE_EXP_MAX);
+    lanesInput.addEventListener("input", () => this.showLanes(2 ** Number(lanesInput.value)));
+    lanesInput.addEventListener("change", () => {
+      this.lanes = 2 ** Number(lanesInput.value);
       this.rebuild();
       share.touch("lab");
     });
@@ -703,6 +713,13 @@ const lab = {
     document.getElementById("lab-speed-out").textContent = this.speed > SPEED_REALTIME_MAX ? "max, as fast as your CPU allows" : `${this.speed}× real time`;
   },
 
+  showLanes(n) {
+    const input = document.getElementById("lab-lanes");
+    input.value = String(Math.log2(n));
+    input.setAttribute("aria-valuetext", `${n.toLocaleString("en-US")} ${n > 1 ? "copies" : "copy"}`);
+    document.getElementById("lab-lanes-out").textContent = n.toLocaleString("en-US");
+  },
+
   setSpread(value) {
     this.spread = Math.min(1, Math.max(0, Number.isFinite(value) ? value : 1));
     const percent = Math.round(this.spread * 100);
@@ -737,13 +754,12 @@ const lab = {
   apply(state) {
     if (isEnv(state.env)) this.env = state.env;
     const lanes = Number(state.lanes);
-    if (LANE_CHOICES.includes(lanes)) this.lanes = lanes;
+    if (isLanes(lanes)) this.lanes = lanes;
     if (["controller", "random", "manual"].includes(state.policy)) this.policy = state.policy;
     if (["grid", "ghost", "trails"].includes(state.view)) this.view = state.view;
     if (state.speed !== undefined) this.setSpeed(Number(state.speed));
     if (state.spread !== undefined) this.setSpread(Number(state.spread) / 100);
     document.getElementById("lab-env").value = this.env;
-    this.lanesSeg.set(String(this.lanes));
     this.policySeg.set(this.policy);
     this.viewSeg.set(this.view);
     this.rebuild();
@@ -764,6 +780,7 @@ const lab = {
   rebuild() {
     if (this.swarm) this.swarm.free();
     this.swarm = new wasm.Swarm(this.env, this.lanes, 42);
+    this.showLanes(this.lanes);
     this.error = null;
     this.draw(this.spread, 0);
     this.aspect = this.swarm.aspectRatio();
@@ -1256,10 +1273,11 @@ const map = {
   env: "mountaincar",
   x: null,
   y: null,
-  range: "wide",
+  range: "default",
   policy: "controller",
-  cols: MAP_DEFAULT_CELLS,
-  rows: MAP_DEFAULT_CELLS,
+  cells: MAP_DEFAULT_CELLS,
+  // Custom sweep ends by field name, used while the range is "custom".
+  limits: {},
   view: PHONE ? "flat" : "terrain",
   yaw: -0.62,
   pitch: 0.78,
@@ -1286,6 +1304,9 @@ const map = {
       this.env = envSel.value;
       this.x = null;
       this.y = null;
+      // Custom ends belong to the old environment's fields.
+      this.limits = {};
+      if (this.range === "custom") this.range = "default";
       this.rebuild();
       share.touch("map");
     });
@@ -1300,11 +1321,51 @@ const map = {
         share.touch("map");
       });
     }
-    this.rangeSeg = segmented("map-range", [["default", "Default"], ["wide", "Wide"]], this.range, (v) => {
+    this.rangeSeg = segmented("map-range", [["default", "Default"], ["custom", "Custom"]], this.range, (v) => {
+      if (v === "custom") {
+        // Custom starts from the ends on screen, so the map keeps its scores.
+        if (this.range !== "custom" && !this.error) {
+          this.range = v;
+          this.limits = { [this.x]: [...this.xb], [this.y]: [...this.yb] };
+          share.touch("map");
+        }
+        // A stopped map has no ends to start from, so its range stays as it was.
+        this.rangeSeg.set(this.range);
+        return;
+      }
       this.range = v;
+      this.limits = {};
       this.rebuild();
       share.touch("map");
     });
+    // Moving either end of an axis makes the range custom. Dragging only relabels the axis; the
+    // map rebuilds once the slider is released. The ends cannot cross: each stops one position
+    // short of the other, and the end not moved keeps its exact value.
+    for (const axis of ["x", "y"]) {
+      const inputs = ["lo", "hi"].map((end) => document.getElementById(`map-${axis}-${end}`));
+      const ends = (k) => {
+        const [lo, hi] = inputs.map((input) => Number(input.value));
+        if (lo >= hi) inputs[k].value = String(k === 0 ? hi - 1 : lo + 1);
+        const out = [...this[`${axis}b`]];
+        out[k] = this.fromPos(this[`${axis}f`], Number(inputs[k].value));
+        return out;
+      };
+      inputs.forEach((input, k) => {
+        input.max = String(MAP_SPAN_STEPS);
+        input.addEventListener("input", () => this.showSpan(axis, ends(k)));
+        input.addEventListener("change", () => {
+          const next = ends(k);
+          // Releasing a slider where it started keeps the map's scores.
+          if (this.range === "custom" && !this.error && next.join() === this[`${axis}b`].join()) return;
+          const other = axis === "x" ? "y" : "x";
+          if (this.range !== "custom") this.limits = { [this[other]]: [...this[`${other}b`]] };
+          this.limits[this[axis]] = next;
+          this.range = "custom";
+          this.rebuild();
+          share.touch("map");
+        });
+      });
+    }
     this.policySeg = segmented("map-policy", [["controller", "Controller"], ["random", "Random"]], this.policy, (v) => {
       this.policy = v;
       this.rebuild();
@@ -1314,21 +1375,16 @@ const map = {
       this.setView(v);
       share.touch("map");
     });
-    for (const axis of ["cols", "rows"]) {
-      const sel = document.getElementById(`map-${axis}`);
-      for (const n of MAP_CELLS) {
-        const opt = document.createElement("option");
-        opt.value = String(n);
-        opt.textContent = String(n);
-        sel.appendChild(opt);
-      }
-      sel.value = String(this[axis]);
-      sel.addEventListener("change", () => {
-        this[axis] = Number(sel.value);
-        this.rebuild();
-        share.touch("map");
-      });
-    }
+    // Dragging only relabels the slider; the map rebuilds once it is released.
+    const cellsInput = document.getElementById("map-cells");
+    cellsInput.min = String(MAP_MIN_CELLS);
+    cellsInput.max = String(MAP_MAX_CELLS);
+    cellsInput.addEventListener("input", () => this.showCells(Number(cellsInput.value)));
+    cellsInput.addEventListener("change", () => {
+      this.cells = Number(cellsInput.value);
+      this.rebuild();
+      share.touch("map");
+    });
     document.getElementById("map-watch").addEventListener("click", () => this.watch());
     const canvas = document.getElementById("map-canvas");
     const local = (e) => {
@@ -1426,9 +1482,9 @@ const map = {
       if (!move) return;
       e.preventDefault();
       const at = this.pinned >= 0 ? this.pinned : this.centre();
-      const cx = Math.min(this.cols - 1, Math.max(0, (at % this.cols) + move[0]));
-      const cy = Math.min(this.rows - 1, Math.max(0, Math.floor(at / this.cols) + move[1]));
-      this.pinned = cy * this.cols + cx;
+      const cx = Math.min(this.cells - 1, Math.max(0, (at % this.cells) + move[0]));
+      const cy = Math.min(this.cells - 1, Math.max(0, Math.floor(at / this.cells) + move[1]));
+      this.pinned = cy * this.cells + cx;
       this.announce = true;
     });
     new IntersectionObserver((entries) => {
@@ -1440,7 +1496,7 @@ const map = {
 
   // The cell the inset shows when none is hovered or pinned.
   centre() {
-    return Math.floor(this.rows / 2) * this.cols + Math.floor(this.cols / 2);
+    return Math.floor(this.cells / 2) * this.cells + Math.floor(this.cells / 2);
   },
 
   // The cell the inset and readout show: hovered, else pinned, else the centre.
@@ -1470,9 +1526,9 @@ const map = {
     }
     const g = this.geometry;
     if (!g) return -1;
-    const cx = Math.floor((x - g.x0) / g.cellW);
-    const cy = Math.floor((g.y0 + g.size - y) / g.cellH);
-    return cx >= 0 && cy >= 0 && cx < this.cols && cy < this.rows ? cy * this.cols + cx : -1;
+    const cx = Math.floor((x - g.x0) / g.cell);
+    const cy = Math.floor((g.y0 + g.size - y) / g.cell);
+    return cx >= 0 && cy >= 0 && cx < this.cells && cy < this.cells ? cy * this.cells + cx : -1;
   },
 
   setView(view) {
@@ -1483,25 +1539,41 @@ const map = {
     document.getElementById("map-canvas").classList.toggle("terrain", this.view === "terrain");
   },
 
-  // Sweep bounds for a field: its randomization range, or for "wide" twice as far (geometrically
-  // for log-scale fields), clamped to the field's domain.
+  // Sweep bounds for a field: its randomization range clamped to the field's domain, or for
+  // "custom", the ends chosen for it.
   bounds(field) {
-    let low = field.range_low;
-    let high = field.range_high;
-    if (this.range === "wide") {
-      if (field.scale === "log") {
-        low /= 2;
-        high *= 2;
-      } else {
-        const half = (high - low) / 2;
-        low -= half;
-        high += half;
-      }
-    }
+    if (this.range === "custom" && this.limits[field.name]) return [...this.limits[field.name]];
+    return this.clamp(field, field.range_low, field.range_high);
+  },
+
+  // How far a field's range sliders reach: its randomization range widened by one span past
+  // either end (geometrically for log-scale fields), clamped to the field's domain.
+  reach(field) {
+    const [low, high] = [field.range_low, field.range_high];
+    if (field.scale === "log") return this.clamp(field, (low * low) / high, (high * high) / low);
+    return this.clamp(field, 2 * low - high, 2 * high - low);
+  },
+
+  clamp(field, low, high) {
     low = Math.max(low, field.domain_low);
     high = Math.min(high, field.domain_high);
     if (field.scale === "log" && low <= 0) low = Math.min(field.range_low, high / 100);
     return [low, high];
+  },
+
+  // Slider position (0 to MAP_SPAN_STEPS) nearest `value`, and the value at a position. Inner
+  // positions round to four significant digits; the two ends are exact.
+  toPos(field, value) {
+    const t = this.axisT(field, this.reach(field), value);
+    return Math.round(Math.min(1, Math.max(0, t)) * MAP_SPAN_STEPS);
+  },
+
+  fromPos(field, pos) {
+    const [low, high] = this.reach(field);
+    if (pos <= 0) return low;
+    if (pos >= MAP_SPAN_STEPS) return high;
+    const t = pos / MAP_SPAN_STEPS;
+    return Number((field.scale === "log" ? low * (high / low) ** t : low + (high - low) * t).toPrecision(4));
   },
 
   // Position of `value` along an axis in [0, 1].
@@ -1511,8 +1583,8 @@ const map = {
 
   rebuild() {
     if (this.swarm) this.swarm.free();
-    this.swarm = new wasm.Swarm(this.env, this.cols * this.rows, 7);
-    for (const axis of ["cols", "rows"]) document.getElementById(`map-${axis}`).value = String(this[axis]);
+    this.swarm = new wasm.Swarm(this.env, this.cells * this.cells, 7);
+    this.showCells(this.cells);
     const all = JSON.parse(this.swarm.schemaJson());
     this.fields = all.filter((f) => f.mutability === "dynamic" && f.kind === "f64");
     const names = this.fields.map((f) => f.name);
@@ -1541,19 +1613,21 @@ const map = {
     const sweep = () => {
       this.xb = this.bounds(this.xf);
       this.yb = this.bounds(this.yf);
-      this.swarm.sweep(this.x, this.xb[0], this.xb[1], this.y, this.yb[0], this.yb[1], this.cols);
+      this.swarm.sweep(this.x, this.xb[0], this.xb[1], this.y, this.yb[0], this.yb[1], this.cells);
     };
     const reason = (err) => String(err && err.message ? err.message : err);
     try {
       sweep();
     } catch (err) {
-      if (this.range === "wide") {
+      if (this.range === "custom") {
         // Two parameters can limit each other (Flappy's gap must stay inside the frame), so a
-        // doubled range may be refused as a whole while the default range still maps the pair.
+        // custom range may be refused as a whole while the default range still maps the pair; a
+        // link's range may also be empty, reversed or outside a domain.
         this.range = "default";
+        this.limits = {};
         try {
           sweep();
-          this.note = `Wide range refused (${reason(err)}); showing the default range`;
+          this.note = `Custom range refused (${reason(err)}); showing the default range`;
         } catch (again) {
           this.error = reason(again);
         }
@@ -1562,6 +1636,7 @@ const map = {
       }
     }
     this.rangeSeg.set(this.range);
+    this.showLimits();
     this.aspect = this.swarm.aspectRatio();
     this.done = false;
     this.started = performance.now();
@@ -1590,21 +1665,61 @@ const map = {
   },
 
   state() {
-    return { env: this.env, x: this.x, y: this.y, range: this.range, policy: this.policy, view: this.view, cols: this.cols, rows: this.rows };
+    const state = { env: this.env, x: this.x, y: this.y, range: this.range, policy: this.policy, view: this.view, cells: this.cells };
+    if (this.range === "custom") Object.assign(state, { xlo: this.xb[0], xhi: this.xb[1], ylo: this.yb[0], yhi: this.yb[1] });
+    return state;
+  },
+
+  // The swept ends of both axes on their sliders, or a dash when the sweep failed.
+  showLimits() {
+    for (const axis of ["x", "y"]) {
+      const field = this[`${axis}f`];
+      const ends = this[`${axis}b`];
+      ["lo", "hi"].forEach((end, k) => {
+        const input = document.getElementById(`map-${axis}-${end}`);
+        input.disabled = Boolean(this.error);
+        if (!this.error) input.value = String(this.toPos(field, ends[k]));
+      });
+      if (this.error) {
+        document.getElementById(`map-${axis}-out`).textContent = "–";
+        continue;
+      }
+      // A link can name ends the sliders cannot reach; say so instead of showing a slider pinned
+      // at its end as if clamped.
+      const [low, high] = this.reach(field);
+      this.showSpan(axis, ends, ends[0] < low || ends[1] > high);
+    }
+  },
+
+  showSpan(axis, ends, beyond = false) {
+    const text = ends.map((v) => String(Number(v.toPrecision(4))));
+    ["lo", "hi"].forEach((end, k) => document.getElementById(`map-${axis}-${end}`).setAttribute("aria-valuetext", text[k]));
+    document.getElementById(`map-${axis}-out`).textContent = `${text[0]} to ${text[1]}${beyond ? " · beyond slider" : ""}`;
+  },
+
+  showCells(n) {
+    document.getElementById("map-cells").value = String(n);
+    document.getElementById("map-cells-out").textContent = `${n} × ${n}`;
   },
 
   apply(state) {
     if (isEnv(state.env)) this.env = state.env;
-    if (["default", "wide"].includes(state.range)) this.range = state.range;
+    if (["default", "custom"].includes(state.range)) this.range = state.range;
     if (["controller", "random"].includes(state.policy)) this.policy = state.policy;
     if (["terrain", "flat"].includes(state.view)) this.setView(state.view);
-    // Links from before the resolution was configurable name neither and were 32 x 32.
-    for (const axis of ["cols", "rows"]) {
-      const n = state[axis] === undefined ? MAP_DEFAULT_CELLS : Number(state[axis]);
-      this[axis] = MAP_CELLS.includes(n) ? n : MAP_DEFAULT_CELLS;
-    }
+    // Links from before the resolution was configurable have no `cells` and were 32 x 32.
+    const n = state.cells === undefined ? MAP_DEFAULT_CELLS : Number(state.cells);
+    this.cells = Number.isInteger(n) && n >= MAP_MIN_CELLS && n <= MAP_MAX_CELLS ? n : MAP_DEFAULT_CELLS;
     this.x = state.x || null;
     this.y = state.y || null;
+    // A custom link names both axes' ends; a missing end is NaN, which the sweep refuses, so the
+    // map falls back to the default range and says why.
+    this.limits = {};
+    if (this.range === "custom") {
+      const end = (key) => (state[key] === undefined || state[key] === "" ? NaN : Number(state[key]));
+      if (this.x) this.limits[this.x] = [end("xlo"), end("xhi")];
+      if (this.y) this.limits[this.y] = [end("ylo"), end("yhi")];
+    }
     this.rebuild();
   },
 
@@ -1654,23 +1769,22 @@ const map = {
     const size = Math.max(64, Math.min(w - padL - 12, h - padB - 12));
     const x0 = padL + Math.max(0, (w - padL - 12 - size) / 2);
     const y0 = 12;
-    // The plot stays square; unequal resolutions make its cells oblong.
-    const cellW = size / this.cols;
-    const cellH = size / this.rows;
-    this.geometry = { x0, y0, size, cellW, cellH };
+    const cell = size / this.cells;
+    this.geometry = { x0, y0, size, cell };
     const [lo, hi] = this.scale;
-    const gap = Math.min(1, cellW / 8, cellH / 8);
+    // Unscored cells keep a hairline gap, thinner where a fine map leaves only a pixel or two.
+    const gap = Math.min(1, cell / 8);
     for (let i = 0; i < means.length; i++) {
-      const cx = i % this.cols;
-      const cy = Math.floor(i / this.cols);
-      const px = x0 + cx * cellW;
-      const py = y0 + size - (cy + 1) * cellH;
+      const cx = i % this.cells;
+      const cy = Math.floor(i / this.cells);
+      const px = x0 + cx * cell;
+      const py = y0 + size - (cy + 1) * cell;
       if (episodes[i] > 0) {
         ctx.fillStyle = rampColor((means[i] - lo) / (hi - lo));
-        ctx.fillRect(px, py, cellW + 0.5, cellH + 0.5);
+        ctx.fillRect(px, py, cell + 0.5, cell + 0.5);
       } else {
         ctx.fillStyle = "rgba(120,140,200,0.07)";
-        ctx.fillRect(px + gap, py + gap, cellW - 2 * gap, cellH - 2 * gap);
+        ctx.fillRect(px + gap, py + gap, cell - 2 * gap, cell - 2 * gap);
       }
     }
     // Defaults marker: where the controller was tuned.
@@ -1680,14 +1794,14 @@ const map = {
       ctx.strokeStyle = "rgba(255,255,255,0.9)";
       ctx.lineWidth = 2;
       ctx.beginPath();
-      ctx.arc(x0 + tx * size, y0 + size - ty * size, Math.max(6, Math.min(cellW, cellH) * 0.8), 0, Math.PI * 2);
+      ctx.arc(x0 + tx * size, y0 + size - ty * size, Math.max(6, cell * 0.8), 0, Math.PI * 2);
       ctx.stroke();
     }
     const focus = this.hover >= 0 ? this.hover : this.pinned;
     if (focus >= 0) {
       ctx.strokeStyle = "#fff";
       ctx.lineWidth = 1.5;
-      ctx.strokeRect(x0 + (focus % this.cols) * cellW, y0 + size - (Math.floor(focus / this.cols) + 1) * cellH, cellW, cellH);
+      ctx.strokeRect(x0 + (focus % this.cells) * cell, y0 + size - (Math.floor(focus / this.cells) + 1) * cell, cell, cell);
     }
     // Axes.
     ctx.fillStyle = "rgba(190,200,230,0.85)";
@@ -1727,11 +1841,11 @@ const map = {
     const [lo, hi] = this.scale;
     const cells = [];
     for (let i = 0; i < means.length; i++) {
-      const gx = i % this.cols;
-      const gy = Math.floor(i / this.cols);
+      const gx = i % this.cells;
+      const gy = Math.floor(i / this.cells);
       const t = episodes[i] > 0 ? Math.min(1, Math.max(0, (means[i] - lo) / (hi - lo))) : -1;
-      const u = ((gx + 0.5) / this.cols) * 2 - 1;
-      const v = ((gy + 0.5) / this.rows) * 2 - 1;
+      const u = ((gx + 0.5) / this.cells) * 2 - 1;
+      const v = ((gy + 0.5) / this.cells) * 2 - 1;
       cells.push({ i, t, u, v, depth: u * sin + v * cos });
     }
     cells.sort((a, b) => b.depth - a.depth);
@@ -1752,9 +1866,8 @@ const map = {
       [0, 1, cos],
       [0, -1, -cos],
     ].filter((f) => f[2] < 0);
-    // Half a cell along each axis of the [-1, 1] plate.
-    const halfU = 1 / this.cols;
-    const halfV = 1 / this.rows;
+    // Half a cell of the [-1, 1] plate.
+    const half = 1 / this.cells;
     const quad = (pts) => {
       ctx.beginPath();
       ctx.moveTo(pts[0], pts[1]);
@@ -1767,10 +1880,10 @@ const map = {
     const tops = new Map();
     for (const cell of cells) {
       const z = cell.t >= 0 ? 0.012 + cell.t * TERRAIN_HEIGHT : 0.004;
-      const u0 = cell.u - halfU;
-      const u1 = cell.u + halfU;
-      const v0 = cell.v - halfV;
-      const v1 = cell.v + halfV;
+      const u0 = cell.u - half;
+      const u1 = cell.u + half;
+      const v0 = cell.v - half;
+      const v1 = cell.v + half;
       if (cell.t >= 0) {
         for (const [nu, nv, nd] of faces) {
           // The two top corners of this face, then down to the ground.
