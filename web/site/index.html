@@ -21,7 +21,7 @@
     <meta name="twitter:description" content="Native Rust Gymnasium environments and Oniro trainers, running live in WebAssembly." />
     <meta name="twitter:image" content="https://andrejorsula.github.io/gymnasium_rs/social-card.png" />
     <link rel="canonical" href="https://andrejorsula.github.io/gymnasium_rs/" />
-    <link data-trunk rel="rust" href="Cargo.toml" data-bindgen-target="web" data-wasm-opt="z" data-type="main" />
+    <link data-trunk rel="rust" href="Cargo.toml" data-bindgen-target="web" data-wasm-opt="3" data-type="main" />
     <link data-trunk rel="css" href="assets/style.css" />
     <link data-trunk rel="icon" href="assets/favicon.svg" />
     <link data-trunk rel="copy-file" href="assets/app.js" />
@@ -132,7 +132,7 @@
                 </div>
                 <div class="field">
                     <div class="row-between">Physics variation <output id="lab-spread-out">50%</output></div>
-                    <input id="lab-spread" type="range" min="0" max="100" step="5" value="50" aria-label="Physics variation" />
+                    <input id="lab-spread" type="range" min="0" max="100" step="1" value="50" aria-label="Physics variation" />
                     <p class="hint">How far each copy's physics may differ from the defaults: 0% makes identical
                         copies, 100% uses the environment's full randomization range.</p>
                     <div class="btn-row">
@@ -148,9 +148,9 @@
                     <div><span class="muted">episodes finished</span><b id="lab-episodes">0</b></div>
                     <div><span class="muted">mean return, last 128</span><b id="lab-mean">&ndash;</b></div>
                 </div>
-                <canvas id="lab-spark" class="spark" aria-label="Returns of recently finished episodes"></canvas>
+                <canvas id="lab-spark" class="spark" role="img" aria-label="Returns of recently finished episodes"></canvas>
                 <p class="hint">What copy 1 observes right now:</p>
-                <div class="obs" id="lab-obs" aria-label="Observation of copy 1"></div>
+                <div class="obs" id="lab-obs" role="group" aria-label="Observation of copy 1"></div>
                 <p class="hint">Its last step:</p>
                 <p class="transition" id="lab-transition">Copy 1 has not stepped yet.</p>
                 <button class="btn small ghost share" id="lab-share" type="button" data-share="lab">Copy link to this setup</button>
@@ -217,7 +217,7 @@
                 <p class="sr-only" id="map-status" role="status"></p>
                 <p class="sr-only" id="map-pin" role="status"></p>
                 <div class="map-inset">
-                    <canvas id="map-inset" aria-label="Live view of the selected cell"></canvas>
+                    <canvas id="map-inset" role="img" aria-label="Live view of the selected cell"></canvas>
                     <div class="map-readout" id="map-readout">&ndash;</div>
                 </div>
                 <div class="btn-row">

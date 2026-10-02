@@ -6,6 +6,7 @@
 //! claim; learning belongs to Oniro, whose playground the site embeds separately.
 
 use std::collections::HashSet;
+use std::hash::{BuildHasherDefault, Hasher};
 
 /// A lane's controller state, carried across its steps and cleared when its episode resets. Steps
 /// another policy chooses still reach it through [`follow`], so the controller can take over in
@@ -31,21 +32,73 @@ impl Memory {
     }
 }
 
-/// Action for `env`'s observation, or `None` when the observation does not match the layout.
-pub fn act(env: &str, obs: &[f32], memory: &mut Memory) -> Option<Vec<f32>> {
+/// Working storage for controller decisions, shared by a swarm's lanes: each decision starts it
+/// afresh, so one allocation serves every lane instead of one per lane.
+#[derive(Debug, Default)]
+pub struct Scratch {
+    /// Flappy search states that failed, or were cut off once the search budget ran out.
+    failed: FailedStates,
+}
+
+/// Search states, by step and position and velocity to a quarter row.
+type FailedStates = HashSet<(usize, i32, i32), BuildHasherDefault<KeyHasher>>;
+
+/// A small multiplicative hasher for the search's integer keys. The memo is only queried for
+/// membership, so the hash affects speed but never a decision; std's default `SipHash` guards
+/// against adversarial keys these internal states cannot be.
+#[derive(Debug, Default)]
+struct KeyHasher(u64);
+
+impl KeyHasher {
+    fn add(&mut self, word: u64) {
+        self.0 = (self.0.rotate_left(5) ^ word).wrapping_mul(0x51_7c_c1_b7_27_22_0a_95);
+    }
+}
+
+impl Hasher for KeyHasher {
+    fn finish(&self) -> u64 {
+        self.0
+    }
+
+    fn write(&mut self, bytes: &[u8]) {
+        for &byte in bytes {
+            self.add(u64::from(byte));
+        }
+    }
+
+    fn write_usize(&mut self, word: usize) {
+        self.add(word as u64);
+    }
+
+    fn write_i32(&mut self, word: i32) {
+        self.add(u64::from(word as u32));
+    }
+}
+
+/// Replace `action` with the controller's action for `env`'s observation and return true, or
+/// return false, leaving `action` empty, when the observation does not match the layout.
+pub fn act(
+    env: &str,
+    obs: &[f32],
+    memory: &mut Memory,
+    scratch: &mut Scratch,
+    action: &mut Vec<f32>,
+) -> bool {
+    action.clear();
     match (env, obs) {
         ("cartpole", &[x, x_dot, theta, theta_dot]) => {
-            Some(vec![cart_pole(x, x_dot, theta, theta_dot)])
+            action.push(cart_pole(x, x_dot, theta, theta_dot));
         }
-        ("mountaincar", &[_, velocity]) => Some(vec![if velocity >= 0.0 { 2.0 } else { 0.0 }]),
-        ("acrobot", &[_, _, _, _, dtheta1, _]) => Some(vec![acrobot(dtheta1)]),
-        ("pendulum", &[cos, sin, theta_dot]) => Some(vec![pendulum(cos, sin, theta_dot)]),
-        ("pointmass", &[x, y, vx, vy]) => Some(vec![point_mass(x, vx), point_mass(y, vy)]),
+        ("mountaincar", &[_, velocity]) => action.push(if velocity >= 0.0 { 2.0 } else { 0.0 }),
+        ("acrobot", &[_, _, _, _, dtheta1, _]) => action.push(acrobot(dtheta1)),
+        ("pendulum", &[cos, sin, theta_dot]) => action.push(pendulum(cos, sin, theta_dot)),
+        ("pointmass", &[x, y, vx, vy]) => action.extend([point_mass(x, vx), point_mass(y, vy)]),
         ("flappy", frame) if frame.len() == FLAPPY_FRAME * FLAPPY_FRAME => {
-            Some(vec![flappy(frame, memory, None)])
+            action.push(flappy(frame, memory, FlappyTurn::Plan(scratch)));
         }
-        _ => None,
+        _ => return false,
     }
+    true
 }
 
 /// Fold a step whose `action` another policy chose (the visitor, random play) into
@@ -53,7 +106,7 @@ pub fn act(env: &str, obs: &[f32], memory: &mut Memory) -> Option<Vec<f32>> {
 pub fn follow(env: &str, obs: &[f32], action: &[f32], memory: &mut Memory) {
     if env == "flappy" && obs.len() == FLAPPY_FRAME * FLAPPY_FRAME {
         let flap = action.first().is_some_and(|&value| value >= 0.5);
-        flappy(obs, memory, Some(flap));
+        flappy(obs, memory, FlappyTurn::Chosen(flap));
     }
 }
 
@@ -119,40 +172,39 @@ impl FlappyView {
     fn read(frame: &[f32], hint: Option<(f32, f32)>) -> Self {
         const N: usize = FLAPPY_FRAME;
         let lit = |row: usize, col: usize| frame[row * N + col] > 0.5;
-        let pipe: Vec<usize> = (0..N)
-            .filter(|&col| {
-                let rows = (0..N).filter(|&row| lit(row, col)).count();
-                rows > 3 || (rows > 0 && !(3..=5).contains(&col))
-            })
-            .collect();
-        let gap = match pipe.iter().find(|col| !(3..=5).contains(*col)) {
-            Some(&col) => {
+        let pipe: [bool; N] = std::array::from_fn(|col| {
+            let rows = (0..N).filter(|&row| lit(row, col)).count();
+            rows > 3 || (rows > 0 && !(3..=5).contains(&col))
+        });
+        let gap = match (0..N).find(|&col| pipe[col] && !(3..=5).contains(&col)) {
+            Some(col) => {
                 let top = (0..N).take_while(|&row| lit(row, col)).count();
                 let bottom = (0..N).rev().take_while(|&row| lit(row, col)).count();
                 Some((top as f32, (N - 1) as f32 - bottom as f32))
             }
-            None if !pipe.is_empty() => hint,
+            None if pipe.contains(&true) => hint,
             None => None,
         };
         // A pipe clipped by a frame edge is narrower than its 3 columns; its centre is 1 inside.
-        let (pipe_x, pipe_whole) = match (pipe.first(), pipe.last()) {
-            (Some(&lo), Some(&hi)) if hi == N - 1 => (Some(lo as f32 + 1.0), false),
-            (Some(&0), Some(&hi)) => (Some(hi as f32 - 1.0), false),
+        let first = pipe.iter().position(|&is_pipe| is_pipe);
+        let last = pipe.iter().rposition(|&is_pipe| is_pipe);
+        let (pipe_x, pipe_whole) = match (first, last) {
+            (Some(lo), Some(hi)) if hi == N - 1 => (Some(lo as f32 + 1.0), false),
+            (Some(0), Some(hi)) => (Some(hi as f32 - 1.0), false),
             // Fewer than 3 columns away from the edges means the bird hid one; not exact.
-            (Some(&lo), Some(&hi)) => (Some((lo + hi) as f32 / 2.0), hi - lo == 2),
+            (Some(lo), Some(hi)) => (Some((lo + hi) as f32 / 2.0), hi - lo == 2),
             _ => (None, false),
         };
-        let free = (3..=5).find(|col| !pipe.contains(col));
-        let rows: Vec<usize> = match free {
-            Some(col) => (0..N).filter(|&row| lit(row, col)).collect(),
-            None => gap.map_or_else(Vec::new, |(top, bottom)| {
-                (0..N)
-                    .filter(|&row| (top..=bottom).contains(&(row as f32)) && lit(row, 4))
-                    .collect()
-            }),
+        let free = (3..=5).find(|&col| !pipe[col]);
+        let bird_row = |row: usize| match free {
+            Some(col) => lit(row, col),
+            None => gap
+                .is_some_and(|(top, bottom)| (top..=bottom).contains(&(row as f32)) && lit(row, 4)),
         };
-        let bird_any =
-            (!rows.is_empty()).then(|| rows.iter().sum::<usize>() as f32 / rows.len() as f32);
+        let (sum, rows) = (0..N)
+            .filter(|&row| bird_row(row))
+            .fold((0_usize, 0_usize), |(sum, rows), row| (sum + row, rows + 1));
+        let bird_any = (rows > 0).then(|| sum as f32 / rows as f32);
         Self {
             bird: bird_any.filter(|&row| free.is_some() && row > 1.0 && row < FLAPPY_EDGE - 1.5),
             bird_any,
@@ -189,8 +241,6 @@ pub struct FlappyMemory {
     pipe_tracked: bool,
     scroll_fit: (f64, f64),
     scroll: f32,
-    /// The search's memo, kept so a decision does not allocate a new one.
-    failed: HashSet<(usize, i32, i32)>,
 }
 
 /// The bird's current flight: from a flap, or from rest at the reset. Its start row, whether that
@@ -225,7 +275,6 @@ impl FlappyMemory {
             pipe_tracked: true,
             scroll_fit: (0.0, 0.0),
             scroll: FLAPPY_SCROLL,
-            failed: HashSet::new(),
         };
         memory.seed_fits();
         memory
@@ -327,7 +376,7 @@ impl FlappyMemory {
 
     /// Whether to flap: the first action from which some flap sequence clears the pipe and
     /// survives three steps past it, preferring not to flap.
-    fn plan(&mut self, view: &FlappyView) -> bool {
+    fn plan(&self, view: &FlappyView, scratch: &mut Scratch) -> bool {
         let fall = self.fall();
         // With no pipe in view, a far pipe lets the search check only the floor and ceiling.
         let pipe_x = view.pipe_x.unwrap_or(-100.0);
@@ -335,21 +384,18 @@ impl FlappyMemory {
         while pipe_x - horizon as f32 * self.scroll >= 2.5 && horizon < 64 {
             horizon += 1;
         }
-        let mut failed = std::mem::take(&mut self.failed);
-        failed.clear();
+        scratch.failed.clear();
         let mut search = FlappySearch {
             memory: self,
             pipe_x,
             horizon: horizon + 3,
-            failed,
+            failed: &mut scratch.failed,
             budget: FLAPPY_SEARCH_BUDGET,
         };
-        let flap = [false, true]
+        [false, true]
             .into_iter()
-            .find(|&flap| search.survives(1, search.memory.bird, fall, flap))
-            .unwrap_or(self.bird > FLAPPY_EDGE / 2.0);
-        self.failed = search.failed;
-        flap
+            .find(|&flap| search.survives(1, self.bird, fall, flap))
+            .unwrap_or(self.bird > FLAPPY_EDGE / 2.0)
     }
 
     /// Record the action taken, whoever chose it, to predict the next frame.
@@ -360,8 +406,14 @@ impl FlappyMemory {
     }
 }
 
-/// Fold in `frame`, then take `chosen` or, when the controller acts, its own plan.
-fn flappy(frame: &[f32], memory: &mut Memory, chosen: Option<bool>) -> f32 {
+/// Whose action a Flappy step takes: another policy's flap, or the controller's own plan.
+enum FlappyTurn<'a> {
+    Chosen(bool),
+    Plan(&'a mut Scratch),
+}
+
+/// Fold in `frame`, then take the flap `turn` names.
+fn flappy(frame: &[f32], memory: &mut Memory, turn: FlappyTurn) -> f32 {
     let hint = match memory {
         Memory::Flappy(state) => Some(state.gap),
         Memory::Empty => None,
@@ -375,18 +427,22 @@ fn flappy(frame: &[f32], memory: &mut Memory, chosen: Option<bool>) -> f32 {
         unreachable!("Flappy memory was just written")
     };
     state.gap = view.gap.unwrap_or((0.0, (FLAPPY_FRAME - 1) as f32));
-    let flap = chosen.unwrap_or_else(|| state.plan(&view));
+    let flap = match turn {
+        FlappyTurn::Chosen(flap) => flap,
+        FlappyTurn::Plan(scratch) => state.plan(&view, scratch),
+    };
     state.commit(flap);
     if flap { 1.0 } else { 0.0 }
 }
 
 /// Depth-first search over Flappy's flap sequences under the fitted physics, memoising states
-/// (to a quarter row) proven to fail.
+/// (to a quarter row) that failed. Once the budget runs out every further state counts as failed,
+/// so the decision falls back to the default flap.
 struct FlappySearch<'a> {
     memory: &'a FlappyMemory,
     pipe_x: f32,
     horizon: usize,
-    failed: HashSet<(usize, i32, i32)>,
+    failed: &'a mut FailedStates,
     budget: usize,
 }
 
@@ -463,11 +519,113 @@ mod tests {
         assert_eq!(view.gap, None);
     }
 
+    /// The fields of a [`FlappyView`], for comparison.
+    type ViewFields = (
+        Option<f32>,
+        Option<f32>,
+        Option<(f32, f32)>,
+        Option<f32>,
+        bool,
+    );
+
+    /// [`FlappyView::read`] as it was first written, collecting the pipe columns and the bird
+    /// rows into `Vec`s.
+    fn read_with_vecs(frame: &[f32], hint: Option<(f32, f32)>) -> ViewFields {
+        const N: usize = FLAPPY_FRAME;
+        let lit = |row: usize, col: usize| frame[row * N + col] > 0.5;
+        let pipe: Vec<usize> = (0..N)
+            .filter(|&col| {
+                let rows = (0..N).filter(|&row| lit(row, col)).count();
+                rows > 3 || (rows > 0 && !(3..=5).contains(&col))
+            })
+            .collect();
+        let gap = match pipe.iter().find(|col| !(3..=5).contains(*col)) {
+            Some(&col) => {
+                let top = (0..N).take_while(|&row| lit(row, col)).count();
+                let bottom = (0..N).rev().take_while(|&row| lit(row, col)).count();
+                Some((top as f32, (N - 1) as f32 - bottom as f32))
+            }
+            None if !pipe.is_empty() => hint,
+            None => None,
+        };
+        let (pipe_x, pipe_whole) = match (pipe.first(), pipe.last()) {
+            (Some(&lo), Some(&hi)) if hi == N - 1 => (Some(lo as f32 + 1.0), false),
+            (Some(&0), Some(&hi)) => (Some(hi as f32 - 1.0), false),
+            (Some(&lo), Some(&hi)) => (Some((lo + hi) as f32 / 2.0), hi - lo == 2),
+            _ => (None, false),
+        };
+        let free = (3..=5).find(|col| !pipe.contains(col));
+        let rows: Vec<usize> = match free {
+            Some(col) => (0..N).filter(|&row| lit(row, col)).collect(),
+            None => gap.map_or_else(Vec::new, |(top, bottom)| {
+                (0..N)
+                    .filter(|&row| (top..=bottom).contains(&(row as f32)) && lit(row, 4))
+                    .collect()
+            }),
+        };
+        let bird_any =
+            (!rows.is_empty()).then(|| rows.iter().sum::<usize>() as f32 / rows.len() as f32);
+        let bird = bird_any.filter(|&row| free.is_some() && row > 1.0 && row < FLAPPY_EDGE - 1.5);
+        (bird, bird_any, gap, pipe_x, pipe_whole)
+    }
+
+    #[test]
+    fn the_frame_reading_matches_its_vec_form() {
+        let fields = |view: FlappyView| -> ViewFields {
+            (
+                view.bird,
+                view.bird_any,
+                view.gap,
+                view.pipe_x,
+                view.pipe_whole,
+            )
+        };
+        let mut frames = Vec::new();
+        // Every bird row and pipe column, clipped pipes and hidden birds included.
+        for bird_y in -2..=17 {
+            for pipe_x in -2..=17 {
+                for (gap_y, gap_half) in [(8.0, 3.0), (3.0, 2.0), (12.5, 1.5), (8.0, 6.5)] {
+                    frames.push(frame(bird_y as f32, pipe_x as f32, gap_y, gap_half));
+                }
+            }
+        }
+        // And noise at several densities, for the frames no environment draws.
+        let mut state = 0x9E37_79B9_7F4A_7C15_u64;
+        for density in [2, 8, 32, 128, 224] {
+            for _ in 0..2000 {
+                frames.push(
+                    (0..FLAPPY_FRAME * FLAPPY_FRAME)
+                        .map(|_| {
+                            state ^= state << 13;
+                            state ^= state >> 7;
+                            state ^= state << 17;
+                            if state % 256 < density { 1.0 } else { 0.0 }
+                        })
+                        .collect(),
+                );
+            }
+        }
+        for frame in &frames {
+            for hint in [None, Some((4.0, 10.0))] {
+                assert_eq!(
+                    fields(FlappyView::read(frame, hint)),
+                    read_with_vecs(frame, hint)
+                );
+            }
+        }
+    }
+
     #[test]
     fn a_parameter_write_refits_without_forgetting_the_frames() {
         let mut memory = Memory::Empty;
         let first = frame(8.0, 16.0, 8.0, 3.0);
-        act("flappy", &first, &mut memory);
+        act(
+            "flappy",
+            &first,
+            &mut memory,
+            &mut Scratch::default(),
+            &mut Vec::new(),
+        );
         let Memory::Flappy(state) = &mut memory else {
             panic!("no Flappy memory")
         };

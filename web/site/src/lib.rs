@@ -120,9 +120,10 @@ pub struct Swarm {
     total_steps: u64,
     episodes: u64,
     recent_returns: VecDeque<f32>,
-    /// The action [`Swarm::choose`] picked last. Manual and random actions refill it in
-    /// place; a controller returns a fresh one.
+    /// The action [`Swarm::choose`] picked last, refilled in place by every policy.
     action: Vec<f32>,
+    /// The controllers' working storage, shared by the lanes.
+    scratch: controller::Scratch,
 }
 
 impl Swarm {
@@ -134,18 +135,21 @@ impl Swarm {
                 "lane count must be in 1..={MAX_LANES}, got {lanes}"
             )));
         }
-        let (short_name, _) = resolve(env)?;
+        let (short_name, id) = resolve(env)?;
         let catalog = NativeEnvCatalog::new()?;
-        let descriptor = catalog.descriptor(resolve(env)?.1)?;
+        let descriptor = catalog.descriptor(id)?;
         let env_id = descriptor.id().to_owned();
         let domain = action_domain(descriptor.action_schema())?;
         let kind = descriptor.action_kind();
         let mut built = Vec::with_capacity(lanes);
         for lane in 0..lanes {
             let lane_seed = seed.wrapping_add(lane as u64);
+            // The swarm applies the registered episode limit itself (see `step`), so the lanes
+            // carry no `TimeLimit` of their own.
             let cfg = NativeEnvConfig::new(env_id.clone())
                 .with_seed(lane_seed)
-                .with_render_mode(RenderMode::Scene);
+                .with_render_mode(RenderMode::Scene)
+                .without_time_limit();
             let env = match kind {
                 NativeActionKind::Discrete => LaneEnv::Discrete(catalog.make_discrete(cfg)?),
                 NativeActionKind::Continuous => LaneEnv::Continuous(catalog.make_continuous(cfg)?),
@@ -183,6 +187,7 @@ impl Swarm {
             episodes: 0,
             recent_returns: VecDeque::with_capacity(RECENT_RETURNS),
             action: Vec::new(),
+            scratch: controller::Scratch::default(),
         })
     }
 
@@ -577,6 +582,7 @@ impl Swarm {
         let Self {
             lanes,
             action,
+            scratch,
             domain,
             short_name,
             ..
@@ -585,8 +591,7 @@ impl Swarm {
         match policy {
             Policy::Manual(manual) => action.extend_from_slice(manual),
             Policy::Controller => {
-                if let Some(chosen) = controller::act(short_name, &lane.obs, &mut lane.memory) {
-                    *action = chosen;
+                if controller::act(short_name, &lane.obs, &mut lane.memory, scratch, action) {
                     return &self.action;
                 }
                 sample_action(domain, &mut lane.rng, action);
@@ -952,16 +957,31 @@ impl WebSwarm {
         self.inner.reset().map_err(|e| js_error(&e))
     }
 
-    /// Every lane's current frame, each packed by `pack_scene`, preceded by the lane count.
+    /// The first `max_lanes` lanes' current frames, each packed by `pack_scene`, preceded by the
+    /// number of lanes packed.
     pub fn scenes(&mut self, max_lanes: u32) -> Result<js_sys::Float32Array, JsError> {
-        self.packed.clear();
-        let lanes = self.inner.lanes().min(max_lanes as usize);
-        self.packed.push(lanes as f32);
-        for lane in 0..lanes {
-            let scene = self.inner.scene(lane).map_err(|e| js_error(&e))?;
-            pack_scene(&scene, &mut self.packed);
-        }
+        self.pack_scenes(max_lanes)?;
         Ok(js_sys::Float32Array::from(self.packed.as_slice()))
+    }
+
+    /// [`WebSwarm::scenes`] written over the start of `out` when it is long enough, else into a
+    /// new array, so a caller painting every frame can reuse its buffers. Returns the array
+    /// written, which may run past the frames it holds.
+    #[wasm_bindgen(js_name = scenesInto)]
+    pub fn scenes_into(
+        &mut self,
+        max_lanes: u32,
+        out: Option<js_sys::Float32Array>,
+    ) -> Result<js_sys::Float32Array, JsError> {
+        self.pack_scenes(max_lanes)?;
+        let len = self.packed.len() as u32;
+        match out {
+            Some(out) if out.length() >= len => {
+                out.subarray(0, len).copy_from(&self.packed);
+                Ok(out)
+            }
+            _ => Ok(js_sys::Float32Array::from(self.packed.as_slice())),
+        }
     }
 
     /// Aspect ratio (width / height) of lane 0's frame.
@@ -1062,8 +1082,14 @@ impl WebSwarm {
             .map_err(|e| js_error(&e))
     }
 
-    /// See [`Swarm::randomize`]; `roll` is a JavaScript integer below 2^53.
+    /// See [`Swarm::randomize`]; `spread` is a finite number, clamped to `[0, 1]`, and `roll` a
+    /// JavaScript integer below 2^53.
     pub fn randomize(&mut self, spread: f64, roll: f64) -> Result<(), JsError> {
+        if !spread.is_finite() {
+            return Err(JsError::new(&format!(
+                "spread must be a finite number, got {spread}"
+            )));
+        }
         if !(roll.is_finite()
             && roll >= 0.0
             && roll.fract() == 0.0
@@ -1145,6 +1171,20 @@ impl WebSwarm {
         let scene = self.inner.scene(lane as usize).map_err(|e| js_error(&e))?;
         pack_scene(&scene, &mut self.packed);
         Ok(js_sys::Float32Array::from(self.packed.as_slice()))
+    }
+}
+
+impl WebSwarm {
+    /// Pack the first `max_lanes` lanes' frames into `self.packed`, preceded by their count.
+    fn pack_scenes(&mut self, max_lanes: u32) -> Result<(), JsError> {
+        self.packed.clear();
+        let lanes = self.inner.lanes().min(max_lanes as usize);
+        self.packed.push(lanes as f32);
+        for lane in 0..lanes {
+            let scene = self.inner.scene(lane).map_err(|e| js_error(&e))?;
+            pack_scene(&scene, &mut self.packed);
+        }
+        Ok(())
     }
 }
 
@@ -1430,7 +1470,15 @@ mod tests {
                 if step % 40 == 0 {
                     let lane = &handed.lanes[0];
                     let mut memory = lane.memory.clone();
-                    let flap = controller::act("flappy", &lane.obs, &mut memory).unwrap();
+                    let mut flap = Vec::new();
+                    let scratch = &mut controller::Scratch::default();
+                    assert!(controller::act(
+                        "flappy",
+                        &lane.obs,
+                        &mut memory,
+                        scratch,
+                        &mut flap
+                    ));
                     handed.step(&Policy::Manual(flap)).unwrap();
                 } else {
                     handed.step(&Policy::Controller).unwrap();

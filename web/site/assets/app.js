@@ -1,7 +1,8 @@
 // gymnasium_rs demo site: drives the WebAssembly bridge (src/lib.rs) and paints its scenes.
 //
 // Every environment frame comes from `Swarm.scenes()`, a flat Float32Array documented on
-// `pack_scene` in src/lib.rs. Coordinates are normalized to [-1, 1] with +y up.
+// `pack_scene` in src/lib.rs, or from `Swarm.scenesInto()`, which writes the same into a reused
+// buffer. Coordinates are normalized to [-1, 1] with +y up.
 
 // `map` holds the robustness map's default axes.
 const ENV_INFO = {
@@ -244,11 +245,18 @@ function blendScenes(prev, cur, t, fresh, out) {
   let c = 1;
   const ends = [];
   const lerp = (a, b) => a + (b - a) * t;
+  // `follow` writes the blended point into `at`, a plain array so it keeps full precision.
+  const at = [0, 0];
   const follow = (px, py, cx, cy) => {
     for (let i = 0; i < ends.length; i += 6) {
-      if (ends[i] === px && ends[i + 1] === py && ends[i + 2] === cx && ends[i + 3] === cy) return [ends[i + 4], ends[i + 5]];
+      if (ends[i] === px && ends[i + 1] === py && ends[i + 2] === cx && ends[i + 3] === cy) {
+        at[0] = ends[i + 4];
+        at[1] = ends[i + 5];
+        return;
+      }
     }
-    return [lerp(px, cx), lerp(py, cy)];
+    at[0] = lerp(px, cx);
+    at[1] = lerp(py, cy);
   };
   for (let lane = 0; lane < lanes; lane++) {
     const pEnd = sceneEnd(prev, p);
@@ -269,7 +277,8 @@ function blendScenes(prev, cur, t, fresh, out) {
       p++;
       let n = 0;
       if (tag === 0) {
-        const [x1, y1] = follow(prev[p], prev[p + 1], cur[c], cur[c + 1]);
+        follow(prev[p], prev[p + 1], cur[c], cur[c + 1]);
+        const x1 = at[0], y1 = at[1];
         const pdx = prev[p + 2] - prev[p], pdy = prev[p + 3] - prev[p + 1];
         const cdx = cur[c + 2] - cur[c], cdy = cur[c + 3] - cur[c + 1];
         const from = Math.atan2(pdy, pdx);
@@ -286,9 +295,9 @@ function blendScenes(prev, cur, t, fresh, out) {
         out[c + 4] = lerp(prev[p + 4], cur[c + 4]);
         n = 5;
       } else if (tag === 1) {
-        const [x, y] = follow(prev[p], prev[p + 1], cur[c], cur[c + 1]);
-        out[c] = x;
-        out[c + 1] = y;
+        follow(prev[p], prev[p + 1], cur[c], cur[c + 1]);
+        out[c] = at[0];
+        out[c + 1] = at[1];
         out[c + 2] = lerp(prev[p + 2], cur[c + 2]);
         n = 3;
       } else {
@@ -309,6 +318,7 @@ function blendScenes(prev, cur, t, fresh, out) {
 // steps taken and the fraction of the next step already due; it returns the buffer to paint.
 class Smoother {
   constructor() {
+    this.buffers = [null, null];
     this.clear();
   }
 
@@ -323,7 +333,9 @@ class Smoother {
       this.prev = this.last;
       this.fresh = swarm.freshLanes(lanes);
     }
-    const cur = swarm.scenes(lanes);
+    // Frames alternate between two reused buffers, never overwriting the one `prev` holds.
+    const slot = this.buffers[0] === this.prev ? 1 : 0;
+    const cur = (this.buffers[slot] = swarm.scenesInto(lanes, this.buffers[slot]));
     this.last = cur;
     if (!this.prev || this.prev[0] !== cur[0]) return cur;
     if (!this.out || this.out.length < cur.length) this.out = new Float32Array(cur.length);
@@ -379,11 +391,19 @@ function mirrorGlow(source, glow) {
   g.drawImage(source, 0, 0);
 }
 
+// The action argument of a step no manual policy takes.
+const NO_ACTION = new Float32Array(0);
+
 function stepSwarm(swarm, policy, action, repeat) {
   const before = swarm.totalSteps();
   swarm.step(policy, action, repeat);
   const after = swarm.totalSteps();
   counters.steps += after >= before ? after - before : after;
+}
+
+// Per-frame readouts write only text that changed, sparing the page a mutation per frame.
+function setText(el, text) {
+  if (el.textContent !== text) el.textContent = text;
 }
 
 function formatCount(n) {
@@ -410,12 +430,13 @@ function makeWall() {
   const idleHint = hint.textContent;
   hero.addEventListener("pointermove", (e) => {
     if (e.pointerType !== "mouse") return;
+    // Both boxes are read before any style write, which would make the second read lay out again.
     const rect = hero.getBoundingClientRect();
+    const box = canvas.getBoundingClientRect();
     hero.style.setProperty("--mx", `${e.clientX - rect.left}px`);
     hero.style.setProperty("--my", `${e.clientY - rect.top}px`);
     hero.classList.add("lit");
     // The text and its links sit over the wall; pointing at them reads nothing.
-    const box = canvas.getBoundingClientRect();
     point(e.target.closest(".hero-copy") ? -1 : cellAt(e.clientX - box.left, e.clientY - box.top, box));
   });
   hero.addEventListener("pointerleave", () => {
@@ -484,7 +505,8 @@ function makeWall() {
       return swarm;
     });
     const aspects = swarms.map((swarm) => (swarm ? swarm.aspectRatio() : 1));
-    layout = { cols, rows, cells, swarms, aspects, width: rect.width };
+    // Each swarm's frames are written into the same buffer every tick.
+    layout = { cols, rows, cells, swarms, aspects, scenes: swarms.map(() => null), width: rect.width };
     // A rebuilt wall drops its outline and readout (-2 forces the redraw).
     hovered = -2;
     point(-1);
@@ -511,8 +533,8 @@ function makeWall() {
     const cellH = h / layout.rows;
     const packed = layout.swarms.map((swarm, index) => {
       if (!swarm) return null;
-      stepSwarm(swarm, "controller", new Float32Array(0), 1);
-      const buf = swarm.scenes(swarm.lanes());
+      stepSwarm(swarm, "controller", NO_ACTION, 1);
+      const buf = (layout.scenes[index] = swarm.scenesInto(swarm.lanes(), layout.scenes[index]));
       // Offsets of each lane's scene in the packed buffer.
       const offsets = [];
       let off = 1;
@@ -549,7 +571,7 @@ function makeCards() {
     const el = document.createElement("article");
     el.className = "card";
     el.innerHTML = `
-      <div class="card-stage"><canvas aria-label="${info.title} live view"></canvas>
+      <div class="card-stage"><canvas role="img" aria-label="${info.title} live view"></canvas>
         <span class="card-return" title="Current episode return">0</span></div>
       <div class="card-body">
         <div class="row-between"><h3>${info.title}</h3>
@@ -568,6 +590,7 @@ function makeCards() {
       el,
       swarm,
       canvas: el.querySelector("canvas"),
+      returnEl: el.querySelector(".card-return"),
       aspect: swarm.aspectRatio(),
       fps: swarm.renderFps() || 50,
       policy: "controller",
@@ -600,12 +623,12 @@ function makeCards() {
       card.acc += dt * card.fps;
       const steps = Math.min(8, Math.floor(card.acc));
       card.acc -= steps;
-      if (steps > 0) stepSwarm(card.swarm, card.policy, new Float32Array(0), steps);
+      if (steps > 0) stepSwarm(card.swarm, card.policy, NO_ACTION, steps);
       const [w, h, ctx] = fitCanvas(card.canvas);
       ctx.clearRect(0, 0, w, h);
       const buf = card.smoother.frame(card.swarm, 1, steps, card.acc, card.fps <= SMOOTH_MAX_RATE);
       paintScene(ctx, buf, 1, letterbox(0, 0, w, h, card.aspect, 8), 1);
-      card.el.querySelector(".card-return").textContent = card.swarm.episodeReturn(0).toFixed(1);
+      setText(card.returnEl, card.swarm.episodeReturn(0).toFixed(1));
     }
   };
 }
@@ -720,11 +743,11 @@ const lab = {
       share.touch("lab");
     });
     const canvas = document.getElementById("lab-canvas");
-    // Arrow keys drive the copies unless a control that uses them (a slider, a menu, the map) has
-    // focus.
+    // Arrow keys drive the copies unless a control that uses them (a slider, a menu, a radio group,
+    // the code tabs, the map) has focus.
     // Only the keys this environment uses are taken, so the others still scroll the page.
     const keyTarget = (e) =>
-      this.policy === "manual" && this.visible && this.uses(e.key) && !(e.target instanceof Element && e.target.closest("input, select, textarea, [contenteditable], #map-canvas"));
+      this.policy === "manual" && this.visible && this.uses(e.key) && !(e.target instanceof Element && e.target.closest("input, select, textarea, [contenteditable], [role=radio], [role=tab], #map-canvas"));
     window.addEventListener("keydown", (e) => {
       if (!keyTarget(e)) return;
       e.preventDefault();
@@ -1016,7 +1039,7 @@ const lab = {
     if (paused || !this.visible || !this.swarm) return;
     // A paused lab reads the keys only for a step it takes (CartPole's idle action alternates).
     const stepping = !this.held || this.pending > 0;
-    const action = this.policy === "manual" && stepping ? this.manualAction() : new Float32Array(0);
+    const action = this.policy === "manual" && stepping ? this.manualAction() : NO_ACTION;
     let done = 0;
     if (this.held) {
       // Paused: only the requested single steps, drawn as they land.
@@ -1113,7 +1136,7 @@ const lab = {
     } else if (this.asked > 0 && this.done < this.asked * 0.9) {
       rate += ` · ${((this.speed * this.done) / this.asked).toFixed(1)}× real time (CPU-bound)`;
     }
-    document.getElementById("lab-rate").textContent = rate;
+    setText(document.getElementById("lab-rate"), rate);
     if (this.notice && performance.now() > this.noticeUntil) this.notice = null;
     const message = this.error || this.notice;
     const status = document.getElementById("lab-status");
@@ -1144,11 +1167,9 @@ const lab = {
   },
 
   renderStats() {
-    document.getElementById("lab-episodes").textContent = formatCount(this.swarm.episodes());
+    setText(document.getElementById("lab-episodes"), formatCount(this.swarm.episodes()));
     const returns = this.swarm.recentReturns();
-    document.getElementById("lab-mean").textContent = returns.length
-      ? (returns.reduce((a, b) => a + b, 0) / returns.length).toFixed(1)
-      : "–";
+    setText(document.getElementById("lab-mean"), returns.length ? (returns.reduce((a, b) => a + b, 0) / returns.length).toFixed(1) : "–");
     drawSpark(document.getElementById("lab-spark"), returns);
     this.renderTransition();
     const obs = this.swarm.observation(0);
@@ -1161,30 +1182,45 @@ const lab = {
       host.dataset.kind = kind;
       host.classList.toggle("frame", Boolean(side));
       host.style.setProperty("--side", side || 1);
+      // Each value's elements and the styles last written to them, so a frame writes only changes.
+      this.obsCells = [];
       for (let i = 0; i < obs.length; i++) {
         if (side) {
-          host.appendChild(document.createElement("i"));
+          this.obsCells.push({ pixel: host.appendChild(document.createElement("i")), opacity: "" });
           continue;
         }
         const bar = document.createElement("div");
         bar.className = "bar";
         bar.innerHTML = `<span class="label">obs[${i}]</span><span class="track"><span class="fill"></span></span><span class="val"></span>`;
         host.appendChild(bar);
+        this.obsCells.push({ fill: bar.querySelector(".fill"), val: bar.querySelector(".val"), left: "", width: "" });
       }
     }
     if (side) {
       obs.forEach((v, i) => {
-        host.children[i].style.opacity = (0.08 + 0.92 * Math.min(1, Math.max(0, v))).toFixed(2);
+        const cell = this.obsCells[i];
+        const opacity = (0.08 + 0.92 * Math.min(1, Math.max(0, v))).toFixed(2);
+        if (cell.opacity !== opacity) {
+          cell.opacity = opacity;
+          cell.pixel.style.opacity = opacity;
+        }
       });
       return;
     }
     obs.forEach((v, i) => {
-      const bar = host.children[i];
+      const cell = this.obsCells[i];
       const t = Math.tanh(v / 2);
-      const fill = bar.querySelector(".fill");
-      fill.style.left = t >= 0 ? "50%" : `${50 + 50 * t}%`;
-      fill.style.width = `${Math.abs(50 * t)}%`;
-      bar.querySelector(".val").textContent = v.toFixed(3);
+      const left = t >= 0 ? "50%" : `${50 + 50 * t}%`;
+      const width = `${Math.abs(50 * t)}%`;
+      if (cell.left !== left) {
+        cell.left = left;
+        cell.fill.style.left = left;
+      }
+      if (cell.width !== width) {
+        cell.width = width;
+        cell.fill.style.width = width;
+      }
+      setText(cell.val, v.toFixed(3));
     });
   },
 };
@@ -1218,27 +1254,40 @@ function formatParam(v) {
 }
 
 // Build a segmented radio control; returns `{ set(value) }` to select without firing `onChange`.
+// Like a native radio group it is one Tab stop, the checked button, and the arrow keys move the
+// choice.
 function segmented(id, options, initial, onChange) {
   const host = document.getElementById(id);
+  const mark = (value) => {
+    const checked = buttons.find((b) => b.dataset.value === value) || buttons[0];
+    for (const b of buttons) {
+      b.setAttribute("aria-checked", String(b.dataset.value === value));
+      b.tabIndex = b === checked ? 0 : -1;
+    }
+  };
   const buttons = options.map(([value, label]) => {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = label;
     b.dataset.value = value;
     b.setAttribute("role", "radio");
-    b.setAttribute("aria-checked", String(value === initial));
     b.addEventListener("click", () => {
-      for (const other of host.children) other.setAttribute("aria-checked", String(other === b));
+      mark(value);
       onChange(value);
+    });
+    b.addEventListener("keydown", (e) => {
+      const move = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
+      if (!move) return;
+      e.preventDefault();
+      const next = buttons[(buttons.indexOf(b) + move + buttons.length) % buttons.length];
+      next.focus();
+      next.click();
     });
     host.appendChild(b);
     return b;
   });
-  return {
-    set(value) {
-      for (const b of buttons) b.setAttribute("aria-checked", String(b.dataset.value === value));
-    },
-  };
+  mark(initial);
+  return { set: mark };
 }
 
 function drawSpark(canvas, values) {
@@ -1289,20 +1338,30 @@ const MAP_RAMP = [
   [0.8, [255, 196, 87]],
   [1, [140, 255, 214]],
 ];
-function rampRgb(t) {
+// The ramp's colour at `t`, written into `out` and returned.
+function rampRgb(t, out) {
   t = Math.min(1, Math.max(0, t));
   for (let i = 1; i < MAP_RAMP.length; i++) {
     const [t1, c1] = MAP_RAMP[i];
     if (t <= t1) {
       const [t0, c0] = MAP_RAMP[i - 1];
       const u = (t - t0) / (t1 - t0);
-      return c0.map((v, k) => v + (c1[k] - v) * u);
+      for (let k = 0; k < 3; k++) out[k] = c0[k] + (c1[k] - c0[k]) * u;
+      return out;
     }
   }
-  return MAP_RAMP[MAP_RAMP.length - 1][1];
+  for (let k = 0; k < 3; k++) out[k] = MAP_RAMP[MAP_RAMP.length - 1][1][k];
+  return out;
 }
+// CSS colour of `rgb` scaled by `shade`.
+function shadedRgb(rgb, shade) {
+  const channel = (v) => Math.min(255, Math.round(v * shade));
+  return `rgb(${channel(rgb[0])},${channel(rgb[1])},${channel(rgb[2])})`;
+}
+// The flat map colours every cell every frame, so its ramp lookups share one scratch colour.
+const RAMP_SCRATCH = [0, 0, 0];
 function rampColor(t, shade = 1) {
-  return `rgb(${rampRgb(t).map((v) => Math.min(255, Math.round(v * shade))).join(",")})`;
+  return shadedRgb(rampRgb(t, RAMP_SCRATCH), shade);
 }
 // Terrain view: height of a fully successful cell, and the camera's pitch limits (radians above
 // the horizon).
@@ -1338,6 +1397,9 @@ const map = {
   drag: null,
   pointer: null,
   faces: [],
+  // The terrain's cells in paint order and their view depths, kept between frames.
+  paintOrder: null,
+  paintDepth: null,
   visible: false,
   done: false,
   hover: -1,
@@ -1661,6 +1723,8 @@ const map = {
     this.started = performance.now();
     this.hover = -1;
     this.pinned = -1;
+    // The last frame's faces belong to the old grid; a finer one would return its cell numbers.
+    this.faces = [];
     document.getElementById("map-lo").textContent = "–";
     document.getElementById("map-hi").textContent = "–";
   },
@@ -1746,8 +1810,15 @@ const map = {
     if (!this.error) {
       // Once every cell is scored, keep refining at a quarter of the budget so the inset stays live.
       const budget = this.done ? MAP_BUDGET_MS / 4 : MAP_BUDGET_MS;
+      // Small maps step in batches of about 256 lane steps per call, as the lab's max speed does.
+      const repeat = Math.max(1, Math.ceil(256 / this.swarm.lanes()));
       const start = performance.now();
-      while (performance.now() - start < budget) stepSwarm(this.swarm, this.policy, new Float32Array(0), 1);
+      try {
+        while (performance.now() - start < budget) stepSwarm(this.swarm, this.policy, NO_ACTION, repeat);
+      } catch (err) {
+        // A failed step stops this map, as it stops the lab; choosing another map starts afresh.
+        this.error = String(err && err.message ? err.message : err);
+      }
     }
     const means = this.swarm.laneMeanReturns();
     const episodes = this.swarm.laneEpisodes();
@@ -1762,9 +1833,9 @@ const map = {
     this.draw(means, episodes);
     const progress = document.getElementById("map-progress");
     const note = this.note ? `${this.note} · ` : "";
-    if (this.error) progress.textContent = this.error;
-    else if (this.done) progress.textContent = `${note}every cell scored (${minEpisodes}+ episodes each) · still refining · ${formatCount(this.swarm.totalSteps())} steps simulated`;
-    else progress.textContent = `${note}simulating · ${filled.toLocaleString("en-US")} of ${episodes.length.toLocaleString("en-US")} cells scored · ${formatCount(this.swarm.totalSteps())} steps simulated`;
+    if (this.error) setText(progress, this.error);
+    else if (this.done) setText(progress, `${note}every cell scored (${minEpisodes}+ episodes each) · still refining · ${formatCount(this.swarm.totalSteps())} steps simulated`);
+    else setText(progress, `${note}simulating · ${filled.toLocaleString("en-US")} of ${episodes.length.toLocaleString("en-US")} cells scored · ${formatCount(this.swarm.totalSteps())} steps simulated`);
     // The progress line changes every frame; screen readers hear only when the map's phase does.
     const phase = this.error
       ? `Map stopped: ${this.error}`
@@ -1851,22 +1922,30 @@ const map = {
     const scale = Math.min(w / 3.1, (h - 30) / (2.9 * flat + TERRAIN_HEIGHT * 1.7 * up));
     const cx0 = w / 2;
     const cy0 = h / 2 + (TERRAIN_HEIGHT * up * scale) / 2;
-    // Grid coordinates u, v in [-1, 1] and height z to screen x, y and view depth (larger is farther).
-    const project = (u, v, z) => {
+    // Grid coordinates u, v in [-1, 1] and height z to screen x, y, written into `out` at `k` and
+    // `k + 1`. View depth (larger is farther) is u * sin + v * cos.
+    const put = (out, k, u, v, z) => {
       const depth = u * sin + v * cos;
-      return [cx0 + (u * cos - v * sin) * scale, cy0 - depth * flat * scale - z * up * scale, depth];
+      out[k] = cx0 + (u * cos - v * sin) * scale;
+      out[k + 1] = cy0 - depth * flat * scale - z * up * scale;
+      return out;
     };
+    const project = (u, v, z) => put([0, 0], 0, u, v, z);
     const [lo, hi] = this.scale;
-    const cells = [];
-    for (let i = 0; i < means.length; i++) {
-      const gx = i % this.cells;
-      const gy = Math.floor(i / this.cells);
-      const t = episodes[i] > 0 ? Math.min(1, Math.max(0, (means[i] - lo) / (hi - lo))) : -1;
-      const u = ((gx + 0.5) / this.cells) * 2 - 1;
-      const v = ((gy + 0.5) / this.cells) * 2 - 1;
-      cells.push({ i, t, u, v, depth: u * sin + v * cos });
+    // Cell centres in grid coordinates.
+    const cellU = (i) => (((i % this.cells) + 0.5) / this.cells) * 2 - 1;
+    const cellV = (i) => ((Math.floor(i / this.cells) + 0.5) / this.cells) * 2 - 1;
+    // Cells in paint order, back to front: farther first, then by index. Ties break by index, so
+    // sorting the order the last frame left gives the same order as sorting afresh.
+    const n = means.length;
+    if (!this.paintOrder || this.paintOrder.length !== n) {
+      this.paintOrder = Uint32Array.from({ length: n }, (_, i) => i);
+      this.paintDepth = new Float64Array(n);
     }
-    cells.sort((a, b) => b.depth - a.depth);
+    const order = this.paintOrder;
+    const depthOf = this.paintDepth;
+    for (let i = 0; i < n; i++) depthOf[i] = cellU(i) * sin + cellV(i) * cos;
+    order.sort((a, b) => depthOf[b] - depthOf[a] || a - b);
     // The ground plate, then the prisms.
     const plate = [project(-1, -1, 0), project(1, -1, 0), project(1, 1, 0), project(-1, 1, 0)];
     ctx.fillStyle = "rgba(120,140,200,0.06)";
@@ -1877,13 +1956,16 @@ const map = {
     ctx.closePath();
     ctx.fill();
     ctx.stroke();
-    // Side faces facing the camera: outward normals +u, -u, +v, -v have view depth sin, -sin, cos, -cos.
+    // Side faces facing the camera, with their shade: outward normals +u, -u, +v, -v have view
+    // depth sin, -sin, cos, -cos.
     const faces = [
       [1, 0, sin],
       [-1, 0, -sin],
       [0, 1, cos],
       [0, -1, -cos],
-    ].filter((f) => f[2] < 0);
+    ]
+      .filter((f) => f[2] < 0)
+      .map(([nu, nv, depth]) => [nu, nv, 0.34 + 0.3 * -depth]);
     // Half a cell of the [-1, 1] plate.
     const half = 1 / this.cells;
     const quad = (pts) => {
@@ -1893,36 +1975,57 @@ const map = {
       ctx.closePath();
       ctx.fill();
     };
-    // Every painted face in paint order, for picking, and each cell's top face.
-    const painted = [];
-    const tops = new Map();
-    for (const cell of cells) {
-      const z = cell.t >= 0 ? 0.012 + cell.t * TERRAIN_HEIGHT : 0.004;
-      const u0 = cell.u - half;
-      const u1 = cell.u + half;
-      const v0 = cell.v - half;
-      const v1 = cell.v + half;
-      if (cell.t >= 0) {
-        for (const [nu, nv, depth] of faces) {
-          // The two top corners of this face, then down to the ground.
-          const a = nu ? [nu > 0 ? u1 : u0, v0] : [u0, nv > 0 ? v1 : v0];
-          const b = nu ? [nu > 0 ? u1 : u0, v1] : [u1, nv > 0 ? v1 : v0];
-          const p = [project(a[0], a[1], z), project(b[0], b[1], z), project(b[0], b[1], 0), project(a[0], a[1], 0)];
-          ctx.fillStyle = rampColor(cell.t, 0.34 + 0.3 * -depth);
-          const side = p.flatMap(([x, y]) => [x, y]);
+    // Every painted face in paint order, for picking; its records are reused from frame to frame.
+    const painted = this.faces;
+    let count = 0;
+    const face = (lane) => {
+      const record = painted[count] || (painted[count] = { lane, pts: new Float64Array(8) });
+      record.lane = lane;
+      count++;
+      return record.pts;
+    };
+    const rgb = [0, 0, 0];
+    // The focused cell's top face.
+    let top = null;
+    for (const i of order) {
+      const t = episodes[i] > 0 ? Math.min(1, Math.max(0, (means[i] - lo) / (hi - lo))) : -1;
+      const z = t >= 0 ? 0.012 + t * TERRAIN_HEIGHT : 0.004;
+      const u = cellU(i);
+      const v = cellV(i);
+      const u0 = u - half;
+      const u1 = u + half;
+      const v0 = v - half;
+      const v1 = v + half;
+      if (t >= 0) {
+        rampRgb(t, rgb);
+        for (const [nu, nv, shade] of faces) {
+          // The two top corners a and b of this face, then down to the ground. A u face's top edge
+          // runs along v at its u side, a v face's along u at its v side.
+          const au = nu > 0 ? u1 : u0;
+          const av = nv > 0 ? v1 : v0;
+          const bu = nu ? au : u1;
+          const bv = nu ? v1 : av;
+          const side = face(i);
+          put(side, 0, au, av, z);
+          put(side, 2, bu, bv, z);
+          put(side, 4, bu, bv, 0);
+          put(side, 6, au, av, 0);
+          ctx.fillStyle = shadedRgb(rgb, shade);
           quad(side);
-          painted.push({ lane: cell.i, pts: side });
         }
       }
-      const pts = [project(u0, v0, z), project(u1, v0, z), project(u1, v1, z), project(u0, v1, z)].flatMap(([x, y]) => [x, y]);
-      ctx.fillStyle = cell.t >= 0 ? rampColor(cell.t, 1.08) : "rgba(120,140,200,0.10)";
+      const pts = face(i);
+      put(pts, 0, u0, v0, z);
+      put(pts, 2, u1, v0, z);
+      put(pts, 4, u1, v1, z);
+      put(pts, 6, u0, v1, z);
+      ctx.fillStyle = t >= 0 ? shadedRgb(rgb, 1.08) : "rgba(120,140,200,0.10)";
       quad(pts);
-      painted.push({ lane: cell.i, pts });
-      tops.set(cell.i, pts);
+      if (i === focus) top = pts;
     }
+    painted.length = count;
     this.faces = painted;
     if (focus >= 0) {
-      const top = tops.get(focus);
       if (top) {
         ctx.strokeStyle = "#fff";
         ctx.lineWidth = 2;
@@ -1983,7 +2086,7 @@ const map = {
     const y = this.swarm.laneParam(lane, this.y);
     const score = episodes[lane] > 0 ? `mean return ${means[lane].toFixed(1)} over ${episodes[lane]} episode${episodes[lane] > 1 ? "s" : ""}` : "no episode finished yet";
     const readout = `${this.x} = ${formatParam(x)} · ${this.y} = ${formatParam(y)} · ${score}`;
-    document.getElementById("map-readout").textContent = readout;
+    setText(document.getElementById("map-readout"), readout);
     // The readout changes every frame; screen readers hear it once per keyboard move of the pin.
     if (this.announce && lane === this.pinned) {
       document.getElementById("map-pin").textContent = readout;
@@ -2187,6 +2290,7 @@ function makeOniro() {
   const state = document.getElementById("gpu-state");
   // The GPU playground cannot run without an adapter, so its launch waits for one.
   const launch = document.getElementById("gpu-launch");
+  launch.disabled = true;
   const noGpu = (text) => {
     state.textContent = text;
     launch.disabled = true;
@@ -2203,6 +2307,7 @@ function makeOniro() {
         noGpu("no WebGPU adapter");
         return;
       }
+      launch.disabled = false;
       const info = adapter.info || {};
       const name = [info.vendor, info.architecture].filter(Boolean).join(" ");
       state.textContent = info.isFallbackAdapter ? "software adapter only" : `adapter ready${name ? ` · ${name}` : ""}`;
@@ -2213,16 +2318,30 @@ function makeOniro() {
 
 // ---------------------------------------------------------------- misc
 
+// The code tabs: one Tab stop, the selected tab, and the arrow keys move between them.
 function makeTabs() {
-  const tabs = document.querySelectorAll("[data-tab]");
-  tabs.forEach((tab) =>
-    tab.addEventListener("click", () => {
-      tabs.forEach((t) => t.setAttribute("aria-selected", String(t === tab)));
-      document.querySelectorAll("[data-panel]").forEach((p) => {
-        p.hidden = p.dataset.panel !== tab.dataset.tab;
-      });
-    }),
-  );
+  const tabs = [...document.querySelectorAll("[data-tab]")];
+  const select = (tab) => {
+    for (const t of tabs) {
+      t.setAttribute("aria-selected", String(t === tab));
+      t.tabIndex = t === tab ? 0 : -1;
+    }
+    document.querySelectorAll("[data-panel]").forEach((p) => {
+      p.hidden = p.dataset.panel !== tab.dataset.tab;
+    });
+  };
+  for (const tab of tabs) {
+    tab.addEventListener("click", () => select(tab));
+    tab.addEventListener("keydown", (e) => {
+      const move = { ArrowRight: 1, ArrowLeft: -1 }[e.key];
+      if (!move) return;
+      e.preventDefault();
+      const next = tabs[(tabs.indexOf(tab) + move + tabs.length) % tabs.length];
+      next.focus();
+      select(next);
+    });
+  }
+  select(tabs.find((t) => t.getAttribute("aria-selected") === "true") || tabs[0]);
 }
 
 async function showBuildInfo() {
@@ -2243,9 +2362,9 @@ function updateCounters(now) {
     counters.sps = ((counters.steps - counters.lastSteps) * 1000) / (now - counters.lastTime);
     counters.lastSteps = counters.steps;
     counters.lastTime = now;
-    document.getElementById("stat-sps").textContent = paused ? "paused" : formatCount(counters.sps);
+    setText(document.getElementById("stat-sps"), paused ? "paused" : formatCount(counters.sps));
   }
-  document.getElementById("stat-steps").textContent = formatCount(counters.steps);
+  setText(document.getElementById("stat-steps"), formatCount(counters.steps));
 }
 
 async function main() {

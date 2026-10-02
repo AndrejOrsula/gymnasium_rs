@@ -543,6 +543,28 @@ try {
     return [input.type, input.min, input.max, input.value, document.getElementById("map-cells-out").textContent];
   });
   check("the map resolution is one 2 to 128 slider, 64 by default", cellsSlider.join() === "range,2,128,64,64 × 64" && (await page.locator("#map-cols, #map-rows").count()) === 0, cellsSlider.join());
+  // Lowered from the keyboard while the pointer rests on the terrain, the map must not pick a
+  // cell of the old, finer grid (that cell does not exist, and the map used to stop on it).
+  await page.click("#map-view >> text=3D terrain");
+  const restBox = await page.locator("#map-canvas").boundingBox();
+  await page.mouse.move(restBox.x + restBox.width * 0.6, restBox.y + restBox.height * 0.5);
+  await page.waitForTimeout(400);
+  const restHover = await page.evaluate(() => window.__map.hover);
+  await page.focus("#map-cells");
+  await page.keyboard.press("Home");
+  await page.waitForTimeout(800);
+  const coarse = await page.evaluate(() => ({
+    cells: window.__map.cells,
+    hover: window.__map.hover,
+    error: window.__map.error,
+    fault: document.getElementById("demo-fault").textContent,
+  }));
+  check(
+    "lowering the resolution under a resting pointer keeps the map running",
+    restHover >= 4 && coarse.cells === 2 && coarse.hover < 4 && coarse.error === null && coarse.fault === "",
+    JSON.stringify({ restHover, ...coarse }),
+  );
+  await page.mouse.move(0, 0);
   await setCells(page, 2);
   await page.waitForTimeout(800);
   const tiny = await page.evaluate(() => {
@@ -739,6 +761,39 @@ try {
   check("the trainer draws again once it is back on screen", woken.parked === 0 && woken.forwarded > heldTo.forwarded + 5, JSON.stringify(woken));
   await reveal(page, "#code");
   await page.waitForTimeout(300);
+  // The code tabs and each radio group are one Tab stop whose choice the arrow keys move.
+  const keyed = async (selector, key) => {
+    await page.focus(selector);
+    await page.keyboard.press(key);
+  };
+  await keyed('[data-tab="rust"]', "ArrowRight");
+  const tabKeys = await page.evaluate(() => ({
+    selected: document.querySelector('[role="tab"][aria-selected="true"]').dataset.tab,
+    focused: document.activeElement.dataset.tab,
+    stops: [...document.querySelectorAll('[role="tab"]')].map((t) => t.tabIndex).join(),
+    shown: [...document.querySelectorAll("[data-panel]")].filter((p) => !p.hidden).map((p) => p.dataset.panel).join(),
+  }));
+  await keyed('[data-tab="python"]', "ArrowLeft");
+  check(
+    "the arrow keys move between the code tabs",
+    tabKeys.selected === "python" && tabKeys.focused === "python" && tabKeys.stops === "-1,0,-1" && tabKeys.shown === "python",
+    JSON.stringify(tabKeys),
+  );
+  const viewBefore = await page.evaluate(() => window.__map.view);
+  await keyed('#map-view [aria-checked="true"]', "ArrowRight");
+  const radioKeys = await page.evaluate(() => ({
+    view: window.__map.view,
+    focused: document.activeElement.dataset.value,
+    stops: [...document.querySelectorAll("#map-view [role=radio]")].map((b) => `${b.dataset.value}:${b.tabIndex}:${b.getAttribute("aria-checked")}`).join(),
+  }));
+  await keyed('#map-view [aria-checked="true"]', "ArrowLeft");
+  const viewAfter = await page.evaluate(() => window.__map.view);
+  const other = viewBefore === "terrain" ? "flat" : "terrain";
+  check(
+    "the arrow keys move a radio group's choice and its one Tab stop",
+    radioKeys.view === other && radioKeys.focused === other && radioKeys.stops === `terrain:${other === "terrain" ? 0 : -1}:${other === "terrain"},flat:${other === "flat" ? 0 : -1}:${other === "flat"}` && viewAfter === viewBefore,
+    JSON.stringify({ viewBefore, radioKeys, viewAfter }),
+  );
   const landingFaults = faults(log);
   check("landing page has no console errors or failed requests", landingFaults.length === 0, landingFaults.join(" | "));
   const banner = await page.evaluate(() => ({ hidden: document.getElementById("demo-fault").hidden, text: document.getElementById("demo-fault").textContent }));

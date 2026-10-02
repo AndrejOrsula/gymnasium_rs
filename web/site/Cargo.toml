@@ -25,7 +25,10 @@ console_error_panic_hook = "0.1"
 resolver = "3"
 
 [profile.release]
-opt-level = "z"
+# Speed over size: the page steps up to 16,384 lanes per frame on the CPU. Measured October 2 in
+# headless Chromium on one host, level 3 stepped 1.4-1.9x faster than "z" across the bundled
+# environments for about 25 KB more gzipped WASM. index.html's data-wasm-opt follows it.
+opt-level = 3
 lto = true
 codegen-units = 1
 panic = "abort"
