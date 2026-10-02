@@ -772,9 +772,8 @@ fn construction_drop_closes_acquired_workers_after_factory_panic() {
                 move || {
                     if worker == 1 {
                         panic!("factory panic")
-                    } else {
-                        Ok(tracked_env(0, 2, &close_log))
                     }
+                    Ok(tracked_env(0, 2, &close_log))
                 }
             }
         });

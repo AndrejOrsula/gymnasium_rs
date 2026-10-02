@@ -66,39 +66,15 @@ fn resolve_feature_specific_binary() -> PathBuf {
                 cargo_path.display()
             )
         });
-    let fingerprint_dir = profile_dir.join(".fingerprint");
-    let deps_dir = profile_dir.join("deps");
     let expected_features = enabled_cli_features();
     let mut candidates = Vec::new();
 
-    let entries = fs::read_dir(&fingerprint_dir).unwrap_or_else(|error| {
-        panic!(
-            "failed to read Cargo fingerprint directory {}: {error}",
-            fingerprint_dir.display()
-        )
-    });
-    for entry in entries {
-        let entry = entry.unwrap_or_else(|error| {
-            panic!(
-                "failed to inspect Cargo fingerprint directory {}: {error}",
-                fingerprint_dir.display()
-            )
-        });
-        let path = entry.path();
-        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
-            continue;
-        }
-        let Some(name) = path.file_name().and_then(OsStr::to_str) else {
-            continue;
-        };
-        let Some(suffix) = name.strip_prefix("gymnasium_cli-") else {
-            continue;
-        };
-        if suffix.len() != 16 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
-            continue;
-        }
-
-        let fingerprint = path.join("bin-gymnasium.json");
+    for unit in cargo_binary_units(profile_dir) {
+        let CargoBinaryUnit {
+            fingerprint,
+            artifact,
+            dep_info,
+        } = unit;
         let contents = match fs::read_to_string(&fingerprint) {
             Ok(contents) => contents,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -114,10 +90,6 @@ fn resolve_feature_specific_binary() -> PathBuf {
             continue;
         }
 
-        let artifact = deps_dir.join(format!(
-            "gymnasium-{suffix}{}",
-            std::env::consts::EXE_SUFFIX
-        ));
         let metadata = match fs::symlink_metadata(&artifact) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -131,8 +103,7 @@ fn resolve_feature_specific_binary() -> PathBuf {
         }
 
         // Cargo writes the dep-info marker alongside a successfully linked
-        // hashed executable. Reject an orphan executable or fingerprint entry.
-        let dep_info = deps_dir.join(format!("gymnasium-{suffix}.d"));
+        // executable. Reject an orphan executable or fingerprint entry.
         let dep_info_metadata = match fs::symlink_metadata(&dep_info) {
             Ok(metadata) => metadata,
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => continue,
@@ -159,6 +130,95 @@ fn resolve_feature_specific_binary() -> PathBuf {
 
     select_newest_binary(candidates, &expected_features, profile_dir)
         .unwrap_or_else(|error| panic!("{error}"))
+}
+
+/// One hashed `gymnasium` binary unit in a Cargo build directory.
+#[derive(Debug)]
+struct CargoBinaryUnit {
+    fingerprint: PathBuf,
+    artifact: PathBuf,
+    dep_info: PathBuf,
+}
+
+/// Lists the `gymnasium_cli` binary units Cargo recorded under `profile_dir`.
+///
+/// Cargo's build directory is internal and has two layouts. The legacy layout
+/// keeps `.fingerprint/gymnasium_cli-<hash>/` beside `deps/gymnasium-<hash>`;
+/// the newer layout (Cargo 1.100's default) keeps one directory per unit at
+/// `build/gymnasium_cli/<hash>/` with `fingerprint/` and `out/gymnasium`. Both
+/// hashed locations are immutable for a given feature set.
+fn cargo_binary_units(profile_dir: &Path) -> Vec<CargoBinaryUnit> {
+    let exe = format!("gymnasium{}", std::env::consts::EXE_SUFFIX);
+    let legacy_dir = profile_dir.join(".fingerprint");
+    let unit_dir = profile_dir.join("build").join("gymnasium_cli");
+    let deps_dir = profile_dir.join("deps");
+    let mut units = Vec::new();
+    let mut found_layout = false;
+
+    if let Some(entries) = hashed_entries(&legacy_dir, "gymnasium_cli-") {
+        found_layout = true;
+        units.extend(entries.into_iter().map(|(path, suffix)| CargoBinaryUnit {
+            fingerprint: path.join("bin-gymnasium.json"),
+            artifact: deps_dir.join(format!(
+                "gymnasium-{suffix}{}",
+                std::env::consts::EXE_SUFFIX
+            )),
+            dep_info: deps_dir.join(format!("gymnasium-{suffix}.d")),
+        }));
+    }
+    if let Some(entries) = hashed_entries(&unit_dir, "") {
+        found_layout = true;
+        units.extend(entries.into_iter().map(|(path, _)| CargoBinaryUnit {
+            fingerprint: path.join("fingerprint").join("bin-gymnasium.json"),
+            artifact: path.join("out").join(&exe),
+            dep_info: path.join("out").join("gymnasium.d"),
+        }));
+    }
+    assert!(
+        found_layout,
+        "no Cargo fingerprint directory found: neither {} nor {} exists",
+        legacy_dir.display(),
+        unit_dir.display()
+    );
+    units
+}
+
+/// Returns `(path, hash)` for subdirectories of `dir` named `<prefix><16 hex>`,
+/// or `None` when `dir` does not exist.
+fn hashed_entries(dir: &Path, prefix: &str) -> Option<Vec<(PathBuf, String)>> {
+    let entries = match fs::read_dir(dir) {
+        Ok(entries) => entries,
+        Err(error) if error.kind() == std::io::ErrorKind::NotFound => return None,
+        Err(error) => panic!(
+            "failed to read Cargo fingerprint directory {}: {error}",
+            dir.display()
+        ),
+    };
+    let mut hashed = Vec::new();
+    for entry in entries {
+        let entry = entry.unwrap_or_else(|error| {
+            panic!(
+                "failed to inspect Cargo fingerprint directory {}: {error}",
+                dir.display()
+            )
+        });
+        let path = entry.path();
+        if !entry.file_type().is_ok_and(|kind| kind.is_dir()) {
+            continue;
+        }
+        let Some(name) = path.file_name().and_then(OsStr::to_str) else {
+            continue;
+        };
+        let Some(suffix) = name.strip_prefix(prefix) else {
+            continue;
+        };
+        if suffix.len() != 16 || !suffix.bytes().all(|byte| byte.is_ascii_hexdigit()) {
+            continue;
+        }
+        let suffix = suffix.to_owned();
+        hashed.push((path, suffix));
+    }
+    Some(hashed)
 }
 
 fn select_newest_binary(
@@ -333,31 +393,20 @@ fn cli_subprocesses_use_feature_specific_hashed_binary() {
         path, cargo_path,
         "CLI tests must not execute Cargo's mutable unhashed binary path"
     );
-    assert_eq!(
-        path.parent().and_then(std::path::Path::file_name),
-        Some(std::ffi::OsStr::new("deps")),
-        "CLI tests must execute the hashed artifact under the profile deps directory: {}",
-        path.display()
-    );
-    assert!(
-        path.file_name()
-            .and_then(std::ffi::OsStr::to_str)
-            .is_some_and(|name| name.starts_with("gymnasium-")),
-        "CLI tests must execute a hashed gymnasium artifact: {}",
-        path.display()
-    );
-    let suffix = path
-        .file_name()
-        .and_then(OsStr::to_str)
-        .and_then(|name| name.strip_prefix("gymnasium-"))
-        .and_then(|name| name.strip_suffix(std::env::consts::EXE_SUFFIX))
-        .expect("hashed artifact should carry the expected executable suffix");
-    let fingerprint = path
+    let profile_dir = cargo_path
         .parent()
-        .and_then(Path::parent)
-        .expect("hashed artifact should have a profile directory parent")
-        .join(".fingerprint")
-        .join(format!("gymnasium_cli-{suffix}/bin-gymnasium.json"));
+        .expect("Cargo binary path should have a profile directory parent");
+    let unit = cargo_binary_units(profile_dir)
+        .into_iter()
+        .find(|unit| unit.artifact == path)
+        .unwrap_or_else(|| {
+            panic!(
+                "CLI tests must execute a hashed Cargo unit artifact under {}: {}",
+                profile_dir.display(),
+                path.display()
+            )
+        });
+    let fingerprint = unit.fingerprint;
     let selected_features = parse_fingerprint_features(
         &fs::read_to_string(&fingerprint).expect("selected artifact fingerprint should exist"),
     )

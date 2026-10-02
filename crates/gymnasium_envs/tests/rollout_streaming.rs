@@ -275,7 +275,7 @@ fn streamed_scalar_rollout_rejects_an_active_episode_before_truncating() {
             .to_string()
             .contains("writer finalization was not attempted")
     );
-    assert!(writer.batches.is_empty());
+    assert_eq!(writer.batches, [] as [TrajectoryBatch<f32, usize, f32>; 0]);
     assert!(!writer.finished);
 }
 
@@ -504,7 +504,7 @@ fn assert_preflight_error(error: GymnasiumError, writer: &RecordingWriter) {
             .to_string()
             .contains("destination publication is writer-defined/unknown")
     );
-    assert!(writer.batches.is_empty());
+    assert_eq!(writer.batches, [] as [TrajectoryBatch<f32, usize, f32>; 0]);
     assert!(!writer.finished);
 }
 
@@ -795,7 +795,7 @@ fn observer_failure_does_not_publish_a_stream_chunk() {
         .unwrap_err();
 
     assert!(error.to_string().contains("observer failure"), "{error}");
-    assert!(writer.batches.is_empty());
+    assert_eq!(writer.batches, [] as [TrajectoryBatch<f32, usize, f32>; 0]);
     assert!(!writer.finished);
 }
 
@@ -822,6 +822,6 @@ fn vector_observer_failure_does_not_publish_a_stream_chunk() {
         error.to_string().contains("vector observer failure"),
         "{error}"
     );
-    assert!(writer.batches.is_empty());
+    assert_eq!(writer.batches, [] as [TrajectoryBatch<f32, usize, f32>; 0]);
     assert!(!writer.finished);
 }

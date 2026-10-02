@@ -996,7 +996,7 @@ mod tests {
             };
             wrapper.wrap_observation(&env, &mut observation).unwrap();
             assert_eq!(wrapper.state(), before);
-            assert!(observation.values.is_empty());
+            assert_eq!(observation.values, [] as [f32; 0]);
         }
 
         let mut wrapper = NormalizeObservation::<TestEnv<ArrayF32>>::new();

@@ -1001,7 +1001,7 @@ fn a_refused_worker_reset_option_changes_no_worker_and_keeps_the_vector_usable()
                 ..
             } => {
                 assert_eq!(failed_worker, Some(failed));
-                assert!(committed_workers.is_empty());
+                assert_eq!(committed_workers, [] as [usize; 0]);
                 assert_eq!(disposition, MutationDisposition::Unchanged);
             }
             other => panic!("expected a vector reset refusal, got {other:?}"),

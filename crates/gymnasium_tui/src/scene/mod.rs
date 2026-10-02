@@ -660,12 +660,20 @@ mod tests {
 
     #[test]
     fn scene_polygon_scanline_spans_reject_degenerate_inputs() {
-        assert!(polygon_scanline_spans(&[], 9, 9).is_empty());
-        assert!(polygon_scanline_spans(&[(0.0, 0.0), (1.0, 1.0)], 9, 9).is_empty());
-        assert!(
-            polygon_scanline_spans(&[(0.0, 0.0), (f64::NAN, 1.0), (1.0, 0.0)], 9, 9).is_empty()
+        let none: [ScanlineSpan; 0] = [];
+        assert_eq!(polygon_scanline_spans(&[], 9, 9), none);
+        assert_eq!(
+            polygon_scanline_spans(&[(0.0, 0.0), (1.0, 1.0)], 9, 9),
+            none
         );
-        assert!(polygon_scanline_spans(&[(1.0, 2.0), (5.0, 2.0), (9.0, 2.0)], 9, 9).is_empty());
+        assert_eq!(
+            polygon_scanline_spans(&[(0.0, 0.0), (f64::NAN, 1.0), (1.0, 0.0)], 9, 9),
+            none
+        );
+        assert_eq!(
+            polygon_scanline_spans(&[(1.0, 2.0), (5.0, 2.0), (9.0, 2.0)], 9, 9),
+            none
+        );
     }
 
     #[test]
@@ -802,7 +810,7 @@ mod tests {
         let empty_area = Rect::new(0, 0, 0, 0);
         let mut empty_buffer = Buffer::empty(empty_area);
         SceneWidget::new(&malformed).render(empty_area, &mut empty_buffer);
-        assert!(empty_buffer.content().is_empty());
+        assert_eq!(empty_buffer.content(), []);
     }
 
     #[test]

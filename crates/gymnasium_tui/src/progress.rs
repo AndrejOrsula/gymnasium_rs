@@ -479,7 +479,7 @@ mod tests {
         assert_eq!(pane.ratio(), 0.0);
         assert_eq!(pane.throughput(), None);
         assert_eq!(pane.eta(), None);
-        assert!(pane.warnings().is_empty());
+        assert_eq!(pane.warnings(), []);
 
         let text = buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 5)));
         assert!(text.contains("no progress data"));
@@ -506,7 +506,7 @@ mod tests {
         assert_eq!(pane.state().producer_elapsed(), None);
         assert_eq!(pane.throughput(), None);
         assert_eq!(pane.eta(), None);
-        assert!(pane.warnings().is_empty());
+        assert_eq!(pane.warnings(), []);
 
         let text = buffer_to_string(&render(&pane, Rect::new(0, 0, 72, 5)));
         assert!(text.contains("elapsed --"));
@@ -717,7 +717,7 @@ mod tests {
         let pane = ProgressPane::new(Some(window(0, 1, 3, 3, Duration::from_secs(1))), "steps");
         let mut zero = Buffer::empty(Rect::new(0, 0, 0, 0));
         pane.render(Rect::new(0, 0, u16::MAX, u16::MAX), &mut zero);
-        assert!(zero.content().is_empty());
+        assert_eq!(zero.content(), []);
 
         for area in [
             Rect::new(7, 9, 1, 1),

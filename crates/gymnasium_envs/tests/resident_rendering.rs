@@ -195,7 +195,7 @@ fn the_host_cube_vector_environment_honours_every_render_mode() {
         for output in &rendered {
             match (expect_text, output) {
                 (None, RenderOutput::None) => {}
-                (Some(true), RenderOutput::Text(text)) => assert!(!text.is_empty()),
+                (Some(true), RenderOutput::Text(text)) => assert_ne!(text, ""),
                 (Some(false), RenderOutput::Scene(scene)) => assert!(is_drawn(scene)),
                 (_, other) => panic!("mode {mode} rendered {other:?}"),
             }

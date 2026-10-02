@@ -2504,7 +2504,7 @@ mod publication_failure_tests {
         assert!(error.to_string().contains("injected write failure"));
         assert!(error.to_string().contains("destination was not published"));
         assert_eq!(fs::read(&path).unwrap(), b"old destination");
-        assert!(temporary_outputs(&path).is_empty());
+        assert_eq!(temporary_outputs(&path), [] as [PathBuf; 0]);
         fs::remove_file(path).unwrap();
     }
 
@@ -2530,7 +2530,7 @@ mod publication_failure_tests {
         assert!(error.to_string().contains("injected finish failure"));
         assert!(error.to_string().contains("destination was not published"));
         assert_eq!(fs::read(&path).unwrap(), b"old destination");
-        assert!(temporary_outputs(&path).is_empty());
+        assert_eq!(temporary_outputs(&path), [] as [PathBuf; 0]);
         fs::remove_file(path).unwrap();
     }
 }

@@ -1885,12 +1885,12 @@ const map = {
       const v0 = cell.v - half;
       const v1 = cell.v + half;
       if (cell.t >= 0) {
-        for (const [nu, nv, nd] of faces) {
+        for (const [nu, nv, depth] of faces) {
           // The two top corners of this face, then down to the ground.
           const a = nu ? [nu > 0 ? u1 : u0, v0] : [u0, nv > 0 ? v1 : v0];
           const b = nu ? [nu > 0 ? u1 : u0, v1] : [u1, nv > 0 ? v1 : v0];
           const p = [project(a[0], a[1], z), project(b[0], b[1], z), project(b[0], b[1], 0), project(a[0], a[1], 0)];
-          ctx.fillStyle = rampColor(cell.t, 0.34 + 0.3 * -nd);
+          ctx.fillStyle = rampColor(cell.t, 0.34 + 0.3 * -depth);
           const side = p.flatMap(([x, y]) => [x, y]);
           quad(side);
           painted.push({ lane: cell.i, pts: side });

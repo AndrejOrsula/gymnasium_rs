@@ -97,7 +97,7 @@ fn jsonl_create_replaces_only_after_finish_and_cleans_temp() {
         writer.finish().unwrap();
     }
 
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     let mut reader = JsonlTrajectoryReader::open(&destination).unwrap();
     assert_eq!(
         reader
@@ -141,7 +141,7 @@ fn jsonl_serialization_failure_preserves_destination_and_cleans_temp() {
 
     assert!(error.to_string().contains("destination was not published"));
     assert_eq!(fs::read(&destination).unwrap(), b"old destination");
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     fs::remove_file(destination).unwrap();
 }
 
@@ -156,7 +156,7 @@ fn jsonl_append_remains_nontransactional() {
     }
 
     assert!(destination.exists());
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     fs::remove_file(destination).unwrap();
 }
 
@@ -210,7 +210,7 @@ fn jsonl_create_rejects_symlink_destination_without_following_or_staging() {
             .is_symlink()
     );
     assert_eq!(fs::read(&target).unwrap(), b"target contents");
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     fs::remove_file(destination).unwrap();
     fs::remove_file(target).unwrap();
 }
@@ -371,7 +371,7 @@ fn unix_rejects_non_ascii_missing_names_before_staging() {
         error.to_string().contains("normalization aliases"),
         "{error}"
     );
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     fs::remove_dir(parent).unwrap();
 }
 
@@ -536,7 +536,7 @@ fn unpublished_temporary_output_is_owner_only_and_cleaned() {
     }
 
     assert_eq!(fs::read(&destination).unwrap(), b"old destination");
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     fs::remove_file(destination).unwrap();
 }
 
@@ -564,7 +564,7 @@ fn target_symlink_created_during_write_is_rejected_without_replacement() {
             .is_symlink()
     );
     assert_eq!(fs::read(&target).unwrap(), b"target contents");
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     fs::remove_file(destination).unwrap();
     fs::remove_file(target).unwrap();
 }
@@ -585,7 +585,7 @@ fn target_replacement_created_during_write_is_rejected() {
     let error = writer.finish().unwrap_err();
     assert!(error.to_string().contains("target changed"), "{error}");
     assert_eq!(fs::read(&destination).unwrap(), b"replacement contents");
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     fs::remove_file(destination).unwrap();
 }
 
@@ -609,15 +609,15 @@ fn hardlinked_outputs_are_rejected_before_any_publication() {
             failed_path,
             ..
         } => {
-            assert!(published_paths.is_empty());
+            assert_eq!(published_paths, [] as [PathBuf; 0]);
             assert!(failed_path.is_none());
         }
         other => panic!("expected structured publication error, got {other:?}"),
     }
     assert_eq!(fs::read(&first).unwrap(), b"old destination");
     assert_eq!(fs::read(&second).unwrap(), b"old destination");
-    assert!(temporary_outputs(&first).is_empty());
-    assert!(temporary_outputs(&second).is_empty());
+    assert_eq!(temporary_outputs(&first), [] as [PathBuf; 0]);
+    assert_eq!(temporary_outputs(&second), [] as [PathBuf; 0]);
     fs::remove_file(first).unwrap();
     fs::remove_file(second).unwrap();
 }
@@ -633,7 +633,7 @@ fn arrow_serialization_failure_preserves_destination_and_cleans_temp() {
     assert!(error.to_string().contains("injected serialization failure"));
     assert!(error.to_string().contains("destination was not published"));
     assert_eq!(fs::read(&destination).unwrap(), b"old destination");
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     fs::remove_file(destination).unwrap();
 }
 
@@ -655,7 +655,7 @@ fn arrow_path_writer_replaces_only_after_finish() {
         writer.finish().unwrap();
     }
 
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     let summary = gymnasium_core::summarize_arrow_ipc(&destination).unwrap();
     assert_eq!(summary.num_batches(), 1);
     fs::remove_file(destination).unwrap();
@@ -679,13 +679,13 @@ fn multi_format_alias_is_rejected_before_any_publication() {
             failed_path,
             ..
         } => {
-            assert!(published_paths.is_empty());
+            assert_eq!(published_paths, [] as [PathBuf; 0]);
             assert!(failed_path.is_none());
         }
         other => panic!("expected structured publication error, got {other:?}"),
     }
     assert_eq!(fs::read(&destination).unwrap(), b"old destination");
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     fs::remove_file(destination).unwrap();
 }
 

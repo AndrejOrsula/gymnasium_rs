@@ -766,7 +766,7 @@ mod tests {
             "injected terminal failure at after_first_draw"
         );
         assert_eq!(app.renders.get(), 1);
-        assert!(events.calls.is_empty());
+        assert_eq!(events.calls, [] as [&str; 0]);
 
         let clock = ManualClock::new();
         let mut app = FakeApp::new(clock.clone(), Duration::from_millis(10));
@@ -787,7 +787,7 @@ mod tests {
         }));
         assert!(caught.is_err());
         assert_eq!(app.renders.get(), 1);
-        assert!(events.calls.is_empty());
+        assert_eq!(events.calls, [] as [&str; 0]);
     }
 
     #[test]

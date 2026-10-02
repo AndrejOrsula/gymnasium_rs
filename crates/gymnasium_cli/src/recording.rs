@@ -856,13 +856,13 @@ mod tests {
                 failed_path,
                 ..
             } => {
-                assert!(published_paths.is_empty());
+                assert_eq!(published_paths, [] as [PathBuf; 0]);
                 assert_eq!(failed_path, Some(arrow_path));
             }
             other => panic!("expected structured publication error, got {other:?}"),
         }
         assert!(!jsonl_path.exists());
-        assert!(temporary_outputs(&jsonl_path).is_empty());
+        assert_eq!(temporary_outputs(&jsonl_path), [] as [PathBuf; 0]);
     }
 
     #[test]
@@ -876,7 +876,7 @@ mod tests {
                 failed_path,
                 ..
             }) => {
-                assert!(published_paths.is_empty());
+                assert_eq!(published_paths, [] as [PathBuf; 0]);
                 assert_eq!(failed_path, Some(jsonl_path));
             }
             other => panic!("expected structured publication error, got {other:?}"),
@@ -978,7 +978,7 @@ mod tests {
                 failed_path,
                 ..
             }) => {
-                assert!(published_paths.is_empty());
+                assert_eq!(published_paths, [] as [PathBuf; 0]);
                 assert_eq!(failed_path, Some(jsonl_path.clone()));
             }
             other => panic!("expected structured publication error, got {other:?}"),

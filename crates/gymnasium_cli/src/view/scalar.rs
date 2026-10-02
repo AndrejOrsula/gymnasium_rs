@@ -340,7 +340,7 @@ mod tests {
                 assert_eq!(first_tile.status(), TileStatus::default());
                 assert!(!first_tile.pending_reset);
                 assert!(first_tile.scene.is_some());
-                assert!(first_tile.text.is_empty());
+                assert_eq!(first_tile.text, "");
                 assert_eq!(
                     first_tile.observation.to_vec().unwrap(),
                     second_tile.observation.to_vec().unwrap()
@@ -445,7 +445,7 @@ mod tests {
 
         let (scene, text) = visual_for(&mut app.tiles[0].env).unwrap();
         assert!(scene.is_some());
-        assert!(text.is_empty());
+        assert_eq!(text, "");
 
         let (scene, text) =
             visual_from_output(RenderOutput::text("fallback"), "test environment").unwrap();

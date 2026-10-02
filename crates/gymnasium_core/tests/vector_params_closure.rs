@@ -349,7 +349,7 @@ fn assert_preparation_unwind(result: std::thread::Result<GymnasiumResult<()>>, w
         } => {
             assert_eq!(operation, VectorOperation::SetParams);
             assert_eq!(failed_worker, Some(worker));
-            assert!(committed_workers.is_empty());
+            assert_eq!(committed_workers, [] as [usize; 0]);
             assert_eq!(disposition, MutationDisposition::Unchanged);
             assert!(
                 source.to_string().contains("injected parameter"),
@@ -533,7 +533,7 @@ fn heterogeneous_static_fields_are_preflighted_before_any_commit() {
             committed_workers,
             disposition: MutationDisposition::Unchanged,
             ..
-        }) => assert!(committed_workers.is_empty()),
+        }) => assert_eq!(committed_workers, [] as [usize; 0]),
         other => panic!("expected worker 1 static preflight rejection, got {other:?}"),
     }
     assert_eq!(snapshots(&vector), before);

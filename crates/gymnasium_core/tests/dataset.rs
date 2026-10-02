@@ -1257,7 +1257,7 @@ mod episode_metrics {
         ));
         assert_eq!(bounded.active_episode_transitions(), 0);
         assert_eq!(bounded.active_episode_bytes(), before);
-        assert!(bounded.completed_episodes().is_empty());
+        assert_eq!(bounded.completed_episodes(), []);
     }
 }
 
@@ -1911,7 +1911,7 @@ fn tensor_record_validated_constructor_owns_element_count_rules() {
     assert_eq!(scalar.values(), &[7]);
 
     let empty = TensorRecord::new(vec![0], Vec::<f32>::new()).unwrap();
-    assert!(empty.values().is_empty());
+    assert_eq!(empty.values(), [] as [f32; 0]);
 
     let mismatch = TensorRecord::new(vec![2, 2], vec![1.0_f32]).unwrap_err();
     assert!(mismatch.to_string().contains("4 element(s)"), "{mismatch}");

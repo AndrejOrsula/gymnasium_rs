@@ -909,7 +909,7 @@ fn resident_environments_are_discoverable_twins_of_host_rows() {
     }
 
     // Flappy was the one resident-only row until it gained a host twin.
-    assert!(catalog.resident_only_ids().is_empty());
+    assert_eq!(catalog.resident_only_ids(), [] as [&str; 0]);
     assert_eq!(catalog.all_ids(), catalog.ids());
 }
 

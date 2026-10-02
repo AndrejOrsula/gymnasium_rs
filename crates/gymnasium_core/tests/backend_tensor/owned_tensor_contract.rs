@@ -132,7 +132,7 @@ fn empty_split_keeps_zero_and_positive_worker_batches_valid() {
             assert_eq!(split.len(), workers);
             for tensor in split {
                 assert_eq!(tensor.shape().as_ref(), &[0, 2]);
-                assert!(tensor.to_vec().unwrap().is_empty());
+                assert_eq!(tensor.to_vec().unwrap(), [] as [f32; 0]);
             }
             assert_eq!(
                 source.reads(),
@@ -407,10 +407,9 @@ fn ranked_burn_admission_rejects_rank_zero_and_nonfloat_requests() {
     let empty =
         burn_tensor_from_shape_vec_on::<f64, Backend, 2>(&[0, 3], Vec::new(), &device).unwrap();
     assert_eq!(empty.dtype(), burn::tensor::DType::F64);
-    assert!(
-        <burn::tensor::Tensor<Backend, 2> as TensorLike<f64>>::to_vec(&empty)
-            .unwrap()
-            .is_empty()
+    assert_eq!(
+        <burn::tensor::Tensor<Backend, 2> as TensorLike<f64>>::to_vec(&empty).unwrap(),
+        [] as [f64; 0]
     );
 }
 
@@ -449,7 +448,7 @@ fn ranked_burn_checked_host_import_rejects_dtype_mismatch_without_narrowing() {
     );
     let host = BurnTensor::<f64>::try_from_ranked(empty).unwrap();
     assert_eq!(host.shape().as_ref(), &[0, 2]);
-    assert!(host.to_vec().unwrap().is_empty());
+    assert_eq!(host.to_vec().unwrap(), [] as [f64; 0]);
 }
 
 #[cfg(feature = "burn")]

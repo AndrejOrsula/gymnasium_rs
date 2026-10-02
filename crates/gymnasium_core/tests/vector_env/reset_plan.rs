@@ -126,7 +126,7 @@ fn sync_vector_reset_preserves_worker_context_for_inner_errors() {
         } => {
             assert_eq!(operation, VectorOperation::Reset);
             assert_eq!(failed_worker, Some(1));
-            assert!(committed_workers.is_empty());
+            assert_eq!(committed_workers, [] as [usize; 0]);
             assert_eq!(disposition, MutationDisposition::ProviderUnknown);
             assert!(
                 source

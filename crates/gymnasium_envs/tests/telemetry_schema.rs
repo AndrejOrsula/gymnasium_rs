@@ -492,7 +492,7 @@ fn tracing_and_aliases_preserve_recorded_trajectories_in_every_route() {
             let (_, traced) =
                 Recorder::capture(|| route.run(&recorder, continuous, alias, BTreeMap::new()));
             let traced = traced.unwrap();
-            assert!(!traced.is_empty());
+            assert_ne!(traced, [] as [u8; 0]);
             assert_eq!(
                 without_creation_time(&traced),
                 without_creation_time(&disabled),

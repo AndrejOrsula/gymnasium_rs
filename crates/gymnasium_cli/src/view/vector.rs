@@ -377,7 +377,7 @@ mod tests {
                 assert_eq!(first_worker.index, index);
                 assert_eq!(first_worker.status(), TileStatus::default());
                 assert!(first_worker.scene.is_some());
-                assert!(first_worker.text.is_empty());
+                assert_eq!(first_worker.text, "");
                 assert_eq!(
                     first_worker.observation.to_vec().unwrap(),
                     second_worker.observation.to_vec().unwrap()

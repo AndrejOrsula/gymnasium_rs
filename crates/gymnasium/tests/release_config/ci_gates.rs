@@ -669,7 +669,7 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
         .filter_map(|line| line.split_once("PyO3/maturin-action@"))
         .map(|(_, revision)| revision.split_whitespace().next().unwrap())
         .collect();
-    assert!(!maturin_action_shas.is_empty());
+    assert_ne!(maturin_action_shas, [] as [&str; 0]);
     const MATURIN_ACTION_REVISION: &str = "e83996d129638aa358a18fbd1dfb82f0b0fb5d3b";
     assert!(
         python_workflow

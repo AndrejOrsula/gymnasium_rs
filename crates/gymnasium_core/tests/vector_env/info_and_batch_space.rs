@@ -194,7 +194,7 @@ fn zero_element_tensors_split_and_validate_in_batch_space() {
     assert_eq!(workers.len(), 3);
     for worker in &workers {
         assert_eq!(worker.shape(), &[0, 2]);
-        assert!(worker.as_slice().unwrap().is_empty());
+        assert_eq!(worker.as_slice().unwrap(), [] as [f32; 0]);
     }
 
     let space = BoxSpace::new_identical_bounds(vec![0, 2], -1.0, 1.0).unwrap();

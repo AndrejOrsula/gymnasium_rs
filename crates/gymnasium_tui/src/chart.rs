@@ -520,7 +520,7 @@ mod tests {
 
         let mut zero = Buffer::empty(Rect::new(0, 0, 0, 0));
         chart.render(Rect::new(0, 0, u16::MAX, u16::MAX), &mut zero);
-        assert!(zero.content().is_empty());
+        assert_eq!(zero.content(), []);
 
         for area in [
             Rect::new(7, 9, 1, 1),

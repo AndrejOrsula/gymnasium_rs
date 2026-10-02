@@ -481,7 +481,7 @@ mod sparkline_tests {
         assert_eq!(strip.capacity(), 2);
         assert_eq!(strip.worker_count(), 2);
         assert_eq!(collected(&strip, 4), [2.0, 3.0]);
-        assert!(collected(&strip, 9).is_empty());
+        assert_eq!(collected(&strip, 9), [] as [f64; 0]);
 
         let text = buffer_to_string(&render(&strip, Rect::new(0, 0, 48, 6)));
         assert!(text.contains("w9 no data warnings=0"));
@@ -531,7 +531,7 @@ mod sparkline_tests {
                 SparklineAppendOutcome::RejectedNonFinite
             );
         }
-        assert!(collected(&strip, 5).is_empty());
+        assert_eq!(collected(&strip, 5), [] as [f64; 0]);
         assert_eq!(strip.warning_count(5), Some(3));
         let text = buffer_to_string(&render(&strip, Rect::new(0, 0, 48, 3)));
         assert!(text.contains("w5 no data warnings=3"));
@@ -632,7 +632,7 @@ mod sparkline_tests {
 
         let mut zero = Buffer::empty(Rect::new(0, 0, 0, 0));
         strip.render(Rect::new(0, 0, u16::MAX, u16::MAX), &mut zero);
-        assert!(zero.content().is_empty());
+        assert_eq!(zero.content(), []);
 
         for area in [
             Rect::new(7, 9, 1, 1),
@@ -811,7 +811,7 @@ mod episode_log_tests {
 
         let mut zero = Buffer::empty(Rect::new(0, 0, 0, 0));
         log.render(Rect::new(0, 0, u16::MAX, u16::MAX), &mut zero);
-        assert!(zero.content().is_empty());
+        assert_eq!(zero.content(), []);
 
         for area in [
             Rect::new(7, 9, 1, 1),

@@ -306,9 +306,9 @@ fn numpy_empty_array_owned_roundtrip_is_safe() {
     let mut empty = <PyArrayF32 as TensorLike<f32>>::from_vec(Vec::<f32>::new()).unwrap();
     assert_eq!(empty.shape().as_ref(), &[0]);
     assert!(<PyArrayF32 as TensorLike<f32>>::is_contiguous(&empty));
-    assert!(empty.to_vec().unwrap().is_empty());
+    assert_eq!(empty.to_vec().unwrap(), [] as [f32; 0]);
     empty.replace_from_vec(Vec::new()).unwrap();
-    assert!(empty.to_vec().unwrap().is_empty());
+    assert_eq!(empty.to_vec().unwrap(), [] as [f32; 0]);
 }
 
 /// NumPy can expose contiguous arrays whose data pointer is not aligned for the element

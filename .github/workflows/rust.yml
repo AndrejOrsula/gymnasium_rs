@@ -38,6 +38,22 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      # Self-hosted hosts run several runner instances and repositories under
+      # one account, and the shared ~/.cargo/bin/rustup is unusable on several
+      # of them: rust-toolchain fails to install over it with "Permission
+      # denied" (several runners, October 2). Keep Rust per runner instance and
+      # repository, as pages.yml does; no host state changes.
+      - &rust-home
+        name: Use runner-private Rust home
+        run: |
+          set -eu
+          rust_home="$RUNNER_WORKSPACE/rust-home"
+          mkdir -p "$rust_home/cargo/bin" "$rust_home/rustup"
+          {
+            echo "CARGO_HOME=$rust_home/cargo"
+            echo "RUSTUP_HOME=$rust_home/rustup"
+          } >> "$GITHUB_ENV"
+          echo "$rust_home/cargo/bin" >> "$GITHUB_PATH"
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           components: rustfmt
@@ -64,6 +80,7 @@ jobs:
         run: |
           df -h /
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *rust-home
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           save-if: ${{ github.event_name == 'push'}}
@@ -284,6 +301,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *rust-home
       - uses: dtolnay/rust-toolchain@02cb101ec7c40f2c49e1d9714d64511d8e1b74de # master
         with:
           toolchain: ${{ env.MSRV }}
@@ -315,6 +333,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *rust-home
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           save-if: ${{ github.event_name == 'push'}}
@@ -355,6 +374,7 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *rust-home
       - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
         with:
           save-if: ${{ github.event_name == 'push'}}
@@ -464,6 +484,7 @@ jobs:
       CARGO_REGISTRY_TOKEN: ${{ secrets.CARGO_REGISTRY_TOKEN }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *rust-home
       - name: Check release version against workspace manifests
         run: python3 .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}" --publication
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable

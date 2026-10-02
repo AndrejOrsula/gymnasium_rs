@@ -446,7 +446,9 @@ def test_gym_make_owns_the_time_limit_like_gymnasium_environments():
     try:
         envs.reset(seed=0)
         for step in range(1, 301):
-            _, _, terminated, truncated, _ = envs.step(np.zeros((2, 1), dtype=np.float32))
+            _, _, terminated, truncated, _ = envs.step(
+                np.zeros((2, 1), dtype=np.float32)
+            )
             assert not terminated.any()
             assert truncated.all() == (step == 300)
     finally:

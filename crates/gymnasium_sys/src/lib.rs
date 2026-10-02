@@ -41,7 +41,7 @@ mod tests {
 
     #[test]
     fn gymnasium_package_version_is_a_non_empty_pinned_string() {
-        assert!(!GYMNASIUM_PACKAGE_VERSION.is_empty());
+        assert_ne!(GYMNASIUM_PACKAGE_VERSION, "");
         assert!(!GYMNASIUM_PACKAGE_VERSION.contains('\n'));
     }
 }

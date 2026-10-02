@@ -540,7 +540,7 @@ mod tests {
             let error = perform_setup(&session, FailureInjection::default()).unwrap_err();
             assert_eq!(error, case.primary, "case {}", case.failure_operation);
             let before_restore = ops.calls().len();
-            assert!(session.restore().is_empty());
+            assert_eq!(session.restore(), [] as [String; 0]);
             let calls = ops.calls();
             assert_eq!(
                 &calls[before_restore..],
@@ -576,7 +576,7 @@ mod tests {
             let error = perform_setup(&session, FailureInjection(Some(stage))).unwrap_err();
             assert_eq!(error, expected_error);
             let before_restore = ops.calls().len();
-            assert!(session.restore().is_empty());
+            assert_eq!(session.restore(), [] as [String; 0]);
             assert_eq!(&ops.calls()[before_restore..], expected_restore);
         }
 
@@ -596,7 +596,7 @@ mod tests {
                 "after_terminal"
             }));
             let before_restore = ops.calls().len();
-            assert!(session.restore().is_empty());
+            assert_eq!(session.restore(), [] as [String; 0]);
             assert_eq!(
                 &ops.calls()[before_restore..],
                 [
@@ -614,7 +614,7 @@ mod tests {
             let ops = Arc::new(FakeTerminalOps::with_raw_enabled(true));
             let session = restore_session(target, &ops);
             perform_setup(&session, FailureInjection::default()).unwrap();
-            assert!(session.restore().is_empty());
+            assert_eq!(session.restore(), [] as [String; 0]);
             let calls = ops.calls();
             assert!(!calls.iter().any(|call| call == "enable_raw"));
             assert!(!calls.iter().any(|call| call == "disable_raw"));
@@ -662,7 +662,7 @@ mod tests {
         );
 
         ops.clear_calls();
-        assert!(session.restore().is_empty());
+        assert_eq!(session.restore(), [] as [String; 0]);
         assert_eq!(
             ops.calls(),
             [
@@ -682,8 +682,8 @@ mod tests {
         );
 
         ops.clear_calls();
-        assert!(session.restore().is_empty());
-        assert!(ops.calls().is_empty());
+        assert_eq!(session.restore(), [] as [String; 0]);
+        assert_eq!(ops.calls(), [] as [String; 0]);
     }
 
     #[test]
@@ -695,7 +695,7 @@ mod tests {
         let registry = Mutex::new(Some(Arc::clone(&state)));
 
         restore_registered_then(&registry, || {});
-        assert!(state.restore().is_empty());
+        assert_eq!(state.restore(), [] as [String; 0]);
         assert_eq!(
             state.take_cleanup_errors(),
             ["disable raw mode: injected disable_raw failure"]
@@ -817,7 +817,7 @@ mod tests {
                 error.primary_message(),
                 "interactive terminal viewing requires stdin and stderr to be terminals"
             );
-            assert!(error.cleanup_errors().is_empty());
+            assert_eq!(error.cleanup_errors(), [] as [String; 0]);
         }
 
         let values = [
