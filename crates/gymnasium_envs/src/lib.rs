@@ -13,10 +13,10 @@ pub mod rollout;
 
 #[cfg(feature = "ndarray")]
 pub use catalog::{
-    AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeFamilyEnv,
-    AnyNativeFamilyVectorEnv, AnyNativeVectorEnv, NativeActionKind, NativeBoxBounds,
-    NativeCapability, NativeDiscreteDomain, NativeEnvCapabilities, NativeEnvCatalog,
-    NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind, NativeFamilyAction,
+    AnyNativeBatchEnv, AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv,
+    AnyNativeFamilyEnv, AnyNativeFamilyVectorEnv, AnyNativeVectorEnv, NativeActionKind,
+    NativeBoxBounds, NativeCapability, NativeDiscreteDomain, NativeEnvCapabilities,
+    NativeEnvCatalog, NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind, NativeFamilyAction,
     NativeFamilyVectorReset, NativeFamilyVectorStep, NativeResidentEnvConfig, NativeSpaceSchema,
     NativeVectorEnvConfig,
 };

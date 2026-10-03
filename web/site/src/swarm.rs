@@ -2,9 +2,11 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use gymnasium::envs::{NativeBoxBounds, NativeEnvCatalog, NativeEnvConfig, NativeSpaceSchema};
+use gymnasium::envs::{
+    AnyNativeBatchEnv, NativeBoxBounds, NativeEnvCatalog, NativeSpaceSchema, NativeVectorEnvConfig,
+};
 use gymnasium::{
-    GymnasiumError, GymnasiumResult, InfoValue, ParamSchema, RenderMode, RenderOutput, Scene,
+    GymnasiumError, GymnasiumResult, InfoValue, ParamSchema, Scene, VectorAutoResetMode,
 };
 
 use crate::controller;
@@ -72,7 +74,8 @@ pub struct Swarm {
     env_id: String,
     domain: ActionDomain,
     schema: ParamSchema,
-    max_episode_steps: Option<u64>,
+    /// Every lane's environment, stepped together; lane `i` of `batch` is `lanes[i]`.
+    batch: AnyNativeBatchEnv,
     lanes: Vec<Lane>,
     seed: u64,
     total_steps: u64,
@@ -80,6 +83,10 @@ pub struct Swarm {
     recent_returns: VecDeque<f32>,
     /// The action [`Swarm::choose`] picked last, refilled in place by every policy.
     action: Vec<f32>,
+    /// Every lane's action for the step in progress, lane-major.
+    actions: Vec<f32>,
+    /// `actions` as indices, for a discrete row.
+    indices: Vec<usize>,
     /// The controllers' working storage, shared by the lanes.
     scratch: controller::Scratch,
 }
@@ -99,43 +106,31 @@ impl Swarm {
         let descriptor = catalog.descriptor(id)?;
         let env_id = descriptor.id().to_owned();
         let domain = action_domain(descriptor.action_schema())?;
-        let mut built = Vec::with_capacity(lanes);
-        for lane in 0..lanes {
-            let lane_seed = seed.wrapping_add(lane as u64);
-            // The swarm applies the registered episode limit itself (see `step`), so the lanes
-            // carry no `TimeLimit` of their own.
-            let cfg = NativeEnvConfig::new(env_id.clone())
-                .with_seed(lane_seed)
-                .with_render_mode(RenderMode::Scene)
-                .without_time_limit();
-            let mut lane = Lane {
-                env: catalog.make_family(cfg)?,
-                seed: lane_seed,
-                rng: SplitMix64::for_actions(lane_seed),
-                obs: Vec::new(),
-                episode_return: 0.0,
-                episode_steps: 0,
-                completed: 0,
-                return_sum: 0.0,
-                straddles_write: false,
-                memory: controller::Memory::Empty,
-                last: None,
-            };
-            lane.reset(None)?;
-            built.push(lane);
-        }
+        // Lane `i` and its random actions are seeded `seed + i`. The batch resets a lane in the
+        // step that ends its episode, at termination or at the registered episode limit.
+        let seeds: Vec<Option<u64>> = (0..lanes)
+            .map(|lane| Some(seed.wrapping_add(lane as u64)))
+            .collect();
+        let mut batch = catalog.make_batch(
+            NativeVectorEnvConfig::new(env_id.clone(), lanes)
+                .with_worker_seeds(seeds.clone())
+                .with_auto_reset_mode(VectorAutoResetMode::SameStep),
+        )?;
+        batch.reset()?;
         Ok(Self {
             short_name,
-            max_episode_steps: descriptor.spec().max_episode_steps(),
             schema: descriptor.params_schema(),
             env_id,
             domain,
-            lanes: built,
+            batch,
+            lanes: seeds.into_iter().flatten().map(Lane::new).collect(),
             seed,
             total_steps: 0,
             episodes: 0,
             recent_returns: VecDeque::with_capacity(RECENT_RETURNS),
             action: Vec::new(),
+            actions: Vec::new(),
+            indices: Vec::new(),
             scratch: controller::Scratch::default(),
         })
     }
@@ -165,7 +160,7 @@ impl Swarm {
     }
 
     pub fn observation(&self, lane: usize) -> Option<&[f32]> {
-        self.lanes.get(lane).map(|lane| lane.obs.as_slice())
+        self.batch.lane_observation(lane)
     }
 
     pub fn episode_return(&self, lane: usize) -> Option<f32> {
@@ -189,19 +184,40 @@ impl Swarm {
         if let Policy::Manual(action) = policy {
             self.check_manual(action)?;
         }
+        self.actions.clear();
         for index in 0..self.lanes.len() {
             self.choose(index, policy);
-            let lane = &mut self.lanes[index];
-            let (reward, terminated) = lane.step(&self.action)?;
+            self.actions.extend_from_slice(&self.action);
+        }
+        match self.domain {
+            ActionDomain::Discrete { .. } => {
+                // The page hands every action over as `f32`s; only a discrete row needs them
+                // read back as indices.
+                self.indices.clear();
+                for &value in &self.actions {
+                    if !(value.is_finite() && value >= 0.0) {
+                        return Err(GymnasiumError::ValueError(format!(
+                            "discrete action must be a non-negative integer, got {value}"
+                        )));
+                    }
+                    self.indices.push(value.round() as usize);
+                }
+                self.batch.step_discrete(&self.indices)?;
+            }
+            ActionDomain::Box { .. } => self.batch.step_continuous(&self.actions)?,
+        }
+        let width = self.batch.action_dim();
+        for (index, lane) in self.lanes.iter_mut().enumerate() {
+            let reward = self.batch.rewards()[index];
+            let terminated = self.batch.terminations()[index];
+            let truncated = self.batch.truncations()[index];
             lane.episode_return += reward;
             lane.episode_steps += 1;
             self.total_steps += 1;
-            let truncated = self
-                .max_episode_steps
-                .is_some_and(|limit| lane.episode_steps >= limit);
             let last = lane.last.get_or_insert_with(Transition::default);
             last.action.clear();
-            last.action.extend_from_slice(&self.action);
+            last.action
+                .extend_from_slice(&self.actions[index * width..(index + 1) * width]);
             last.reward = reward;
             last.terminated = terminated;
             last.truncated = truncated;
@@ -216,7 +232,7 @@ impl Swarm {
                     lane.return_sum += f64::from(lane.episode_return);
                 }
                 self.episodes += 1;
-                lane.reset(None)?;
+                lane.begin_episode();
             }
         }
         Ok(())
@@ -225,8 +241,9 @@ impl Swarm {
     /// Reseed every lane and its random actions with its construction seed, reset it, and clear
     /// the statistics, so a reset swarm replays what a new one with the same parameters would.
     pub fn reset(&mut self) -> GymnasiumResult<()> {
-        for lane in &mut self.lanes {
-            lane.reset(Some(lane.seed))?;
+        for (index, lane) in self.lanes.iter_mut().enumerate() {
+            self.batch.reset_lane(index, Some(lane.seed))?;
+            lane.begin_episode();
             lane.rng = SplitMix64::for_actions(lane.seed);
             lane.last = None;
         }
@@ -271,20 +288,18 @@ impl Swarm {
     fn write_lanes(&mut self, maps: &[BTreeMap<String, InfoValue>]) -> GymnasiumResult<()> {
         let mut previous = Vec::with_capacity(maps.len());
         for (index, map) in maps.iter().enumerate() {
-            let lane = &mut self.lanes[index];
-            let current = lane.params_map();
+            let current = self.batch.lane_params_map(index)?;
             let before: BTreeMap<String, InfoValue> = map
                 .keys()
                 .filter_map(|name| Some((name.clone(), current.get(name)?.clone())))
                 .collect();
-            if let Err(error) = lane.set_params(map) {
-                let stuck: Vec<String> = self
-                    .lanes
-                    .iter_mut()
-                    .zip(&previous)
+            if let Err(error) = self.batch.set_lane_params_map(index, map) {
+                let stuck: Vec<String> = previous
+                    .iter()
                     .enumerate()
-                    .filter_map(|(index, (lane, before))| {
-                        lane.set_params(before)
+                    .filter_map(|(index, before)| {
+                        self.batch
+                            .set_lane_params_map(index, before)
                             .err()
                             .map(|rollback| format!("lane {index}: {rollback}"))
                     })
@@ -302,10 +317,12 @@ impl Swarm {
         // Before anything has stepped, the redraw starts from each lane's construction seed, so
         // a reset swarm still replays a new one written the same way.
         let untouched = self.total_steps == 0;
-        for lane in &mut self.lanes {
+        for (index, lane) in self.lanes.iter_mut().enumerate() {
             if lane.episode_steps == 0 {
                 // Its start was drawn under the old parameters; draw it again under the new ones.
-                lane.reset(untouched.then_some(lane.seed))?;
+                self.batch
+                    .reset_lane(index, untouched.then_some(lane.seed))?;
+                lane.begin_episode();
             } else {
                 lane.memory.retune();
                 lane.straddles_write = true;
@@ -428,7 +445,7 @@ impl Swarm {
 
     /// Current value of one parameter on one lane, by canonical name or alias.
     pub fn param(&self, lane: usize, name: &str) -> Option<f64> {
-        let map = self.lanes.get(lane)?.params_map();
+        let map = self.batch.lane_params_map(lane).ok()?;
         let name = self.schema.field(name).map_or(name, |field| field.name);
         match map.get(name)? {
             InfoValue::F64(value) => Some(*value),
@@ -441,22 +458,17 @@ impl Swarm {
 
     /// Render one lane's current frame.
     pub fn scene(&mut self, lane: usize) -> GymnasiumResult<Scene> {
-        let lane = self
-            .lanes
-            .get_mut(lane)
-            .ok_or_else(|| GymnasiumError::ValueError(format!("lane {lane} is out of range")))?;
-        match lane.render()? {
-            RenderOutput::Scene(scene) => Ok(scene),
-            other => Err(GymnasiumError::ValueError(format!(
-                "expected a scene frame, got {}",
-                other.kind_name()
-            ))),
+        if lane >= self.lanes.len() {
+            return Err(GymnasiumError::ValueError(format!(
+                "lane {lane} is out of range"
+            )));
         }
+        self.batch.lane_scene(lane)
     }
 
     /// Frames per second the environment declares for real-time display (its control rate).
     pub fn render_fps(&self) -> Option<u32> {
-        self.lanes.first().and_then(Lane::render_fps)
+        self.batch.lane_frame_rate(0).ok()
     }
 
     /// Discrete action count, or 0 for a box action space.
@@ -529,6 +541,7 @@ impl Swarm {
     fn choose(&mut self, lane: usize, policy: &Policy) -> &[f32] {
         self.action.clear();
         let Self {
+            batch,
             lanes,
             action,
             scratch,
@@ -536,18 +549,21 @@ impl Swarm {
             short_name,
             ..
         } = self;
+        let obs = batch
+            .lane_observation(lane)
+            .expect("every lane has an observation once the batch is reset");
         let lane = &mut lanes[lane];
         match policy {
             Policy::Manual(manual) => action.extend_from_slice(manual),
             Policy::Controller => {
-                if controller::act(short_name, &lane.obs, &mut lane.memory, scratch, action) {
+                if controller::act(short_name, obs, &mut lane.memory, scratch, action) {
                     return &self.action;
                 }
                 sample_action(domain, &mut lane.rng, action);
             }
             Policy::Random => sample_action(domain, &mut lane.rng, action),
         }
-        controller::follow(short_name, &lane.obs, action, &mut lane.memory);
+        controller::follow(short_name, obs, action, &mut lane.memory);
         &self.action
     }
 }
@@ -722,7 +738,7 @@ mod tests {
         assert!((0..16).all(|lane| swarm.param(lane, "goal_position") == Some(goal)));
 
         assert!(swarm.lane_mean_returns().all(|mean| mean.is_none()));
-        let limit = swarm.max_episode_steps.unwrap();
+        let limit = swarm.batch.max_episode_steps().unwrap();
         for _ in 0..limit {
             swarm.step(&Policy::Controller).unwrap();
         }
@@ -840,7 +856,7 @@ mod tests {
         assert!((0..4).all(|lane| swarm.fresh(lane) == Some(true)));
         swarm.step(&Policy::Random).unwrap();
         assert!((0..4).all(|lane| swarm.fresh(lane) == Some(false)));
-        let limit = swarm.max_episode_steps.unwrap();
+        let limit = swarm.batch.max_episode_steps().unwrap();
         for _ in 1..limit {
             swarm.step(&Policy::Random).unwrap();
         }
@@ -883,7 +899,7 @@ mod tests {
                     let scratch = &mut controller::Scratch::default();
                     assert!(controller::act(
                         "flappy",
-                        &lane.obs,
+                        handed.observation(0).unwrap(),
                         &mut memory,
                         scratch,
                         &mut flap

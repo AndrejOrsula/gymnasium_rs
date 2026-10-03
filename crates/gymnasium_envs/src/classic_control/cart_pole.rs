@@ -1,6 +1,6 @@
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn,
     space::{BoxSpace, DiscreteSpace},
 };
 use rand::{RngExt, rngs::StdRng};
@@ -8,10 +8,11 @@ use std::time::Duration;
 
 use super::cart_pole_params::CartPoleParams;
 use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
+use super::lanes::{LaneDynamics, LaneStep, admit_discrete};
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
     impl_classic_config, observation, render_frame, seeded_rng, validate_observable_config,
-    validate_reset_range, validate_state_field,
+    validate_reset_range, validate_state_field, write_f64_observation,
 };
 
 pub const CART_POLE_ID: &str = "rs/classic_control/cart_pole";
@@ -336,51 +337,18 @@ impl Env for CartPoleEnv {
             GymnasiumError::EnvLifecycleError("CartPole step called before reset".to_string())
         })?;
 
-        let params = self.cfg.params;
-        let force = if action == 1 {
-            params.force_mag
-        } else {
-            -params.force_mag
-        };
-        let (sin_theta, cos_theta) = super::separate_sin_cos(state.theta);
-
-        let total_mass = params.total_mass();
-        let polemass_length = params.polemass_length();
-        let temp = (force + polemass_length * state.theta_dot.powi(2) * sin_theta) / total_mass;
-        let theta_acc = (params.gravity * sin_theta - cos_theta * temp)
-            / (params.length * (4.0 / 3.0 - params.mass_pole * cos_theta.powi(2) / total_mass));
-        let x_acc = temp - polemass_length * theta_acc * cos_theta / total_mass;
-
-        let next = CartPoleState::new(
-            state.x + params.tau * state.x_dot,
-            state.x_dot + params.tau * x_acc,
-            state.theta + params.tau * state.theta_dot,
-            state.theta_dot + params.tau * theta_acc,
-        );
-
-        for (field, value) in [
-            ("x", next.x),
-            ("x_dot", next.x_dot),
-            ("theta", next.theta),
-            ("theta_dot", next.theta_dot),
-        ] {
-            // The observation is published as f32, so a finite f64 beyond the f32
-            // range would still reach the caller as an infinity.
-            if !(value as f32).is_finite() {
-                return Err(GymnasiumError::EnvLifecycleError(format!(
-                    "CartPole step produced a non-finite {field} value"
-                )));
-            }
-        }
-
-        let terminated = is_terminated(&params, next);
-        let reward = step_reward(&params, &mut self.steps_beyond_terminated, terminated);
-
-        self.state = Some(next);
+        let step = Self::step_lane(
+            &self.cfg.params,
+            state,
+            &mut self.steps_beyond_terminated,
+            &[action],
+            &mut self.rng,
+        )?;
+        self.state = Some(step.state);
         Ok(StepReturn {
-            observation: next.observation()?,
-            reward,
-            terminated,
+            observation: step.state.observation()?,
+            reward: step.reward,
+            terminated: step.terminated,
             truncated: false,
             info: Info::new(),
         })
@@ -424,7 +392,7 @@ impl Env for CartPoleEnv {
     }
 
     fn render_fps(&self) -> Option<u32> {
-        Some((1.0 / self.cfg.params.tau).round() as u32)
+        Some(<Self as LaneDynamics>::frame_rate(&self.cfg.params))
     }
 }
 
@@ -449,6 +417,96 @@ impl ParameterizedEnv for CartPoleEnv {
         self.validate_params(&params)?;
         self.cfg.params = params;
         Ok(())
+    }
+}
+
+/// CartPole's per-lane dynamics, shared with [`super::batch::HostBatchEnv`].
+impl LaneDynamics for CartPoleEnv {
+    type Params = CartPoleParams;
+    type State = CartPoleState;
+    /// Steps taken after the episode terminated, which decide the reward of those steps.
+    type Memory = Option<u64>;
+    type ActionElem = usize;
+
+    const ENV_NAME: &'static str = "CartPole";
+    const ACTION_DIM: usize = 1;
+    const OBSERVATION_SHAPE: &'static [usize] = &[4];
+    const OBSERVATION_LEN: usize = 4;
+
+    fn validate_construction(params: &CartPoleParams) -> GymnasiumResult<()> {
+        validate_cart_pole_config(&CartPoleConfig::default().with_params(*params))
+    }
+
+    fn admit_action(_params: &CartPoleParams, action: &[usize]) -> GymnasiumResult<()> {
+        admit_discrete("CartPole", 2, action)
+    }
+
+    fn sample_state(params: &CartPoleParams, rng: &mut StdRng) -> CartPoleState {
+        sample_initial_state(params, rng)
+    }
+
+    fn step_lane(
+        params: &CartPoleParams,
+        state: CartPoleState,
+        steps_beyond_terminated: &mut Option<u64>,
+        action: &[usize],
+        _rng: &mut StdRng,
+    ) -> GymnasiumResult<LaneStep<CartPoleState>> {
+        let force = if action[0] == 1 {
+            params.force_mag
+        } else {
+            -params.force_mag
+        };
+        let (sin_theta, cos_theta) = super::separate_sin_cos(state.theta);
+
+        let total_mass = params.total_mass();
+        let polemass_length = params.polemass_length();
+        let temp = (force + polemass_length * state.theta_dot.powi(2) * sin_theta) / total_mass;
+        let theta_acc = (params.gravity * sin_theta - cos_theta * temp)
+            / (params.length * (4.0 / 3.0 - params.mass_pole * cos_theta.powi(2) / total_mass));
+        let x_acc = temp - polemass_length * theta_acc * cos_theta / total_mass;
+
+        let next = CartPoleState::new(
+            state.x + params.tau * state.x_dot,
+            state.x_dot + params.tau * x_acc,
+            state.theta + params.tau * state.theta_dot,
+            state.theta_dot + params.tau * theta_acc,
+        );
+
+        for (field, value) in [
+            ("x", next.x),
+            ("x_dot", next.x_dot),
+            ("theta", next.theta),
+            ("theta_dot", next.theta_dot),
+        ] {
+            // The observation is published as f32, so a finite f64 beyond the f32
+            // range would still reach the caller as an infinity.
+            if !(value as f32).is_finite() {
+                return Err(GymnasiumError::EnvLifecycleError(format!(
+                    "CartPole step produced a non-finite {field} value"
+                )));
+            }
+        }
+
+        let terminated = is_terminated(params, next);
+        let reward = step_reward(params, steps_beyond_terminated, terminated);
+        Ok(LaneStep {
+            state: next,
+            reward,
+            terminated,
+        })
+    }
+
+    fn write_observation(_params: &CartPoleParams, state: &CartPoleState, out: &mut [f32]) {
+        write_f64_observation(out, [state.x, state.x_dot, state.theta, state.theta_dot]);
+    }
+
+    fn frame_rate(params: &CartPoleParams) -> u32 {
+        (1.0 / params.tau).round() as u32
+    }
+
+    fn scene(params: &CartPoleParams, state: &CartPoleState) -> Scene {
+        super::visual::cart_pole_scene(*state, params)
     }
 }
 

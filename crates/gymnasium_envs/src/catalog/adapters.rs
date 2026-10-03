@@ -4,6 +4,8 @@ use gymnasium_core::{
     Env, EnvParams, GymnasiumResult, InfoValue, ParamSchema, Registry, SyncVectorEnv, WrappedEnv,
 };
 
+use crate::classic_control::batch::HostBatchEnv;
+use crate::classic_control::lanes::LaneDynamics;
 use crate::classic_control::{
     ACROBOT_ID, AcrobotEnv, CART_POLE_ID, CLASSIC_CONTROL_RENDER_MODES, CartPoleEnv, ClassicConfig,
     FLAPPY_ID, FlappyEnv, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarContinuousEnv,
@@ -17,8 +19,8 @@ use crate::classic_control::{
 };
 
 use super::erased::{
-    AnyNativeContinuousEnvInner, AnyNativeContinuousVectorEnvInner, AnyNativeEnvInner,
-    AnyNativeVectorEnvInner, HostRow,
+    AnyNativeBatchEnvInner, AnyNativeContinuousEnvInner, AnyNativeContinuousVectorEnvInner,
+    AnyNativeEnvInner, AnyNativeVectorEnvInner, BatchRow, HostRow,
 };
 use super::{
     NativeActionKind, NativeBoxBounds, NativeCapability, NativeEnvCapabilities, NativeEnvConfig,
@@ -67,20 +69,30 @@ impl NativeEnvKind {
 pub(super) struct HostAdapter<S, V> {
     make: fn(&Registry, &NativeEnvConfig) -> GymnasiumResult<S>,
     make_vector: fn(&Registry, &NativeVectorEnvConfig, Vec<Option<u64>>) -> GymnasiumResult<V>,
+    make_batch: BatchFactory,
 }
+
+/// Host batch construction of one row: the config, its lane seeds, and the registered episode
+/// limit.
+pub(super) type BatchFactory = fn(
+    &NativeVectorEnvConfig,
+    &[Option<u64>],
+    Option<u64>,
+) -> GymnasiumResult<AnyNativeBatchEnvInner>;
 
 impl<S, V> HostAdapter<S, V> {
     /// The adapter of the roster row whose environment type is `E`.
     pub(super) const fn of<E>() -> Self
     where
-        E: HostRow<Scalar = S, Vector = V> + 'static,
-        E::Config: ClassicConfig,
+        E: HostRow<Scalar = S, Vector = V> + BatchRow + 'static,
+        E::Config: ClassicConfig<Params = <E as LaneDynamics>::Params>,
         E::ActionSpace: Clone,
         E::ObservationSpace: Clone,
     {
         Self {
             make: make_host::<E>,
             make_vector: make_host_vector::<E>,
+            make_batch: make_host_batch::<E>,
         }
     }
 
@@ -95,6 +107,10 @@ impl<S, V> HostAdapter<S, V> {
         seeds: Vec<Option<u64>>,
     ) -> GymnasiumResult<V> {
         (self.make_vector)(registry, cfg, seeds)
+    }
+
+    pub(super) const fn batch_factory(&self) -> BatchFactory {
+        self.make_batch
     }
 }
 
@@ -116,6 +132,14 @@ impl NativeFamilyAdapter {
         match self {
             Self::Discrete(_) => NativeActionKind::Discrete,
             Self::Continuous(_) => NativeActionKind::Continuous,
+        }
+    }
+
+    /// The row's host batch factory, whatever its action family.
+    pub(super) const fn batch_factory(&self) -> BatchFactory {
+        match self {
+            Self::Discrete(adapter) => adapter.batch_factory(),
+            Self::Continuous(adapter) => adapter.batch_factory(),
         }
     }
 
@@ -233,6 +257,10 @@ pub(super) fn registration_for_id(id: &str) -> Option<&'static NativeEnvRegistra
 
 pub(super) fn action_kind_for_id(id: &str) -> Option<NativeActionKind> {
     registration_for_id(id).map(|registration| registration.adapter.action_kind())
+}
+
+pub(super) fn batch_factory_for_id(id: &str) -> Option<BatchFactory> {
+    registration_for_id(id).map(|registration| registration.adapter.batch_factory())
 }
 
 pub(super) fn adapter_for_id(id: &str) -> Option<&'static DiscreteHostAdapter> {
@@ -533,4 +561,27 @@ where
         }
     });
     SyncVectorEnv::from_env_fns(env_fns, cfg.auto_reset_mode()).map(E::wrap_vector)
+}
+
+/// Batch counterpart of [`make_host_vector`]: the same per-lane seeds and construction-time
+/// overrides, with the registered episode limit counted by the batch itself.
+fn make_host_batch<E>(
+    cfg: &NativeVectorEnvConfig,
+    seeds: &[Option<u64>],
+    max_episode_steps: Option<u64>,
+) -> GymnasiumResult<AnyNativeBatchEnvInner>
+where
+    E: BatchRow,
+    E: Env,
+    E::Config: ClassicConfig<Params = <E as LaneDynamics>::Params>,
+{
+    let mut env_cfg = E::Config::from_seed_render(None, gymnasium_core::RenderMode::None);
+    apply_param_overrides(&mut env_cfg, cfg.params())?;
+    HostBatchEnv::<E>::new(
+        *env_cfg.params_mut(),
+        seeds,
+        max_episode_steps,
+        cfg.auto_reset_mode(),
+    )
+    .map(E::wrap_batch)
 }

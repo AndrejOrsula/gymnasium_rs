@@ -1,16 +1,17 @@
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn,
     space::{BoxSpace, DiscreteSpace},
 };
 use rand::{RngExt, rngs::StdRng};
 
 use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
+use super::lanes::{LaneDynamics, LaneStep, admit_discrete};
 use super::mountain_car_params::MountainCarParams;
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
     impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
-    validate_reset_range, validate_state_field,
+    validate_reset_range, validate_state_field, write_f64_observation,
 };
 
 pub const MOUNTAIN_CAR_ID: &str = "rs/classic_control/mountain_car";
@@ -161,18 +162,10 @@ impl MountainCarEnv {
             .map(finish_spec)
     }
 
-    fn sample_initial_state(&mut self) -> MountainCarState {
-        MountainCarState::new(
-            self.rng
-                .random_range(self.cfg.params.reset_low..self.cfg.params.reset_high),
-            0.0,
-        )
-    }
-
     fn reset_state(&mut self) -> MountainCarState {
         self.cfg
             .initial_state
-            .unwrap_or_else(|| self.sample_initial_state())
+            .unwrap_or_else(|| sample_initial_state(&self.cfg.params, &mut self.rng))
     }
 
     fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
@@ -244,14 +237,7 @@ impl Env for MountainCarEnv {
     where
         Self: Sized,
     {
-        validate_reset_range(
-            "MountainCar",
-            cfg.params.reset_low,
-            cfg.params.reset_high,
-            cfg.params.min_position..=cfg.params.max_position,
-        )?;
-        validate_finite_config("MountainCar", "goal_velocity", cfg.params.goal_velocity)?;
-        validate_params_and_state(&cfg.params, cfg.initial_state)?;
+        validate_mountain_car_params(&cfg.params, cfg.initial_state)?;
 
         let params = cfg.params;
         Ok(Self {
@@ -278,22 +264,9 @@ impl Env for MountainCarEnv {
             GymnasiumError::EnvLifecycleError("MountainCar step called before reset".to_string())
         })?;
 
-        let params = self.cfg.params;
-        // Same grouping as Gymnasium: v + ((a - 1) * force + cos(3p) * -gravity).
-        let mut velocity = state.velocity
-            + ((action as f64 - 1.0) * params.force
-                + (3.0 * state.position).cos() * -params.gravity);
-        velocity = velocity.clamp(-params.max_speed, params.max_speed);
-
-        let mut position = state.position + velocity;
-        position = position.clamp(params.min_position, params.max_position);
-        if position == params.min_position && velocity < 0.0 {
-            velocity = 0.0;
-        }
-
-        let next = MountainCarState::new(position, velocity);
-        let terminated = position >= params.goal_position && velocity >= params.goal_velocity;
-        self.state = Some(next);
+        let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
+        let terminated = step.terminated;
+        self.state = Some(step.state);
 
         let mut info = Info::new();
         if terminated && self.cfg.report_success {
@@ -304,8 +277,8 @@ impl Env for MountainCarEnv {
         }
 
         Ok(StepReturn {
-            observation: next.observation()?,
-            reward: -1.0,
+            observation: step.state.observation()?,
+            reward: step.reward,
             terminated,
             truncated: false,
             info,
@@ -350,7 +323,7 @@ impl Env for MountainCarEnv {
     }
 
     fn render_fps(&self) -> Option<u32> {
-        Some(30)
+        Some(<Self as LaneDynamics>::frame_rate(&self.cfg.params))
     }
 }
 
@@ -375,6 +348,92 @@ impl ParameterizedEnv for MountainCarEnv {
         self.validate_params(&params)?;
         self.cfg.params = params;
         Ok(())
+    }
+}
+
+/// Every check the constructor applies to the parameters, then to the pinned initial state.
+fn validate_mountain_car_params(
+    params: &MountainCarParams,
+    initial_state: Option<MountainCarState>,
+) -> GymnasiumResult<()> {
+    validate_reset_range(
+        "MountainCar",
+        params.reset_low,
+        params.reset_high,
+        params.min_position..=params.max_position,
+    )?;
+    validate_finite_config("MountainCar", "goal_velocity", params.goal_velocity)?;
+    validate_params_and_state(params, initial_state)
+}
+
+fn sample_initial_state(params: &MountainCarParams, rng: &mut StdRng) -> MountainCarState {
+    MountainCarState::new(rng.random_range(params.reset_low..params.reset_high), 0.0)
+}
+
+/// MountainCar's per-lane dynamics, shared with [`super::batch::HostBatchEnv`]. The scalar
+/// step's `is_success` info stays with the scalar environment.
+impl LaneDynamics for MountainCarEnv {
+    type Params = MountainCarParams;
+    type State = MountainCarState;
+    type Memory = ();
+    type ActionElem = usize;
+
+    const ENV_NAME: &'static str = "MountainCar";
+    const ACTION_DIM: usize = 1;
+    const OBSERVATION_SHAPE: &'static [usize] = &[2];
+    const OBSERVATION_LEN: usize = 2;
+
+    fn validate_construction(params: &MountainCarParams) -> GymnasiumResult<()> {
+        validate_mountain_car_params(params, None)
+    }
+
+    fn admit_action(_params: &MountainCarParams, action: &[usize]) -> GymnasiumResult<()> {
+        admit_discrete("MountainCar", 3, action)
+    }
+
+    fn sample_state(params: &MountainCarParams, rng: &mut StdRng) -> MountainCarState {
+        sample_initial_state(params, rng)
+    }
+
+    fn step_lane(
+        params: &MountainCarParams,
+        state: MountainCarState,
+        _memory: &mut (),
+        action: &[usize],
+        _rng: &mut StdRng,
+    ) -> GymnasiumResult<LaneStep<MountainCarState>> {
+        // Same grouping as Gymnasium: v + ((a - 1) * force + cos(3p) * -gravity).
+        let mut velocity = state.velocity
+            + ((action[0] as f64 - 1.0) * params.force
+                + (3.0 * state.position).cos() * -params.gravity);
+        velocity = velocity.clamp(-params.max_speed, params.max_speed);
+
+        let mut position = state.position + velocity;
+        position = position.clamp(params.min_position, params.max_position);
+        if position == params.min_position && velocity < 0.0 {
+            velocity = 0.0;
+        }
+
+        let next = MountainCarState::new(position, velocity);
+        let terminated = position >= params.goal_position && velocity >= params.goal_velocity;
+
+        Ok(LaneStep {
+            state: next,
+            reward: -1.0,
+            terminated,
+        })
+    }
+
+    fn write_observation(_params: &MountainCarParams, state: &MountainCarState, out: &mut [f32]) {
+        write_f64_observation(out, [state.position, state.velocity]);
+    }
+
+    fn frame_rate(_params: &MountainCarParams) -> u32 {
+        30
+    }
+
+    fn scene(params: &MountainCarParams, state: &MountainCarState) -> Scene {
+        super::visual::mountain_car_scene(*state, params)
     }
 }
 

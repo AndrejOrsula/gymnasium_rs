@@ -12,11 +12,11 @@ use gymnasium_core::{
     EnvConfig, EnvSpec, GymnasiumError, GymnasiumResult, InfoValue, RenderMode, VectorAutoResetMode,
 };
 
-use super::adapters::{adapter_for_id, continuous_adapter_for_id};
+use super::adapters::{adapter_for_id, batch_factory_for_id, continuous_adapter_for_id};
 use super::descriptors::render_mode_declared;
 use super::{
-    AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
-    NativeCapability, NativeEnvCatalog, unsupported_capability,
+    AnyNativeBatchEnv, AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv,
+    AnyNativeVectorEnv, NativeCapability, NativeEnvCatalog, unsupported_capability,
 };
 use crate::cleanup::derive_seed;
 
@@ -501,6 +501,46 @@ impl NativeEnvCatalog {
         )?;
         let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
         AnyNativeContinuousVectorEnv::from_parts(registered_spec, inner)
+    }
+
+    /// Build a host batch of `cfg.num_envs()` lanes of any host row, discrete or continuous.
+    ///
+    /// The config means what it means for [`Self::make_discrete_vector`]: lane `i` is seeded
+    /// like worker `i`, the parameter overrides apply to every lane, the autoreset mode is the
+    /// vector's, and the registered `max_episode_steps` truncates. Lane `i` therefore follows
+    /// worker `i` of that vector bit for bit; see
+    /// [`HostBatchEnv`](crate::classic_control::batch::HostBatchEnv) for what a batch leaves out.
+    /// A batch renders scenes through `lane_scene` only, so the render mode must be
+    /// [`RenderMode::None`].
+    pub fn make_batch(&self, cfg: NativeVectorEnvConfig) -> GymnasiumResult<AnyNativeBatchEnv> {
+        self.reject_resident_only(cfg.env_id())?;
+        let span = tracing::debug_span!(
+            "gymnasium.native.construct",
+            environment_id = tracing::field::Empty,
+            action_kind = tracing::field::Empty,
+            execution = "batch",
+            num_envs = cfg.num_envs(),
+            auto_reset_mode = cfg.auto_reset_mode().as_str(),
+        );
+        let _entered = span.enter();
+        // Vector order: size before resolution, seeds before the adapter lookup.
+        validate_vector_count(cfg.num_envs())?;
+        let registered_spec = self.traced_spec(&span, cfg.env_id())?;
+        let seeds = cfg.seeds()?;
+        let factory = batch_factory_for_id(registered_spec.id()).ok_or_else(|| {
+            unsupported_capability(registered_spec.id(), "host batch construction")
+        })?;
+        if *cfg.render_mode() != RenderMode::None {
+            return Err(GymnasiumError::InvalidConfigError(format!(
+                "Host batch environments render through lane_scene and take no render mode, got \
+                 '{}'; no environment was constructed",
+                cfg.render_mode()
+            )));
+        }
+        let inner = factory(&cfg, &seeds, registered_spec.max_episode_steps())?;
+        let batch = AnyNativeBatchEnv::from_parts(registered_spec, inner);
+        span.record("action_kind", batch.action_kind().as_str());
+        Ok(batch)
     }
 
     /// Resolve the registered spec for a construction door and record its canonical ID on the

@@ -2,16 +2,17 @@ use std::{f64::consts::PI, time::Duration};
 
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, StepReturn, space::BoxSpace,
+    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn, space::BoxSpace,
 };
 use rand::{RngExt, rngs::StdRng};
 
 use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
+use super::lanes::{LaneDynamics, LaneStep, admit_finite};
 use super::pendulum_params::PendulumParams;
 use super::{
     ContinuousAction, Observation, continuous_action, extract_continuous_action, finish_spec,
     impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
-    validate_state_field,
+    validate_state_field, write_f64_observation,
 };
 
 pub const PENDULUM_ID: &str = "rs/classic_control/pendulum";
@@ -157,27 +158,10 @@ impl PendulumEnv {
         f64::from((-max_cost) as f32)
     }
 
-    fn sample_initial_state(&mut self) -> PendulumState {
-        let theta_bound = self.cfg.params.reset_theta_bound;
-        let thetadot_bound = self.cfg.params.reset_thetadot_bound;
-        PendulumState::new(
-            if theta_bound == 0.0 {
-                0.0
-            } else {
-                self.rng.random_range(-theta_bound..theta_bound)
-            },
-            if thetadot_bound == 0.0 {
-                0.0
-            } else {
-                self.rng.random_range(-thetadot_bound..thetadot_bound)
-            },
-        )
-    }
-
     fn reset_state(&mut self) -> PendulumState {
         self.cfg
             .initial_state
-            .unwrap_or_else(|| self.sample_initial_state())
+            .unwrap_or_else(|| sample_initial_state(&self.cfg.params, &mut self.rng))
     }
 
     fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
@@ -277,45 +261,14 @@ impl Env for PendulumEnv {
             GymnasiumError::EnvLifecycleError("Pendulum step called before reset".to_string())
         })?;
 
-        // Gymnasium clips (not rejects) out-of-bounds torques, in f32 — the
-        // reference's action dtype.
-        let params = self.cfg.params;
-        let torque = torque.clamp(-params.max_torque_f32(), params.max_torque_f32());
-        let g = params.gravity;
-
-        // Reward is computed on the PRE-step state and the applied torque. The
-        // torque term is squared and scaled in f32 (numpy keeps the f32 action
-        // dtype through `0.001 * u**2`) before joining the f64 sum — this
-        // grouping reproduces the reference bit-for-bit. The f64 squares are
-        // numpy-scalar `**2`, i.e. `pow` calls.
-        let sq = super::scalar_square;
-        let costs = sq(angle_normalize(state.theta))
-            + 0.1 * sq(state.thetadot)
-            + f64::from(0.001_f32 * (torque * torque));
-
-        // numpy evaluates `3.0 / (m * l**2) * u` with `u` still float32 (NEP 50:
-        // python-float * float32 stays float32), so this torque-acceleration
-        // term is computed in f32 before joining the f64 dynamics sum; promoting
-        // the torque to f64 first would diverge from the reference by ~1e-9 for
-        // any torque not exactly representable in f32. The gravity term stays
-        // f64 (both its operands are f64 in the reference).
-        let mass = params.mass;
-        let length = params.length;
-        let dt = params.dt;
-        let torque_accel = f64::from((3.0 / (mass * sq(length))) as f32 * torque);
-        let newthdot =
-            state.thetadot + (3.0 * g / (2.0 * length) * state.theta.sin() + torque_accel) * dt;
-        let newthdot = newthdot.clamp(-params.max_speed, params.max_speed);
-        let newth = state.theta + newthdot * dt;
-
-        let next = PendulumState::new(newth, newthdot);
-        self.state = Some(next);
+        let step = Self::step_lane(&self.cfg.params, state, &mut (), &[torque], &mut self.rng)?;
+        self.state = Some(step.state);
 
         // The pendulum never terminates; the 200-step truncation is applied
         // externally by the registry's TimeLimit wrapper.
         Ok(StepReturn {
-            observation: next.observation()?,
-            reward: (-costs) as f32,
+            observation: step.state.observation()?,
+            reward: step.reward,
             terminated: false,
             truncated: false,
             info: Info::new(),
@@ -362,7 +315,7 @@ impl Env for PendulumEnv {
     /// Real time, one frame per `dt`. Gymnasium publishes 30, which plays faster than the
     /// simulation runs.
     fn render_fps(&self) -> Option<u32> {
-        Some((1.0 / self.cfg.params.dt).round() as u32)
+        Some(<Self as LaneDynamics>::frame_rate(&self.cfg.params))
     }
 }
 
@@ -391,6 +344,106 @@ impl ParameterizedEnv for PendulumEnv {
         self.validate_params(&params)?;
         self.cfg.params = params;
         Ok(())
+    }
+}
+
+fn sample_initial_state(params: &PendulumParams, rng: &mut StdRng) -> PendulumState {
+    let theta_bound = params.reset_theta_bound;
+    let thetadot_bound = params.reset_thetadot_bound;
+    PendulumState::new(
+        if theta_bound == 0.0 {
+            0.0
+        } else {
+            rng.random_range(-theta_bound..theta_bound)
+        },
+        if thetadot_bound == 0.0 {
+            0.0
+        } else {
+            rng.random_range(-thetadot_bound..thetadot_bound)
+        },
+    )
+}
+
+/// Pendulum's per-lane dynamics, shared with [`super::batch::HostBatchEnv`].
+impl LaneDynamics for PendulumEnv {
+    type Params = PendulumParams;
+    type State = PendulumState;
+    type Memory = ();
+    type ActionElem = f32;
+
+    const ENV_NAME: &'static str = "Pendulum";
+    const ACTION_DIM: usize = 1;
+    const OBSERVATION_SHAPE: &'static [usize] = &[3];
+    const OBSERVATION_LEN: usize = 3;
+
+    fn validate_construction(params: &PendulumParams) -> GymnasiumResult<()> {
+        validate_finite_config("Pendulum", "gravity", params.gravity)?;
+        validate_params_and_state::<PendulumState>(params, None)
+    }
+
+    fn admit_action(_params: &PendulumParams, action: &[f32]) -> GymnasiumResult<()> {
+        admit_finite("Pendulum", 1, action)
+    }
+
+    fn sample_state(params: &PendulumParams, rng: &mut StdRng) -> PendulumState {
+        sample_initial_state(params, rng)
+    }
+
+    fn step_lane(
+        params: &PendulumParams,
+        state: PendulumState,
+        _memory: &mut (),
+        action: &[f32],
+        _rng: &mut StdRng,
+    ) -> GymnasiumResult<LaneStep<PendulumState>> {
+        // Gymnasium clips (not rejects) out-of-bounds torques, in f32 — the
+        // reference's action dtype.
+        let torque = action[0].clamp(-params.max_torque_f32(), params.max_torque_f32());
+        let g = params.gravity;
+
+        // Reward is computed on the PRE-step state and the applied torque. The
+        // torque term is squared and scaled in f32 (numpy keeps the f32 action
+        // dtype through `0.001 * u**2`) before joining the f64 sum — this
+        // grouping reproduces the reference bit-for-bit. The f64 squares are
+        // numpy-scalar `**2`, i.e. `pow` calls.
+        let sq = super::scalar_square;
+        let costs = sq(angle_normalize(state.theta))
+            + 0.1 * sq(state.thetadot)
+            + f64::from(0.001_f32 * (torque * torque));
+
+        // numpy evaluates `3.0 / (m * l**2) * u` with `u` still float32 (NEP 50:
+        // python-float * float32 stays float32), so this torque-acceleration
+        // term is computed in f32 before joining the f64 dynamics sum; promoting
+        // the torque to f64 first would diverge from the reference by ~1e-9 for
+        // any torque not exactly representable in f32. The gravity term stays
+        // f64 (both its operands are f64 in the reference).
+        let mass = params.mass;
+        let length = params.length;
+        let dt = params.dt;
+        let torque_accel = f64::from((3.0 / (mass * sq(length))) as f32 * torque);
+        let newthdot =
+            state.thetadot + (3.0 * g / (2.0 * length) * state.theta.sin() + torque_accel) * dt;
+        let newthdot = newthdot.clamp(-params.max_speed, params.max_speed);
+        let newth = state.theta + newthdot * dt;
+
+        Ok(LaneStep {
+            state: PendulumState::new(newth, newthdot),
+            reward: (-costs) as f32,
+            terminated: false,
+        })
+    }
+
+    fn write_observation(_params: &PendulumParams, state: &PendulumState, out: &mut [f32]) {
+        let (sin_theta, cos_theta) = super::separate_sin_cos(state.theta);
+        write_f64_observation(out, [cos_theta, sin_theta, state.thetadot]);
+    }
+
+    fn frame_rate(params: &PendulumParams) -> u32 {
+        (1.0 / params.dt).round() as u32
+    }
+
+    fn scene(params: &PendulumParams, state: &PendulumState) -> Scene {
+        super::visual::pendulum_scene(*state, params)
     }
 }
 

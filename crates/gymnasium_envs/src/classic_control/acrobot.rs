@@ -2,17 +2,18 @@ use std::{f64::consts::PI, time::Duration};
 
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn,
     space::{BoxSpace, DiscreteSpace},
 };
 use rand::{RngExt, rngs::StdRng};
 
 use super::acrobot_params::AcrobotParams;
 use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
+use super::lanes::{LaneDynamics, LaneStep, admit_discrete};
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
     impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
-    validate_state_field,
+    validate_state_field, write_f64_observation,
 };
 
 pub const ACROBOT_ID: &str = "rs/classic_control/acrobot";
@@ -46,17 +47,14 @@ impl AcrobotState {
     }
 
     pub fn observation(self) -> GymnasiumResult<Observation> {
-        self.observation_with_theta1_trig(super::separate_sin_cos(self.theta1))
+        observation(self.observation_values())
     }
 
-    /// [`Self::observation`] from an already computed `separate_sin_cos(theta1)`, so a step can
-    /// share `cos(theta1)` with its termination test.
-    fn observation_with_theta1_trig(
-        self,
-        (sin_t1, cos_t1): (f64, f64),
-    ) -> GymnasiumResult<Observation> {
+    /// The six observed values, `[cos θ1, sin θ1, cos θ2, sin θ2, θ̇1, θ̇2]`.
+    fn observation_values(self) -> [f64; 6] {
+        let (sin_t1, cos_t1) = super::separate_sin_cos(self.theta1);
         let (sin_t2, cos_t2) = super::separate_sin_cos(self.theta2);
-        observation([cos_t1, sin_t1, cos_t2, sin_t2, self.dtheta1, self.dtheta2])
+        [cos_t1, sin_t1, cos_t2, sin_t2, self.dtheta1, self.dtheta2]
     }
 }
 
@@ -158,24 +156,10 @@ impl AcrobotEnv {
     /// Draws in `f64` and keeps it; Gymnasium casts its draw to float32 before the first
     /// observation, so reset states agree only to float32 precision (matching it would change
     /// default trajectories).
-    fn sample_initial_state(&mut self) -> AcrobotState {
-        let bound = self.cfg.params.reset_bound;
-        // A singleton distribution needs no draw and rand rejects an empty range.
-        if bound == 0.0 {
-            return AcrobotState::new(0.0, 0.0, 0.0, 0.0);
-        }
-        AcrobotState::new(
-            self.rng.random_range(-bound..bound),
-            self.rng.random_range(-bound..bound),
-            self.rng.random_range(-bound..bound),
-            self.rng.random_range(-bound..bound),
-        )
-    }
-
     fn reset_state(&mut self) -> AcrobotState {
         self.cfg
             .initial_state
-            .unwrap_or_else(|| self.sample_initial_state())
+            .unwrap_or_else(|| sample_initial_state(&self.cfg.params, &mut self.rng))
     }
 
     /// One reset, optionally pinned to an exact state and tagged.
@@ -275,42 +259,13 @@ impl Env for AcrobotEnv {
             GymnasiumError::EnvLifecycleError("Acrobot step called before reset".to_string())
         })?;
 
-        let params = self.cfg.params;
-        let torque = params.available_torques()[action];
-        let ns = rk4_step(
-            [state.theta1, state.theta2, state.dtheta1, state.dtheta2],
-            torque,
-            &params,
-        );
-
-        // Validate before wrapping/clipping can hide overflow, and before state publication.
-        for (field, value) in ["theta1", "theta2", "dtheta1", "dtheta2"]
-            .into_iter()
-            .zip(ns)
-        {
-            if !value.is_finite() {
-                return Err(GymnasiumError::EnvLifecycleError(format!(
-                    "Acrobot step produced a non-finite {field} value"
-                )));
-            }
-        }
-
-        let next = AcrobotState::new(
-            wrap(ns[0], -PI, PI),
-            wrap(ns[1], -PI, PI),
-            ns[2].clamp(-params.max_vel_1, params.max_vel_1),
-            ns[3].clamp(-params.max_vel_2, params.max_vel_2),
-        );
-
-        // The observation encodes the same libm `cos(theta1)` the termination test reads.
-        let (sin_t1, cos_t1) = super::separate_sin_cos(next.theta1);
-        let terminated = -cos_t1 - (next.theta2 + next.theta1).cos() > 1.0;
-        self.state = Some(next);
+        let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
+        self.state = Some(step.state);
 
         Ok(StepReturn {
-            observation: next.observation_with_theta1_trig((sin_t1, cos_t1))?,
-            reward: if terminated { 0.0 } else { -1.0 },
-            terminated,
+            observation: step.state.observation()?,
+            reward: step.reward,
+            terminated: step.terminated,
             truncated: false,
             info: Info::new(),
         })
@@ -356,7 +311,7 @@ impl Env for AcrobotEnv {
     /// Real time, one frame per `dt`. Gymnasium publishes 15, which plays faster than the
     /// simulation runs.
     fn render_fps(&self) -> Option<u32> {
-        Some((1.0 / self.cfg.params.dt).round() as u32)
+        Some(<Self as LaneDynamics>::frame_rate(&self.cfg.params))
     }
 }
 
@@ -381,6 +336,101 @@ impl ParameterizedEnv for AcrobotEnv {
         self.validate_params(&params)?;
         self.cfg.params = params;
         Ok(())
+    }
+}
+
+fn sample_initial_state(params: &AcrobotParams, rng: &mut StdRng) -> AcrobotState {
+    let bound = params.reset_bound;
+    // A singleton distribution needs no draw and rand rejects an empty range.
+    if bound == 0.0 {
+        return AcrobotState::new(0.0, 0.0, 0.0, 0.0);
+    }
+    AcrobotState::new(
+        rng.random_range(-bound..bound),
+        rng.random_range(-bound..bound),
+        rng.random_range(-bound..bound),
+        rng.random_range(-bound..bound),
+    )
+}
+
+/// Acrobot's per-lane dynamics, shared with [`super::batch::HostBatchEnv`].
+impl LaneDynamics for AcrobotEnv {
+    type Params = AcrobotParams;
+    type State = AcrobotState;
+    type Memory = ();
+    type ActionElem = usize;
+
+    const ENV_NAME: &'static str = "Acrobot";
+    const ACTION_DIM: usize = 1;
+    const OBSERVATION_SHAPE: &'static [usize] = &[6];
+    const OBSERVATION_LEN: usize = 6;
+
+    fn validate_construction(params: &AcrobotParams) -> GymnasiumResult<()> {
+        validate_params_and_state::<AcrobotState>(params, None)
+    }
+
+    fn admit_action(_params: &AcrobotParams, action: &[usize]) -> GymnasiumResult<()> {
+        admit_discrete("Acrobot", 3, action)
+    }
+
+    fn sample_state(params: &AcrobotParams, rng: &mut StdRng) -> AcrobotState {
+        sample_initial_state(params, rng)
+    }
+
+    fn step_lane(
+        params: &AcrobotParams,
+        state: AcrobotState,
+        _memory: &mut (),
+        action: &[usize],
+        _rng: &mut StdRng,
+    ) -> GymnasiumResult<LaneStep<AcrobotState>> {
+        let torque = params.available_torques()[action[0]];
+        let ns = rk4_step(
+            [state.theta1, state.theta2, state.dtheta1, state.dtheta2],
+            torque,
+            params,
+        );
+
+        // Validate before wrapping/clipping can hide overflow, and before state publication.
+        for (field, value) in ["theta1", "theta2", "dtheta1", "dtheta2"]
+            .into_iter()
+            .zip(ns)
+        {
+            if !value.is_finite() {
+                return Err(GymnasiumError::EnvLifecycleError(format!(
+                    "Acrobot step produced a non-finite {field} value"
+                )));
+            }
+        }
+
+        let next = AcrobotState::new(
+            wrap(ns[0], -PI, PI),
+            wrap(ns[1], -PI, PI),
+            ns[2].clamp(-params.max_vel_1, params.max_vel_1),
+            ns[3].clamp(-params.max_vel_2, params.max_vel_2),
+        );
+
+        // The observation's libm `cos(theta1)`: `separate_sin_cos` keeps it out of a fused
+        // `sincos`, which glibc does not round identically.
+        let (_, cos_t1) = super::separate_sin_cos(next.theta1);
+        let terminated = -cos_t1 - (next.theta2 + next.theta1).cos() > 1.0;
+        Ok(LaneStep {
+            state: next,
+            reward: if terminated { 0.0 } else { -1.0 },
+            terminated,
+        })
+    }
+
+    fn write_observation(_params: &AcrobotParams, state: &AcrobotState, out: &mut [f32]) {
+        write_f64_observation(out, state.observation_values());
+    }
+
+    fn frame_rate(params: &AcrobotParams) -> u32 {
+        (1.0 / params.dt).round() as u32
+    }
+
+    fn scene(params: &AcrobotParams, state: &AcrobotState) -> Scene {
+        super::visual::acrobot_scene(*state, params)
     }
 }
 

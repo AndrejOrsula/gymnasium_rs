@@ -19,7 +19,7 @@
 
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn,
     backend::TensorLike,
     space::{BoxBounds, BoxSpace, DiscreteSpace},
 };
@@ -32,6 +32,7 @@ use super::flappy_params::{
     BIRD_COLUMN, BIRD_HALF_EXTENT, FlappyParams, PIPE_HALF_WIDTH, PIPE_RESPAWN_X, SPAWN_Y,
     STEP_REWARD, WORLD_HEIGHT,
 };
+use super::lanes::{LaneDynamics, LaneStep, admit_discrete};
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
     impl_classic_config, render_frame, seeded_rng, validate_state_field,
@@ -42,6 +43,8 @@ pub const FLAPPY_MAX_EPISODE_STEPS: u64 = 500;
 
 /// Edge of the square observation frame, in pixels; one pixel per world unit.
 const FRAME: usize = WORLD_HEIGHT as usize;
+// `pixels_into` keeps one bit per column in a `u32`.
+const _: () = assert!(FRAME <= 32);
 /// Largest bird speed an initial state may carry; matches the schema's magnitude domain.
 const MAX_INITIAL_SPEED: f64 = MAGNITUDE_MAX;
 
@@ -84,25 +87,32 @@ impl FlappyState {
     /// elsewhere, under exactly the tests `render_flappy` applies per pixel.
     #[must_use]
     pub fn pixels(self, params: &FlappyParams) -> Vec<f32> {
-        // Each test reads only its pixel's row or only its column, so evaluate the column tests
-        // once per frame and the row tests once per row.
-        let bird_col: [bool; FRAME] =
-            std::array::from_fn(|col| (col as f64 - BIRD_COLUMN).abs() < BIRD_HALF_EXTENT);
-        let pipe_col: [bool; FRAME] =
-            std::array::from_fn(|col| (col as f64 - self.pipe_x).abs() < PIPE_HALF_WIDTH);
         let mut frame = vec![0.0; FRAME * FRAME];
+        self.pixels_into(params, &mut frame);
+        frame
+    }
+
+    /// [`Self::pixels`] written over `frame` (`16 * 16` values), every pixel assigned.
+    fn pixels_into(self, params: &FlappyParams, frame: &mut [f32]) {
+        // Each test reads only its pixel's row or only its column, so evaluate the column tests
+        // once per frame, as one bit per column, and the row tests once per row.
+        let column_mask = |hit: &dyn Fn(f64) -> bool| {
+            (0..FRAME).fold(0_u32, |mask, col| {
+                mask | (u32::from(hit(col as f64)) << col)
+            })
+        };
+        let bird_cols = column_mask(&|col| (col - BIRD_COLUMN).abs() < BIRD_HALF_EXTENT);
+        let pipe_cols = column_mask(&|col| (col - self.pipe_x).abs() < PIPE_HALF_WIDTH);
         for (row, line) in frame.chunks_exact_mut(FRAME).enumerate() {
             let r = row as f64;
             let in_gap = r >= self.gap_y - params.gap_half_height
                 && r <= self.gap_y + params.gap_half_height;
             let bird_row = (r - self.bird_y).abs() < BIRD_HALF_EXTENT;
-            for ((pixel, bird), pipe) in line.iter_mut().zip(bird_col).zip(pipe_col) {
-                if (bird && bird_row) || (pipe && !in_gap) {
-                    *pixel = 1.0;
-                }
+            let lit = if bird_row { bird_cols } else { 0 } | if in_gap { 0 } else { pipe_cols };
+            for (col, pixel) in line.iter_mut().enumerate() {
+                *pixel = if lit >> col & 1 == 1 { 1.0 } else { 0.0 };
             }
         }
-        frame
     }
 
     pub fn observation(self, params: &FlappyParams) -> GymnasiumResult<Observation> {
@@ -193,13 +203,6 @@ impl FlappyEnv {
             .map(finish_spec)
     }
 
-    /// One uniform gap centre in `[low, low + span)`, the kernel's `hash_draw` range. A zero span
-    /// is a fixed gap, which `random_range` would refuse as an empty range.
-    fn draw_gap(&mut self) -> f64 {
-        let params = self.cfg.params;
-        params.gap_draw_low + params.gap_draw_span * self.rng.random::<f64>()
-    }
-
     fn reset_core_with(
         &mut self,
         pinned: Option<FlappyState>,
@@ -210,7 +213,7 @@ impl FlappyEnv {
                 state.validate(&self.cfg.params)?;
                 state
             }
-            None => FlappyState::new(SPAWN_Y, 0.0, PIPE_RESPAWN_X, self.draw_gap()),
+            None => sample_initial_state(&self.cfg.params, &mut self.rng),
         };
         self.state = Some(state);
 
@@ -285,34 +288,12 @@ impl Env for FlappyEnv {
             GymnasiumError::EnvLifecycleError("Flappy step called before reset".to_string())
         })?;
 
-        // `flappy_autoreset_step`, line for line: a flap assigns the velocity, otherwise gravity
-        // accrues; the pipe scrolls and respawns with a fresh gap once it leaves the frame.
-        let params = self.cfg.params;
-        let bird_vy = if action == 1 {
-            params.flap_velocity
-        } else {
-            state.bird_vy + params.gravity
-        };
-        let bird_y = state.bird_y + bird_vy;
-        let scrolled = state.pipe_x - params.scroll_speed;
-        let (pipe_x, gap_y) = if scrolled < 0.0 {
-            (PIPE_RESPAWN_X, self.draw_gap())
-        } else {
-            (scrolled, state.gap_y)
-        };
-
-        let in_pipe_band = (pipe_x - BIRD_COLUMN).abs() < PIPE_HALF_WIDTH;
-        let outside_gap =
-            bird_y < gap_y - params.gap_half_height || bird_y > gap_y + params.gap_half_height;
-        let out_of_frame = !(0.0..=WORLD_HEIGHT).contains(&bird_y);
-        let terminated = (in_pipe_band && outside_gap) || out_of_frame;
-
-        let next = FlappyState::new(bird_y, bird_vy, pipe_x, gap_y);
-        self.state = Some(next);
+        let step = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
+        self.state = Some(step.state);
         Ok(StepReturn {
-            observation: next.observation(&params)?,
-            reward: STEP_REWARD as f32,
-            terminated,
+            observation: step.state.observation(&self.cfg.params)?,
+            reward: step.reward,
+            terminated: step.terminated,
             truncated: false,
             info: Info::new(),
         })
@@ -356,7 +337,7 @@ impl Env for FlappyEnv {
     }
 
     fn render_fps(&self) -> Option<u32> {
-        Some(30)
+        Some(<Self as LaneDynamics>::frame_rate(&self.cfg.params))
     }
 }
 
@@ -381,6 +362,90 @@ impl ParameterizedEnv for FlappyEnv {
         self.validate_params(&params)?;
         self.cfg.params = params;
         Ok(())
+    }
+}
+
+/// One uniform gap centre in `[low, low + span)`, the kernel's `hash_draw` range. A zero span
+/// is a fixed gap, which `random_range` would refuse as an empty range.
+fn draw_gap(params: &FlappyParams, rng: &mut StdRng) -> f64 {
+    params.gap_draw_low + params.gap_draw_span * rng.random::<f64>()
+}
+
+fn sample_initial_state(params: &FlappyParams, rng: &mut StdRng) -> FlappyState {
+    FlappyState::new(SPAWN_Y, 0.0, PIPE_RESPAWN_X, draw_gap(params, rng))
+}
+
+/// Flappy's per-lane dynamics, shared with [`super::batch::HostBatchEnv`].
+impl LaneDynamics for FlappyEnv {
+    type Params = FlappyParams;
+    type State = FlappyState;
+    type Memory = ();
+    type ActionElem = usize;
+
+    const ENV_NAME: &'static str = "Flappy";
+    const ACTION_DIM: usize = 1;
+    const OBSERVATION_SHAPE: &'static [usize] = &[1, FRAME, FRAME];
+    const OBSERVATION_LEN: usize = FRAME * FRAME;
+
+    fn validate_construction(params: &FlappyParams) -> GymnasiumResult<()> {
+        validate_params_and_state::<FlappyState>(params, None)
+    }
+
+    fn admit_action(_params: &FlappyParams, action: &[usize]) -> GymnasiumResult<()> {
+        admit_discrete("Flappy", 2, action)
+    }
+
+    fn sample_state(params: &FlappyParams, rng: &mut StdRng) -> FlappyState {
+        sample_initial_state(params, rng)
+    }
+
+    /// Infallible: the only draw is a respawned pipe's gap.
+    fn step_lane(
+        params: &FlappyParams,
+        state: FlappyState,
+        _memory: &mut (),
+        action: &[usize],
+        rng: &mut StdRng,
+    ) -> GymnasiumResult<LaneStep<FlappyState>> {
+        // `flappy_autoreset_step`, line for line: a flap assigns the velocity, otherwise gravity
+        // accrues; the pipe scrolls and respawns with a fresh gap once it leaves the frame.
+        let bird_vy = if action[0] == 1 {
+            params.flap_velocity
+        } else {
+            state.bird_vy + params.gravity
+        };
+        let bird_y = state.bird_y + bird_vy;
+        let scrolled = state.pipe_x - params.scroll_speed;
+        let (pipe_x, gap_y) = if scrolled < 0.0 {
+            (PIPE_RESPAWN_X, draw_gap(params, rng))
+        } else {
+            (scrolled, state.gap_y)
+        };
+
+        let in_pipe_band = (pipe_x - BIRD_COLUMN).abs() < PIPE_HALF_WIDTH;
+        let outside_gap =
+            bird_y < gap_y - params.gap_half_height || bird_y > gap_y + params.gap_half_height;
+        let out_of_frame = !(0.0..=WORLD_HEIGHT).contains(&bird_y);
+        let terminated = (in_pipe_band && outside_gap) || out_of_frame;
+
+        let next = FlappyState::new(bird_y, bird_vy, pipe_x, gap_y);
+        Ok(LaneStep {
+            state: next,
+            reward: STEP_REWARD as f32,
+            terminated,
+        })
+    }
+
+    fn write_observation(params: &FlappyParams, state: &FlappyState, out: &mut [f32]) {
+        state.pixels_into(params, out);
+    }
+
+    fn frame_rate(_params: &FlappyParams) -> u32 {
+        30
+    }
+
+    fn scene(params: &FlappyParams, state: &FlappyState) -> Scene {
+        super::visual::flappy_scene(*state, params)
     }
 }
 
@@ -496,6 +561,49 @@ mod tests {
             FlappyState::new(8.0, 0.0, 8.0, 16.5),
         ] {
             assert!(FlappyEnv::new(FlappyConfig::default().with_initial_state(state)).is_err());
+        }
+    }
+
+    #[test]
+    fn the_frame_lights_exactly_the_pixels_the_kernel_tests_light() {
+        use rand::SeedableRng;
+        // `render_flappy`'s per-pixel test, written out pixel by pixel.
+        let reference = |state: FlappyState, params: &FlappyParams| -> Vec<f32> {
+            let mut frame = Vec::with_capacity(FRAME * FRAME);
+            for row in 0..FRAME {
+                for col in 0..FRAME {
+                    let (r, c) = (row as f64, col as f64);
+                    let bird = (c - BIRD_COLUMN).abs() < BIRD_HALF_EXTENT
+                        && (r - state.bird_y).abs() < BIRD_HALF_EXTENT;
+                    let in_gap = r >= state.gap_y - params.gap_half_height
+                        && r <= state.gap_y + params.gap_half_height;
+                    let pipe = (c - state.pipe_x).abs() < PIPE_HALF_WIDTH && !in_gap;
+                    frame.push(if bird || pipe { 1.0 } else { 0.0 });
+                }
+            }
+            frame
+        };
+        let mut rng = StdRng::seed_from_u64(11);
+        let params = FlappyParams::default();
+        // Integer and half-integer positions sit on the strict and inclusive edges of each test.
+        let edge = |rng: &mut StdRng| f64::from(rng.random_range(-4_i32..40)) * 0.5;
+        for draw in 0..4_000 {
+            let state = if draw % 2 == 0 {
+                FlappyState::new(edge(&mut rng), 0.0, edge(&mut rng), edge(&mut rng))
+            } else {
+                FlappyState::new(
+                    rng.random_range(-2.0..18.0),
+                    0.0,
+                    rng.random_range(-2.0..18.0),
+                    rng.random_range(-2.0..18.0),
+                )
+            };
+            let expected = reference(state, &params);
+            assert_eq!(state.pixels(&params), expected, "{state:?}");
+            // Every pixel is assigned, whatever the buffer held before.
+            let mut dirty = vec![0.5; FRAME * FRAME];
+            state.pixels_into(&params, &mut dirty);
+            assert_eq!(dirty, expected, "{state:?}");
         }
     }
 }

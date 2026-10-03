@@ -315,6 +315,11 @@ cargo run --locked -p gymnasium_tui --features envs,runner --example dashboard
 cargo run --locked -p gymnasium_cli --features ratatui,cubecl-wgpu -- view rs/classic_control/flappy --resident --count 4
 ```
 
+Host batch environments (`HostBatchEnv`, built from a row id by
+`NativeEnvCatalog::make_batch`) step every lane of a native row in one call into
+contiguous outputs and match catalog vector workers bit for bit. They carry no
+per-step infos, render through lane scenes, and drive the web demo.
+
 Resident CartPole, Flappy, Pendulum, MountainCarContinuous and PointMass have
 concrete device-aware constructors; Flappy's also has a typed catalog
 constructor. Host Flappy steps like the kernel but draws pipe gaps from the

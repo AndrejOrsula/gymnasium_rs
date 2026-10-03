@@ -4,6 +4,8 @@ use rand::{SeedableRng, rngs::StdRng};
 
 pub mod acrobot;
 pub mod acrobot_params;
+/// Host batch environments: many lanes of one classic-control family in contiguous buffers.
+pub mod batch;
 pub mod cart_pole;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod cart_pole_cubecl;
@@ -13,6 +15,7 @@ pub mod flappy;
 #[cfg(feature = "cubecl-wgpu")]
 pub mod flappy_cubecl;
 pub mod flappy_params;
+pub(crate) mod lanes;
 pub mod mountain_car;
 pub mod mountain_car_continuous;
 #[cfg(feature = "cubecl-wgpu")]
@@ -375,6 +378,13 @@ pub(crate) fn scalar_square(x: f64) -> f64 {
 /// otherwise fuse the pair into one `sincos` call, which glibc does not round identically.
 pub(crate) fn separate_sin_cos(x: f64) -> (f64, f64) {
     (x.sin(), std::hint::black_box(x).cos())
+}
+
+/// Narrow `values` into `out` exactly as [`observation`] narrows them.
+pub(crate) fn write_f64_observation<const N: usize>(out: &mut [f32], values: [f64; N]) {
+    for (slot, value) in out.iter_mut().zip(values) {
+        *slot = value as f32;
+    }
 }
 
 pub(crate) fn observation(

@@ -8,15 +8,16 @@ use std::time::Duration;
 
 use gymnasium_core::{
     Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
-    RenderOutput, ResetOptions, ResetReturn, StepReturn, space::BoxSpace,
+    RenderOutput, ResetOptions, ResetReturn, Scene, StepReturn, space::BoxSpace,
 };
 use rand::{RngExt, rngs::StdRng};
 
 use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
+use super::lanes::{LaneDynamics, LaneStep, admit_finite};
 use super::point_mass_params::PointMassParams;
 use super::{
     ContinuousAction, Observation, finish_spec, impl_classic_config, observation, render_frame,
-    seeded_rng, validate_finite_config, validate_state_field,
+    seeded_rng, validate_finite_config, validate_state_field, write_f64_observation,
 };
 
 pub const POINT_MASS_ID: &str = "rs/classic_control/point_mass";
@@ -160,19 +161,10 @@ impl PointMassEnv {
         f64::from((-(distance + action_penalty)) as f32)
     }
 
-    fn sample_initial_state(&mut self) -> PointMassState {
-        // Draw order is part of the seeded contract: radius first, then angle.
-        let radius = self
-            .rng
-            .random_range(self.cfg.params.reset_radius_low..self.cfg.params.reset_radius_high);
-        let angle = self.rng.random_range(0.0..(2.0 * std::f64::consts::PI));
-        PointMassState::new(radius * angle.cos(), radius * angle.sin(), 0.0, 0.0)
-    }
-
     fn reset_state(&mut self) -> PointMassState {
         self.cfg
             .initial_state
-            .unwrap_or_else(|| self.sample_initial_state())
+            .unwrap_or_else(|| sample_initial_state(&self.cfg.params, &mut self.rng))
     }
 
     /// One reset, optionally pinned to an exact state and tagged.
@@ -262,13 +254,7 @@ impl Env for PointMassEnv {
     where
         Self: Sized,
     {
-        validate_finite_config("PointMass", "reset_radius_low", cfg.params.reset_radius_low)?;
-        validate_finite_config(
-            "PointMass",
-            "reset_radius_high",
-            cfg.params.reset_radius_high,
-        )?;
-        validate_params_and_state(&cfg.params, cfg.initial_state)?;
+        validate_point_mass_params(&cfg.params, cfg.initial_state)?;
 
         let params = cfg.params;
         Ok(Self {
@@ -309,34 +295,12 @@ impl Env for PointMassEnv {
             GymnasiumError::EnvLifecycleError("PointMass step called before reset".to_string())
         })?;
 
-        // Like the other continuous envs this CLIPS (does not reject) out-of-bounds thrusts —
-        // per dimension, into each dimension's OWN bounds, in f32 (the action dtype) before the
-        // f64 dynamics. The reward penalty below uses the RAW action (the MountainCarContinuous
-        // convention), so the clip and the penalty deliberately see different values.
-        let params = self.cfg.params;
-        let (action_low, action_high) = params.action_bounds_f32();
-        let ax = f64::from(raw[0].clamp(action_low[0], action_high[0]));
-        let ay = f64::from(raw[1].clamp(action_low[1], action_high[1]));
-
-        let (x, vx) = integrate_axis(state.x, state.vx, ax, &params);
-        let (y, vy) = integrate_axis(state.y, state.vy, ay, &params);
-        let next = PointMassState::new(x, y, vx, vy);
-        self.state = Some(next);
-
-        // Dense, always <= 0: `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step position (the reward scores
-        // the state this step produced) and the RAW action, computed in f64 then narrowed to the
-        // f32 reward dtype. The goal is the origin; the env never terminates (the registry's
-        // TimeLimit truncates at 200 steps). A finite raw action large enough that the penalty
-        // exceeds `f32::MAX` (a component above about 8e19 at the default cost) narrows to
-        // `-inf`: the f32 reward dtype cannot represent it.
-        let distance = (x * x + y * y).sqrt();
-        let action_penalty = params.action_cost
-            * (f64::from(raw[0]) * f64::from(raw[0]) + f64::from(raw[1]) * f64::from(raw[1]));
-        let reward = -(distance + action_penalty);
+        let step = Self::step_lane(&self.cfg.params, state, &mut (), &raw, &mut self.rng)?;
+        self.state = Some(step.state);
 
         Ok(StepReturn {
-            observation: next.observation()?,
-            reward: reward as f32,
+            observation: step.state.observation()?,
+            reward: step.reward,
             terminated: false,
             truncated: false,
             info: Info::new(),
@@ -381,7 +345,7 @@ impl Env for PointMassEnv {
     }
 
     fn render_fps(&self) -> Option<u32> {
-        Some((1.0 / self.cfg.params.dt).round() as u32)
+        Some(<Self as LaneDynamics>::frame_rate(&self.cfg.params))
     }
 }
 
@@ -433,6 +397,97 @@ impl ParameterizedEnv for PointMassEnv {
         self.validate_params(&params)?;
         self.cfg.params = params;
         Ok(())
+    }
+}
+
+/// Every check the constructor applies to the parameters, then to the pinned initial state.
+fn validate_point_mass_params(
+    params: &PointMassParams,
+    initial_state: Option<PointMassState>,
+) -> GymnasiumResult<()> {
+    validate_finite_config("PointMass", "reset_radius_low", params.reset_radius_low)?;
+    validate_finite_config("PointMass", "reset_radius_high", params.reset_radius_high)?;
+    validate_params_and_state(params, initial_state)
+}
+
+fn sample_initial_state(params: &PointMassParams, rng: &mut StdRng) -> PointMassState {
+    // Draw order is part of the seeded contract: radius first, then angle.
+    let radius = rng.random_range(params.reset_radius_low..params.reset_radius_high);
+    let angle = rng.random_range(0.0..(2.0 * std::f64::consts::PI));
+    PointMassState::new(radius * angle.cos(), radius * angle.sin(), 0.0, 0.0)
+}
+
+/// PointMass's per-lane dynamics, shared with [`super::batch::HostBatchEnv`].
+impl LaneDynamics for PointMassEnv {
+    type Params = PointMassParams;
+    type State = PointMassState;
+    type Memory = ();
+    type ActionElem = f32;
+
+    const ENV_NAME: &'static str = "PointMass";
+    const ACTION_DIM: usize = 2;
+    const OBSERVATION_SHAPE: &'static [usize] = &[4];
+    const OBSERVATION_LEN: usize = 4;
+
+    fn validate_construction(params: &PointMassParams) -> GymnasiumResult<()> {
+        validate_point_mass_params(params, None)
+    }
+
+    fn admit_action(_params: &PointMassParams, action: &[f32]) -> GymnasiumResult<()> {
+        admit_finite("PointMass", 2, action)
+    }
+
+    fn sample_state(params: &PointMassParams, rng: &mut StdRng) -> PointMassState {
+        sample_initial_state(params, rng)
+    }
+
+    fn step_lane(
+        params: &PointMassParams,
+        state: PointMassState,
+        _memory: &mut (),
+        raw: &[f32],
+        _rng: &mut StdRng,
+    ) -> GymnasiumResult<LaneStep<PointMassState>> {
+        // Like the other continuous envs this CLIPS (does not reject) out-of-bounds thrusts —
+        // per dimension, into each dimension's OWN bounds, in f32 (the action dtype) before the
+        // f64 dynamics. The reward penalty below uses the RAW action (the MountainCarContinuous
+        // convention), so the clip and the penalty deliberately see different values.
+        let (action_low, action_high) = params.action_bounds_f32();
+        let ax = f64::from(raw[0].clamp(action_low[0], action_high[0]));
+        let ay = f64::from(raw[1].clamp(action_low[1], action_high[1]));
+
+        let (x, vx) = integrate_axis(state.x, state.vx, ax, params);
+        let (y, vy) = integrate_axis(state.y, state.vy, ay, params);
+        let next = PointMassState::new(x, y, vx, vy);
+
+        // Dense, always <= 0: `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step position (the reward scores
+        // the state this step produced) and the RAW action, computed in f64 then narrowed to the
+        // f32 reward dtype. The goal is the origin; the env never terminates (the registry's
+        // TimeLimit truncates at 200 steps). A finite raw action large enough that the penalty
+        // exceeds `f32::MAX` (a component above about 8e19 at the default cost) narrows to
+        // `-inf`: the f32 reward dtype cannot represent it.
+        let distance = (x * x + y * y).sqrt();
+        let action_penalty = params.action_cost
+            * (f64::from(raw[0]) * f64::from(raw[0]) + f64::from(raw[1]) * f64::from(raw[1]));
+        let reward = -(distance + action_penalty);
+
+        Ok(LaneStep {
+            state: next,
+            reward: reward as f32,
+            terminated: false,
+        })
+    }
+
+    fn write_observation(_params: &PointMassParams, state: &PointMassState, out: &mut [f32]) {
+        write_f64_observation(out, [state.x, state.y, state.vx, state.vy]);
+    }
+
+    fn frame_rate(params: &PointMassParams) -> u32 {
+        (1.0 / params.dt).round() as u32
+    }
+
+    fn scene(params: &PointMassParams, state: &PointMassState) -> Scene {
+        super::visual::point_mass_scene(*state, params)
     }
 }
 

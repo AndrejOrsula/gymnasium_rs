@@ -1,20 +1,20 @@
 //! Browser bridge for the `gymnasium_rs` demo site.
 //!
-//! [`Swarm`] owns a batch of independent host environments of one catalog row,
-//! built through [`NativeEnvCatalog`](gymnasium::envs::NativeEnvCatalog). Each step it chooses
-//! actions from a [`Policy`], steps every lane, auto-resets finished lanes at the registered
-//! episode limit, and keeps small episode statistics for the page. Frames come
-//! from each environment's own `render()` in Scene mode, so parameter writes are
-//! drawn with the parameters the lane simulates.
+//! [`Swarm`] owns a host batch of independent environments of one catalog row, built through
+//! [`NativeEnvCatalog::make_batch`](gymnasium::envs::NativeEnvCatalog::make_batch). Each step it
+//! chooses actions from a [`Policy`], steps every lane in one batch call, auto-resets finished
+//! lanes at termination or the registered episode limit, and keeps small episode statistics for
+//! the page. Each lane steps exactly as its scalar environment would. Frames come from each
+//! lane's scene, drawn with the parameters the lane simulates.
 //!
 //! The site only needs a handful of numbers per frame, so the JavaScript surface
 //! ([`WebSwarm`]) exchanges flat `f32` buffers rather than structured values.
 //! Scene packing is documented on [`pack_scene`]. Nothing here is public API of
 //! any `gymnasium_rs` crate.
 //!
-//! Modules: `swarm` holds the batch, its catalog and its policies; `lane` one environment of it;
-//! `params` the parameter-value rules; `wire` the packed-scene and schema-JSON encodings; `rng`
-//! the seeded generator; `bindings` the wasm-bindgen surface.
+//! Modules: `swarm` holds the batch, its catalog and its policies; `lane` one lane's seed,
+//! action stream and statistics; `params` the parameter-value rules; `wire` the packed-scene and
+//! schema-JSON encodings; `rng` the seeded generator; `bindings` the wasm-bindgen surface.
 
 pub mod controller;
 

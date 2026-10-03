@@ -64,7 +64,8 @@ pub use descriptors::{
     NativeEnvCapabilities, NativeEnvDescriptor, NativeSpaceSchema,
 };
 pub use erased::{
-    AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
+    AnyNativeBatchEnv, AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv,
+    AnyNativeVectorEnv,
 };
 pub use family::{
     AnyNativeFamilyEnv, AnyNativeFamilyVectorEnv, NativeFamilyAction, NativeFamilyVectorReset,
