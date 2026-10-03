@@ -1,0 +1,388 @@
+//! The two sync-vector erased families and their `VectorEnv` dispatch.
+
+use std::collections::BTreeMap;
+
+use gymnasium_core::{
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, InfoValue, ParamSchema, RenderOutput,
+    VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    space::{BoxSpace, DiscreteSpace},
+};
+
+use super::convert::{vector_reset_return, vector_step_return};
+use super::text_frame::text_frame;
+use super::{
+    AnyNativeContinuousVectorEnvInner, AnyNativeVectorEnvInner, HostInstanceSpec,
+    worker_params_schema_of,
+};
+use crate::catalog::NativeEnvKind;
+use crate::classic_control::{ContinuousAction, DiscreteAction, Observation};
+
+impl AnyNativeVectorEnvInner {
+    /// Catalog vectors are homogeneous, so the first worker derives the instance spec.
+    fn instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        dispatch_discrete!(AnyNativeVectorEnvInner, self, envs => {
+            envs.envs()
+                .first()
+                .ok_or_else(vector_spec_error)?
+                .inner()
+                .host_instance_spec(spec)
+        })
+    }
+}
+
+impl AnyNativeContinuousVectorEnvInner {
+    /// Catalog vectors are homogeneous, so the first worker derives the instance spec.
+    fn instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, self, envs => {
+            envs.envs()
+                .first()
+                .ok_or_else(vector_spec_error)?
+                .inner()
+                .host_instance_spec(spec)
+        })
+    }
+}
+
+fn vector_spec_error() -> GymnasiumError {
+    GymnasiumError::InvalidConfigError(
+        "Native vector environment has no workers from which to derive instance metadata"
+            .to_string(),
+    )
+}
+
+/// Type-erased sync vector over Rust-native environments.
+pub struct AnyNativeVectorEnv {
+    spec: EnvSpec,
+    inner: AnyNativeVectorEnvInner,
+}
+
+impl AnyNativeVectorEnv {
+    pub(in crate::catalog) fn from_parts(
+        template: EnvSpec,
+        inner: AnyNativeVectorEnvInner,
+    ) -> GymnasiumResult<Self> {
+        let spec = inner.instance_spec(template)?;
+        Ok(Self { spec, inner })
+    }
+
+    #[must_use]
+    pub fn spec(&self) -> &EnvSpec {
+        &self.spec
+    }
+
+    #[must_use]
+    pub fn env_id(&self) -> &str {
+        self.spec.id()
+    }
+
+    #[must_use]
+    pub const fn kind(&self) -> NativeEnvKind {
+        self.inner.kind()
+    }
+
+    /// The parameter schema every lane of this vector environment publishes.
+    #[must_use]
+    pub fn params_schema(&self) -> ParamSchema {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &self.inner, env => {
+            worker_params_schema_of(env)
+        })
+    }
+
+    /// One lane's parameters, by canonical name.
+    pub fn worker_params_map(
+        &self,
+        worker_index: usize,
+    ) -> GymnasiumResult<BTreeMap<String, InfoValue>> {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &self.inner, env => {
+            Ok(env.worker_params(worker_index)?.to_map())
+        })
+    }
+
+    /// Retarget one lane, leaving every other lane's level untouched.
+    ///
+    /// This is the door a population-based or level-replay loop needs: lanes hold different
+    /// levels at the same time, and a write to one is not a write to the batch.
+    pub fn set_worker_params_map(
+        &mut self,
+        worker_index: usize,
+        map: &BTreeMap<String, InfoValue>,
+    ) -> GymnasiumResult<()> {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => {
+            env.set_worker_params_map(worker_index, map)
+        })
+    }
+
+    /// Give every lane the same parameters.
+    ///
+    /// The whole batch is validated before any lane is written, so a rejected level leaves every
+    /// lane exactly as it was.
+    pub fn set_all_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => {
+            env.set_all_params_map(map)
+        })
+    }
+
+    /// Render one frame per worker and convert each to text.
+    ///
+    /// Any non-text worker output (none/scene/RGB/opaque) is an
+    /// `UnsupportedEnvironmentCapability` error naming the produced kind; the
+    /// error states that no environment state was mutated.
+    pub fn render_texts(&mut self) -> GymnasiumResult<Vec<String>> {
+        let outputs = self.render()?;
+        let environment_id = self.spec.id();
+        outputs
+            .into_iter()
+            .map(|output| text_frame(environment_id, output))
+            .collect()
+    }
+
+    /// Returns the natural render cadence reported by the wrapped workers.
+    ///
+    /// Catalog vectors contain homogeneous environments, so the first worker
+    /// is authoritative. An empty vector has no native cadence.
+    #[must_use]
+    pub fn render_fps(&self) -> Option<u32> {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &self.inner, env => {
+            env.envs().first().and_then(Env::render_fps)
+        })
+    }
+}
+
+impl VectorEnv for AnyNativeVectorEnv {
+    type DType = f32;
+    type TensorLike = Observation;
+    type BatchedTensorLike = Observation;
+    type ActionDType = usize;
+    type ActionTensorLike = DiscreteAction;
+    type BatchedActionTensorLike = DiscreteAction;
+    type ActionSpace = DiscreteSpace;
+    type ObservationSpace = BoxSpace<f32>;
+    type BatchedActionSpace = gymnasium_core::BatchSpace<DiscreteSpace>;
+    type BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>;
+    type RewardType = f32;
+
+    fn num_envs(&self) -> usize {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &self.inner, env => env.num_envs())
+    }
+
+    fn auto_reset_mode(&self) -> VectorAutoResetMode {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &self.inner, env => env.auto_reset_mode())
+    }
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &self.inner, env => env.action_space())
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &self.inner, env => env.observation_space())
+    }
+
+    fn batched_action_space(&self) -> &Self::BatchedActionSpace {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &self.inner, env => {
+            env.batched_action_space()
+        })
+    }
+
+    fn batched_observation_space(&self) -> &Self::BatchedObservationSpace {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &self.inner, env => {
+            env.batched_observation_space()
+        })
+    }
+
+    fn reset(&mut self, options: VectorResetOptions) -> GymnasiumResult<VectorResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => {
+            Ok(vector_reset_return(env.reset(options)?))
+        })
+    }
+
+    fn step(
+        &mut self,
+        actions: Self::BatchedActionTensorLike,
+    ) -> GymnasiumResult<VectorStepReturn<Self>>
+    where
+        Self: Sized,
+    {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => {
+            Ok(vector_step_return(env.step(actions)?))
+        })
+    }
+
+    fn render(&mut self) -> GymnasiumResult<Vec<RenderOutput>> {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => env.render())
+    }
+
+    fn close(&mut self) -> GymnasiumResult<()> {
+        dispatch_discrete!(AnyNativeVectorEnvInner, &mut self.inner, env => env.close())
+    }
+}
+
+/// Type-erased sync vector over Rust-native continuous-control environments.
+pub struct AnyNativeContinuousVectorEnv {
+    spec: EnvSpec,
+    inner: AnyNativeContinuousVectorEnvInner,
+}
+
+impl AnyNativeContinuousVectorEnv {
+    pub(in crate::catalog) fn from_parts(
+        template: EnvSpec,
+        inner: AnyNativeContinuousVectorEnvInner,
+    ) -> GymnasiumResult<Self> {
+        let spec = inner.instance_spec(template)?;
+        Ok(Self { spec, inner })
+    }
+
+    #[must_use]
+    pub fn spec(&self) -> &EnvSpec {
+        &self.spec
+    }
+
+    #[must_use]
+    pub fn env_id(&self) -> &str {
+        self.spec.id()
+    }
+
+    /// The parameter schema every lane of this vector environment publishes.
+    #[must_use]
+    pub fn params_schema(&self) -> ParamSchema {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => {
+            worker_params_schema_of(env)
+        })
+    }
+
+    /// One lane's parameters, by canonical name.
+    pub fn worker_params_map(
+        &self,
+        worker_index: usize,
+    ) -> GymnasiumResult<BTreeMap<String, InfoValue>> {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => {
+            Ok(env.worker_params(worker_index)?.to_map())
+        })
+    }
+
+    /// Retarget one lane, leaving every other lane's level untouched.
+    ///
+    /// This is the door a population-based or level-replay loop needs: lanes hold different
+    /// levels at the same time, and a write to one is not a write to the batch.
+    pub fn set_worker_params_map(
+        &mut self,
+        worker_index: usize,
+        map: &BTreeMap<String, InfoValue>,
+    ) -> GymnasiumResult<()> {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => {
+            env.set_worker_params_map(worker_index, map)
+        })
+    }
+
+    /// Give every lane the same parameters.
+    ///
+    /// The whole batch is validated before any lane is written, so a rejected level leaves every
+    /// lane exactly as it was.
+    pub fn set_all_params_map(&mut self, map: &BTreeMap<String, InfoValue>) -> GymnasiumResult<()> {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => {
+            env.set_all_params_map(map)
+        })
+    }
+
+    /// Render one frame per worker and convert each to text.
+    ///
+    /// Any non-text worker output (none/scene/RGB/opaque) is an
+    /// `UnsupportedEnvironmentCapability` error naming the produced kind; the
+    /// error states that no environment state was mutated.
+    pub fn render_texts(&mut self) -> GymnasiumResult<Vec<String>> {
+        let outputs = self.render()?;
+        let environment_id = self.spec.id();
+        outputs
+            .into_iter()
+            .map(|output| text_frame(environment_id, output))
+            .collect()
+    }
+
+    #[must_use]
+    pub fn render_fps(&self) -> Option<u32> {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => {
+            env.envs().first().and_then(Env::render_fps)
+        })
+    }
+}
+
+impl VectorEnv for AnyNativeContinuousVectorEnv {
+    type DType = f32;
+    type TensorLike = Observation;
+    type BatchedTensorLike = Observation;
+    type ActionDType = f32;
+    type ActionTensorLike = ContinuousAction;
+    type BatchedActionTensorLike = ContinuousAction;
+    type ActionSpace = BoxSpace<f32>;
+    type ObservationSpace = BoxSpace<f32>;
+    type BatchedActionSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>;
+    type BatchedObservationSpace = gymnasium_core::BatchSpace<BoxSpace<f32>>;
+    type RewardType = f32;
+
+    fn num_envs(&self) -> usize {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => env.num_envs())
+    }
+
+    fn auto_reset_mode(&self) -> VectorAutoResetMode {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => {
+            env.auto_reset_mode()
+        })
+    }
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => {
+            env.action_space()
+        })
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => {
+            env.observation_space()
+        })
+    }
+
+    fn batched_action_space(&self) -> &Self::BatchedActionSpace {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => {
+            env.batched_action_space()
+        })
+    }
+
+    fn batched_observation_space(&self) -> &Self::BatchedObservationSpace {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &self.inner, env => {
+            env.batched_observation_space()
+        })
+    }
+
+    fn reset(&mut self, options: VectorResetOptions) -> GymnasiumResult<VectorResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => {
+            Ok(vector_reset_return(env.reset(options)?))
+        })
+    }
+
+    fn step(
+        &mut self,
+        actions: Self::BatchedActionTensorLike,
+    ) -> GymnasiumResult<VectorStepReturn<Self>>
+    where
+        Self: Sized,
+    {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => {
+            Ok(vector_step_return(env.step(actions)?))
+        })
+    }
+
+    fn render(&mut self) -> GymnasiumResult<Vec<RenderOutput>> {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => {
+            env.render()
+        })
+    }
+
+    fn close(&mut self) -> GymnasiumResult<()> {
+        dispatch_continuous!(AnyNativeContinuousVectorEnvInner, &mut self.inner, env => env.close())
+    }
+}

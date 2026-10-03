@@ -1,7 +1,7 @@
 use super::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn};
 use crate::{
     EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
-    utils::error::{catch_provider_call, reports_unchanged},
+    utils::error::{catch_provider_call, environment_operation_error, reports_unchanged},
 };
 
 /// Public lifecycle state tracked by [`CheckedEnv`].
@@ -180,18 +180,6 @@ impl<E: Env> CheckedEnv<E> {
         // refresh its lifecycle knowledge. Force recovery through a completed reset.
         self.disposition = MutationDisposition::ProviderUnknown;
         self.state = EnvLifecycleState::NeedsReset;
-    }
-}
-
-fn environment_operation_error(
-    operation: EnvironmentOperation,
-    disposition: MutationDisposition,
-    source: GymnasiumError,
-) -> GymnasiumError {
-    GymnasiumError::EnvironmentOperationError {
-        operation,
-        disposition,
-        source: Box::new(source),
     }
 }
 

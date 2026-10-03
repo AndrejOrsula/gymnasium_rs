@@ -6,9 +6,9 @@ use crate::{
     CliResult,
     availability::python_envs_unavailable,
     cleanup::run_with_cleanup,
-    formatting::{escape_terminal_text, render_text_if_available, summarize_tensor},
-    pacing::{Pacer, frame_interval},
+    formatting::escape_terminal_text,
     params::{self, ParamAssignment},
+    rollout::print_random_rollout,
 };
 
 pub(super) fn catalog() -> CliResult<gymnasium::envs::NativeEnvCatalog> {
@@ -233,60 +233,9 @@ where
 {
     run_with_cleanup(
         env,
-        |env| rollout_typed_env_body(env, env_id, steps, seed, &render_mode, param_line),
+        |env| print_random_rollout(env, env_id, steps, seed, &render_mode, param_line),
         Env::close,
     )
-}
-
-fn rollout_typed_env_body<E>(
-    env: &mut E,
-    env_id: &str,
-    steps: u64,
-    seed: u64,
-    render_mode: &RenderMode,
-    param_line: Option<&str>,
-) -> CliResult<()>
-where
-    E: Env<DType = f32, TensorLike = gymnasium::envs::Observation, RewardType = f32>,
-    E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
-{
-    use rand::SeedableRng;
-
-    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-    let frame_interval = frame_interval(env.render_fps(), render_mode);
-    let mut pacer = Pacer::new(frame_interval);
-
-    let reset = env.reset()?;
-    println!("env_id: {}", escape_terminal_text(env_id));
-    if let Some(line) = param_line {
-        println!("params: {}", escape_terminal_text(line));
-    }
-    println!(
-        "reset: {}",
-        summarize_tensor::<f32, gymnasium::envs::Observation>(&reset.observation)
-    );
-    render_text_if_available(env)?;
-    pacer.pace();
-
-    for step_index in 1..=steps {
-        let action = env.action_space().sample(&mut rng)?;
-        let step = env.step(action)?;
-        println!(
-            "step={step_index} reward={} terminated={} truncated={} observation={}",
-            step.reward,
-            step.terminated,
-            step.truncated,
-            summarize_tensor::<f32, gymnasium::envs::Observation>(&step.observation)
-        );
-        render_text_if_available(env)?;
-        pacer.pace();
-
-        if step.terminated || step.truncated {
-            break;
-        }
-    }
-
-    Ok(())
 }
 
 /// Resolve an ID or alias through DISCOVERY, including the resident-only rows.

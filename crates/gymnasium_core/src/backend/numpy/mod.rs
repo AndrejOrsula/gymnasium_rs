@@ -3,6 +3,33 @@ use ::std::borrow::Cow;
 use numpy::{PyArrayMethods, PyUntypedArrayMethods};
 use pyo3::types::PyAnyMethods;
 
+type DynArray<T> = numpy::PyArray<T, numpy::IxDyn>;
+
+/// Acquire NumPy's read guard on `array`, reporting a detected borrow conflict as an error.
+fn read_guard<'py, T: numpy::Element>(
+    array: &pyo3::Bound<'py, DynArray<T>>,
+) -> Result<numpy::PyReadonlyArray<'py, T, numpy::IxDyn>> {
+    PyArrayMethods::try_readonly(array).map_err(|err| {
+        GymnasiumError::ValueError(format!("NumPy array cannot be borrowed for reading: {err}"))
+    })
+}
+
+/// Repack `array` into a C-contiguous NumPy array. The caller holds the source's read guard so
+/// the Python copy obeys outstanding Rust borrows of the source too.
+fn ascontiguousarray<'py, T: numpy::Element>(
+    py: pyo3::Python<'py>,
+    array: &pyo3::Bound<'py, DynArray<T>>,
+) -> Result<pyo3::Bound<'py, DynArray<T>>> {
+    numpy::get_array_module(py)?
+        .call_method1("ascontiguousarray", (array,))?
+        .cast_into()
+        .map_err(|err| {
+            GymnasiumError::TypeError(format!(
+                "NumPy ascontiguousarray returned an incompatible array: {err}"
+            ))
+        })
+}
+
 impl<T> TensorLike<T> for pyo3::Py<numpy::PyArray<T, numpy::IxDyn>>
 where
     T: DType + numpy::Element,
@@ -53,20 +80,8 @@ where
             let slf = self.bind(py);
             if !PyUntypedArrayMethods::is_c_contiguous(slf) {
                 // The Python copy must obey outstanding Rust borrows of its source too.
-                let source_guard = PyArrayMethods::try_readonly(slf).map_err(|err| {
-                    GymnasiumError::ValueError(format!(
-                        "NumPy array cannot be borrowed for reading: {err}"
-                    ))
-                })?;
-                let contiguous_slf: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> =
-                    numpy::get_array_module(py)?
-                        .call_method1("ascontiguousarray", (slf,))?
-                        .cast_into()
-                        .map_err(|err| {
-                            GymnasiumError::TypeError(format!(
-                                "NumPy ascontiguousarray returned an incompatible array: {err}"
-                            ))
-                        })?;
+                let source_guard = read_guard(slf)?;
+                let contiguous_slf = ascontiguousarray(py, slf)?;
                 drop(source_guard);
                 *self = contiguous_slf.unbind();
             }
@@ -96,11 +111,7 @@ where
                 // (possibly dangling) data pointer.
                 return Ok(Some(f(&[])));
             }
-            let guard = PyArrayMethods::try_readonly(slf).map_err(|err| {
-                GymnasiumError::ValueError(format!(
-                    "NumPy array cannot be borrowed for reading: {err}"
-                ))
-            })?;
+            let guard = read_guard(slf)?;
             Ok(guard.as_slice().ok().map(f))
         })
     }
@@ -150,28 +161,13 @@ where
             let slf = self.bind(py);
             // Retain admission on the original storage through both direct export and
             // Python repacking. Acquiring only the copy's guard bypasses source conflicts.
-            let _source_guard = PyArrayMethods::try_readonly(slf).map_err(|err| {
-                GymnasiumError::ValueError(format!(
-                    "NumPy array cannot be borrowed for reading: {err}"
-                ))
-            })?;
+            let _source_guard = read_guard(slf)?;
             let array = if PyUntypedArrayMethods::is_c_contiguous(slf) {
                 slf.clone()
             } else {
-                numpy::get_array_module(py)?
-                    .call_method1("ascontiguousarray", (slf,))?
-                    .cast_into()
-                    .map_err(|err| {
-                        GymnasiumError::TypeError(format!(
-                            "NumPy ascontiguousarray returned an incompatible array: {err}"
-                        ))
-                    })?
+                ascontiguousarray(py, slf)?
             };
-            let readonly = array.try_readonly().map_err(|err| {
-                GymnasiumError::ValueError(format!(
-                    "NumPy array cannot be borrowed for reading: {err}"
-                ))
-            })?;
+            let readonly = read_guard(&array)?;
             let values = readonly.as_slice().map_err(|err| {
                 GymnasiumError::TypeError(format!(
                     "NumPy array values could not be exported as an owned Vec: {err}"

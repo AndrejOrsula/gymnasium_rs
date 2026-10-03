@@ -21,7 +21,9 @@ use super::param_sampler::{ParamSampler, SamplerRng, sampler_rng};
 use crate::{
     EnvParams, EnvironmentOperation, GymnasiumError, MutationDisposition, ParameterizedEnv, Result,
     env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn},
-    utils::error::{catch_provider_call, reports_unchanged},
+    utils::error::{
+        catch_provider_call, environment_operation_error, provider_unknown, reports_unchanged,
+    },
 };
 
 /// An environment that draws a fresh parameter set at every reset.
@@ -102,14 +104,14 @@ where
         if matches!(self.disposition, MutationDisposition::Unchanged) {
             Ok(())
         } else {
-            Err(GymnasiumError::EnvironmentOperationError {
+            Err(environment_operation_error(
                 operation,
-                disposition: self.disposition,
-                source: Box::new(GymnasiumError::EnvLifecycleError(
+                self.disposition,
+                GymnasiumError::EnvLifecycleError(
                     "domain-randomization provider state is not known healthy; reconstruct before reuse"
                         .to_string(),
-                )),
-            })
+                ),
+            ))
         }
     }
 
@@ -123,11 +125,7 @@ where
         } else {
             MutationDisposition::ProviderUnknown
         };
-        Err(GymnasiumError::EnvironmentOperationError {
-            operation,
-            disposition: MutationDisposition::ProviderUnknown,
-            source: Box::new(source),
-        })
+        Err(provider_unknown(operation, source))
     }
 
     /// Stage one level and prove its reset request before crossing into the
@@ -294,13 +292,13 @@ where
             if self.close_succeeded {
                 return Ok(());
             }
-            return Err(GymnasiumError::EnvironmentOperationError {
-                operation: EnvironmentOperation::Close,
-                disposition: MutationDisposition::Closed,
-                source: Box::new(GymnasiumError::EnvLifecycleError(
+            return Err(environment_operation_error(
+                EnvironmentOperation::Close,
+                MutationDisposition::Closed,
+                GymnasiumError::EnvLifecycleError(
                     "domain-randomization close was already attempted".to_string(),
-                )),
-            });
+                ),
+            ));
         }
         self.close_started = true;
         match catch_provider_call(EnvironmentOperation::Close, || self.env.close()) {

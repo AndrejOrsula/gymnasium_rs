@@ -42,6 +42,11 @@
 //! - `host` — host summaries: the one checked device→host readback door (`read_device_values`,
 //!   and `read_device_bytes_batch` for many handles in one provider read) behind rollout
 //!   summaries and validation-flag reads.
+//! - `family` — the door bodies the five resident types share (parameter setters, the
+//!   all-lanes reset launch, the typed output lease, the checked/unchecked step doors and the
+//!   per-lane scene decode), parameterised by the private `family::ResidentFamily` trait each
+//!   type implements next to its kernels. The public methods remain on the concrete types as
+//!   one-line delegates, so no public trait gains a supertrait.
 //! - Rendering stays a per-environment private kernel plus handle producer (e.g. CartPole's
 //!   `render_pixels`, Flappy's `render_flappy`) behind the public
 //!   `ResidentPixelEnv::render_packed_buffer` lease door; there is no shared render owner
@@ -50,11 +55,13 @@
 //! `runtime`'s grid/extent helpers are also used by `cart_pole_cubecl`'s `cubecl-cpu` physics
 //! backend, so this module compiles under EITHER `cubecl-cpu` or `cubecl-wgpu` (see its two-armed
 //! `pub mod resident` declaration in `mod.rs`) — but everything else here (the traits,
-//! `DeviceStep`, `lease`, `simulation`, `host`) is `cubecl-wgpu`-only, matching the
+//! `DeviceStep`, `lease`, `simulation`, `host`, `family`) is `cubecl-wgpu`-only, matching the
 //! pre-refactor reachability exactly (no dead-code surface added to a `cubecl-cpu`-only build).
 
 #[cfg(all(test, feature = "cubecl-wgpu"))]
 mod failure_disposition;
+#[cfg(feature = "cubecl-wgpu")]
+pub(super) mod family;
 #[cfg(feature = "cubecl-wgpu")]
 mod host;
 #[cfg(feature = "cubecl-wgpu")]

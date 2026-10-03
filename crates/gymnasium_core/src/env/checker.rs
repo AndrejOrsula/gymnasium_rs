@@ -213,11 +213,7 @@ where
         }
     }
 
-    if options.mode == EnvCheckMode::Strict && report.has_issues() {
-        Err(GymnasiumError::EnvCheckError(report.summary()))
-    } else {
-        Ok(report)
-    }
+    finish(report, options)
 }
 
 fn sample_action<E>(
@@ -230,15 +226,33 @@ where
     E: Env,
     E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
 {
-    let action = env.action_space().sample(rng).map_err(|err| {
-        report.push(check, format!("action_space.sample failed: {err}"));
+    sample_checked_action(env.action_space(), "action_space", rng, report, check)
+}
+
+/// Sample one action from `space` and prove the space accepts it before it is passed to an
+/// environment, reporting either failure under `check`. `space_label` names the space in the
+/// report, so the scalar and vector checkers share one rule and one message shape.
+pub(super) fn sample_checked_action<A, T, S>(
+    space: &S,
+    space_label: &str,
+    rng: &mut StdRng,
+    report: &mut CheckReport,
+    check: &'static str,
+) -> Result<T>
+where
+    A: crate::backend::DType,
+    T: TensorLike<A>,
+    S: SpaceSampleUniform<A, T>,
+{
+    let action = space.sample(rng).map_err(|err| {
+        report.push(check, format!("{space_label}.sample failed: {err}"));
         err
     })?;
 
-    if let Some(issue) = env.action_space().check(&action).issue() {
+    if let Some(issue) = space.check(&action).issue() {
         report.push(
             check,
-            format!("sampled action rejected by action_space: {issue}"),
+            format!("sampled action rejected by {space_label}: {issue}"),
         );
         return Err(GymnasiumError::SpaceError(issue.to_string()));
     }
@@ -649,7 +663,8 @@ impl<E: Env + ParameterizedEnv> ParameterCheckSnapshot<'_, E> {
     }
 }
 
-fn finish(report: CheckReport, options: CheckOptions) -> Result<CheckReport> {
+/// Complete a report: strict mode turns any issue into an error, warning mode returns it.
+pub(super) fn finish(report: CheckReport, options: CheckOptions) -> Result<CheckReport> {
     if options.mode == EnvCheckMode::Strict && report.has_issues() {
         Err(GymnasiumError::EnvCheckError(report.summary()))
     } else {

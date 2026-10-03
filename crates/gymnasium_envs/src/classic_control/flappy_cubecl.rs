@@ -37,42 +37,26 @@ use super::flappy_params::{FLAPPY_PARAM_COUNT, FlappyParams};
 #[cfg(feature = "cubecl-wgpu")]
 impl super::resident::ResidentSceneEnv for WgpuResidentFlappy {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::Render)?;
-        let num_envs = self.core.num_envs;
-        let values = super::resident::read_device_values::<f32>(
-            &self.core.client(),
-            self.core.state.clone(),
-            num_envs * Self::OBS_DIM,
-            "Flappy scene state",
-        )?;
-        values
-            .chunks_exact(Self::OBS_DIM)
-            .enumerate()
-            .map(|(lane, obs)| {
-                let params = FlappyParams::from_values(&self.core.lane_params_f64(lane)?)?;
-                let state = super::visual::FlappyState::from_obs(obs).ok_or_else(|| {
-                    gymnasium_core::GymnasiumError::ValueError(format!(
-                        "Flappy lane {lane} state row has {} values, expected {}",
-                        obs.len(),
-                        Self::OBS_DIM
-                    ))
-                })?;
-                Ok(super::visual::flappy_scene(state, &params))
-            })
-            .collect()
+        let values = family::state_values(&self.core, Self::OBS_DIM, "Flappy scene state")?;
+        family::lane_scenes(
+            &self.core,
+            "Flappy",
+            Self::OBS_DIM,
+            values.chunks_exact(Self::OBS_DIM),
+            super::visual::FlappyState::from_obs,
+            super::visual::flappy_scene,
+        )
     }
 }
 
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
+use super::resident::family::{self, ResidentAction, ResidentFamily};
 #[cfg(test)]
 use super::resident::validate_host_discrete_action_row;
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentCore, ResidentPixelEnv, catch_provider_panic,
-    check_resident_params, hash_draw, launch_dims, resident_lease, validate_buffer_bytes,
-    validate_device_discrete_action_buffer, validate_device_discrete_action_buffer_async,
-    validate_launch_elements,
+    check_resident_params, hash_draw, launch_dims, validate_buffer_bytes, validate_launch_elements,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count and stays
@@ -361,10 +345,7 @@ impl WgpuResidentFlappy {
     /// kernel, with no host synchronisation: the parameters never leave the device between the
     /// write and the draw.
     pub fn set_params(&mut self, params: FlappyParams) -> GymnasiumResult<()> {
-        {
-            check_resident_params(&params)?;
-            self.core.set_all_params(&params.to_f32_values())
-        }
+        family::set_params(self, params)
     }
 
     /// Give one lane its own level, leaving every other lane untouched.
@@ -373,10 +354,7 @@ impl WgpuResidentFlappy {
     /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
     /// is why the mirror exists.
     pub fn set_lane_params(&mut self, lane: usize, params: FlappyParams) -> GymnasiumResult<()> {
-        {
-            check_resident_params(&params)?;
-            self.core.set_lane_params(lane, &params.to_f32_values())
-        }
+        family::set_lane_params(self, lane, params)
     }
 
     /// Change selected lanes with one replacement parameter upload.
@@ -384,16 +362,7 @@ impl WgpuResidentFlappy {
     /// All candidates and lane indices are validated before installation. Duplicate indices
     /// are rejected; an empty batch performs no upload. Previously retained leases remain valid.
     pub fn set_lanes_params(&mut self, updates: &[(usize, FlappyParams)]) -> GymnasiumResult<()> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::SetParams)?;
-        let rows = updates
-            .iter()
-            .map(|(lane, params)| {
-                check_resident_params(params)?;
-                Ok((*lane, params.to_f32_values()))
-            })
-            .collect::<GymnasiumResult<Vec<_>>>()?;
-        self.core.set_lanes_params(&rows)
+        family::set_lanes_params(self, updates)
     }
 
     /// Last known resident mutation disposition. Provider failures are terminally gated as
@@ -492,16 +461,7 @@ impl WgpuResidentFlappy {
     /// Reset every lane on-device. A failed provider boundary records the shared resident health
     /// disposition; unknown provider state is terminal because CubeCL cannot prove reset safety.
     pub fn try_reset_device(&mut self) -> GymnasiumResult<()> {
-        self.core.reset_flags()?;
-        let result = catch_provider_panic("Flappy reset allocation and launch", || {
-            let client = self.core.client();
-            let reset_actions = vec![0u32; self.core.num_envs];
-            self.launch_step_handle(client.create_from_slice(u32::as_bytes(&reset_actions)))
-        });
-        match result {
-            Ok(_) => Ok(()),
-            Err(source) => Err(self.core.reset_failure(source)),
-        }
+        family::try_reset_device(self)
     }
 
     /// Compatibility reset convenience. Use [`Self::try_reset_device`] for a typed provider
@@ -536,57 +496,56 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
     }
 
     fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::Render)?;
-        let handle = self.render_packed_handle().map_err(|source| {
-            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Render, source)
-        })?;
         // SAFETY (`resident_lease`): `render_packed_handle` allocates its output from THIS env's
-        // own `self.core.client()`, whose selector is `self.device()` — the device passed here.
+        // own `self.core.client()`, whose selector is `self.device()` — the device recorded.
         unsafe {
-            resident_lease(
-                handle,
+            family::fresh_output_lease(
+                &self.core,
                 vec![
                     self.core.num_envs,
                     Self::RENDER_C,
                     Self::RENDER_H,
                     Self::RENDER_W,
                 ],
-                gymnasium_core::DeviceDType::F32,
-                self.core.device(),
+                || self.render_packed_handle(),
             )
         }
     }
 
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        let validated = validate_device_discrete_action_buffer(
-            &action,
-            &[self.core.num_envs],
-            self.core.device(),
-            self.core.action_validation(),
-        )
-        .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator established all action metadata and values, and returned
-        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
-        unsafe { self.step_device_unchecked(validated) }
+        family::step_device(self, action)
     }
 
     async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        let validated = validate_device_discrete_action_buffer_async(
-            &action,
-            &[self.core.num_envs],
-            self.core.device(),
-            self.core.action_validation(),
-        )
-        .await
-        .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator established all action metadata and values, and returned
-        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
-        unsafe { self.step_device_unchecked(validated) }
+        family::step_device_async(self, action).await
+    }
+}
+
+impl ResidentFamily for WgpuResidentFlappy {
+    type Params = FlappyParams;
+    const ACTION: ResidentAction = ResidentAction::Discrete;
+    const OBSERVATION_ROW: &'static [usize] = &[
+        <Self as ResidentPixelEnv>::RENDER_C,
+        <Self as ResidentPixelEnv>::RENDER_H,
+        <Self as ResidentPixelEnv>::RENDER_W,
+    ];
+    const RESET_LABEL: &'static str = "Flappy reset allocation and launch";
+    const UNCHECKED_STEP_LABEL: &'static str = "Flappy unchecked resident step launch";
+
+    fn core(&self) -> &ResidentCore {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut ResidentCore {
+        &mut self.core
+    }
+
+    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep> {
+        WgpuResidentFlappy::launch_step_handle(self, action)
+    }
+
+    fn observation_handle(&self) -> GymnasiumResult<Handle> {
+        self.render_packed_handle()
     }
 }
 
@@ -621,29 +580,8 @@ impl WgpuResidentFlappy {
         &mut self,
         action: CubeClWgpuBuffer,
     ) -> GymnasiumResult<DeviceStep> {
-        let result = catch_provider_panic("Flappy unchecked resident step launch", || {
-            let step = self.launch_step_handle(action.into_handle())?;
-            let observation = self.render_packed_handle().map_err(|source| {
-                self.core
-                    .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)
-            })?;
-            Ok(step.with_observation(
-                observation,
-                vec![
-                    self.core.num_envs,
-                    Self::RENDER_C,
-                    Self::RENDER_H,
-                    Self::RENDER_W,
-                ],
-                gymnasium_core::DeviceDType::F32,
-            ))
-        });
-        match result {
-            Ok(step) => Ok(step),
-            Err(source) => Err(self
-                .core
-                .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)),
-        }
+        // SAFETY: forwarded to this method's caller contract above.
+        unsafe { family::step_device_unchecked(self, action) }
     }
 }
 

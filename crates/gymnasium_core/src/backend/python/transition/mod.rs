@@ -22,6 +22,7 @@
 use crate::{
     DType, EnvironmentOperation, GymnasiumError, MutationDisposition, RenderMode, RenderOutput,
     Result, Space, backend::TensorLike,
+    utils::error::environment_operation_error as operation_error,
 };
 use pyo3::{
     Bound, Py, PyAny, Python,
@@ -34,18 +35,6 @@ mod step;
 
 pub(crate) use reset::{call_reset, extract_reset_info};
 pub(crate) use step::{expect_step_output, extract_step_metadata};
-
-fn operation_error(
-    operation: EnvironmentOperation,
-    disposition: MutationDisposition,
-    source: GymnasiumError,
-) -> GymnasiumError {
-    GymnasiumError::EnvironmentOperationError {
-        operation,
-        disposition,
-        source: Box::new(source),
-    }
-}
 
 pub(crate) fn make_env<'py>(
     py: Python<'py>,

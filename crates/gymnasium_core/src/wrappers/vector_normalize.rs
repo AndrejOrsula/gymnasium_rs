@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 use std::borrow::Cow;
 
-use num_traits::{Float, ToPrimitive};
+use num_traits::Float;
 
 use crate::{
     GymnasiumError, Result,
@@ -12,10 +12,15 @@ use crate::{
     space::Space,
     wrappers::{
         normalize::NormalizeObservationState,
-        stats::{RunningMeanStd, validate_epsilon},
+        stats::{
+            ErrorSite, FrozenDenominators, RunningMeanStd, StagedEstimator, check_narrow,
+            validate_epsilon, widen_finite, write_narrowed,
+        },
         vector::VectorWrapper,
     },
 };
+
+const WRAPPER: &str = "VectorNormalizeObservation";
 
 /// Which rows of a batch a normalization pass touches, and whether it advances statistics.
 enum Pass<'a> {
@@ -71,17 +76,14 @@ enum Pass<'a> {
 /// either the batch or running statistics are changed (updating mode; the frozen mode of
 /// [`VectorNormalizeObservation::set_update_running_mean`] instead passes NaN through untouched).
 pub struct VectorNormalizeObservation<V: VectorEnv> {
-    stats: RunningMeanStd,
+    stats: StagedEstimator,
     epsilon: f64,
     update_running_mean: bool,
     /// The mask of the reset whose observations come next. A partial reset returns the cached
     /// observations of the lanes it kept, which were counted when first observed.
     reset_mask: Option<Vec<bool>>,
-    /// Reused scratch, never part of the state: the widened batch and the estimator the next
-    /// staged update is copied into. Installing an update swaps the outgoing statistics back in
-    /// here.
+    /// Reused scratch, never part of the state: the widened batch.
     batch_buffer: Vec<f64>,
-    spare_stats: RunningMeanStd,
     marker: PhantomData<fn() -> V>,
 }
 
@@ -90,12 +92,11 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            stats: RunningMeanStd::new(),
+            stats: StagedEstimator::new(),
             epsilon: 1e-8,
             update_running_mean: true,
             reset_mask: None,
             batch_buffer: Vec::new(),
-            spare_stats: RunningMeanStd::new(),
             marker: PhantomData,
         }
     }
@@ -125,7 +126,7 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
     /// environment it is `n * (k + 1)`.
     #[must_use]
     pub fn count(&self) -> u64 {
-        self.stats.count()
+        self.stats.live().count()
     }
 
     /// Whether batches currently update the shared running statistics (`true`, the default) or
@@ -173,10 +174,11 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
     /// produce interchangeable snapshots.
     #[must_use]
     pub fn state(&self) -> NormalizeObservationState {
+        let stats = self.stats.live();
         NormalizeObservationState {
-            mean: self.stats.mean().to_vec(),
-            m2: self.stats.m2().to_vec(),
-            count: self.stats.count(),
+            mean: stats.mean().to_vec(),
+            m2: stats.m2().to_vec(),
+            count: stats.count(),
         }
     }
 
@@ -193,7 +195,7 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
     /// accepts any internally consistent state and adopts its dimensionality.
     pub fn set_state(&mut self, state: NormalizeObservationState) -> Result<()> {
         let staged = RunningMeanStd::from_parts(state.mean, state.m2, state.count)?;
-        let established = self.stats.mean().len();
+        let established = self.stats.live().mean().len();
         if established != 0 && established != staged.mean().len() {
             return Err(GymnasiumError::ValueError(format!(
                 "NormalizeObservationState dimensionality mismatch: wrapper expects {} \
@@ -202,7 +204,7 @@ impl<V: VectorEnv> VectorNormalizeObservation<V> {
                 staged.mean().len()
             )));
         }
-        self.stats = staged;
+        self.stats.install(staged);
         Ok(())
     }
 
@@ -262,6 +264,26 @@ where
         Ok(())
     }
 
+    /// The per-worker row length of a `len`-element batch, which must divide evenly and match the
+    /// established dimensionality. `num_envs` must be non-zero.
+    fn row_len(stats: &RunningMeanStd, num_envs: usize, len: usize) -> Result<usize> {
+        if !len.is_multiple_of(num_envs) {
+            return Err(GymnasiumError::ValueError(format!(
+                "VectorNormalizeObservation expects a batched observation whose element count is \
+                 divisible by num_envs ({num_envs}), got {len} element(s)"
+            )));
+        }
+        let row_len = len / num_envs;
+        let established = stats.mean().len();
+        if established != 0 && established != row_len {
+            return Err(GymnasiumError::ValueError(format!(
+                "VectorNormalizeObservation dimensionality mismatch: expected {established} \
+                 element(s) per worker row, got {row_len}"
+            )));
+        }
+        Ok(row_len)
+    }
+
     fn pass_selects(pass: &Pass<'_>, worker_index: usize) -> bool {
         match pass {
             Pass::Primary(_) => true,
@@ -281,44 +303,12 @@ where
         pass: &Pass<'_>,
     ) -> Result<(bool, Option<RunningMeanStd>)> {
         let staged_values = &mut self.batch_buffer;
-        staged_values.clear();
-        for (index, value) in values.iter().enumerate() {
-            if !value.is_finite() {
-                return Err(GymnasiumError::ValueError(format!(
-                    "VectorNormalizeObservation sample value at index {index} must be finite"
-                )));
-            }
-            let converted = value.to_f64().ok_or_else(|| {
-                GymnasiumError::TypeError(format!(
-                    "VectorNormalizeObservation sample value at index {index} cannot be converted to f64"
-                ))
-            })?;
-            if !converted.is_finite() {
-                return Err(GymnasiumError::ValueError(format!(
-                    "VectorNormalizeObservation sample value at index {index} must be finite"
-                )));
-            }
-            staged_values.push(converted);
-        }
+        widen_finite(values, staged_values, ErrorSite::flat(WRAPPER))?;
 
         if num_envs == 0 {
             return Ok((false, None));
         }
-        if values.len() % num_envs != 0 {
-            return Err(GymnasiumError::ValueError(format!(
-                "VectorNormalizeObservation expects a batched observation whose element count is \
-                 divisible by num_envs ({num_envs}), got {} element(s)",
-                values.len()
-            )));
-        }
-        let row_len = values.len() / num_envs;
-        let established = self.stats.mean().len();
-        if established != 0 && established != row_len {
-            return Err(GymnasiumError::ValueError(format!(
-                "VectorNormalizeObservation dimensionality mismatch: expected {established} \
-                 element(s) per worker row, got {row_len}"
-            )));
-        }
+        let row_len = Self::row_len(self.stats.live(), num_envs, values.len())?;
         if row_len == 0 {
             return Ok((false, None));
         }
@@ -328,8 +318,7 @@ where
         // no statistics copy.
         let staged = match pass {
             Pass::Primary(update_mask) => {
-                let mut staged = std::mem::take(&mut self.spare_stats);
-                staged.clone_from(&self.stats);
+                let mut staged = self.stats.stage();
                 // Every counted worker row updates the shared estimator before any row is
                 // normalized, so all lanes of one batch are normalized with the same statistics.
                 for (worker_index, row) in staged_values.chunks(row_len).enumerate() {
@@ -341,7 +330,7 @@ where
             }
             Pass::FinalOnly(_) => None,
         };
-        let stats = staged.as_ref().unwrap_or(&self.stats);
+        let stats = staged.as_ref().unwrap_or(self.stats.live());
         for (worker_index, row) in staged_values.chunks_mut(row_len).enumerate() {
             if Self::pass_selects(pass, worker_index) {
                 stats.normalize_in_place(row, self.epsilon)?;
@@ -357,20 +346,8 @@ where
         // the cast in the write pass avoids another full-size converted-values allocation while
         // retaining all-or-nothing mutation.
         for (worker_index, row) in staged_values.chunks(row_len).enumerate() {
-            if !Self::pass_selects(pass, worker_index) {
-                continue;
-            }
-            for (index, normalized) in row.iter().enumerate() {
-                let converted = num_traits::cast::<f64, V::DType>(*normalized).ok_or_else(|| {
-                    GymnasiumError::TypeError(format!(
-                        "VectorNormalizeObservation normalized value at row {worker_index}, index {index} cannot be represented by the observation dtype"
-                    ))
-                })?;
-                if !converted.is_finite() {
-                    return Err(GymnasiumError::ValueError(format!(
-                        "VectorNormalizeObservation normalized value at row {worker_index}, index {index} became non-finite"
-                    )));
-                }
+            if Self::pass_selects(pass, worker_index) {
+                check_narrow::<V::DType>(row, ErrorSite::row(WRAPPER, worker_index))?;
             }
         }
         for (worker_index, (chunk, row)) in values
@@ -378,12 +355,8 @@ where
             .zip(staged_values.chunks(row_len))
             .enumerate()
         {
-            if !Self::pass_selects(pass, worker_index) {
-                continue;
-            }
-            for (value, normalized) in chunk.iter_mut().zip(row.iter()) {
-                *value = num_traits::cast::<f64, V::DType>(*normalized)
-                    .expect("normalized value cast was validated in the preceding pass");
+            if Self::pass_selects(pass, worker_index) {
+                write_narrowed(row, chunk);
             }
         }
 
@@ -412,7 +385,7 @@ where
         {
             let (_, staged) = outcome?;
             if let Some(staged) = staged {
-                self.install(staged);
+                self.stats.install(staged);
             }
             return Ok(());
         }
@@ -423,15 +396,9 @@ where
             observations.replace_from_vec(values)?;
         }
         if let Some(staged) = staged {
-            self.install(staged);
+            self.stats.install(staged);
         }
         Ok(())
-    }
-
-    /// Installs previously staged statistics, keeping the outgoing estimator as the next
-    /// update's staging buffers.
-    fn install(&mut self, staged: RunningMeanStd) {
-        self.spare_stats = std::mem::replace(&mut self.stats, staged);
     }
 
     fn frozen_normalize_values(
@@ -443,43 +410,14 @@ where
         if num_envs == 0 {
             return Ok(false);
         }
-        if values.len() % num_envs != 0 {
-            return Err(GymnasiumError::ValueError(format!(
-                "VectorNormalizeObservation expects a batched observation whose element count is \
-                 divisible by num_envs ({num_envs}), got {} element(s)",
-                values.len()
-            )));
-        }
-        let row_len = values.len() / num_envs;
-        let established = self.stats.mean().len();
-        if established != 0 && established != row_len {
-            return Err(GymnasiumError::ValueError(format!(
-                "VectorNormalizeObservation dimensionality mismatch: expected {established} \
-                 element(s) per worker row, got {row_len}"
-            )));
-        }
-        if row_len == 0 || self.stats.count() == 0 {
+        let stats = self.stats.live();
+        let row_len = Self::row_len(stats, num_envs, values.len())?;
+        if row_len == 0 || stats.count() == 0 {
             return Ok(false);
         }
 
-        let count = self.stats.count() as f64;
-        let mean = self.stats.mean();
-        let denominators = self
-            .stats
-            .m2()
-            .iter()
-            .map(|m2| (m2 / count + self.epsilon).sqrt())
-            .collect::<Vec<f64>>();
-        if denominators
-            .iter()
-            .any(|denominator| !denominator.is_finite() || *denominator <= 0.0)
-        {
-            return Err(GymnasiumError::ValueError(
-                "VectorNormalizeObservation frozen statistics produced a non-finite or \
-                 non-positive denominator"
-                    .to_string(),
-            ));
-        }
+        // Every denominator is proven before any row, selected or not, is visited.
+        stats.check_frozen_denominators(self.epsilon, ErrorSite::flat(WRAPPER))?;
 
         let changed = (0..num_envs).any(|worker_index| Self::pass_selects(pass, worker_index));
         if !changed {
@@ -488,40 +426,18 @@ where
 
         // Validate all conversions before the second, mutation-only pass.
         for (worker_index, row) in values.chunks(row_len).enumerate() {
-            if !Self::pass_selects(pass, worker_index) {
-                continue;
-            }
-            for (index, value) in row.iter().enumerate() {
-                if value.is_nan() {
-                    continue;
-                }
-                let widened = value.to_f64().ok_or_else(|| {
-                    GymnasiumError::TypeError(format!(
-                        "VectorNormalizeObservation sample value at row {worker_index}, index {index} cannot be converted to f64"
-                    ))
-                })?;
-                let normalized = (widened - mean[index]) / denominators[index];
-                num_traits::cast::<f64, V::DType>(normalized).ok_or_else(|| {
-                    GymnasiumError::TypeError(format!(
-                        "VectorNormalizeObservation normalized value at row {worker_index}, index {index} cannot be represented by the observation dtype"
-                    ))
-                })?;
+            if Self::pass_selects(pass, worker_index) {
+                stats.check_frozen(
+                    row,
+                    self.epsilon,
+                    FrozenDenominators::Upfront,
+                    ErrorSite::row(WRAPPER, worker_index),
+                )?;
             }
         }
         for (worker_index, row) in values.chunks_mut(row_len).enumerate() {
-            if !Self::pass_selects(pass, worker_index) {
-                continue;
-            }
-            for (index, value) in row.iter_mut().enumerate() {
-                if value.is_nan() {
-                    continue;
-                }
-                let widened = value
-                    .to_f64()
-                    .expect("sample conversion was validated in the preceding pass");
-                let normalized = (widened - mean[index]) / denominators[index];
-                *value = num_traits::cast::<f64, V::DType>(normalized)
-                    .expect("normalized value cast was validated in the preceding pass");
+            if Self::pass_selects(pass, worker_index) {
+                stats.write_frozen(row, self.epsilon);
             }
         }
         Ok(true)

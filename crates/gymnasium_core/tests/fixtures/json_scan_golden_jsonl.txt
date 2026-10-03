@@ -1,0 +1,243 @@
+#0 [default] ""
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 0: expected a JSON value"))
+  stream: Ok(end)
+#1 [default] "   "
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 3: expected a JSON value"))
+  stream: Ok(end)
+#2 [default] "{\"a\":1}x"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 7: trailing characters after the JSON value"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 7 on line 2: trailing characters after the JSON value"))
+#3 [default] "{\"a\":1,}"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 7: trailing comma in a JSON object"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 7 on line 2: trailing comma in a JSON object"))
+#4 [default] "[1,]"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 3: trailing comma in a JSON array"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 3 on line 2: trailing comma in a JSON array"))
+#5 [default] "{\"a\" 1}"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 5: unexpected byte in JSON structure"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 5 on line 2: unexpected byte in JSON structure"))
+#6 [default] "{1:2}"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 1: unexpected byte in JSON structure"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 1 on line 2: unexpected byte in JSON structure"))
+#7 [default] "[1 2]"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 3: unexpected byte in JSON structure"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 3 on line 2: unexpected byte in JSON structure"))
+#8 [default] "@"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 0: unexpected byte while parsing a JSON value"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 0 on line 2: unexpected byte while parsing a JSON value"))
+#9 [default] "{"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 1: unexpected byte in JSON structure"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 2 on line 2: unexpected byte in JSON structure"))
+#10 [default] "["
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 1: expected a JSON value"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 2 on line 2: expected a JSON value"))
+#11 [default] "{\"a\":"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 5: expected a JSON value"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 6 on line 2: expected a JSON value"))
+#12 [default] "{\"a\""
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 4: unexpected byte in JSON structure"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 5 on line 2: unexpected byte in JSON structure"))
+#13 [default] "[1,"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 3: expected a JSON value"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 4 on line 2: expected a JSON value"))
+#14 [default] "{\"a\":1,\"b\"}"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 10: unexpected byte in JSON structure"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 10 on line 2: unexpected byte in JSON structure"))
+#15 [default] "{,}"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 1: unexpected byte in JSON structure"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 1 on line 2: unexpected byte in JSON structure"))
+#16 [default] "[,1]"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 1: unexpected byte while parsing a JSON value"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 1 on line 2: unexpected byte while parsing a JSON value"))
+#17 [default] "-"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 1: truncated JSON number"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 1 on line 2: invalid JSON number"))
+#18 [default] "-a"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 1: invalid JSON number"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 1 on line 2: invalid JSON number"))
+#19 [default] "01"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 1: trailing characters after the JSON value"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 1 on line 2: trailing characters after the JSON value"))
+#20 [default] "[01]"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 2: unexpected byte in JSON structure"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 2 on line 2: unexpected byte in JSON structure"))
+#21 [default] "1."
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 2: JSON number fraction has no digits"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 2 on line 2: JSON number fraction has no digits"))
+#22 [default] "1.e5"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 2: JSON number fraction has no digits"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 2 on line 2: JSON number fraction has no digits"))
+#23 [default] "1e"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 2: JSON number exponent has no digits"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 2 on line 2: JSON number exponent has no digits"))
+#24 [default] "1e+"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 3: JSON number exponent has no digits"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 3 on line 2: JSON number exponent has no digits"))
+#25 [default] "-0"
+  record: Err(ValueError("Failed to deserialize trajectory record: invalid type: floating point `-0.0`, expected adjacently tagged enum JsonlRecord at line 1 column 2"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: invalid type: floating point `-0.0`, expected adjacently tagged enum JsonlRecord at line 1 column 2"))
+#26 [default] "0.5e-3"
+  record: Err(ValueError("Failed to deserialize trajectory record: invalid type: floating point `0.0005`, expected adjacently tagged enum JsonlRecord at line 1 column 6"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: invalid type: floating point `0.0005`, expected adjacently tagged enum JsonlRecord at line 1 column 6"))
+#27 [default] "[-01]"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 3: unexpected byte in JSON structure"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 3 on line 2: unexpected byte in JSON structure"))
+#28 [default] "{\"a\":01}"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 6: unexpected byte in JSON structure"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 6 on line 2: unexpected byte in JSON structure"))
+#29 [default] "-01"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 2: trailing characters after the JSON value"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 2 on line 2: trailing characters after the JSON value"))
+#30 [default] "1.5x"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 3: trailing characters after the JSON value"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 3 on line 2: trailing characters after the JSON value"))
+#31 [default] "tru"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 0: invalid JSON literal"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 0 on line 2: invalid JSON literal"))
+#32 [default] "nul"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 0: invalid JSON literal"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 0 on line 2: invalid JSON literal"))
+#33 [default] "fals"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 0: invalid JSON literal"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 0 on line 2: invalid JSON literal"))
+#34 [default] "trux"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 0: invalid JSON literal"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 0 on line 2: invalid JSON literal"))
+#35 [default] "[nulL]"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 1: invalid JSON literal"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 1 on line 2: invalid JSON literal"))
+#36 [default] "\"\\"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 2: unterminated JSON escape"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 3 on line 2: invalid escape in a JSON string"))
+#37 [default] "\"\\x\""
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 3: invalid escape in a JSON string"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 3 on line 2: invalid escape in a JSON string"))
+#38 [default] "\"\\u12\""
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 3: truncated Unicode escape"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 3 on line 2: invalid hexadecimal Unicode escape"))
+#39 [default] "\"\\u12"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 3: truncated Unicode escape"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 3 on line 2: truncated Unicode escape"))
+#40 [default] "\"\\u12g4\""
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 3: invalid hexadecimal Unicode escape"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 3 on line 2: invalid hexadecimal Unicode escape"))
+#41 [default] "\"\\ud800\""
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 7: high surrogate is not followed by a low surrogate"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 7 on line 2: high surrogate is not followed by a low surrogate"))
+#42 [default] "\"\\ud800\\u0041\""
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 13: invalid low surrogate in a JSON string"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 13 on line 2: invalid low surrogate in a JSON string"))
+#43 [default] "\"\\udc00\""
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 7: unpaired low surrogate in a JSON string"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 7 on line 2: unpaired low surrogate in a JSON string"))
+#44 [default] "\"\\ud800x\""
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 7: high surrogate is not followed by a low surrogate"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 7 on line 2: high surrogate is not followed by a low surrogate"))
+#45 [default] "\"\\ud83d\\ude00\""
+  record: Err(ValueError("Failed to deserialize trajectory record: invalid type: string \"😀\", expected adjacently tagged enum JsonlRecord at line 1 column 14"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: invalid type: string \"😀\", expected adjacently tagged enum JsonlRecord at line 1 column 14"))
+#46 [default] "\"\\u00e9\""
+  record: Err(ValueError("Failed to deserialize trajectory record: invalid type: string \"é\", expected adjacently tagged enum JsonlRecord at line 1 column 8"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: invalid type: string \"é\", expected adjacently tagged enum JsonlRecord at line 1 column 8"))
+#47 [default] "\"\\uD800\\uDBFF\""
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 13: invalid low surrogate in a JSON string"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 13 on line 2: invalid low surrogate in a JSON string"))
+#48 [default] "\"\\u"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 3: truncated Unicode escape"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 3 on line 2: truncated Unicode escape"))
+#49 [default] "\"\\ud800\\"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 7: high surrogate is not followed by a low surrogate"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 7 on line 2: high surrogate is not followed by a low surrogate"))
+#50 [default] "\"\\ud800\\u12"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 9: truncated Unicode escape"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 9 on line 2: truncated Unicode escape"))
+#51 [default] "\"abc"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 4: unterminated JSON string"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 4 on line 2: control byte in a JSON string"))
+#52 [default] "\"a\u{1}b\""
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 2: control byte in a JSON string"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 2 on line 2: control byte in a JSON string"))
+#53 [default] "\"é\""
+  record: Err(ValueError("Failed to deserialize trajectory record: invalid type: string \"é\", expected adjacently tagged enum JsonlRecord at line 1 column 4"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: invalid type: string \"é\", expected adjacently tagged enum JsonlRecord at line 1 column 4"))
+#54 [default] "{\"k\u{7f}\":1}"
+  record: Err(ValueError("Failed to deserialize trajectory record: missing field `type` at line 1 column 8"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: missing field `type` at line 1 column 8"))
+#55 [strings=40] "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\""
+  record: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 45, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 45, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#56 [strings=40] "\"ééééééééééééééééééééééééé\""
+  record: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 50, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 50, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#57 [strings=40] "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\u{1}\""
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 46: control byte in a JSON string"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 46 on line 2: control byte in a JSON string"))
+#58 [strings=40] "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 46: unterminated JSON string"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 46 on line 2: control byte in a JSON string"))
+#59 [strings=40] "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\\"bbbbbbbbbb\""
+  record: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 49, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 49, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#60 [strings=40] "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\u00e9\""
+  record: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 41, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 41, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#61 [strings=40] "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\ud83d\\ude00\""
+  record: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 42, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 42, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#62 [strings=40] "\"aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa\\x\""
+  record: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 45, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 45, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#63 [strings=40] "{\"kkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkkk\":1}"
+  record: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 45, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: StringBytes, limit: 40, observed: 45, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#64 [depth=2] "[[[1]]]"
+  record: Err(DatasetLimitExceeded { resource: JsonDepth, limit: 2, observed: 3, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: JsonDepth, limit: 2, observed: 3, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#65 [depth=2] "{\"a\":{\"b\":{}}}"
+  record: Err(DatasetLimitExceeded { resource: JsonDepth, limit: 2, observed: 3, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: JsonDepth, limit: 2, observed: 3, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#66 [depth=2] "[{\"a\":[]}]"
+  record: Err(DatasetLimitExceeded { resource: JsonDepth, limit: 2, observed: 3, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: JsonDepth, limit: 2, observed: 3, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#67 [elements=8] "[1,2,3,4,5,6,7,8,9]"
+  record: Err(DatasetLimitExceeded { resource: JsonElements, limit: 8, observed: 9, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: JsonElements, limit: 8, observed: 9, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#68 [elements=8] "{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7}"
+  record: Err(ValueError("Failed to deserialize trajectory record: missing field `type` at line 1 column 43"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: missing field `type` at line 1 column 43"))
+#69 [elements=8] "[[1,2],[3,4],[5,6]]"
+  record: Err(DatasetLimitExceeded { resource: JsonElements, limit: 8, observed: 9, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: JsonElements, limit: 8, observed: 9, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#70 [tensor=2] "[1,2,3]"
+  record: Err(ValueError("Failed to deserialize trajectory record: invalid type: integer `1`, expected variant identifier at line 1 column 2"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: invalid type: integer `1`, expected variant identifier at line 1 column 2"))
+#71 [tensor=2,elements=8] "[1,2,3]"
+  record: Err(ValueError("Failed to deserialize trajectory record: invalid type: integer `1`, expected variant identifier at line 1 column 2"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: invalid type: integer `1`, expected variant identifier at line 1 column 2"))
+#72 [tensor=2] "[[1],[2],[3]]"
+  record: Err(ValueError("Failed to deserialize trajectory record: invalid type: sequence, expected variant identifier at line 1 column 1"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: invalid type: sequence, expected variant identifier at line 1 column 1"))
+#73 [tensor=2,elements=8] "[[1],[2],[3]]"
+  record: Err(ValueError("Failed to deserialize trajectory record: invalid type: sequence, expected variant identifier at line 1 column 1"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: invalid type: sequence, expected variant identifier at line 1 column 1"))
+#74 [tensor=2,elements=9] "{\"type\":\"episode\",\"payload\":{\"reset\":{\"observation\":{\"shape\":[3],\"values\":[1,2,3]}}}}"
+  record: Err(DatasetLimitExceeded { resource: JsonElements, limit: 9, observed: 10, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: JsonElements, limit: 9, observed: 10, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#75 [tensor=2,elements=10] "{\"type\":\"episode\",\"payload\":{\"reset\":{\"observation\":{\"shape\":[3],\"values\":[1,2,3]}}}}"
+  record: Err(DatasetLimitExceeded { resource: TensorElements, limit: 2, observed: 3, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: TensorElements, limit: 2, observed: 3, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#76 [transitions=1] "{\"type\":\"episode\",\"payload\":{\"transitions\":[0,1]}}"
+  record: Err(DatasetLimitExceeded { resource: TransitionsPerEpisode, limit: 1, observed: 2, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: TransitionsPerEpisode, limit: 1, observed: 2, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#77 [transitions=1] "{\"t\\u0079pe\":\"episode\",\"payload\":{\"transitions\":[0,1]}}"
+  record: Err(DatasetLimitExceeded { resource: TransitionsPerEpisode, limit: 1, observed: 2, location: DatasetLimitLocation { line_number: None, batch_index: None, row_index: None } })
+  stream: Err(DatasetLimitExceeded { resource: TransitionsPerEpisode, limit: 1, observed: 2, location: DatasetLimitLocation { line_number: Some(2), batch_index: None, row_index: None } })
+#78 [default] "{\"type\":\"episode\",\"payload\":[1]}"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 28: expected a JSON object in an episode record, found an array"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 28 on line 2: expected a JSON object in an episode record, found an array"))
+#79 [default] "{\"type\":\"episode\",\"payload\":{\"reset\":[1]}}"
+  record: Err(ValueError("Failed to preflight JSON trajectory record at byte 37: expected a JSON object in an episode record, found an array"))
+  stream: Err(ValueError("Failed to preflight JSON trajectory record at byte 37 on line 2: expected a JSON object in an episode record, found an array"))
+#80 [default] "{\"type\":\"metadata\",\"payload\":[1]}"
+  record: Err(ValueError("Failed to deserialize trajectory record: invalid type: integer `1`, expected a string at line 1 column 31"))
+  stream: Err(ValueError("Failed to deserialize trajectory record at line 2: invalid type: integer `1`, expected a string at line 1 column 31"))

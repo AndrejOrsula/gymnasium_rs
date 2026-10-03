@@ -7,12 +7,13 @@
 use std::time::Duration;
 
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
-    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn, space::BoxSpace,
+    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
+    RenderOutput, ResetOptions, ResetReturn, StepReturn, space::BoxSpace,
 };
 use rand::{RngExt, rngs::StdRng};
 
-use super::point_mass_params::{POINT_MASS_PARAM_SCHEMA, PointMassParams};
+use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
+use super::point_mass_params::PointMassParams;
 use super::{
     ContinuousAction, Observation, finish_spec, impl_classic_config, observation, render_frame,
     seeded_rng, validate_finite_config, validate_state_field,
@@ -39,6 +40,31 @@ impl PointMassState {
 
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation([self.x, self.y, self.vx, self.vy])
+    }
+}
+
+impl ClassicState for PointMassState {
+    type Params = PointMassParams;
+    const ENV_NAME: &'static str = "PointMass";
+    const FIELD_NAMES: &'static [&'static str] = &["x", "y", "vx", "vy"];
+
+    fn from_fields(values: &[f64]) -> Option<Self> {
+        let [x, y, vx, vy] = values else {
+            return None;
+        };
+        Some(Self::new(*x, *y, *vx, *vy))
+    }
+
+    fn validate(&self, params: &PointMassParams) -> GymnasiumResult<()> {
+        let arena = params.arena_bound;
+        let max_speed = params.max_speed;
+        for (field, value) in [("x", self.x), ("y", self.y)] {
+            validate_state_field("PointMass", field, value, -arena..=arena)?;
+        }
+        for (field, value) in [("vx", self.vx), ("vy", self.vy)] {
+            validate_state_field("PointMass", field, value, -max_speed..=max_speed)?;
+        }
+        Ok(())
     }
 }
 
@@ -160,38 +186,16 @@ impl PointMassEnv {
     ) -> GymnasiumResult<ResetReturn<Self>> {
         let state = match pinned {
             Some(state) => {
-                let arena = self.cfg.params.arena_bound;
-                let max_speed = self.cfg.params.max_speed;
-                for (field, value) in [("x", state.x), ("y", state.y)] {
-                    validate_state_field("PointMass", field, value, -arena..=arena)?;
-                }
-                for (field, value) in [("vx", state.vx), ("vy", state.vy)] {
-                    validate_state_field("PointMass", field, value, -max_speed..=max_speed)?;
-                }
+                state.validate(&self.cfg.params)?;
                 state
             }
             None => self.reset_state(),
         };
         self.state = Some(state);
 
-        let mut info = Info::new();
-        let non_default = self.cfg.params.to_non_default_map();
-        if !non_default.is_empty() {
-            info.insert(
-                gymnasium_core::PARAMS_KEY,
-                gymnasium_core::InfoValue::Map(non_default),
-            );
-        }
-        if let Some(tag) = tag {
-            info.insert(
-                gymnasium_core::TAG_KEY,
-                gymnasium_core::InfoValue::String(tag.to_string()),
-            );
-        }
-
         Ok(ResetReturn {
             observation: state.observation()?,
-            info,
+            info: reset_info(&self.cfg.params, tag),
         })
     }
 
@@ -264,18 +268,7 @@ impl Env for PointMassEnv {
             "reset_radius_high",
             cfg.params.reset_radius_high,
         )?;
-        POINT_MASS_PARAM_SCHEMA.check_values(&cfg.params.to_values())?;
-        cfg.params.validate()?;
-        if let Some(state) = cfg.initial_state {
-            let arena = cfg.params.arena_bound;
-            let max_speed = cfg.params.max_speed;
-            for (field, value) in [("x", state.x), ("y", state.y)] {
-                validate_state_field("PointMass", field, value, -arena..=arena)?;
-            }
-            for (field, value) in [("vx", state.vx), ("vy", state.vy)] {
-                validate_state_field("PointMass", field, value, -max_speed..=max_speed)?;
-            }
-        }
+        validate_params_and_state(&cfg.params, cfg.initial_state)?;
 
         let params = cfg.params;
         Ok(Self {
@@ -366,34 +359,9 @@ impl Env for PointMassEnv {
         Self: Sized,
     {
         // Decode and validate the whole candidate before reseeding or publishing parameters.
-        let request = options.native_scalar_reset()?;
-        let mut params = self.cfg.params;
-        if let Some(map) = request.params {
-            params.apply_map(map, true)?;
-        }
-
-        let pinned = match &request.initial_state {
-            Some(values) => {
-                let [x, y, vx, vy] = values.as_slice() else {
-                    return Err(GymnasiumError::ValueError(format!(
-                        "PointMass initial_state needs exactly 4 values [x, y, vx, vy], got {}",
-                        values.len()
-                    )));
-                };
-                Some(PointMassState::new(*x, *y, *vx, *vy))
-            }
-            None => None,
-        };
-        self.validate_reset_candidate(&params, request.initial_state.as_deref())?;
-
-        if let Some(seed) = request.seed {
-            self.rng = seeded_rng(Some(seed));
-        }
-        if request.params.is_some() {
-            // Validated above with the candidate, against these same current parameters.
-            self.cfg.params = params;
-        }
-        self.reset_core_with(pinned, request.tag)
+        let (pinned, tag) = decode_reset_request::<Self, PointMassState>(self, &options)?
+            .commit(&mut self.rng, &mut self.cfg.params);
+        self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -456,32 +424,7 @@ impl ParameterizedEnv for PointMassEnv {
         initial_state: Option<&[f64]>,
     ) -> GymnasiumResult<()> {
         self.validate_params(params)?;
-        let Some(values) = initial_state else {
-            return Ok(());
-        };
-        let [x, y, vx, vy] = values else {
-            return Err(GymnasiumError::ValueError(format!(
-                "PointMass initial_state needs exactly 4 values [x, y, vx, vy], got {}",
-                values.len()
-            )));
-        };
-        for (field, value) in [("x", *x), ("y", *y)] {
-            validate_state_field(
-                "PointMass",
-                field,
-                value,
-                -params.arena_bound..=params.arena_bound,
-            )?;
-        }
-        for (field, value) in [("vx", *vx), ("vy", *vy)] {
-            validate_state_field(
-                "PointMass",
-                field,
-                value,
-                -params.max_speed..=params.max_speed,
-            )?;
-        }
-        Ok(())
+        PointMassState::validate_values(initial_state, params)
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {

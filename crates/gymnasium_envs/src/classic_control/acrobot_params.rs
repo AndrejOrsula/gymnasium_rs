@@ -14,6 +14,8 @@ use gymnasium_core::{
     ParamSchema, Scale,
 };
 
+use super::contract::MAGNITUDE_MAX;
+
 use std::f64::consts::PI;
 
 pub(crate) const DEFAULT_DT: f64 = 0.2;
@@ -28,8 +30,6 @@ pub(crate) const DEFAULT_MAX_VEL_1: f64 = 4.0 * PI;
 pub(crate) const DEFAULT_MAX_VEL_2: f64 = 9.0 * PI;
 pub(crate) const DEFAULT_TORQUE_MAGNITUDE: f64 = 1.0;
 pub(crate) const DEFAULT_RESET_BOUND: f64 = 0.1;
-
-const MAGNITUDE_MAX: f64 = 1.0e6;
 
 /// Acrobot's parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -287,18 +287,18 @@ impl EnvParams for AcrobotParams {
 
     fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
         Ok(Self {
-            link_length_1: values[0],
-            link_mass_1: values[1],
-            link_mass_2: values[2],
-            link_com_pos_1: values[3],
-            link_com_pos_2: values[4],
-            link_moi: values[5],
-            gravity: values[6],
-            reset_bound: values[7],
-            dt: values[8],
-            max_vel_1: values[9],
-            max_vel_2: values[10],
-            torque_magnitude: values[11],
+            link_length_1: values[IDX_LINK_LENGTH_1],
+            link_mass_1: values[IDX_LINK_MASS_1],
+            link_mass_2: values[IDX_LINK_MASS_2],
+            link_com_pos_1: values[IDX_LINK_COM_POS_1],
+            link_com_pos_2: values[IDX_LINK_COM_POS_2],
+            link_moi: values[IDX_LINK_MOI],
+            gravity: values[IDX_GRAVITY],
+            reset_bound: values[IDX_RESET_BOUND],
+            dt: values[IDX_DT],
+            max_vel_1: values[IDX_MAX_VEL_1],
+            max_vel_2: values[IDX_MAX_VEL_2],
+            torque_magnitude: values[IDX_TORQUE_MAGNITUDE],
         })
     }
 
@@ -329,12 +329,24 @@ impl AcrobotParams {
 mod tests {
     use super::*;
 
-    #[test]
-    fn schema_is_well_formed() {
-        ACROBOT_PARAM_SCHEMA
-            .validate_schema()
-            .expect("Acrobot schema is well formed");
-    }
+    super::super::contract::params_contract_tests!(
+        AcrobotParams,
+        "Acrobot",
+        index_table: [
+            (IDX_LINK_LENGTH_1, "link_length_1"),
+            (IDX_LINK_MASS_1, "link_mass_1"),
+            (IDX_LINK_MASS_2, "link_mass_2"),
+            (IDX_LINK_COM_POS_1, "link_com_pos_1"),
+            (IDX_LINK_COM_POS_2, "link_com_pos_2"),
+            (IDX_LINK_MOI, "link_moi"),
+            (IDX_GRAVITY, "gravity"),
+            (IDX_RESET_BOUND, "reset_bound"),
+            (IDX_DT, "dt"),
+            (IDX_MAX_VEL_1, "max_vel_1"),
+            (IDX_MAX_VEL_2, "max_vel_2"),
+            (IDX_TORQUE_MAGNITUDE, "torque_magnitude"),
+        ],
+    );
 
     #[test]
     fn defaults_match_the_gymnasium_reference_values() {
@@ -360,24 +372,5 @@ mod tests {
         let mut params = AcrobotParams::defaults();
         params.torque_magnitude = 3.0;
         assert_eq!(params.available_torques(), [-3.0, 0.0, 3.0]);
-    }
-
-    #[test]
-    fn every_corner_of_the_default_randomization_box_is_valid() {
-        let schema = AcrobotParams::schema();
-        let low: Vec<f64> = schema
-            .fields()
-            .iter()
-            .map(|field| field.default_range.0)
-            .collect();
-        let high: Vec<f64> = schema
-            .fields()
-            .iter()
-            .map(|field| field.default_range.1)
-            .collect();
-        for corner in [low, high] {
-            AcrobotParams::from_values_checked(&corner)
-                .expect("every corner of the default randomization box must be valid");
-        }
     }
 }

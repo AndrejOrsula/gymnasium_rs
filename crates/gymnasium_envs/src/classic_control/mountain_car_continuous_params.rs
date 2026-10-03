@@ -251,17 +251,17 @@ impl EnvParams for MountainCarContinuousParams {
 
     fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
         Ok(Self {
-            power: values[0],
-            gravity: values[1],
-            goal_position: values[2],
-            goal_velocity: values[3],
-            reset_low: values[4],
-            reset_high: values[5],
-            min_position: values[6],
-            max_position: values[7],
-            max_speed: values[8],
-            min_action: values[9],
-            max_action: values[10],
+            power: values[IDX_POWER],
+            gravity: values[IDX_GRAVITY],
+            goal_position: values[IDX_GOAL_POSITION],
+            goal_velocity: values[IDX_GOAL_VELOCITY],
+            reset_low: values[IDX_RESET_LOW],
+            reset_high: values[IDX_RESET_HIGH],
+            min_position: values[IDX_MIN_POSITION],
+            max_position: values[IDX_MAX_POSITION],
+            max_speed: values[IDX_MAX_SPEED],
+            min_action: values[IDX_MIN_ACTION],
+            max_action: values[IDX_MAX_ACTION],
         })
     }
 
@@ -321,12 +321,24 @@ impl MountainCarContinuousParams {
 mod tests {
     use super::*;
 
-    #[test]
-    fn schema_is_well_formed() {
-        MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA
-            .validate_schema()
-            .expect("MountainCarContinuous schema is well formed");
-    }
+    super::super::contract::params_contract_tests!(
+        MountainCarContinuousParams,
+        "MountainCarContinuous",
+        index_table: [
+            (IDX_POWER, "power"),
+            (IDX_GRAVITY, "gravity"),
+            (IDX_GOAL_POSITION, "goal_position"),
+            (IDX_GOAL_VELOCITY, "goal_velocity"),
+            (IDX_RESET_LOW, "reset_low"),
+            (IDX_RESET_HIGH, "reset_high"),
+            (IDX_MIN_POSITION, "min_position"),
+            (IDX_MAX_POSITION, "max_position"),
+            (IDX_MAX_SPEED, "max_speed"),
+            (IDX_MIN_ACTION, "min_action"),
+            (IDX_MAX_ACTION, "max_action"),
+        ],
+        count: MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT,
+    );
 
     #[test]
     fn defaults_match_the_gymnasium_reference_values() {
@@ -429,58 +441,6 @@ mod tests {
             error.contains("goal_position") && error.contains("unreachable"),
             "{error}"
         );
-    }
-
-    #[test]
-    fn every_corner_of_the_default_randomization_box_is_valid() {
-        let schema = MountainCarContinuousParams::schema();
-        let low: Vec<f64> = schema
-            .fields()
-            .iter()
-            .map(|field| field.default_range.0)
-            .collect();
-        let high: Vec<f64> = schema
-            .fields()
-            .iter()
-            .map(|field| field.default_range.1)
-            .collect();
-        for corner in [low, high] {
-            MountainCarContinuousParams::from_values_checked(&corner)
-                .expect("every corner of the default randomization box must be valid");
-        }
-    }
-
-    /// The resident kernel indexes the device buffer by these constants, so a reordering of the
-    /// schema that left them alone would silently feed the kernel the wrong field.
-    #[test]
-    fn the_index_table_matches_the_schema_declaration_order() {
-        let expected = [
-            (IDX_POWER, "power"),
-            (IDX_GRAVITY, "gravity"),
-            (IDX_GOAL_POSITION, "goal_position"),
-            (IDX_GOAL_VELOCITY, "goal_velocity"),
-            (IDX_RESET_LOW, "reset_low"),
-            (IDX_RESET_HIGH, "reset_high"),
-            (IDX_MIN_POSITION, "min_position"),
-            (IDX_MAX_POSITION, "max_position"),
-            (IDX_MAX_SPEED, "max_speed"),
-            (IDX_MIN_ACTION, "min_action"),
-            (IDX_MAX_ACTION, "max_action"),
-        ];
-        assert_eq!(
-            MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA.fields().len(),
-            MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT
-        );
-        for (index, name) in expected {
-            assert_eq!(
-                MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA.fields()[index].name,
-                name
-            );
-            assert_eq!(
-                MOUNTAIN_CAR_CONTINUOUS_PARAM_SCHEMA.index_of(name),
-                Some(index)
-            );
-        }
     }
 
     /// The exact `f32` values the resident kernel used to bake as literals. If a default moves,

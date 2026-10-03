@@ -166,9 +166,7 @@ impl<A: DType> SpaceSemantics<A> {
             | Self::Box { shape, .. }
             | Self::Batch { shape, .. }
             | Self::MultiBinary { shape, .. }
-            | Self::MultiDiscrete { shape, .. } => shape
-                .iter()
-                .try_fold(1_usize, |count, dim| count.checked_mul(*dim)),
+            | Self::MultiDiscrete { shape, .. } => checked_element_count(shape),
             Self::Discrete { .. } => Some(1),
             Self::Text { max_len, .. } => Some(*max_len),
             Self::Tuple { members } => members.iter().try_fold(0_usize, |count, member| {
@@ -179,6 +177,15 @@ impl<A: DType> SpaceSemantics<A> {
             }),
         }
     }
+}
+
+/// Element count implied by `shape`: the product of its dimensions, or `None`
+/// once that product overflows `usize`. An empty (scalar) shape counts one.
+/// Callers attach their own error.
+pub(crate) fn checked_element_count(shape: &[usize]) -> Option<usize> {
+    shape
+        .iter()
+        .try_fold(1_usize, |count, &dim| count.checked_mul(dim))
 }
 
 /// Result of comparing two spaces through the owning [`Space`] interface.
@@ -520,5 +527,20 @@ impl std::fmt::Display for SpaceCheckIssue {
             }
             Self::Rejected => f.write_str("value is not contained in the space"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::checked_element_count;
+
+    #[test]
+    fn checked_element_count_multiplies_and_refuses_overflow() {
+        assert_eq!(checked_element_count(&[]), Some(1));
+        assert_eq!(checked_element_count(&[2, 3, 4]), Some(24));
+        assert_eq!(checked_element_count(&[5, 0]), Some(0));
+        assert_eq!(checked_element_count(&[usize::MAX, 2]), None);
+        // Overflow is final even if a later dimension is zero.
+        assert_eq!(checked_element_count(&[usize::MAX, 2, 0]), None);
     }
 }

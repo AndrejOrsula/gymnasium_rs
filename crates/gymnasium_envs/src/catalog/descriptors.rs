@@ -8,10 +8,10 @@
 use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, ParamSchema, Registry, RenderMode};
 
 use super::adapters::{
-    action_kind_for_id, adapter_for_id, registration_for_id, registration_ids,
-    resident_registration_for_id,
+    action_kind_for_id, registration_for_id, registration_ids, resident_registration_for_id,
 };
 use super::{NativeEnvCatalog, NativeEnvKind, unsupported_capability};
+use crate::classic_control::is_ansi_alias;
 
 /// One discrete domain in a native catalog schema.
 #[derive(Clone, Copy, Debug, Eq, PartialEq)]
@@ -232,10 +232,7 @@ impl NativeEnvCapabilities {
     /// the declared text mode for Python parity.
     #[must_use]
     pub fn render_mode(self, mode: &RenderMode) -> NativeCapability {
-        let declared = self.render_modes.contains(mode)
-            || (matches!(mode, RenderMode::Other(value) if value == "ansi")
-                && self.render_modes.contains(&RenderMode::Text));
-        if declared {
+        if render_mode_declared(self.render_modes, mode) {
             NativeCapability::Supported
         } else {
             NativeCapability::Unsupported {
@@ -298,6 +295,14 @@ impl NativeEnvCapabilities {
     pub const fn resident_execution(self) -> NativeCapability {
         self.resident_execution
     }
+}
+
+/// Whether `mode` is one of the declared `modes`, with `ansi` accepted as the Python-parity alias
+/// of a declared text mode. The one rule behind both the discovery-side
+/// [`NativeEnvCapabilities::render_mode`] disposition and the construction-side render preflight,
+/// so discovery never advertises a mode construction would refuse, or the reverse.
+pub(super) fn render_mode_declared(modes: &[RenderMode], mode: &RenderMode) -> bool {
+    modes.contains(mode) || (is_ansi_alias(mode) && modes.contains(&RenderMode::Text))
 }
 
 /// Action family required by a native environment.
@@ -529,8 +534,8 @@ impl NativeEnvCatalog {
     /// [`Self::descriptor`] to inspect their action family.
     pub fn kind(&self, id_or_alias: &str) -> GymnasiumResult<NativeEnvKind> {
         let spec = self.spec(id_or_alias)?;
-        adapter_for_id(spec.id())
-            .map(|adapter| adapter.kind())
+        NativeEnvKind::all()
+            .find(|kind| kind.id() == spec.id())
             .ok_or_else(|| unsupported_capability(spec.id(), "discrete-action catalog kind"))
     }
 }

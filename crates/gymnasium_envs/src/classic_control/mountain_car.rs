@@ -1,11 +1,12 @@
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
-    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
+    RenderOutput, ResetOptions, ResetReturn, StepReturn,
     space::{BoxSpace, DiscreteSpace},
 };
 use rand::{RngExt, rngs::StdRng};
 
-use super::mountain_car_params::{MOUNTAIN_CAR_PARAM_SCHEMA, MountainCarParams};
+use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
+use super::mountain_car_params::MountainCarParams;
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
     impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
@@ -32,6 +33,34 @@ impl MountainCarState {
 
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation([self.position, self.velocity])
+    }
+}
+
+impl ClassicState for MountainCarState {
+    type Params = MountainCarParams;
+    const ENV_NAME: &'static str = "MountainCar";
+    const FIELD_NAMES: &'static [&'static str] = &["position", "velocity"];
+
+    fn from_fields(values: &[f64]) -> Option<Self> {
+        let [position, velocity] = values else {
+            return None;
+        };
+        Some(Self::new(*position, *velocity))
+    }
+
+    fn validate(&self, params: &MountainCarParams) -> GymnasiumResult<()> {
+        validate_state_field(
+            "MountainCar",
+            "position",
+            self.position,
+            params.min_position..=params.max_position,
+        )?;
+        validate_state_field(
+            "MountainCar",
+            "velocity",
+            self.velocity,
+            -params.max_speed..=params.max_speed,
+        )
     }
 }
 
@@ -159,43 +188,16 @@ impl MountainCarEnv {
     ) -> GymnasiumResult<ResetReturn<Self>> {
         let state = match pinned {
             Some(state) => {
-                let params = self.cfg.params;
-                validate_state_field(
-                    "MountainCar",
-                    "position",
-                    state.position,
-                    params.min_position..=params.max_position,
-                )?;
-                validate_state_field(
-                    "MountainCar",
-                    "velocity",
-                    state.velocity,
-                    -params.max_speed..=params.max_speed,
-                )?;
+                state.validate(&self.cfg.params)?;
                 state
             }
             None => self.reset_state(),
         };
         self.state = Some(state);
 
-        let mut info = Info::new();
-        let non_default = self.cfg.params.to_non_default_map();
-        if !non_default.is_empty() {
-            info.insert(
-                gymnasium_core::PARAMS_KEY,
-                gymnasium_core::InfoValue::Map(non_default),
-            );
-        }
-        if let Some(tag) = tag {
-            info.insert(
-                gymnasium_core::TAG_KEY,
-                gymnasium_core::InfoValue::String(tag.to_string()),
-            );
-        }
-
         Ok(ResetReturn {
             observation: state.observation()?,
-            info,
+            info: reset_info(&self.cfg.params, tag),
         })
     }
 
@@ -247,22 +249,7 @@ impl Env for MountainCarEnv {
             cfg.params.min_position..=cfg.params.max_position,
         )?;
         validate_finite_config("MountainCar", "goal_velocity", cfg.params.goal_velocity)?;
-        MOUNTAIN_CAR_PARAM_SCHEMA.check_values(&cfg.params.to_values())?;
-        cfg.params.validate()?;
-        if let Some(state) = cfg.initial_state {
-            validate_state_field(
-                "MountainCar",
-                "position",
-                state.position,
-                cfg.params.min_position..=cfg.params.max_position,
-            )?;
-            validate_state_field(
-                "MountainCar",
-                "velocity",
-                state.velocity,
-                -cfg.params.max_speed..=cfg.params.max_speed,
-            )?;
-        }
+        validate_params_and_state(&cfg.params, cfg.initial_state)?;
 
         let params = cfg.params;
         Ok(Self {
@@ -339,35 +326,9 @@ impl Env for MountainCarEnv {
         Self: Sized,
     {
         // Decode and validate the whole candidate before reseeding or publishing parameters.
-        let request = options.native_scalar_reset()?;
-        let mut params = self.cfg.params;
-        if let Some(map) = request.params {
-            params.apply_map(map, true)?;
-        }
-
-        let pinned = match &request.initial_state {
-            Some(values) => {
-                let [position, velocity] = values.as_slice() else {
-                    return Err(GymnasiumError::ValueError(format!(
-                        "MountainCar initial_state needs exactly 2 values [position, velocity], \
-                         got {}",
-                        values.len()
-                    )));
-                };
-                Some(MountainCarState::new(*position, *velocity))
-            }
-            None => None,
-        };
-        self.validate_reset_candidate(&params, request.initial_state.as_deref())?;
-
-        if let Some(seed) = request.seed {
-            self.rng = seeded_rng(Some(seed));
-        }
-        if request.params.is_some() {
-            // Validated above with the candidate, against these same current parameters.
-            self.cfg.params = params;
-        }
-        self.reset_core_with(pinned, request.tag)
+        let (pinned, tag) = decode_reset_request::<Self, MountainCarState>(self, &options)?
+            .commit(&mut self.rng, &mut self.cfg.params);
+        self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -405,27 +366,7 @@ impl ParameterizedEnv for MountainCarEnv {
         initial_state: Option<&[f64]>,
     ) -> GymnasiumResult<()> {
         self.validate_params(params)?;
-        let Some(values) = initial_state else {
-            return Ok(());
-        };
-        let [position, velocity] = values else {
-            return Err(GymnasiumError::ValueError(format!(
-                "MountainCar initial_state needs exactly 2 values [position, velocity], got {}",
-                values.len()
-            )));
-        };
-        validate_state_field(
-            "MountainCar",
-            "position",
-            *position,
-            params.min_position..=params.max_position,
-        )?;
-        validate_state_field(
-            "MountainCar",
-            "velocity",
-            *velocity,
-            -params.max_speed..=params.max_speed,
-        )
+        MountainCarState::validate_values(initial_state, params)
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {

@@ -3,19 +3,19 @@
 
 use core::marker::PhantomData;
 
-use num_traits::Float;
-
 use crate::{
     GymnasiumError, Result,
     env::{VectorEnv, VectorResetReturn, VectorStepReturn},
     wrappers::{
         stats::{
-            RunningMeanStd, checked_discounted_return, checked_next_count, checked_scale_value,
-            checked_welford_update, validate_epsilon, validate_gamma,
+            ReturnScaler, RewardSite, checked_reward_from_f64, checked_reward_to_f64,
+            validate_epsilon, validate_gamma,
         },
         vector::VectorWrapper,
     },
 };
+
+const SITE: RewardSite = RewardSite::Lanes("VectorNormalizeReward");
 
 /// A [`VectorWrapper`] that rescales every worker's reward by the running standard deviation of
 /// the **discounted return**, using statistics shared across all `num_envs` workers.
@@ -74,7 +74,7 @@ pub struct VectorNormalizeReward<V: VectorEnv> {
     /// One discounted-return accumulator per lane, lazily sized to `num_envs` on first use.
     discounted_returns: Vec<f64>,
     /// The single dim-1 running mean/variance estimator shared by every lane.
-    stats: RunningMeanStd,
+    scaler: ReturnScaler,
     gamma: f64,
     epsilon: f64,
     update_running_mean: bool,
@@ -110,7 +110,7 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     pub fn new() -> Self {
         Self {
             discounted_returns: Vec::new(),
-            stats: RunningMeanStd::new(),
+            scaler: ReturnScaler::default(),
             gamma: 0.99,
             epsilon: 1e-8,
             update_running_mean: true,
@@ -159,7 +159,7 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     /// advances this by `N`.
     #[must_use]
     pub fn count(&self) -> u64 {
-        self.stats.count()
+        self.scaler.count()
     }
 
     /// Whether actual transition rewards update shared statistics (`true`, the default).
@@ -221,9 +221,9 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
     pub fn state(&self) -> VectorNormalizeRewardState {
         VectorNormalizeRewardState {
             discounted_returns: self.discounted_returns.clone(),
-            mean: self.stats.mean().first().copied().unwrap_or(0.0),
-            m2: self.stats.m2().first().copied().unwrap_or(0.0),
-            count: self.stats.count(),
+            mean: self.scaler.mean(),
+            m2: self.scaler.m2(),
+            count: self.scaler.count(),
         }
     }
 
@@ -247,26 +247,14 @@ impl<V: VectorEnv> VectorNormalizeReward<V> {
                 self.discounted_returns.len()
             )));
         }
-        if let Some(index) = state
-            .discounted_returns
-            .iter()
-            .position(|value| !value.is_finite())
-        {
-            return Err(GymnasiumError::ValueError(format!(
-                "VectorNormalizeReward discounted return at index {index} must be finite"
-            )));
-        }
-        if state.count == 0 && state.discounted_returns.iter().any(|value| *value != 0.0) {
-            return Err(GymnasiumError::ValueError(
-                "VectorNormalizeReward count is zero but a discounted return is non-zero"
-                    .to_string(),
-            ));
-        }
-        // Rebuild the shared estimator through the validated constructor so `mean`/`m2` stay a
-        // consistent dim-1 pair rather than being poked in field by field.
-        let staged = RunningMeanStd::from_parts(vec![state.mean], vec![state.m2], state.count)?;
+        self.scaler = ReturnScaler::validate_state(
+            &state.discounted_returns,
+            state.mean,
+            state.m2,
+            state.count,
+            SITE,
+        )?;
         self.discounted_returns = state.discounted_returns;
-        self.stats = staged;
         Ok(())
     }
 
@@ -326,52 +314,42 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
         self.validate_num_envs(num_envs)?;
 
         let needs_returns = self.discounted_returns.is_empty() && num_envs > 0;
-        let mut mean = self.stats.mean().first().copied().unwrap_or(0.0);
-        let mut m2 = self.stats.m2().first().copied().unwrap_or(0.0);
-        let mut count = self.stats.count();
+        let mut scaler = self.scaler;
 
         // First pass proves every conversion, discounted-return update, variance scale, and
         // reward cast before either the step return or wrapper state is touched. The scalar
-        // statistics are carried in locals, so this all-or-nothing pass needs no cloned vectors
+        // statistics are carried by value, so this all-or-nothing pass needs no cloned vectors
         // or per-step worker-classification allocation.
-        step_return.for_each_worker_step_in_mode(num_envs, env.auto_reset_mode(), |index, worker| {
-            let reward = checked_reward_to_f64(step_return.rewards[index], index)?;
-            if !worker.records_transition() {
-                // `NextStepAutoReset`: a synthetic reset entry for a worker that ended on an
-                // earlier step. A scalar wrapper never sees such a transition, so neither the
-                // accumulator nor the shared estimator may advance, and the placeholder reward is
-                // left untouched.
-                return Ok(());
-            }
+        step_return.for_each_worker_step_in_mode(
+            num_envs,
+            env.auto_reset_mode(),
+            |index, worker| {
+                let reward = checked_reward_to_f64(step_return.rewards[index], index, SITE)?;
+                if !worker.records_transition() {
+                    // `NextStepAutoReset`: a synthetic reset entry for a worker that ended on an
+                    // earlier step. A scalar wrapper never sees such a transition, so neither the
+                    // accumulator nor the shared estimator may advance, and the placeholder
+                    // reward is left untouched.
+                    return Ok(());
+                }
 
-            if self.update_running_mean {
                 let previous_return = if needs_returns {
                     0.0
                 } else {
                     self.discounted_returns[index]
                 };
-                let discounted_return = checked_discounted_return(previous_return, self.gamma, reward)?;
-                let next_count = checked_next_count(count)?;
-                (mean, m2) = checked_welford_update(mean, m2, next_count, discounted_return, 0)?;
-                count = next_count;
-            }
-
-            // Scale-only: unlike `NormalizeObservation` this rescales the reward (not the
-            // discounted return) by the running standard deviation with no mean-centering, so
-            // it deliberately does not go through `RunningMeanStd::normalize_in_place`.
-            let normalized = checked_scale_value(reward, m2, count, self.epsilon)?;
-            let converted = num_traits::cast::<f64, V::RewardType>(normalized).ok_or_else(|| {
-                GymnasiumError::TypeError(format!(
-                    "VectorNormalizeReward normalized value at index {index} cannot be represented by the reward dtype"
-                ))
-            })?;
-            if !converted.is_finite() {
-                return Err(GymnasiumError::ValueError(format!(
-                    "VectorNormalizeReward normalized reward at index {index} became non-finite"
-                )));
-            }
-            Ok(())
-        })?;
+                let step = scaler.step(
+                    previous_return,
+                    reward,
+                    self.gamma,
+                    self.epsilon,
+                    self.update_running_mean,
+                )?;
+                scaler = step.scaler;
+                checked_reward_from_f64::<V::RewardType>(step.normalized, index, SITE)?;
+                Ok(())
+            },
+        )?;
 
         if needs_returns {
             self.discounted_returns = vec![0.0; num_envs];
@@ -379,9 +357,7 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
 
         // The same pure operations are now infallible by construction. Recompute them directly in
         // the owned reward/accumulator storage, then install the already-proven scalar statistics.
-        mean = self.stats.mean().first().copied().unwrap_or(0.0);
-        m2 = self.stats.m2().first().copied().unwrap_or(0.0);
-        count = self.stats.count();
+        let mut scaler = self.scaler;
         step_return.for_each_worker_step_mut(num_envs, |index, worker, step_return| {
             if !worker.records_transition() {
                 // An observed reset also clears an explicitly restored in-flight accumulator.
@@ -389,40 +365,30 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
                 self.discounted_returns[index] = 0.0;
                 return Ok(());
             }
-            let reward = checked_reward_to_f64(step_return.rewards[index], index)
+            let reward = checked_reward_to_f64(step_return.rewards[index], index, SITE)
                 .expect("reward conversion was validated in the preceding pass");
-            let discounted_return = if self.update_running_mean {
-                let discounted_return =
-                    checked_discounted_return(self.discounted_returns[index], self.gamma, reward)
-                        .expect("discounted return was validated in the preceding pass");
-                let next_count = checked_next_count(count)
-                    .expect("sample count was validated in the preceding pass");
-                let (next_mean, next_m2) =
-                    checked_welford_update(mean, m2, next_count, discounted_return, 0)
-                        .expect("Welford update was validated in the preceding pass");
-                mean = next_mean;
-                m2 = next_m2;
-                count = next_count;
-                discounted_return
-            } else {
-                self.discounted_returns[index]
-            };
-            let normalized = checked_scale_value(reward, m2, count, self.epsilon)
-                .expect("reward scale was validated in the preceding pass");
-            let converted = num_traits::cast::<f64, V::RewardType>(normalized)
+            let step = scaler
+                .step(
+                    self.discounted_returns[index],
+                    reward,
+                    self.gamma,
+                    self.epsilon,
+                    self.update_running_mean,
+                )
+                .expect("reward step was validated in the preceding pass");
+            scaler = step.scaler;
+            step_return.rewards[index] = checked_reward_from_f64(step.normalized, index, SITE)
                 .expect("reward cast was validated in the preceding pass");
-            step_return.rewards[index] = converted;
             self.discounted_returns[index] = if worker.done() {
                 // Restart this lane's episode accumulator *after* the ending reward was scaled.
                 0.0
             } else {
-                discounted_return
+                step.discounted_return
             };
             Ok(())
         })?;
-        if self.update_running_mean && (count != 0 || !self.stats.mean().is_empty()) {
-            self.stats.commit_scalar(mean, m2, count);
-        }
+        // A frozen step carries the statistics through unchanged.
+        self.scaler = scaler;
         Ok(())
     }
 
@@ -460,25 +426,6 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorNormalizeReward<V> {
         self.validate_configuration()?;
         self.validate_num_envs(env.num_envs())
     }
-}
-
-fn checked_reward_to_f64<R: Float>(reward: R, index: usize) -> Result<f64> {
-    if !reward.is_finite() {
-        return Err(GymnasiumError::ValueError(format!(
-            "VectorNormalizeReward reward at index {index} must be finite"
-        )));
-    }
-    let converted = reward.to_f64().ok_or_else(|| {
-        GymnasiumError::TypeError(format!(
-            "VectorNormalizeReward reward at index {index} cannot be converted to f64"
-        ))
-    })?;
-    if !converted.is_finite() {
-        return Err(GymnasiumError::ValueError(format!(
-            "VectorNormalizeReward reward at index {index} must be finite"
-        )));
-    }
-    Ok(converted)
 }
 
 #[cfg(all(test, feature = "serde"))]

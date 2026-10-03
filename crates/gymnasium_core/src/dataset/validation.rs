@@ -16,14 +16,11 @@ pub(crate) fn validate_tensor_element_count(
     shape: &[usize],
     value_count: usize,
 ) -> GymnasiumResult<()> {
-    let expected = shape
-        .iter()
-        .try_fold(1_usize, |count, dimension| count.checked_mul(*dimension))
-        .ok_or_else(|| {
-            GymnasiumError::ValueError(format!(
-                "Tensor record shape {shape:?} overflows the addressable element count"
-            ))
-        })?;
+    let expected = crate::space::checked_element_count(shape).ok_or_else(|| {
+        GymnasiumError::ValueError(format!(
+            "Tensor record shape {shape:?} overflows the addressable element count"
+        ))
+    })?;
     if expected != value_count {
         return Err(GymnasiumError::ValueError(format!(
             "Tensor record shape {shape:?} declares {expected} element(s) but {value_count} value(s) were provided"

@@ -8,6 +8,7 @@ pub mod cart_pole;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod cart_pole_cubecl;
 pub mod cart_pole_params;
+mod contract;
 pub mod flappy;
 #[cfg(feature = "cubecl-wgpu")]
 pub mod flappy_cubecl;
@@ -284,18 +285,34 @@ pub(crate) fn seeded_rng(seed: Option<u64>) -> StdRng {
 /// module is feature-gated and discovery must name the row in every build.
 pub const FLAPPY_ID: &str = "rs/classic_control/flappy";
 
+/// The headless render modes every host classic-control implementation dispatches, in the
+/// order each spec advertises them.
+///
+/// The one owner of this list: [`finish_spec`] registers it on every spec and the native catalog
+/// publishes the same slice as each row's render capability, so the two cannot drift (the
+/// catalog's registration-closure check still compares them at construction).
+pub(crate) const CLASSIC_CONTROL_RENDER_MODES: &[gymnasium_core::RenderMode] = &[
+    gymnasium_core::RenderMode::None,
+    gymnasium_core::RenderMode::Text,
+    gymnasium_core::RenderMode::Human,
+    gymnasium_core::RenderMode::Scene,
+];
+
+/// Whether `render_mode` is `Other("ansi")`, the Python-parity name of the text mode.
+///
+/// The one owner of the alias rule: [`render_frame`] renders it as text, and the catalog accepts
+/// it wherever an environment declares [`gymnasium_core::RenderMode::Text`].
+pub(crate) fn is_ansi_alias(render_mode: &gymnasium_core::RenderMode) -> bool {
+    matches!(render_mode, gymnasium_core::RenderMode::Other(mode) if mode == "ansi")
+}
+
 /// Apply the provider tag and the standard headless render-mode set that every
 /// classic-control spec advertises.
 pub(crate) fn finish_spec(spec: gymnasium_core::EnvSpec) -> gymnasium_core::EnvSpec {
     spec.with_provider("gymnasium_rs")
         .with_action_repeat(std::num::NonZeroU32::MIN)
         .with_reward_semantics(gymnasium_core::RewardSemantics::Event)
-        .with_render_modes(vec![
-            gymnasium_core::RenderMode::None,
-            gymnasium_core::RenderMode::Text,
-            gymnasium_core::RenderMode::Human,
-            gymnasium_core::RenderMode::Scene,
-        ])
+        .with_render_modes(CLASSIC_CONTROL_RENDER_MODES.to_vec())
 }
 
 /// Whether [`render_frame`] produces a text frame under this requested render
@@ -308,8 +325,7 @@ pub(crate) fn render_mode_produces_text(render_mode: &gymnasium_core::RenderMode
     use gymnasium_core::RenderMode;
     match render_mode {
         RenderMode::Text | RenderMode::Human => true,
-        RenderMode::Other(mode) => mode == "ansi",
-        _ => false,
+        other => is_ansi_alias(other),
     }
 }
 
@@ -339,7 +355,7 @@ pub(crate) fn render_frame(
         RenderMode::Image => Err(gymnasium_core::GymnasiumError::DependencyError(format!(
             "{env_name} RGB rendering is not implemented in the headless env crate",
         ))),
-        RenderMode::Other(mode) if mode == "ansi" => Ok(RenderOutput::text(text())),
+        RenderMode::Other(_) if is_ansi_alias(render_mode) => Ok(RenderOutput::text(text())),
         RenderMode::Other(mode) => Err(gymnasium_core::GymnasiumError::ValueError(format!(
             "{env_name} render mode '{mode}' is not supported",
         ))),

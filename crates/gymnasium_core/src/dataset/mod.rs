@@ -43,6 +43,8 @@ mod arrow;
 mod finite_json;
 mod jsonl;
 mod limits;
+#[cfg(feature = "arrow")]
+mod publish;
 mod recorder;
 mod validation;
 mod writer;
@@ -209,6 +211,29 @@ pub enum AutoResetMode {
     None,
     NextStep,
     SameStep,
+}
+
+#[cfg(any(feature = "arrow", test))]
+impl AutoResetMode {
+    /// The serde `snake_case` name, for formats that store the mode as text
+    /// outside serde (the Arrow `auto_reset_mode` column).
+    pub(crate) const fn wire_name(self) -> &'static str {
+        match self {
+            Self::None => "none",
+            Self::NextStep => "next_step",
+            Self::SameStep => "same_step",
+        }
+    }
+
+    /// Inverse of [`Self::wire_name`]; `None` for any other text.
+    pub(crate) fn from_wire_name(name: &str) -> Option<Self> {
+        match name {
+            "none" => Some(Self::None),
+            "next_step" => Some(Self::NextStep),
+            "same_step" => Some(Self::SameStep),
+            _ => None,
+        }
+    }
 }
 
 #[derive(Clone, Debug, serde::Deserialize, serde::Serialize, PartialEq, Eq)]
@@ -1008,5 +1033,27 @@ impl<'a, O, A, R> IntoIterator for &'a TrajectoryBatch<O, A, R> {
 
     fn into_iter(self) -> Self::IntoIter {
         self.episodes.iter()
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::AutoResetMode;
+
+    #[test]
+    fn auto_reset_mode_wire_names_are_the_serde_names() {
+        for mode in [
+            AutoResetMode::None,
+            AutoResetMode::NextStep,
+            AutoResetMode::SameStep,
+        ] {
+            assert_eq!(
+                serde_json::to_value(mode).unwrap(),
+                serde_json::Value::String(mode.wire_name().to_string())
+            );
+            assert_eq!(AutoResetMode::from_wire_name(mode.wire_name()), Some(mode));
+        }
+        assert_eq!(AutoResetMode::from_wire_name("NextStep"), None);
+        assert_eq!(AutoResetMode::from_wire_name(""), None);
     }
 }

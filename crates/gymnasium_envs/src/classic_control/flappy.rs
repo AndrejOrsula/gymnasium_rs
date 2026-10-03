@@ -17,16 +17,19 @@
 //! a collision, as resident CartPole does.
 
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
-    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
+    RenderOutput, ResetOptions, ResetReturn, StepReturn,
     backend::TensorLike,
     space::{BoxBounds, BoxSpace, DiscreteSpace},
 };
 use rand::{RngExt, rngs::StdRng};
 
+use super::contract::{
+    ClassicState, MAGNITUDE_MAX, decode_reset_request, reset_info, validate_params_and_state,
+};
 use super::flappy_params::{
-    BIRD_COLUMN, BIRD_HALF_EXTENT, FLAPPY_PARAM_SCHEMA, FlappyParams, PIPE_HALF_WIDTH,
-    PIPE_RESPAWN_X, SPAWN_Y, STEP_REWARD, WORLD_HEIGHT,
+    BIRD_COLUMN, BIRD_HALF_EXTENT, FlappyParams, PIPE_HALF_WIDTH, PIPE_RESPAWN_X, SPAWN_Y,
+    STEP_REWARD, WORLD_HEIGHT,
 };
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
@@ -39,7 +42,7 @@ pub const FLAPPY_MAX_EPISODE_STEPS: u64 = 500;
 /// Edge of the square observation frame, in pixels; one pixel per world unit.
 const FRAME: usize = WORLD_HEIGHT as usize;
 /// Largest bird speed an initial state may carry; matches the schema's magnitude domain.
-const MAX_INITIAL_SPEED: f64 = 1.0e6;
+const MAX_INITIAL_SPEED: f64 = MAGNITUDE_MAX;
 
 /// Flappy's state, in world units, laid out as the resident kernel packs one lane's row.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -106,6 +109,33 @@ impl FlappyState {
     }
 }
 
+impl ClassicState for FlappyState {
+    type Params = FlappyParams;
+    const ENV_NAME: &'static str = "Flappy";
+    const FIELD_NAMES: &'static [&'static str] = &["bird_y", "bird_vy", "pipe_x", "gap_y"];
+
+    fn from_fields(values: &[f64]) -> Option<Self> {
+        let [bird_y, bird_vy, pipe_x, gap_y] = values else {
+            return None;
+        };
+        Some(Self::new(*bird_y, *bird_vy, *pipe_x, *gap_y))
+    }
+
+    /// Positions inside the frame, velocity finite; the frame is not a parameter, so `params`
+    /// constrains nothing here.
+    fn validate(&self, _params: &FlappyParams) -> GymnasiumResult<()> {
+        validate_state_field("Flappy", "bird_y", self.bird_y, 0.0..=WORLD_HEIGHT)?;
+        validate_state_field(
+            "Flappy",
+            "bird_vy",
+            self.bird_vy,
+            -MAX_INITIAL_SPEED..=MAX_INITIAL_SPEED,
+        )?;
+        validate_state_field("Flappy", "pipe_x", self.pipe_x, 0.0..=PIPE_RESPAWN_X)?;
+        validate_state_field("Flappy", "gap_y", self.gap_y, 0.0..=WORLD_HEIGHT)
+    }
+}
+
 #[derive(Clone, Debug)]
 pub struct FlappyConfig {
     pub seed: Option<u64>,
@@ -145,29 +175,6 @@ pub struct FlappyEnv {
     state: Option<FlappyState>,
 }
 
-/// Check one initial state against the frame: positions inside it, velocity finite.
-fn validate_flappy_state(state: FlappyState) -> GymnasiumResult<()> {
-    validate_state_field("Flappy", "bird_y", state.bird_y, 0.0..=WORLD_HEIGHT)?;
-    validate_state_field(
-        "Flappy",
-        "bird_vy",
-        state.bird_vy,
-        -MAX_INITIAL_SPEED..=MAX_INITIAL_SPEED,
-    )?;
-    validate_state_field("Flappy", "pipe_x", state.pipe_x, 0.0..=PIPE_RESPAWN_X)?;
-    validate_state_field("Flappy", "gap_y", state.gap_y, 0.0..=WORLD_HEIGHT)
-}
-
-fn flappy_state_from_values(values: &[f64]) -> GymnasiumResult<FlappyState> {
-    let [bird_y, bird_vy, pipe_x, gap_y] = values else {
-        return Err(GymnasiumError::ValueError(format!(
-            "Flappy initial_state needs exactly 4 values [bird_y, bird_vy, pipe_x, gap_y], got {}",
-            values.len()
-        )));
-    };
-    Ok(FlappyState::new(*bird_y, *bird_vy, *pipe_x, *gap_y))
-}
-
 impl FlappyEnv {
     #[must_use]
     pub const fn state(&self) -> Option<FlappyState> {
@@ -199,31 +206,16 @@ impl FlappyEnv {
     ) -> GymnasiumResult<ResetReturn<Self>> {
         let state = match pinned.or(self.cfg.initial_state) {
             Some(state) => {
-                validate_flappy_state(state)?;
+                state.validate(&self.cfg.params)?;
                 state
             }
             None => FlappyState::new(SPAWN_Y, 0.0, PIPE_RESPAWN_X, self.draw_gap()),
         };
         self.state = Some(state);
 
-        let mut info = Info::new();
-        let non_default = self.cfg.params.to_non_default_map();
-        if !non_default.is_empty() {
-            info.insert(
-                gymnasium_core::PARAMS_KEY,
-                gymnasium_core::InfoValue::Map(non_default),
-            );
-        }
-        if let Some(tag) = tag {
-            info.insert(
-                gymnasium_core::TAG_KEY,
-                gymnasium_core::InfoValue::String(tag.to_string()),
-            );
-        }
-
         Ok(ResetReturn {
             observation: state.observation(&self.cfg.params)?,
-            info,
+            info: reset_info(&self.cfg.params, tag),
         })
     }
 
@@ -269,11 +261,7 @@ impl Env for FlappyEnv {
     where
         Self: Sized,
     {
-        FLAPPY_PARAM_SCHEMA.check_values(&cfg.params.to_values())?;
-        cfg.params.validate()?;
-        if let Some(state) = cfg.initial_state {
-            validate_flappy_state(state)?;
-        }
+        validate_params_and_state(&cfg.params, cfg.initial_state)?;
 
         Ok(Self {
             rng: seeded_rng(cfg.seed),
@@ -345,26 +333,9 @@ impl Env for FlappyEnv {
         Self: Sized,
     {
         // Decode and validate the whole candidate before reseeding or publishing parameters.
-        let request = options.native_scalar_reset()?;
-        let mut params = self.cfg.params;
-        if let Some(map) = request.params {
-            params.apply_map(map, true)?;
-        }
-        let pinned = request
-            .initial_state
-            .as_deref()
-            .map(flappy_state_from_values)
-            .transpose()?;
-        self.validate_reset_candidate(&params, request.initial_state.as_deref())?;
-
-        if let Some(seed) = request.seed {
-            self.rng = seeded_rng(Some(seed));
-        }
-        if request.params.is_some() {
-            // Validated above with the candidate, against these same current parameters.
-            self.cfg.params = params;
-        }
-        self.reset_core_with(pinned, request.tag)
+        let (pinned, tag) = decode_reset_request::<Self, FlappyState>(self, &options)?
+            .commit(&mut self.rng, &mut self.cfg.params);
+        self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -402,10 +373,7 @@ impl ParameterizedEnv for FlappyEnv {
         initial_state: Option<&[f64]>,
     ) -> GymnasiumResult<()> {
         self.validate_params(params)?;
-        match initial_state {
-            Some(values) => validate_flappy_state(flappy_state_from_values(values)?),
-            None => Ok(()),
-        }
+        FlappyState::validate_values(initial_state, params)
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {

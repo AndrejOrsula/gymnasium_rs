@@ -79,7 +79,11 @@ pub fn scene_from_obs(env: &str, obs: &[f32]) -> Option<Scene> {
     }
 }
 
-fn cart_pole_state(obs: &[f32]) -> Option<CartPoleState> {
+// The per-family observation decoders, each the ONE decode of its observation layout. The
+// `pub(super)` ones also decode the resident environments' per-lane scene rows, so a stateless
+// scene and a resident lane's scene recover the same state from the same row.
+
+pub(super) fn cart_pole_state(obs: &[f32]) -> Option<CartPoleState> {
     let [x, x_dot, theta, theta_dot] = <[f32; 4]>::try_from(obs).ok()?;
     Some(CartPoleState::new(
         f64::from(x),
@@ -89,7 +93,7 @@ fn cart_pole_state(obs: &[f32]) -> Option<CartPoleState> {
     ))
 }
 
-fn pendulum_state(obs: &[f32]) -> Option<PendulumState> {
+pub(super) fn pendulum_state(obs: &[f32]) -> Option<PendulumState> {
     let [cos_theta, sin_theta, thetadot] = <[f32; 3]>::try_from(obs).ok()?;
     Some(PendulumState::new(
         f64::from(sin_theta).atan2(f64::from(cos_theta)),
@@ -105,7 +109,7 @@ fn mountain_car_state(obs: &[f32]) -> Option<MountainCarState> {
     ))
 }
 
-fn mountain_car_continuous_state(obs: &[f32]) -> Option<MountainCarContinuousState> {
+pub(super) fn mountain_car_continuous_state(obs: &[f32]) -> Option<MountainCarContinuousState> {
     let [position, velocity] = <[f32; 2]>::try_from(obs).ok()?;
     Some(MountainCarContinuousState::new(
         f64::from(position),
@@ -123,7 +127,7 @@ fn acrobot_state(obs: &[f32]) -> Option<AcrobotState> {
     ))
 }
 
-fn point_mass_state(obs: &[f32]) -> Option<PointMassState> {
+pub(super) fn point_mass_state(obs: &[f32]) -> Option<PointMassState> {
     let [x, y, vx, vy] = <[f32; 4]>::try_from(obs).ok()?;
     Some(PointMassState::new(
         f64::from(x),

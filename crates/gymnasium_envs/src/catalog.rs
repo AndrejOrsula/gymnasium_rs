@@ -22,7 +22,8 @@
 //! The catalog's cross-cutting concerns each have ONE private owner:
 //!
 //! - `adapters` — the single `REGISTRATIONS` table: spec registration, action
-//!   family, and the per-environment scalar/vector factories.
+//!   family, and the per-environment scalar/vector factories, one private
+//!   `CatalogRow` impl (schemas, capabilities, parameters) per environment.
 //! - `descriptors` — typed discovery over that table ([`NativeActionKind`],
 //!   [`NativeEnvDescriptor`], ID/alias/namespace queries) plus the
 //!   registration-closure rule checked at [`NativeEnvCatalog::new`].
@@ -31,9 +32,10 @@
 //!   family-typed `make_*` paths with their vector-size and declared
 //!   render-mode preflight.
 //! - `erased` — the type-erased `AnyNative*` families those constructions
-//!   return: their `Env`/`VectorEnv` dispatch impls, erased return-type
-//!   converters, and the text-frame conversion capability policy behind every
-//!   erased `render_text*` door.
+//!   return, generated from ONE roster declaration (inner enums and static
+//!   dispatch): their `Env`/`VectorEnv` impls, erased return-type converters,
+//!   action admission, and the text-frame conversion capability policy behind
+//!   every erased `render_text*` door.
 //! - `family` — the sampled-action family erasure
 //!   ([`AnyNativeFamilyEnv`]/[`AnyNativeFamilyVectorEnv`]) over the two typed
 //!   erased families plus the `make_family*` construction doors, so previews

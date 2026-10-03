@@ -3,7 +3,7 @@
 use core::marker::PhantomData;
 use std::borrow::Cow;
 
-use num_traits::{Float, ToPrimitive};
+use num_traits::Float;
 
 use crate::{
     GymnasiumError, Result,
@@ -11,8 +11,13 @@ use crate::{
     env::Env,
     space::Space,
     wrappers::Wrapper,
-    wrappers::stats::{RunningMeanStd, validate_epsilon},
+    wrappers::stats::{
+        ErrorSite, FrozenDenominators, RunningMeanStd, StagedEstimator, check_narrow,
+        validate_epsilon, widen_finite, write_narrowed,
+    },
 };
+
+const SITE: ErrorSite = ErrorSite::flat("NormalizeObservation");
 
 /// A [`Wrapper`] that rescales each observation to (approximately) zero mean and unit variance
 /// with a per-dimension running mean/variance maintained by Welford's online algorithm:
@@ -40,16 +45,11 @@ use crate::{
 /// device-preserving replacement. Non-finite observation samples are rejected before either the
 /// observation or running statistics are changed.
 pub struct NormalizeObservation<E: Env> {
-    mean: Vec<f64>,
-    m2: Vec<f64>,
-    count: u64,
+    stats: StagedEstimator,
     epsilon: f64,
     update_running_mean: bool,
-    /// Reused scratch, never part of the state: the widened sample and the buffers the next
-    /// staged update is copied into. A commit swaps the outgoing statistics back in here.
+    /// Reused scratch, never part of the state: the widened sample.
     sample_buffer: Vec<f64>,
-    spare_mean: Vec<f64>,
-    spare_m2: Vec<f64>,
     marker: PhantomData<fn() -> E>,
 }
 
@@ -75,14 +75,10 @@ impl<E: Env> NormalizeObservation<E> {
     #[must_use]
     pub fn new() -> Self {
         Self {
-            mean: Vec::new(),
-            m2: Vec::new(),
-            count: 0,
+            stats: StagedEstimator::new(),
             epsilon: 1e-8,
             update_running_mean: true,
             sample_buffer: Vec::new(),
-            spare_mean: Vec::new(),
-            spare_m2: Vec::new(),
             marker: PhantomData,
         }
     }
@@ -109,7 +105,7 @@ impl<E: Env> NormalizeObservation<E> {
     /// Number of observations folded into the running statistics so far.
     #[must_use]
     pub fn count(&self) -> u64 {
-        self.count
+        self.stats.live().count()
     }
 
     /// Whether observations currently update the running statistics (`true`, the default) or the
@@ -146,10 +142,10 @@ impl<E: Env> NormalizeObservation<E> {
     }
 
     fn validate_dimensions(&self, dimensions: usize) -> Result<()> {
-        if !self.mean.is_empty() && dimensions != self.mean.len() {
+        let established = self.stats.live().mean().len();
+        if established != 0 && dimensions != established {
             return Err(GymnasiumError::ValueError(format!(
-                "NormalizeObservation dimensionality mismatch: wrapper expects {} element(s), got {dimensions}",
-                self.mean.len()
+                "NormalizeObservation dimensionality mismatch: wrapper expects {established} element(s), got {dimensions}"
             )));
         }
         Ok(())
@@ -158,10 +154,11 @@ impl<E: Env> NormalizeObservation<E> {
     /// Snapshot the running mean/variance statistics for checkpointing.
     #[must_use]
     pub fn state(&self) -> NormalizeObservationState {
+        let stats = self.stats.live();
         NormalizeObservationState {
-            mean: self.mean.clone(),
-            m2: self.m2.clone(),
-            count: self.count,
+            mean: stats.mean().to_vec(),
+            m2: stats.m2().to_vec(),
+            count: stats.count(),
         }
     }
 
@@ -179,20 +176,18 @@ impl<E: Env> NormalizeObservation<E> {
     /// state and adopts its dimensionality.
     pub fn set_state(&mut self, state: NormalizeObservationState) -> Result<()> {
         let staged = RunningMeanStd::from_parts(state.mean, state.m2, state.count)?;
-        if !self.mean.is_empty() && self.mean.len() != staged.mean().len() {
+        let established = self.stats.live().mean().len();
+        if established != 0 && established != staged.mean().len() {
             return Err(GymnasiumError::ValueError(format!(
                 "NormalizeObservationState dimensionality mismatch: wrapper expects {} \
                  element(s), state has {}",
-                self.mean.len(),
+                established,
                 staged.mean().len()
             )));
         }
-        // The validated estimator owns its buffers, so adopt them by move rather
-        // than copying both vectors out of it.
-        let (mean, m2, count) = staged.into_parts();
-        self.mean = mean;
-        self.m2 = m2;
-        self.count = count;
+        // The validated estimator owns its buffers, so it is installed by move rather than
+        // copied.
+        self.stats.install(staged);
         Ok(())
     }
 
@@ -246,115 +241,35 @@ where
     /// cannot advance wrapper state without changing the observation.
     fn stage_and_normalize(&mut self, values: &mut [E::DType]) -> Result<RunningMeanStd> {
         let sample = &mut self.sample_buffer;
-        sample.clear();
-        for (index, value) in values.iter().enumerate() {
-            if !value.is_finite() {
-                return Err(GymnasiumError::ValueError(format!(
-                    "NormalizeObservation sample value at index {index} must be finite"
-                )));
-            }
-            let converted = value.to_f64().ok_or_else(|| {
-                GymnasiumError::TypeError(format!(
-                    "NormalizeObservation sample value at index {index} cannot be converted to f64"
-                ))
-            })?;
-            if !converted.is_finite() {
-                return Err(GymnasiumError::ValueError(format!(
-                    "NormalizeObservation sample value at index {index} must be finite"
-                )));
-            }
-            sample.push(converted);
-        }
+        widen_finite(values, sample, SITE)?;
 
-        // These parts are only ever written from an already validated estimator
-        // (`set_state` and `commit`), so the staging copy does not re-prove them. The copy
-        // refills the spare buffers instead of allocating new ones.
-        let mut mean = std::mem::take(&mut self.spare_mean);
-        mean.clone_from(&self.mean);
-        let mut m2 = std::mem::take(&mut self.spare_m2);
-        m2.clone_from(&self.m2);
-        let mut staged = RunningMeanStd::from_validated_parts(mean, m2, self.count);
+        let mut staged = self.stats.stage();
         staged.update(sample)?;
         staged.normalize_in_place(sample, self.epsilon)?;
 
-        for (index, normalized) in sample.iter().enumerate() {
-            let converted = num_traits::cast::<f64, E::DType>(*normalized).ok_or_else(|| {
-                GymnasiumError::TypeError(format!(
-                    "NormalizeObservation normalized value at index {index} cannot be represented by the observation dtype"
-                ))
-            })?;
-            if !converted.is_finite() {
-                return Err(GymnasiumError::ValueError(format!(
-                    "NormalizeObservation normalized value at index {index} became non-finite"
-                )));
-            }
-        }
-
-        // The validation pass above proves every pure f64-to-dtype cast before any borrowed
-        // backend storage is touched. Repeating the same deterministic cast now avoids a full
-        // converted-values staging allocation while preserving all-or-nothing mutation.
-        for (index, normalized) in sample.iter().enumerate() {
-            values[index] = num_traits::cast::<f64, E::DType>(*normalized)
-                .expect("normalized value cast was validated in the preceding pass");
-        }
+        // Every pure f64-to-dtype cast is proven before any borrowed backend storage is touched.
+        check_narrow::<E::DType>(sample, SITE)?;
+        write_narrowed(sample, values);
 
         Ok(staged)
-    }
-
-    /// Installs previously staged statistics by consuming their owned buffers, keeping the
-    /// outgoing ones as the next update's staging buffers.
-    fn commit(&mut self, staged: RunningMeanStd) {
-        let (mean, m2, count) = staged.into_parts();
-        self.spare_mean = std::mem::replace(&mut self.mean, mean);
-        self.spare_m2 = std::mem::replace(&mut self.m2, m2);
-        self.count = count;
     }
 
     /// The frozen transform (see [`NormalizeObservation::set_update_running_mean`]): the f64
     /// normalization with the CURRENT statistics, touching neither the statistics nor NaN values.
     ///
-    /// The transformed values are staged and copied back only after every element converted, so
-    /// an error leaves `values` unchanged.
+    /// Every element is proven before the first is rewritten, so an error leaves `values`
+    /// unchanged. Each denominator is checked as its element is visited, so NaN elements never
+    /// check theirs.
     fn apply_frozen(&self, values: &mut [E::DType]) -> Result<()> {
         self.validate_dimensions(values.len())?;
-        if self.count == 0 {
+        let stats = self.stats.live();
+        if stats.count() == 0 {
             // No samples yet: identity, matching `RunningMeanStd::normalize_in_place`.
             return Ok(());
         }
 
-        let count = self.count as f64;
-        let mut staged = Vec::with_capacity(values.len());
-        for (index, value) in values.iter().enumerate() {
-            if value.is_nan() {
-                // NaN passes through untouched (bit-preserved: the original dtype value is kept
-                // rather than round-tripped through f64).
-                staged.push(*value);
-                continue;
-            }
-            let widened = value.to_f64().ok_or_else(|| {
-                GymnasiumError::TypeError(format!(
-                    "NormalizeObservation sample value at index {index} cannot be converted to f64"
-                ))
-            })?;
-            let denominator = (self.m2[index] / count + self.epsilon).sqrt();
-            if !denominator.is_finite() || denominator <= 0.0 {
-                return Err(GymnasiumError::ValueError(
-                    "NormalizeObservation frozen statistics produced a non-finite or non-positive \
-                     denominator"
-                        .to_string(),
-                ));
-            }
-            let normalized = (widened - self.mean[index]) / denominator;
-            staged.push(
-                num_traits::cast::<f64, E::DType>(normalized).ok_or_else(|| {
-                    GymnasiumError::TypeError(format!(
-                    "NormalizeObservation normalized value at index {index} cannot be represented \
-                     by the observation dtype"
-                ))
-                })?,
-            );
-        }
-        values.copy_from_slice(&staged);
+        stats.check_frozen(values, self.epsilon, FrozenDenominators::PerElement, SITE)?;
+        stats.write_frozen(values, self.epsilon);
         Ok(())
     }
 }
@@ -414,7 +329,7 @@ where
             self.stage_and_normalize(values).map(Some)
         })? {
             if let Some(staged) = staged? {
-                self.commit(staged);
+                self.stats.install(staged);
             }
             return Ok(());
         }
@@ -432,7 +347,7 @@ where
         let staged = self.stage_and_normalize(&mut values)?;
 
         observation.replace_from_vec(values)?;
-        self.commit(staged);
+        self.stats.install(staged);
         Ok(())
     }
 

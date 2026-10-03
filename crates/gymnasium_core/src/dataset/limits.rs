@@ -1,4 +1,55 @@
 //! Resource budgets shared by dataset readers and adapters.
+//!
+//! The private helpers below build the one typed limit error both formats
+//! report, so a budget's `limit` and `observed` values are widened the same
+//! way everywhere; each format supplies only its [`DatasetLimitLocation`].
+
+use crate::{DatasetLimit, DatasetLimitLocation, GymnasiumError, GymnasiumResult};
+
+/// Widens a count for a limit error; a count past `u64::MAX` saturates.
+pub(crate) fn to_u64_saturating(value: usize) -> u64 {
+    u64::try_from(value).unwrap_or(u64::MAX)
+}
+
+/// The typed error for a budget that rejected an input.
+pub(crate) fn exceeded(
+    resource: DatasetLimit,
+    limit: u64,
+    observed: u64,
+    location: DatasetLimitLocation,
+) -> GymnasiumError {
+    GymnasiumError::DatasetLimitExceeded {
+        resource,
+        limit,
+        observed,
+        location,
+    }
+}
+
+/// Admits one more unit into `counter` under `limit`.
+///
+/// An overflowing count reports `u64::MAX` as observed; a count past the limit
+/// reports the refused count. The counter only advances on success.
+pub(crate) fn bump(
+    counter: &mut usize,
+    limit: usize,
+    resource: DatasetLimit,
+    location: DatasetLimitLocation,
+) -> GymnasiumResult<()> {
+    let next = counter
+        .checked_add(1)
+        .ok_or_else(|| exceeded(resource, to_u64_saturating(limit), u64::MAX, location))?;
+    if next > limit {
+        return Err(exceeded(
+            resource,
+            to_u64_saturating(limit),
+            to_u64_saturating(next),
+            location,
+        ));
+    }
+    *counter = next;
+    Ok(())
+}
 
 /// Resource limits applied while reading a dataset.
 ///

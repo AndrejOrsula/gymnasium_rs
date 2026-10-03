@@ -35,7 +35,7 @@ Before publication, use this checkout through a path dependency. Enable `envs`
 for the native implementations; see [Rust examples](crates/gymnasium/examples/).
 Registry/make usage belongs to [registration API docs](crates/gymnasium_core/src/registration.rs)
 and [executable examples in tests](crates/gymnasium_core/tests/registration.rs).
-Dataset recording/export uses the [rollout API](crates/gymnasium_envs/src/rollout.rs)
+Dataset recording/export uses the [rollout API](crates/gymnasium_envs/src/rollout/mod.rs)
 and [dataset tests](crates/gymnasium_core/tests/dataset.rs).
 
 Build the Python package from this checkout with Python >=3.10:

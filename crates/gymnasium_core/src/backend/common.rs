@@ -67,9 +67,7 @@ impl TensorMetadata {
 /// Computes the element count implied by `shape`, erroring on `usize` overflow.
 #[cfg(any(feature = "burn", feature = "python", feature = "cubecl-wgpu"))]
 pub(crate) fn num_elements(shape: &[usize]) -> Result<usize> {
-    shape.iter().try_fold(1usize, |acc, dim| {
-        acc.checked_mul(*dim).ok_or_else(|| {
-            GymnasiumError::ValueError(format!("shape {shape:?} overflows usize element count"))
-        })
+    crate::space::checked_element_count(shape).ok_or_else(|| {
+        GymnasiumError::ValueError(format!("shape {shape:?} overflows usize element count"))
     })
 }

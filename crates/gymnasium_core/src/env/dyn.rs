@@ -1,16 +1,9 @@
 use super::{Env, Info, IntoInfo, RenderOutput, ResetOptions};
 use crate::{
-    EnvironmentOperation, GymnasiumError, MutationDisposition, Result, Space,
+    EnvironmentOperation, Result, Space,
     backend::{DType, TensorLike},
+    utils::error::provider_unknown,
 };
-
-fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {
-    GymnasiumError::EnvironmentOperationError {
-        operation,
-        disposition: MutationDisposition::ProviderUnknown,
-        source: Box::new(source),
-    }
-}
 
 /// Object-safe return value for [`DynEnv::step`].
 pub struct DynStepReturn<T, R> {
@@ -35,7 +28,7 @@ pub struct DynResetReturn<T> {
 /// metadata, without losing backend identity.
 ///
 /// The blanket [`Env`] adapter calls each provider method once. Returned provider errors and
-/// subsequent [`IntoInfo`] conversion errors carry [`MutationDisposition::ProviderUnknown`],
+/// subsequent [`IntoInfo`] conversion errors carry [`MutationDisposition::ProviderUnknown`](crate::MutationDisposition::ProviderUnknown),
 /// with the original error retained as the source. Erasure does not add lifecycle state,
 /// automatic cleanup, retries, rollback, or a panic boundary. Callers own recovery and close.
 ///

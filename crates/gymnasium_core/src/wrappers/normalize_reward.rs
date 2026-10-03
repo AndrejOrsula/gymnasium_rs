@@ -2,17 +2,17 @@
 
 use core::marker::PhantomData;
 
-use num_traits::{Float, ToPrimitive};
-
 use crate::{
-    GymnasiumError, Result,
+    Result,
     env::Env,
     wrappers::Wrapper,
     wrappers::stats::{
-        RunningMeanStd, checked_discounted_return, checked_next_count, checked_scale_value,
-        checked_welford_update, validate_epsilon, validate_gamma,
+        ReturnScaler, RewardSite, checked_reward_from_f64, checked_reward_to_f64, validate_epsilon,
+        validate_gamma,
     },
 };
+
+const SITE: RewardSite = RewardSite::Scalar("NormalizeReward");
 
 /// A [`Wrapper`] that rescales each reward by the running standard deviation of the
 /// **discounted return**, not the raw reward. The analogue of Gymnasium's `NormalizeReward`.
@@ -48,9 +48,7 @@ use crate::{
 /// Changing mode starts a new discounted-return segment; snapshot fields remain unchanged.
 pub struct NormalizeReward<E: Env> {
     discounted_return: f64,
-    mean: f64,
-    m2: f64,
-    count: u64,
+    scaler: ReturnScaler,
     gamma: f64,
     epsilon: f64,
     update_running_mean: bool,
@@ -83,9 +81,7 @@ impl<E: Env> NormalizeReward<E> {
     pub fn new() -> Self {
         Self {
             discounted_return: 0.0,
-            mean: 0.0,
-            m2: 0.0,
-            count: 0,
+            scaler: ReturnScaler::default(),
             gamma: 0.99,
             epsilon: 1e-8,
             update_running_mean: true,
@@ -132,7 +128,7 @@ impl<E: Env> NormalizeReward<E> {
     /// Number of discounted returns folded into the running statistics so far.
     #[must_use]
     pub fn count(&self) -> u64 {
-        self.count
+        self.scaler.count()
     }
 
     /// Whether rewards update the running statistics (`true`, the default).
@@ -175,9 +171,9 @@ impl<E: Env> NormalizeReward<E> {
     pub fn state(&self) -> NormalizeRewardState {
         NormalizeRewardState {
             discounted_return: self.discounted_return,
-            mean: self.mean,
-            m2: self.m2,
-            count: self.count,
+            mean: self.scaler.mean(),
+            m2: self.scaler.m2(),
+            count: self.scaler.count(),
         }
     }
 
@@ -189,21 +185,14 @@ impl<E: Env> NormalizeReward<E> {
     /// validate. Finite values, non-negative `m2`, and a coherent zero-count state are checked
     /// before any field is installed.
     pub fn set_state(&mut self, state: NormalizeRewardState) -> Result<()> {
-        if !state.discounted_return.is_finite() {
-            return Err(GymnasiumError::ValueError(
-                "NormalizeReward discounted return must be finite".to_string(),
-            ));
-        }
-        if state.count == 0 && state.discounted_return != 0.0 {
-            return Err(GymnasiumError::ValueError(
-                "NormalizeReward count is zero but discounted return is non-zero".to_string(),
-            ));
-        }
-        let staged = RunningMeanStd::from_parts(vec![state.mean], vec![state.m2], state.count)?;
+        self.scaler = ReturnScaler::validate_state(
+            std::slice::from_ref(&state.discounted_return),
+            state.mean,
+            state.m2,
+            state.count,
+            SITE,
+        )?;
         self.discounted_return = state.discounted_return;
-        self.mean = staged.mean()[0];
-        self.m2 = staged.m2()[0];
-        self.count = staged.count();
         Ok(())
     }
 }
@@ -221,54 +210,20 @@ impl<E: Env> Wrapper<E> for NormalizeReward<E> {
 
     fn wrap_reward(&mut self, _env: &E, reward: &mut E::RewardType) -> Result<()> {
         self.validate_configuration()?;
-        if !reward.is_finite() {
-            return Err(GymnasiumError::ValueError(
-                "NormalizeReward reward must be finite".to_string(),
-            ));
-        }
-        let r = reward.to_f64().ok_or_else(|| {
-            GymnasiumError::TypeError("NormalizeReward reward cannot be converted to f64".into())
-        })?;
-        if !r.is_finite() {
-            return Err(GymnasiumError::ValueError(
-                "NormalizeReward reward must be finite".to_string(),
-            ));
-        }
-        // Fold the discounted return with the shared scalar Welford arithmetic. Keeping the
-        // scalar fields in their native form avoids constructing one-element vectors on every
-        // reward while retaining the same validation and commit ordering.
-        let (discounted_return, next_mean, next_m2, next_count) = if self.update_running_mean {
-            let discounted_return =
-                checked_discounted_return(self.discounted_return, self.gamma, r)?;
-            let next_count = checked_next_count(self.count)?;
-            let (next_mean, next_m2) =
-                checked_welford_update(self.mean, self.m2, next_count, discounted_return, 0)?;
-            (discounted_return, next_mean, next_m2, next_count)
-        } else {
-            (self.discounted_return, self.mean, self.m2, self.count)
-        };
-
-        // Unlike `NormalizeObservation`, the reward itself (not the discounted return) is
-        // rescaled, and only by the running standard deviation — no mean-centering — so this
-        // does not go through `RunningMeanStd::normalize_in_place`.
-        let normalized = checked_scale_value(r, next_m2, next_count, self.epsilon)?;
-        let converted = num_traits::cast::<f64, E::RewardType>(normalized).ok_or_else(|| {
-            GymnasiumError::TypeError(
-                "NormalizeReward normalized value cannot be represented by the reward dtype"
-                    .to_string(),
-            )
-        })?;
-        if !converted.is_finite() {
-            return Err(GymnasiumError::ValueError(
-                "NormalizeReward normalized reward became non-finite".to_string(),
-            ));
-        }
+        let r = checked_reward_to_f64(*reward, 0, SITE)?;
+        // Prove the whole step, including the reward cast, before committing any of it.
+        let step = self.scaler.step(
+            self.discounted_return,
+            r,
+            self.gamma,
+            self.epsilon,
+            self.update_running_mean,
+        )?;
+        let converted = checked_reward_from_f64(step.normalized, 0, SITE)?;
 
         *reward = converted;
-        self.discounted_return = discounted_return;
-        self.mean = next_mean;
-        self.m2 = next_m2;
-        self.count = next_count;
+        self.discounted_return = step.discounted_return;
+        self.scaler = step.scaler;
         Ok(())
     }
 
@@ -287,6 +242,8 @@ impl<E: Env> Wrapper<E> for NormalizeReward<E> {
 mod tests {
     #[cfg(any(feature = "ndarray", feature = "serde"))]
     use super::*;
+    #[cfg(feature = "ndarray")]
+    use crate::GymnasiumError;
     #[cfg(feature = "ndarray")]
     use crate::env::{EnvConfig, ResetReturn, StepReturn};
     #[cfg(feature = "ndarray")]

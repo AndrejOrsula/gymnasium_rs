@@ -42,30 +42,24 @@ use super::pendulum_params::{PENDULUM_PARAM_COUNT, PendulumParams};
 /// retargeted to a longer rod is drawn with one.
 impl super::resident::ResidentSceneEnv for WgpuResidentPendulum {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
-        let observations =
-            <Self as super::resident::ResidentContinuousEnv>::lane_observations(self)?;
-        observations
-            .iter()
-            .enumerate()
-            .map(|(lane, obs)| {
-                let params = PendulumParams::from_values(&self.core.lane_params_f64(lane)?)?;
-                let state = super::pendulum::PendulumState::new(
-                    f64::from(obs[1]).atan2(f64::from(obs[0])),
-                    f64::from(obs[2]),
-                );
-                Ok(super::visual::pendulum_scene(state, &params))
-            })
-            .collect()
+        let observations = <Self as ResidentContinuousEnv>::lane_observations(self)?;
+        family::lane_scenes(
+            &self.core,
+            "Pendulum",
+            Self::OBS_DIM,
+            observations.iter().map(Vec::as_slice),
+            super::scene::pendulum_state,
+            super::visual::pendulum_scene,
+        )
     }
 }
 
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
+use super::resident::family::{self, ResidentAction, ResidentFamily};
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, catch_provider_panic,
-    check_resident_params, hash_draw, launch_dims, resident_lease, validate_buffer_bytes,
-    validate_device_continuous_action_buffer, validate_device_continuous_action_buffer_async,
-    validate_launch_elements,
+    check_resident_params, hash_draw, launch_dims, validate_buffer_bytes, validate_launch_elements,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count.
@@ -75,8 +69,11 @@ const PENDULUM_CUBE_BLOCK: u32 = 64;
 /// `max_episode_steps`. Baked into the kernel AND re-exported as
 /// [`ResidentContinuousEnv::MAX_EPISODE_STEPS`] from the SAME const (the resident MCC's pattern),
 /// so the two can never drift. The kernel's done signal drives autoreset internally; the public
-/// [`DeviceStep`] maps it to `truncated` because Pendulum has no terminal state.
-const PENDULUM_STEP_CAP: u32 = 200;
+/// [`DeviceStep`] maps it to `truncated` because Pendulum has no terminal state. Derived from the
+/// host env's [`super::pendulum::PENDULUM_MAX_EPISODE_STEPS`], so the resident cap and the
+/// registered TimeLimit cannot drift apart either.
+const PENDULUM_STEP_CAP: u32 = super::pendulum::PENDULUM_MAX_EPISODE_STEPS as u32;
+const _: () = assert!(super::pendulum::PENDULUM_MAX_EPISODE_STEPS <= u32::MAX as u64);
 
 /// Fully on-device Pendulum step WITH step-cap autoreset. A live lane steps the physics (torque
 /// clamped to `[-2, 2]`, `θ̇` clamped to `[-8, 8]`) + the dense cost reward `-(θ² + 0.1·θ̇² +
@@ -287,10 +284,7 @@ impl WgpuResidentPendulum {
     /// kernel, with no host synchronisation: the parameters never leave the device between the
     /// write and the draw.
     pub fn set_params(&mut self, params: PendulumParams) -> GymnasiumResult<()> {
-        {
-            check_resident_params(&params)?;
-            self.core.set_all_params(&params.to_f32_values())
-        }
+        family::set_params(self, params)
     }
 
     /// Give one lane its own level, leaving every other lane untouched.
@@ -299,10 +293,7 @@ impl WgpuResidentPendulum {
     /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
     /// is why the mirror exists.
     pub fn set_lane_params(&mut self, lane: usize, params: PendulumParams) -> GymnasiumResult<()> {
-        {
-            check_resident_params(&params)?;
-            self.core.set_lane_params(lane, &params.to_f32_values())
-        }
+        family::set_lane_params(self, lane, params)
     }
 
     /// Change selected lanes with one replacement parameter upload.
@@ -310,16 +301,7 @@ impl WgpuResidentPendulum {
     /// All candidates and lane indices are validated before installation. Duplicate indices
     /// are rejected; an empty batch performs no upload. Previously retained leases remain valid.
     pub fn set_lanes_params(&mut self, updates: &[(usize, PendulumParams)]) -> GymnasiumResult<()> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::SetParams)?;
-        let rows = updates
-            .iter()
-            .map(|(lane, params)| {
-                check_resident_params(params)?;
-                Ok((*lane, params.to_f32_values()))
-            })
-            .collect::<GymnasiumResult<Vec<_>>>()?;
-        self.core.set_lanes_params(&rows)
+        family::set_lanes_params(self, updates)
     }
 
     /// Last known resident mutation disposition. Provider failures are terminally gated as
@@ -408,18 +390,7 @@ impl WgpuResidentPendulum {
     /// host and this never triggers the wasm-unsafe blocking `read_one_unchecked`. A wasm caller
     /// reads the fresh state later via [`ResidentContinuousEnv::obs_packed_buffer`].
     pub fn try_reset_device(&mut self) -> GymnasiumResult<()> {
-        self.core.reset_flags()?;
-        let result = catch_provider_panic("Pendulum reset allocation and launch", || {
-            let client = self.core.client();
-            // The autoreset action buffer is [N, ACT_DIM] wide (byte-identical at ACT_DIM = 1).
-            let reset_actions =
-                vec![0.0f32; self.core.num_envs * <Self as ResidentContinuousEnv>::ACT_DIM];
-            self.launch_step_handle(client.create_from_slice(f32::as_bytes(&reset_actions)))
-        });
-        match result {
-            Ok(_) => Ok(()),
-            Err(source) => Err(self.core.reset_failure(source)),
-        }
+        family::try_reset_device(self)
     }
 
     /// Compatibility reset convenience. Use [`Self::try_reset_device`] for a typed provider
@@ -434,11 +405,12 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     const OBS_DIM: usize = 3;
     /// Continuous action dimensionality (a single torque).
     const ACT_DIM: usize = 1;
-    /// Per-dimension action bounds (torque in `[-2, 2]`).
-    const ACTION_LOW: f32 = -2.0;
-    const ACTION_HIGH: f32 = 2.0;
-    const ACTION_LOW_PER_DIM: &'static [f32] = &[-2.0];
-    const ACTION_HIGH_PER_DIM: &'static [f32] = &[2.0];
+    /// Per-dimension action bounds (torque in `[-2, 2]`), from the parameter schema's default
+    /// `max_torque`, which is `Static` for a resident env.
+    const ACTION_LOW: f32 = -param_layout::DEFAULT_MAX_TORQUE;
+    const ACTION_HIGH: f32 = param_layout::DEFAULT_MAX_TORQUE;
+    const ACTION_LOW_PER_DIM: &'static [f32] = &[-param_layout::DEFAULT_MAX_TORQUE];
+    const ACTION_HIGH_PER_DIM: &'static [f32] = &[param_layout::DEFAULT_MAX_TORQUE];
     /// Pendulum never self-terminates; the resident kernel resets at this fixed step cap. Defined
     /// from the in-kernel `PENDULUM_STEP_CAP` so the two cannot drift (see that const for the
     /// host-side mirroring that depends on the identity).
@@ -466,20 +438,12 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     }
 
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::Render)?;
-        let handle = self.obs_packed_handle().map_err(|source| {
-            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Render, source)
-        })?;
         // SAFETY (`resident_lease`): `obs_packed_handle` allocates its output from THIS env's own
-        // `self.core.client()`, whose selector is `self.core.device()` — the device passed here.
+        // `self.core.client()`, whose selector is `self.core.device()` — the device recorded.
         unsafe {
-            resident_lease(
-                handle,
-                vec![self.core.num_envs, Self::OBS_DIM],
-                gymnasium_core::DeviceDType::F32,
-                self.core.device(),
-            )
+            family::fresh_output_lease(&self.core, vec![self.core.num_envs, Self::OBS_DIM], || {
+                self.obs_packed_handle()
+            })
         }
     }
 
@@ -489,34 +453,37 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     /// state unchanged; a valid call still pays that validation readback. The transition signals
     /// and packed observation remain device leases.
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        let validated = validate_device_continuous_action_buffer(
-            &action,
-            &[self.core.num_envs, Self::ACT_DIM],
-            self.core.device(),
-            self.core.action_validation(),
-        )
-        .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator established all action metadata and values, and returned
-        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
-        unsafe { self.step_device_unchecked(validated) }
+        family::step_device(self, action)
     }
 
     async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        let validated = validate_device_continuous_action_buffer_async(
-            &action,
-            &[self.core.num_envs, Self::ACT_DIM],
-            self.core.device(),
-            self.core.action_validation(),
-        )
-        .await
-        .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator established all action metadata and values, and returned
-        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
-        unsafe { self.step_device_unchecked(validated) }
+        family::step_device_async(self, action).await
+    }
+}
+
+impl ResidentFamily for WgpuResidentPendulum {
+    type Params = PendulumParams;
+    const ACTION: ResidentAction = ResidentAction::Continuous {
+        act_dim: <Self as ResidentContinuousEnv>::ACT_DIM,
+    };
+    const OBSERVATION_ROW: &'static [usize] = &[<Self as ResidentContinuousEnv>::OBS_DIM];
+    const RESET_LABEL: &'static str = "Pendulum reset allocation and launch";
+    const UNCHECKED_STEP_LABEL: &'static str = "Pendulum unchecked resident step launch";
+
+    fn core(&self) -> &ResidentCore {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut ResidentCore {
+        &mut self.core
+    }
+
+    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep> {
+        WgpuResidentPendulum::launch_step_handle(self, action)
+    }
+
+    fn observation_handle(&self) -> GymnasiumResult<Handle> {
+        self.obs_packed_handle()
     }
 }
 
@@ -551,24 +518,8 @@ impl WgpuResidentPendulum {
         &mut self,
         action: CubeClWgpuBuffer,
     ) -> GymnasiumResult<DeviceStep> {
-        let result = catch_provider_panic("Pendulum unchecked resident step launch", || {
-            let step = self.launch_step_handle(action.into_handle())?;
-            let observation = self.obs_packed_handle().map_err(|source| {
-                self.core
-                    .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)
-            })?;
-            Ok(step.with_observation(
-                observation,
-                vec![self.core.num_envs, Self::OBS_DIM],
-                gymnasium_core::DeviceDType::F32,
-            ))
-        });
-        match result {
-            Ok(step) => Ok(step),
-            Err(source) => Err(self
-                .core
-                .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)),
-        }
+        // SAFETY: forwarded to this method's caller contract above.
+        unsafe { family::step_device_unchecked(self, action) }
     }
 }
 

@@ -3166,6 +3166,52 @@ mod arrow_ingress {
             std::fs::remove_file(path).unwrap();
         }
     }
+
+    /// Writes one golden payload into the reset-info column, the tensor-values
+    /// column, and the complete dataset-metadata schema entry, and records each
+    /// verdict, so the Arrow JSON scanner's error variants, messages, positions,
+    /// and admission order stay pinned across refactors.
+    #[test]
+    fn arrow_json_scanner_matches_its_golden_error_matrix() {
+        let canonical = canonical_schema();
+        let mut actual = String::new();
+        for (label, payload, limits) in super::json_scan_golden_cases() {
+            let summarize = |path: PathBuf| {
+                let verdict = match summarize_arrow_ipc_with_limits(&path, limits) {
+                    Ok(summary) => format!("Ok(rows={})", summary.num_rows()),
+                    Err(error) => format!("Err({error:?})"),
+                };
+                std::fs::remove_file(path).unwrap();
+                verdict
+            };
+
+            let mut info_row = reset_row(0);
+            info_row.reset_info = Some(payload.clone());
+            let info = summarize(write_rows(&[info_row], Arc::clone(&canonical)));
+
+            let mut tensor_row = reset_row(0);
+            tensor_row.reset_observation_shape = Some("[3,1,1,1,1,1]".to_string());
+            tensor_row.reset_observation_values = Some(payload.clone());
+            let tensor = summarize(write_rows(&[tensor_row], Arc::clone(&canonical)));
+
+            let mut metadata = canonical.metadata().clone();
+            metadata.insert("gymnasium_rs.dataset_metadata".to_string(), payload);
+            let schema = Arc::new(Schema::new_with_metadata(
+                canonical.fields().clone(),
+                metadata,
+            ));
+            let dataset_metadata = summarize(write_schema_only(schema, None));
+
+            actual.push_str(&format!(
+                "{label}\n  info: {info}\n  tensor: {tensor}\n  metadata: {dataset_metadata}\n"
+            ));
+        }
+        assert_eq!(
+            actual,
+            include_str!("fixtures/json_scan_golden_arrow.txt"),
+            "Arrow JSON scanner golden matrix changed"
+        );
+    }
 }
 
 /// Path selection names leaves: a value that only lies above a selected path is not kept whole,
@@ -3345,3 +3391,327 @@ fn deserializing_a_batch_refuses_an_unsupported_schema_version() {
         "{error}"
     );
 }
+
+/// Malformed and over-budget JSON payloads shared by the JSONL and Arrow golden
+/// scanner matrices. Each case names the budget it runs under; string budgets
+/// stay above the Arrow schema's own metadata keys so the payload, not the
+/// header, is what an Arrow summary refuses.
+fn json_scan_golden_cases() -> Vec<(String, String, gymnasium_core::DatasetLimits)> {
+    use gymnasium_core::DatasetLimits;
+
+    let default = DatasetLimits::default();
+    let strings = default.with_max_string_bytes(40);
+    let depth = default.with_max_json_depth(2);
+    let elements = default.with_max_json_elements(8);
+    let tensor = default.with_max_tensor_elements(2);
+    let tensor_and_elements = tensor.with_max_json_elements(8);
+    let transitions = default.with_max_transitions_per_episode(1);
+    let episode_tensor = |max_json_elements| {
+        default
+            .with_max_tensor_elements(2)
+            .with_max_json_elements(max_json_elements)
+    };
+
+    let mut cases: Vec<(&str, String, DatasetLimits)> = Vec::new();
+    for payload in [
+        "",
+        "   ",
+        "{\"a\":1}x",
+        "{\"a\":1,}",
+        "[1,]",
+        "{\"a\" 1}",
+        "{1:2}",
+        "[1 2]",
+        "@",
+        "{",
+        "[",
+        "{\"a\":",
+        "{\"a\"",
+        "[1,",
+        "{\"a\":1,\"b\"}",
+        "{,}",
+        "[,1]",
+        "-",
+        "-a",
+        "01",
+        "[01]",
+        "1.",
+        "1.e5",
+        "1e",
+        "1e+",
+        "-0",
+        "0.5e-3",
+        "[-01]",
+        "{\"a\":01}",
+        "-01",
+        "1.5x",
+        "tru",
+        "nul",
+        "fals",
+        "trux",
+        "[nulL]",
+        "\"\\",
+        "\"\\x\"",
+        "\"\\u12\"",
+        "\"\\u12",
+        "\"\\u12g4\"",
+        "\"\\ud800\"",
+        "\"\\ud800\\u0041\"",
+        "\"\\udc00\"",
+        "\"\\ud800x\"",
+        "\"\\ud83d\\ude00\"",
+        "\"\\u00e9\"",
+        "\"\\uD800\\uDBFF\"",
+        "\"\\u",
+        "\"\\ud800\\",
+        "\"\\ud800\\u12",
+        "\"abc",
+        "\"a\u{1}b\"",
+        "\"\u{e9}\"",
+        "{\"k\u{7f}\":1}",
+    ] {
+        cases.push(("default", payload.to_string(), default));
+    }
+    for payload in [
+        format!("\"{}\"", "a".repeat(45)),
+        format!("\"{}\"", "\u{e9}".repeat(25)),
+        format!("\"{}\u{1}\"", "a".repeat(45)),
+        format!("\"{}", "a".repeat(45)),
+        format!("\"{}\\\"{}\"", "a".repeat(38), "b".repeat(10)),
+        format!("\"{}\\u00e9\"", "a".repeat(39)),
+        format!("\"{}\\ud83d\\ude00\"", "a".repeat(38)),
+        format!("\"{}\\x\"", "a".repeat(45)),
+        format!("{{\"{}\":1}}", "k".repeat(45)),
+    ] {
+        cases.push(("strings=40", payload, strings));
+    }
+    for payload in ["[[[1]]]", "{\"a\":{\"b\":{}}}", "[{\"a\":[]}]"] {
+        cases.push(("depth=2", payload.to_string(), depth));
+    }
+    for payload in [
+        "[1,2,3,4,5,6,7,8,9]",
+        "{\"a\":1,\"b\":2,\"c\":3,\"d\":4,\"e\":5,\"f\":6,\"g\":7}",
+        "[[1,2],[3,4],[5,6]]",
+    ] {
+        cases.push(("elements=8", payload.to_string(), elements));
+    }
+    for payload in ["[1,2,3]", "[[1],[2],[3]]"] {
+        cases.push(("tensor=2", payload.to_string(), tensor));
+        cases.push((
+            "tensor=2,elements=8",
+            payload.to_string(),
+            tensor_and_elements,
+        ));
+    }
+    let episode_tensor_record = "{\"type\":\"episode\",\"payload\":{\"reset\":{\"observation\":{\"shape\":[3],\"values\":[1,2,3]}}}}";
+    cases.push((
+        "tensor=2,elements=9",
+        episode_tensor_record.to_string(),
+        episode_tensor(9),
+    ));
+    cases.push((
+        "tensor=2,elements=10",
+        episode_tensor_record.to_string(),
+        episode_tensor(10),
+    ));
+    for payload in [
+        "{\"type\":\"episode\",\"payload\":{\"transitions\":[0,1]}}",
+        "{\"t\\u0079pe\":\"episode\",\"payload\":{\"transitions\":[0,1]}}",
+    ] {
+        cases.push(("transitions=1", payload.to_string(), transitions));
+    }
+    for payload in [
+        "{\"type\":\"episode\",\"payload\":[1]}",
+        "{\"type\":\"episode\",\"payload\":{\"reset\":[1]}}",
+        "{\"type\":\"metadata\",\"payload\":[1]}",
+    ] {
+        cases.push(("default", payload.to_string(), default));
+    }
+
+    cases
+        .into_iter()
+        .enumerate()
+        .map(|(index, (budget, payload, limits))| {
+            (format!("#{index} [{budget}] {payload:?}"), payload, limits)
+        })
+        .collect()
+}
+
+/// Records each golden payload's verdict as a single record and as line two
+/// of a stream, so the JSONL preflight scanner's error variants, messages,
+/// positions, and admission order stay pinned across refactors.
+#[test]
+fn jsonl_json_scanner_matches_its_golden_error_matrix() {
+    use gymnasium_core::dataset::JsonlTrajectoryRecord;
+    use std::io::Cursor;
+
+    let mut actual = String::new();
+    for (label, payload, limits) in json_scan_golden_cases() {
+        let record = match JsonlTrajectoryRecord::<i64, i64, f64>::parse_line_with_limits(
+            &payload, limits,
+        ) {
+            Ok(JsonlTrajectoryRecord::Metadata(_)) => "Ok(metadata)".to_string(),
+            Ok(JsonlTrajectoryRecord::Episode(_)) => "Ok(episode)".to_string(),
+            Err(error) => format!("Err({error:?})"),
+        };
+        let mut reader =
+            JsonlTrajectoryReader::new_with_limits(Cursor::new(format!("\n{payload}\n")), limits);
+        let stream = match reader.next_record::<i64, i64, f64>() {
+            Ok(Some((location, _))) => format!("Ok(line {})", location.line_number()),
+            Ok(None) => "Ok(end)".to_string(),
+            Err(error) => format!("Err({error:?})"),
+        };
+        actual.push_str(&format!(
+            "{label}\n  record: {record}\n  stream: {stream}\n"
+        ));
+    }
+    assert_eq!(
+        actual,
+        include_str!("fixtures/json_scan_golden_jsonl.txt"),
+        "JSONL JSON scanner golden matrix changed"
+    );
+}
+
+/// Minimal SHA-256 so serialized-byte regressions can be pinned by digest
+/// without a dev-dependency.
+fn sha256_hex(bytes: &[u8]) -> String {
+    const K: [u32; 64] = [
+        0x428a2f98, 0x71374491, 0xb5c0fbcf, 0xe9b5dba5, 0x3956c25b, 0x59f111f1, 0x923f82a4,
+        0xab1c5ed5, 0xd807aa98, 0x12835b01, 0x243185be, 0x550c7dc3, 0x72be5d74, 0x80deb1fe,
+        0x9bdc06a7, 0xc19bf174, 0xe49b69c1, 0xefbe4786, 0x0fc19dc6, 0x240ca1cc, 0x2de92c6f,
+        0x4a7484aa, 0x5cb0a9dc, 0x76f988da, 0x983e5152, 0xa831c66d, 0xb00327c8, 0xbf597fc7,
+        0xc6e00bf3, 0xd5a79147, 0x06ca6351, 0x14292967, 0x27b70a85, 0x2e1b2138, 0x4d2c6dfc,
+        0x53380d13, 0x650a7354, 0x766a0abb, 0x81c2c92e, 0x92722c85, 0xa2bfe8a1, 0xa81a664b,
+        0xc24b8b70, 0xc76c51a3, 0xd192e819, 0xd6990624, 0xf40e3585, 0x106aa070, 0x19a4c116,
+        0x1e376c08, 0x2748774c, 0x34b0bcb5, 0x391c0cb3, 0x4ed8aa4a, 0x5b9cca4f, 0x682e6ff3,
+        0x748f82ee, 0x78a5636f, 0x84c87814, 0x8cc70208, 0x90befffa, 0xa4506ceb, 0xbef9a3f7,
+        0xc67178f2,
+    ];
+    let mut state: [u32; 8] = [
+        0x6a09e667, 0xbb67ae85, 0x3c6ef372, 0xa54ff53a, 0x510e527f, 0x9b05688c, 0x1f83d9ab,
+        0x5be0cd19,
+    ];
+    let mut message = bytes.to_vec();
+    message.push(0x80);
+    while message.len() % 64 != 56 {
+        message.push(0);
+    }
+    message.extend_from_slice(&((bytes.len() as u64) * 8).to_be_bytes());
+    for block in message.chunks(64) {
+        let mut schedule = [0_u32; 64];
+        for (word, chunk) in schedule.iter_mut().zip(block.chunks(4)) {
+            *word = u32::from_be_bytes(chunk.try_into().unwrap());
+        }
+        for index in 16..64 {
+            let s0 = schedule[index - 15].rotate_right(7)
+                ^ schedule[index - 15].rotate_right(18)
+                ^ (schedule[index - 15] >> 3);
+            let s1 = schedule[index - 2].rotate_right(17)
+                ^ schedule[index - 2].rotate_right(19)
+                ^ (schedule[index - 2] >> 10);
+            schedule[index] = schedule[index - 16]
+                .wrapping_add(s0)
+                .wrapping_add(schedule[index - 7])
+                .wrapping_add(s1);
+        }
+        let [mut a, mut b, mut c, mut d, mut e, mut f, mut g, mut h] = state;
+        for index in 0..64 {
+            let s1 = e.rotate_right(6) ^ e.rotate_right(11) ^ e.rotate_right(25);
+            let choice = (e & f) ^ (!e & g);
+            let temp1 = h
+                .wrapping_add(s1)
+                .wrapping_add(choice)
+                .wrapping_add(K[index])
+                .wrapping_add(schedule[index]);
+            let s0 = a.rotate_right(2) ^ a.rotate_right(13) ^ a.rotate_right(22);
+            let majority = (a & b) ^ (a & c) ^ (b & c);
+            let temp2 = s0.wrapping_add(majority);
+            h = g;
+            g = f;
+            f = e;
+            e = d.wrapping_add(temp1);
+            d = c;
+            c = b;
+            b = a;
+            a = temp1.wrapping_add(temp2);
+        }
+        for (word, value) in state.iter_mut().zip([a, b, c, d, e, f, g, h]) {
+            *word = word.wrapping_add(value);
+        }
+    }
+    state.iter().map(|word| format!("{word:08x}")).collect()
+}
+
+/// The pinned vector recordings keep their exact JSONL and Arrow IPC bytes,
+/// both from in-memory writers and from the paired file publication path.
+#[test]
+fn pinned_vector_batches_keep_their_serialized_digests() {
+    assert_eq!(
+        sha256_hex(b"abc"),
+        "ba7816bf8f01cfea414140de5dae2223b00361a396177a9cb410ff61f20015ad"
+    );
+    let batches = pinned_vector_batches();
+
+    let mut jsonl = Vec::new();
+    {
+        let mut writer = JsonlTrajectoryWriter::new(&mut jsonl);
+        for batch in &batches {
+            writer.write_batch(batch).unwrap();
+        }
+        writer.finish().unwrap();
+    }
+    assert_eq!(sha256_hex(&jsonl), PINNED_JSONL_SHA256);
+
+    #[cfg(feature = "arrow")]
+    {
+        let mut arrow = Vec::new();
+        {
+            let mut writer = ArrowIpcTrajectoryWriter::new(&mut arrow, &batches[0]).unwrap();
+            for batch in &batches {
+                TrajectoryWriter::write_batch(&mut writer, batch).unwrap();
+            }
+            writer.finish().unwrap();
+        }
+        assert_eq!(sha256_hex(&arrow), PINNED_ARROW_SHA256);
+
+        for (index, batch) in batches.iter().enumerate() {
+            let jsonl_path = temp_path("gymnasium_dataset_pinned_digest", "jsonl");
+            let arrow_path = temp_path("gymnasium_dataset_pinned_digest", "arrow");
+            let published = batch
+                .write_jsonl_and_arrow(Some(&jsonl_path), Some(&arrow_path))
+                .unwrap();
+            assert_eq!(published, vec![jsonl_path.clone(), arrow_path.clone()]);
+            assert_eq!(
+                sha256_hex(&std::fs::read(&jsonl_path).unwrap()),
+                PINNED_PUBLISHED_SHA256[index].0,
+                "batch {index} JSONL"
+            );
+            assert_eq!(
+                sha256_hex(&std::fs::read(&arrow_path).unwrap()),
+                PINNED_PUBLISHED_SHA256[index].1,
+                "batch {index} Arrow"
+            );
+            std::fs::remove_file(jsonl_path).unwrap();
+            std::fs::remove_file(arrow_path).unwrap();
+        }
+    }
+}
+
+/// Digests captured from the serializers before the dataset module split; any
+/// change here is a wire-format change, not a refactor.
+const PINNED_JSONL_SHA256: &str =
+    "48b1ceefd8e4d3270c4c6a9c54f67d832af21683b3d05c15a07819901f6a1e66";
+#[cfg(feature = "arrow")]
+const PINNED_ARROW_SHA256: &str =
+    "3f82289b2b530e3bb6a070c994bdbc6f4cd1611d33009af68ee2e028eb07b23c";
+#[cfg(feature = "arrow")]
+const PINNED_PUBLISHED_SHA256: [(&str, &str); 2] = [
+    (
+        "a871b3172e5a771d3a122a17ff12d1a326ffc9fcdbec017ff4a296393e8b7d05",
+        "88cc962d888f68371684903df10d8cfdce9de75daf33cd7be73b42a77c6fd448",
+    ),
+    (
+        "9429e13262acfa2e6752a7082b68229d9fcee68421cf8d0d7f66fee2d7d3a1fd",
+        "458286936a7dd08cf682b77a95f7647fa5fdaa8f5a84d526c65cb2e35c71a897",
+    ),
+];

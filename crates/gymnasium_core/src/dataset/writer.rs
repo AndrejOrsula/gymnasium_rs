@@ -910,56 +910,97 @@ fn symlink_ancestor_error(path: &Path) -> GymnasiumError {
     ))
 }
 
-pub(crate) fn finish_buffered_writer<W>(
-    writer: &mut Option<BufWriter<W>>,
-    publisher: &mut Option<AtomicFilePublisher>,
-) -> GymnasiumResult<()>
-where
-    W: Write,
-{
-    let transactional = publisher.is_some();
-    let Some(mut writer) = writer.take() else {
-        return Err(GymnasiumError::ValueError(
-            "Trajectory writer was already finished; destination publication was unchanged"
-                .to_string(),
-        ));
-    };
-
-    if let Err(error) = writer.flush() {
-        drop(writer);
-        if let Some(publisher) = publisher.take() {
-            publisher.abort();
-        }
-        return Err(if transactional {
-            not_published_error("flush trajectory output", error)
-        } else {
-            GymnasiumError::IoError(error)
-        });
-    }
-    drop(writer);
-
-    if let Some(publisher) = publisher.take() {
-        publisher.publish()?;
-    }
-    Ok(())
+/// A format writer and, for file-backed output, the staged publication it
+/// feeds. The writer is dropped before the staged file is published or
+/// aborted. Direct (publisher-less) output returns its failures unchanged.
+pub(crate) struct Transaction<T> {
+    writer: Option<T>,
+    publisher: Option<AtomicFilePublisher>,
 }
 
-pub(crate) fn fail_transactional_writer<W>(
-    writer: &mut Option<BufWriter<W>>,
-    publisher: &mut Option<AtomicFilePublisher>,
-    error: GymnasiumError,
-) -> GymnasiumError
-where
-    W: Write,
-{
-    if publisher.is_none() {
-        return error;
+impl<T> Transaction<T> {
+    pub(crate) const fn new(writer: T, publisher: Option<AtomicFilePublisher>) -> Self {
+        Self {
+            writer: Some(writer),
+            publisher,
+        }
     }
-    drop(writer.take());
-    if let Some(publisher) = publisher.take() {
-        publisher.abort();
+
+    pub(crate) const fn is_transactional(&self) -> bool {
+        self.publisher.is_some()
     }
-    GymnasiumError::ValueError(format!("{error}; destination was not published"))
+
+    /// The open writer; `None` once finished, failed or closed.
+    pub(crate) const fn writer_mut(&mut self) -> Option<&mut T> {
+        self.writer.as_mut()
+    }
+
+    /// Closes the writer and returns it, leaving any staged publication
+    /// unpublished; a later [`Self::finish`] reports `already_finished`.
+    pub(crate) const fn take_writer(&mut self) -> Option<T> {
+        self.writer.take()
+    }
+
+    /// Runs `complete` on the writer, drops it, then publishes the staged
+    /// output. When `complete` fails the staged output is aborted and
+    /// `failure(error, transactional)` is returned.
+    pub(crate) fn finish<E>(
+        &mut self,
+        already_finished: &str,
+        complete: impl FnOnce(&mut T) -> Result<(), E>,
+        failure: impl FnOnce(E, bool) -> GymnasiumError,
+    ) -> GymnasiumResult<()> {
+        let transactional = self.is_transactional();
+        let Some(mut writer) = self.writer.take() else {
+            return Err(GymnasiumError::ValueError(already_finished.to_string()));
+        };
+
+        let result = complete(&mut writer);
+        drop(writer);
+
+        if let Err(error) = result {
+            if let Some(publisher) = self.publisher.take() {
+                publisher.abort();
+            }
+            return Err(failure(error, transactional));
+        }
+
+        if let Some(publisher) = self.publisher.take() {
+            publisher.publish()?;
+        }
+        Ok(())
+    }
+
+    /// Ends a transaction after a failed write: drops the writer, aborts the
+    /// staged output, and notes that the destination was not published.
+    /// Direct output keeps its writer and `error` unchanged.
+    pub(crate) fn fail(&mut self, error: GymnasiumError) -> GymnasiumError {
+        if !self.is_transactional() {
+            return error;
+        }
+        drop(self.writer.take());
+        if let Some(publisher) = self.publisher.take() {
+            publisher.abort();
+        }
+        GymnasiumError::ValueError(format!("{error}; destination was not published"))
+    }
+}
+
+impl<W: Write> Transaction<BufWriter<W>> {
+    /// [`Self::finish`] for a buffered stream: flushes, then publishes.
+    pub(crate) fn finish_buffered(&mut self) -> GymnasiumResult<()> {
+        self.finish(
+            "Trajectory writer was already finished; destination publication was unchanged",
+            Write::flush,
+            |error, transactional| {
+                if transactional {
+                    not_published_error("flush trajectory output", error)
+                } else {
+                    GymnasiumError::IoError(error)
+                }
+            },
+        )
+    }
 }
 
 /// Writes trajectory batches to a serialization format.

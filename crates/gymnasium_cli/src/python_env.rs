@@ -3,10 +3,8 @@ use gymnasium::{
 };
 
 use crate::{
-    CliResult,
-    cleanup::run_with_cleanup,
-    formatting::{escape_terminal_text, render_text_if_available, summarize_tensor},
-    pacing::{Pacer, frame_interval},
+    CliResult, cleanup::run_with_cleanup, formatting::escape_terminal_text,
+    rollout::print_random_rollout,
 };
 
 pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> {
@@ -95,15 +93,7 @@ pub(super) fn rollout(
     match gymnasium::PythonEnv::<f32>::new(cfg) {
         Ok(env) => run_with_cleanup(
             env,
-            |env| {
-                rollout_instance::<gymnasium::PythonEnv<f32>, f32>(
-                    env_id,
-                    steps,
-                    seed,
-                    &render_mode,
-                    env,
-                )
-            },
+            |env| print_random_rollout(env, env_id, steps, seed, &render_mode, None),
             Env::close,
         )?,
         Err(err) => match classify_integer_action_space_error(&err) {
@@ -116,15 +106,7 @@ pub(super) fn rollout(
                     })?;
                 run_with_cleanup(
                     env,
-                    |env| {
-                        rollout_instance::<gymnasium::PythonDiscreteActionEnv<f32>, f32>(
-                            env_id,
-                            steps,
-                            seed,
-                            &render_mode,
-                            env,
-                        )
-                    },
+                    |env| print_random_rollout(env, env_id, steps, seed, &render_mode, None),
                     Env::close,
                 )?;
             }
@@ -138,15 +120,7 @@ pub(super) fn rollout(
                 )?;
                 run_with_cleanup(
                     env,
-                    |env| {
-                        rollout_instance::<gymnasium::PythonMultiDiscreteActionEnv<f32>, f32>(
-                            env_id,
-                            steps,
-                            seed,
-                            &render_mode,
-                            env,
-                        )
-                    },
+                    |env| print_random_rollout(env, env_id, steps, seed, &render_mode, None),
                     Env::close,
                 )?;
             }
@@ -160,15 +134,7 @@ pub(super) fn rollout(
                 )?;
                 run_with_cleanup(
                     env,
-                    |env| {
-                        rollout_instance::<gymnasium::PythonMultiBinaryActionEnv<f32>, f32>(
-                            env_id,
-                            steps,
-                            seed,
-                            &render_mode,
-                            env,
-                        )
-                    },
+                    |env| print_random_rollout(env, env_id, steps, seed, &render_mode, None),
                     Env::close,
                 )?;
             }
@@ -176,53 +142,6 @@ pub(super) fn rollout(
         },
     }
 
-    Ok(())
-}
-
-fn rollout_instance<E, T>(
-    env_id: &str,
-    steps: u64,
-    seed: u64,
-    render_mode: &RenderMode,
-    env: &mut E,
-) -> CliResult<()>
-where
-    E: Env<DType = T, RewardType = f32, Config = gymnasium::PythonEnvConfig>,
-    E::ActionSpace: SpaceSampleUniform<E::ActionDType, E::ActionTensorLike>,
-    T: gymnasium::DType + std::fmt::Debug,
-{
-    use rand::SeedableRng;
-
-    let mut rng = rand::rngs::StdRng::seed_from_u64(seed);
-    let frame_interval = frame_interval(env.render_fps(), render_mode);
-    let mut pacer = Pacer::new(frame_interval);
-
-    let reset = env.reset()?;
-    println!("env_id: {}", escape_terminal_text(env_id));
-    println!(
-        "reset: {}",
-        summarize_tensor::<T, E::TensorLike>(&reset.observation,)
-    );
-    render_text_if_available(env)?;
-    pacer.pace();
-
-    for step_index in 1..=steps {
-        let action = env.action_space().sample(&mut rng)?;
-        let step = env.step(action)?;
-        println!(
-            "step={step_index} reward={} terminated={} truncated={} observation={}",
-            step.reward,
-            step.terminated,
-            step.truncated,
-            summarize_tensor::<T, E::TensorLike>(&step.observation,)
-        );
-        render_text_if_available(env)?;
-        pacer.pace();
-
-        if step.terminated || step.truncated {
-            break;
-        }
-    }
     Ok(())
 }
 

@@ -223,12 +223,10 @@ where
 }
 
 fn num_elements(shape: &[usize]) -> Result<usize> {
-    shape.iter().try_fold(1_usize, |num_elements, dim| {
-        num_elements.checked_mul(*dim).ok_or_else(|| {
-            GymnasiumError::SpaceError(format!(
-                "MultiDiscrete space shape element count overflows usize ({shape:?})"
-            ))
-        })
+    crate::space::checked_element_count(shape).ok_or_else(|| {
+        GymnasiumError::SpaceError(format!(
+            "MultiDiscrete space shape element count overflows usize ({shape:?})"
+        ))
     })
 }
 

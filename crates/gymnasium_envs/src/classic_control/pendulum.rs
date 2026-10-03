@@ -1,12 +1,13 @@
 use std::{f64::consts::PI, time::Duration};
 
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
-    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn, space::BoxSpace,
+    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
+    RenderOutput, ResetOptions, ResetReturn, StepReturn, space::BoxSpace,
 };
 use rand::{RngExt, rngs::StdRng};
 
-use super::pendulum_params::{PENDULUM_PARAM_SCHEMA, PendulumParams};
+use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
+use super::pendulum_params::PendulumParams;
 use super::{
     ContinuousAction, Observation, continuous_action, extract_continuous_action, finish_spec,
     impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
@@ -15,27 +16,6 @@ use super::{
 
 pub const PENDULUM_ID: &str = "rs/classic_control/pendulum";
 
-/// Decode a reset-option `initial_state` list into a Pendulum state.
-fn pendulum_state_from_values(values: &[f64]) -> GymnasiumResult<PendulumState> {
-    let [theta, thetadot] = values else {
-        return Err(GymnasiumError::ValueError(format!(
-            "Pendulum initial_state needs exactly 2 values [theta, thetadot], got {}",
-            values.len()
-        )));
-    };
-    Ok(PendulumState::new(*theta, *thetadot))
-}
-
-/// Validate a state against the same rules construction applies.
-fn validate_pendulum_state(state: &PendulumState, max_speed: f64) -> GymnasiumResult<()> {
-    validate_finite_config("Pendulum", "initial_state theta", state.theta)?;
-    validate_state_field(
-        "Pendulum",
-        "thetadot",
-        state.thetadot,
-        -max_speed..=max_speed,
-    )
-}
 pub const PENDULUM_MAX_EPISODE_STEPS: u64 = 200;
 
 /// Internal Pendulum state: the joint angle and its angular velocity.
@@ -65,6 +45,30 @@ impl PendulumState {
     pub fn observation(self) -> GymnasiumResult<Observation> {
         let (sin_theta, cos_theta) = super::separate_sin_cos(self.theta);
         observation([cos_theta, sin_theta, self.thetadot])
+    }
+}
+
+impl ClassicState for PendulumState {
+    type Params = PendulumParams;
+    const ENV_NAME: &'static str = "Pendulum";
+    const FIELD_NAMES: &'static [&'static str] = &["theta", "thetadot"];
+
+    fn from_fields(values: &[f64]) -> Option<Self> {
+        let [theta, thetadot] = values else {
+            return None;
+        };
+        Some(Self::new(*theta, *thetadot))
+    }
+
+    fn validate(&self, params: &PendulumParams) -> GymnasiumResult<()> {
+        let max_speed = params.max_speed;
+        validate_finite_config("Pendulum", "initial_state theta", self.theta)?;
+        validate_state_field(
+            "Pendulum",
+            "thetadot",
+            self.thetadot,
+            -max_speed..=max_speed,
+        )
     }
 }
 
@@ -191,33 +195,16 @@ impl PendulumEnv {
     ) -> GymnasiumResult<ResetReturn<Self>> {
         let state = match pinned {
             Some(state) => {
-                validate_pendulum_state(&state, self.cfg.params.max_speed)?;
+                state.validate(&self.cfg.params)?;
                 state
             }
             None => self.reset_state(),
         };
         self.state = Some(state);
 
-        // Provenance is emitted only for what actually differs from the schema defaults, so a
-        // default run records exactly what it recorded before parameters existed.
-        let mut info = Info::new();
-        let non_default = self.cfg.params.to_non_default_map();
-        if !non_default.is_empty() {
-            info.insert(
-                gymnasium_core::PARAMS_KEY,
-                gymnasium_core::InfoValue::Map(non_default),
-            );
-        }
-        if let Some(tag) = tag {
-            info.insert(
-                gymnasium_core::TAG_KEY,
-                gymnasium_core::InfoValue::String(tag.to_string()),
-            );
-        }
-
         Ok(ResetReturn {
             observation: state.observation()?,
-            info,
+            info: reset_info(&self.cfg.params, tag),
         })
     }
 
@@ -258,11 +245,7 @@ impl Env for PendulumEnv {
         Self: Sized,
     {
         validate_finite_config("Pendulum", "gravity", cfg.params.gravity)?;
-        PENDULUM_PARAM_SCHEMA.check_values(&cfg.params.to_values())?;
-        cfg.params.validate()?;
-        if let Some(state) = cfg.initial_state {
-            validate_pendulum_state(&state, cfg.params.max_speed)?;
-        }
+        validate_params_and_state(&cfg.params, cfg.initial_state)?;
         let params = cfg.params;
 
         Ok(Self {
@@ -355,26 +338,9 @@ impl Env for PendulumEnv {
         Self: Sized,
     {
         // Decode and validate the whole candidate before reseeding or publishing parameters.
-        let request = options.native_scalar_reset()?;
-        let mut params = self.cfg.params;
-        if let Some(map) = request.params {
-            params.apply_map(map, true)?;
-        }
-
-        let pinned = match &request.initial_state {
-            Some(values) => Some(pendulum_state_from_values(values)?),
-            None => None,
-        };
-        self.validate_reset_candidate(&params, request.initial_state.as_deref())?;
-
-        if let Some(seed) = request.seed {
-            self.rng = seeded_rng(Some(seed));
-        }
-        if request.params.is_some() {
-            // Validated above with the candidate, against these same current parameters.
-            self.cfg.params = params;
-        }
-        self.reset_core_with(pinned, request.tag)
+        let (pinned, tag) = decode_reset_request::<Self, PendulumState>(self, &options)?
+            .commit(&mut self.rng, &mut self.cfg.params);
+        self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -418,11 +384,7 @@ impl ParameterizedEnv for PendulumEnv {
         initial_state: Option<&[f64]>,
     ) -> GymnasiumResult<()> {
         self.validate_params(params)?;
-        let Some(values) = initial_state else {
-            return Ok(());
-        };
-        let state = pendulum_state_from_values(values)?;
-        validate_pendulum_state(&state, params.max_speed)
+        PendulumState::validate_values(initial_state, params)
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {

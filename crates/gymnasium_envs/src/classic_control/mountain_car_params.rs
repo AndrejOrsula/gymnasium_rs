@@ -211,15 +211,15 @@ impl EnvParams for MountainCarParams {
 
     fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
         Ok(Self {
-            force: values[0],
-            gravity: values[1],
-            goal_position: values[2],
-            goal_velocity: values[3],
-            reset_low: values[4],
-            reset_high: values[5],
-            min_position: values[6],
-            max_position: values[7],
-            max_speed: values[8],
+            force: values[IDX_FORCE],
+            gravity: values[IDX_GRAVITY],
+            goal_position: values[IDX_GOAL_POSITION],
+            goal_velocity: values[IDX_GOAL_VELOCITY],
+            reset_low: values[IDX_RESET_LOW],
+            reset_high: values[IDX_RESET_HIGH],
+            min_position: values[IDX_MIN_POSITION],
+            max_position: values[IDX_MAX_POSITION],
+            max_speed: values[IDX_MAX_SPEED],
         })
     }
 
@@ -263,12 +263,21 @@ impl EnvParams for MountainCarParams {
 mod tests {
     use super::*;
 
-    #[test]
-    fn schema_is_well_formed() {
-        MOUNTAIN_CAR_PARAM_SCHEMA
-            .validate_schema()
-            .expect("MountainCar schema is well formed");
-    }
+    super::super::contract::params_contract_tests!(
+        MountainCarParams,
+        "MountainCar",
+        index_table: [
+            (IDX_FORCE, "force"),
+            (IDX_GRAVITY, "gravity"),
+            (IDX_GOAL_POSITION, "goal_position"),
+            (IDX_GOAL_VELOCITY, "goal_velocity"),
+            (IDX_RESET_LOW, "reset_low"),
+            (IDX_RESET_HIGH, "reset_high"),
+            (IDX_MIN_POSITION, "min_position"),
+            (IDX_MAX_POSITION, "max_position"),
+            (IDX_MAX_SPEED, "max_speed"),
+        ],
+    );
 
     #[test]
     fn defaults_match_the_gymnasium_reference_values() {
@@ -310,24 +319,5 @@ mod tests {
             error.contains("goal_position") && error.contains("unreachable"),
             "{error}"
         );
-    }
-
-    #[test]
-    fn every_corner_of_the_default_randomization_box_is_valid() {
-        let schema = MountainCarParams::schema();
-        let low: Vec<f64> = schema
-            .fields()
-            .iter()
-            .map(|field| field.default_range.0)
-            .collect();
-        let high: Vec<f64> = schema
-            .fields()
-            .iter()
-            .map(|field| field.default_range.1)
-            .collect();
-        for corner in [low, high] {
-            MountainCarParams::from_values_checked(&corner)
-                .expect("every corner of the default randomization box must be valid");
-        }
     }
 }

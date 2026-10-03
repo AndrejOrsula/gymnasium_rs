@@ -1,0 +1,449 @@
+//! The scalar wrapper stack: one inner [`Env`] threaded through an ordered list of [`Wrapper`]s.
+
+use std::borrow::Cow;
+
+use super::{Wrapper, lifecycle::StackLifecycle};
+use crate::{
+    EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
+    env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn},
+    utils::error::{catch_provider_call, environment_operation_error, reports_unchanged},
+};
+
+/// Implementation of a wrapped [`Env`] with ordered sequence of [`Wrapper`] instances.
+pub struct WrappedEnv<E: Env> {
+    /// Inner [`Env`] instance.
+    env: E,
+    /// Ordered collection of [`Wrapper`] instances that are applied in sequence.
+    wrappers: Vec<Box<dyn Wrapper<E>>>,
+    action_space: E::ActionSpace,
+    observation_space: E::ObservationSpace,
+    lifecycle: StackLifecycle,
+}
+
+impl<E: Env> WrappedEnv<E> {
+    /// Create a new [`WrappedEnv`] around the given [`Env`] instance. The [`WrappedEnv`] is
+    /// initialized with no [`Wrapper`] instances.
+    ///
+    /// # Arguments
+    ///
+    /// * `env` - The [`Env`] instance to wrap.
+    ///
+    /// # Returns
+    ///
+    /// * The newly created [`WrappedEnv`] instance.
+    pub fn new(env: E) -> Self {
+        let action_space = env.action_space().clone();
+        let observation_space = env.observation_space().clone();
+        Self {
+            env,
+            wrappers: Vec::new(),
+            action_space,
+            observation_space,
+            lifecycle: StackLifecycle::new(0),
+        }
+    }
+
+    /// Borrows the inner environment without bypassing wrapper lifecycle calls.
+    #[must_use]
+    pub const fn inner(&self) -> &E {
+        &self.env
+    }
+
+    /// Consumes this wrapper stack and returns the inner environment.
+    #[must_use]
+    pub fn into_inner(self) -> E {
+        self.env
+    }
+
+    /// Returns the last known provider mutation disposition.
+    ///
+    /// A failed step/reset/render hook or inner call makes the provider state unknown until a
+    /// reset succeeds. A close attempt is terminal and reports [`MutationDisposition::Closed`].
+    #[must_use]
+    pub const fn disposition(&self) -> MutationDisposition {
+        self.lifecycle.disposition()
+    }
+
+    fn try_add_wrapper_inner(&mut self, wrapper: impl Wrapper<E> + 'static) -> Result<()> {
+        if self.lifecycle.close_started() {
+            return Err(GymnasiumError::EnvLifecycleError(
+                "add_wrapper called after close".to_string(),
+            ));
+        }
+        if !matches!(self.lifecycle.disposition(), MutationDisposition::Unchanged) {
+            return Err(GymnasiumError::EnvLifecycleError(
+                "add_wrapper called while wrapped provider state is unknown; call reset first"
+                    .to_string(),
+            ));
+        }
+        self.action_space = wrapper
+            .action_space(&self.env, Cow::Borrowed(&self.action_space))
+            .into_owned();
+        self.observation_space = wrapper
+            .observation_space(&self.env, Cow::Borrowed(&self.observation_space))
+            .into_owned();
+        self.lifecycle.add_wrapper();
+        self.wrappers.push(Box::new(wrapper));
+        Ok(())
+    }
+
+    /// Fallibly add one wrapper, refusing mutation after close or an unknown provider failure.
+    pub fn try_add_wrapper(&mut self, wrapper: impl Wrapper<E> + 'static) -> Result<()> {
+        self.try_add_wrapper_inner(wrapper)
+    }
+
+    /// Add a single [`Wrapper`] instance to the end of the sequence of wrappers.
+    ///
+    /// Space overrides are evaluated once when the wrapper is added. Implementations
+    /// must therefore derive them from immutable wrapper configuration, not runtime
+    /// state changed by lifecycle hooks.
+    ///
+    /// # Panics
+    ///
+    /// Panics if close has started or a prior lifecycle operation left the provider state
+    /// unknown. Use [`Self::try_add_wrapper`] when the failure must be handled as a result.
+    pub fn add_wrapper(&mut self, wrapper: impl Wrapper<E> + 'static) {
+        self.try_add_wrapper(wrapper)
+            .expect("WrappedEnv::add_wrapper called on a closed or unknown provider");
+    }
+
+    /// Add multiple [`Wrapper`] instances to the end of the sequence of wrappers.
+    pub fn add_wrappers(&mut self, wrappers: Vec<impl Wrapper<E> + 'static>) {
+        for wrapper in wrappers {
+            self.add_wrapper(wrapper);
+        }
+    }
+
+    /// Add a single [`Wrapper`] instance to the end of the sequence of wrappers. Chainable.
+    pub fn with_wrapper(mut self, wrapper: impl Wrapper<E> + 'static) -> Self {
+        self.add_wrapper(wrapper);
+        self
+    }
+
+    /// Add multiple [`Wrapper`] instances to the end of the sequence of wrappers. Chainable.
+    pub fn with_wrappers(mut self, wrappers: Vec<impl Wrapper<E> + 'static>) -> Self {
+        self.add_wrappers(wrappers);
+        self
+    }
+
+    /// Returns the authoritative observation space after applying every wrapper override.
+    pub fn observation_space(&self) -> &E::ObservationSpace {
+        &self.observation_space
+    }
+
+    /// Returns the authoritative action space after applying every wrapper override.
+    pub fn action_space(&self) -> &E::ActionSpace {
+        &self.action_space
+    }
+
+    /// Wrapper for [`Env::step()`] that applies all [`Wrapper`] instances in sequence.
+    pub fn step(&mut self, action: E::ActionTensorLike) -> Result<StepReturn<E>> {
+        self.lifecycle.ensure(EnvironmentOperation::Step)?;
+        let mut inner_refused = false;
+        match catch_provider_call(EnvironmentOperation::Step, || {
+            self.step_inner(action, &mut inner_refused)
+        }) {
+            Ok(step_return) => Ok(step_return),
+            // The environment refused the step and says nothing changed; the pre-step hooks only
+            // validate, so the stack is as healthy as before.
+            Err(source) if inner_refused => Err(source),
+            Err(source) => self.lifecycle.fail(EnvironmentOperation::Step, source),
+        }
+    }
+
+    fn step_inner(
+        &mut self,
+        mut action: E::ActionTensorLike,
+        inner_refused: &mut bool,
+    ) -> Result<StepReturn<E>> {
+        // The last-added wrapper faces the caller: its action space is the one published, so the
+        // action passes through the wrappers from the outermost inward, as nested Gymnasium
+        // wrappers would transform it. Outputs then travel back out from the innermost.
+        for wrapper in self.wrappers.iter_mut().rev() {
+            wrapper.wrap_action(&self.env, &mut action)?;
+            wrapper.pre_step(&self.env)?;
+        }
+
+        let mut step_return = self.env.step(action).inspect_err(|error| {
+            *inner_refused = reports_unchanged(error);
+        })?;
+
+        for wrapper in &mut self.wrappers {
+            wrapper.post_step(&self.env)?;
+            wrapper.wrap_step_return(&self.env, &mut step_return)?;
+            wrapper.wrap_observation(&self.env, &mut step_return.observation)?;
+            wrapper.wrap_reward(&self.env, &mut step_return.reward)?;
+            wrapper.wrap_info(&self.env, &mut step_return.info)?;
+        }
+
+        Ok(step_return)
+    }
+
+    /// Wrapper for [`Env::reset()`] that applies all [`Wrapper`] instances in sequence.
+    pub fn reset(&mut self) -> Result<ResetReturn<E>> {
+        self.lifecycle.ensure(EnvironmentOperation::Reset)?;
+        let mut inner_reset_completed = false;
+        match catch_provider_call(EnvironmentOperation::Reset, || {
+            self.reset_inner(None, &mut inner_reset_completed)
+        }) {
+            Ok(reset_return) => {
+                self.lifecycle.reset_succeeded();
+                Ok(reset_return)
+            }
+            Err(source) => self.lifecycle.fail_reset(source, inner_reset_completed),
+        }
+    }
+
+    fn reset_inner(
+        &mut self,
+        options: Option<ResetOptions>,
+        inner_reset_completed: &mut bool,
+    ) -> Result<ResetReturn<E>> {
+        for wrapper in &mut self.wrappers {
+            wrapper.pre_reset(&self.env)?;
+        }
+
+        let mut reset_return = match options {
+            Some(options) => self.env.reset_with(options)?,
+            None => self.env.reset()?,
+        };
+        *inner_reset_completed = true;
+
+        for wrapper in &mut self.wrappers {
+            wrapper.post_reset(&self.env)?;
+            wrapper.wrap_reset_return(&self.env, &mut reset_return)?;
+            wrapper.wrap_observation(&self.env, &mut reset_return.observation)?;
+            wrapper.wrap_info(&self.env, &mut reset_return.info)?;
+        }
+
+        Ok(reset_return)
+    }
+
+    /// Wrapper for [`Env::reset_with()`] that applies all [`Wrapper`] instances in sequence,
+    /// forwarding `options` to the inner [`Env`] instead of dropping them.
+    pub fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<E>> {
+        self.lifecycle.ensure(EnvironmentOperation::Reset)?;
+        let mut inner_reset_completed = false;
+        match catch_provider_call(EnvironmentOperation::Reset, || {
+            self.reset_inner(Some(options), &mut inner_reset_completed)
+        }) {
+            Ok(reset_return) => {
+                self.lifecycle.reset_succeeded();
+                Ok(reset_return)
+            }
+            Err(source) => self.lifecycle.fail_reset(source, inner_reset_completed),
+        }
+    }
+
+    /// Wrapper for [`Env::render()`] that applies all [`Wrapper`] instances in sequence.
+    pub fn render(&mut self) -> Result<RenderOutput> {
+        self.lifecycle.ensure(EnvironmentOperation::Render)?;
+        match catch_provider_call(EnvironmentOperation::Render, || self.render_inner()) {
+            Ok(render_output) => Ok(render_output),
+            Err(source) => self.lifecycle.fail(EnvironmentOperation::Render, source),
+        }
+    }
+
+    fn render_inner(&mut self) -> Result<RenderOutput> {
+        for wrapper in &mut self.wrappers {
+            wrapper.pre_render(&self.env)?;
+        }
+
+        let mut render_output = self.env.render()?;
+
+        for wrapper in &mut self.wrappers {
+            wrapper.post_render(&self.env)?;
+            wrapper.wrap_render_output(&self.env, &mut render_output)?;
+        }
+
+        Ok(render_output)
+    }
+
+    /// Wrapper for [`Env::close()`] that applies all [`Wrapper`] instances in sequence.
+    pub fn close(&mut self) -> Result<()> {
+        // Every push registers its close stages, so no wrapper can be skipped below.
+        debug_assert_eq!(self.wrappers.len(), self.lifecycle.wrapper_count());
+        let mut stack = (&mut self.wrappers, &mut self.env);
+        self.lifecycle.run_close(
+            &mut stack,
+            |(wrappers, env), wrapper_index| wrappers[wrapper_index].pre_close(env),
+            |(_, env)| env.close(),
+            |(wrappers, env), wrapper_index| wrappers[wrapper_index].post_close(env),
+        )
+    }
+}
+
+impl<E: Env> Env for WrappedEnv<E> {
+    type DType = E::DType;
+    type TensorLike = E::TensorLike;
+    type ActionDType = E::ActionDType;
+    type ActionTensorLike = E::ActionTensorLike;
+    type Config = E::Config;
+    type ActionSpace = E::ActionSpace;
+    type ObservationSpace = E::ObservationSpace;
+    type RewardType = E::RewardType;
+    type InfoType = E::InfoType;
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        &self.action_space
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        &self.observation_space
+    }
+
+    fn new(cfg: Self::Config) -> Result<Self>
+    where
+        Self: Sized,
+    {
+        Ok(Self::new(E::new(cfg)?))
+    }
+
+    fn step(&mut self, action: Self::ActionTensorLike) -> Result<StepReturn<Self>>
+    where
+        Self: Sized,
+    {
+        let step = WrappedEnv::step(self, action)?;
+        Ok(StepReturn {
+            observation: step.observation,
+            reward: step.reward,
+            terminated: step.terminated,
+            truncated: step.truncated,
+            info: step.info,
+        })
+    }
+
+    fn reset(&mut self) -> Result<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        let reset = WrappedEnv::reset(self)?;
+        Ok(ResetReturn {
+            observation: reset.observation,
+            info: reset.info,
+        })
+    }
+
+    fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<Self>>
+    where
+        Self: Sized,
+    {
+        let reset = WrappedEnv::reset_with(self, options)?;
+        Ok(ResetReturn {
+            observation: reset.observation,
+            info: reset.info,
+        })
+    }
+
+    fn preflight_reset_with(&self, options: &ResetOptions) -> Result<()> {
+        self.lifecycle.ensure(EnvironmentOperation::Reset)?;
+        self.env.preflight_reset_with(options)
+    }
+
+    fn render(&mut self) -> Result<RenderOutput> {
+        WrappedEnv::render(self)
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        self.env.render_fps()
+    }
+
+    fn close(&mut self) -> Result<()> {
+        WrappedEnv::close(self)
+    }
+}
+
+impl<E: Env + crate::ParameterizedEnv> WrappedEnv<E> {
+    /// Install `params` under the wrapper lifecycle.
+    ///
+    /// A write is refused after close. While the provider state is unknown it is still accepted,
+    /// like a reset: a write only stages the parameters the recovering reset will use, and
+    /// [`crate::VectorDomainRandomization`] installs a level before the worker reset that
+    /// recovers it. A candidate the environment refuses to validate reports
+    /// [`MutationDisposition::Unchanged`]; a failure while installing a validated candidate leaves
+    /// the provider state unknown until a reset succeeds.
+    fn set_params_checked(&mut self, params: impl FnOnce(&E) -> Result<E::Params>) -> Result<()> {
+        self.lifecycle
+            .ensure_not_closed(EnvironmentOperation::SetParams)?;
+        let params = catch_provider_call(EnvironmentOperation::SetParams, || params(&self.env))
+            .and_then(|params| {
+                catch_provider_call(EnvironmentOperation::SetParams, || {
+                    self.env.validate_params(&params)
+                })
+                .map(|()| params)
+            })
+            .map_err(|source| {
+                if reports_unchanged(&source) {
+                    source
+                } else {
+                    environment_operation_error(
+                        EnvironmentOperation::SetParams,
+                        MutationDisposition::Unchanged,
+                        source,
+                    )
+                }
+            })?;
+        match catch_provider_call(EnvironmentOperation::SetParams, || {
+            self.env.set_params(params)
+        }) {
+            Ok(()) => Ok(()),
+            Err(source) if reports_unchanged(&source) => Err(source),
+            Err(source) => self.lifecycle.fail(EnvironmentOperation::SetParams, source),
+        }
+    }
+}
+
+/// Parameters pass through a wrapper stack.
+///
+/// A wrapper changes what an environment's transitions look like, not which environment it is, so
+/// a randomizer or a level driver holding a wrapped environment reaches the same parameters it
+/// would reach unwrapped. Wrappers that need to observe parameter changes do so by reading them,
+/// not by intercepting the write. Writes still follow the wrapper lifecycle: they are refused
+/// after close (and accepted while the provider state is unknown, to stage the recovering
+/// reset), and a refused candidate reports [`MutationDisposition::Unchanged`].
+impl<E: Env + crate::ParameterizedEnv> crate::ParameterizedEnv for WrappedEnv<E> {
+    type Params = E::Params;
+
+    fn params(&self) -> &Self::Params {
+        self.env.params()
+    }
+
+    fn validate_params(&self, params: &Self::Params) -> crate::Result<()> {
+        self.env.validate_params(params)
+    }
+
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        initial_state: Option<&[f64]>,
+    ) -> crate::Result<()> {
+        self.env.validate_reset_candidate(params, initial_state)
+    }
+
+    fn set_params(&mut self, params: Self::Params) -> crate::utils::result::GymnasiumResult<()> {
+        self.set_params_checked(|_| Ok(params))
+    }
+
+    fn set_params_map(
+        &mut self,
+        map: &std::collections::BTreeMap<String, crate::InfoValue>,
+    ) -> Result<()> {
+        use crate::EnvParams as _;
+
+        self.set_params_checked(|env| {
+            let mut params = env.params().clone();
+            params.apply_map(map, true)?;
+            Ok(params)
+        })
+    }
+
+    fn set_params_text(&mut self, text: &str) -> Result<()> {
+        use crate::EnvParams as _;
+
+        self.set_params_checked(|env| {
+            let mut params = env.params().clone();
+            params.apply_text(text, true)?;
+            Ok(params)
+        })
+    }
+}

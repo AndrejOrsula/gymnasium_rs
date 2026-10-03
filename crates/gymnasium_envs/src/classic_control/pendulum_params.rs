@@ -27,6 +27,8 @@ use gymnasium_core::{
     ParamSchema, Scale,
 };
 
+use super::contract::MAGNITUDE_MAX;
+
 /// Gymnasium-parity defaults, kept as named constants so the schema and the struct cannot drift.
 pub(crate) const DEFAULT_DT: f64 = 0.05;
 pub(crate) const DEFAULT_MASS: f64 = 1.0;
@@ -36,14 +38,6 @@ pub(crate) const DEFAULT_MAX_SPEED: f64 = 8.0;
 pub(crate) const DEFAULT_MAX_TORQUE: f32 = 2.0;
 pub(crate) const DEFAULT_RESET_THETA_BOUND: f64 = PI;
 pub(crate) const DEFAULT_RESET_THETADOT_BOUND: f64 = 1.0;
-
-/// Hard domain shared by the physics magnitudes.
-///
-/// The bound is wide rather than physical on purpose: an environment-design loop is allowed to
-/// ask for a pendulum nobody would build, and the schema's job is to reject values that are not
-/// numbers, not values that are unusual. It is finite because an optimiser needs a finite range
-/// to search and because a non-finite parameter would silently poison every later step.
-const MAGNITUDE_MAX: f64 = 1.0e6;
 
 /// Pendulum's parameters.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -234,14 +228,14 @@ impl EnvParams for PendulumParams {
 
     fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
         Ok(Self {
-            gravity: values[0],
-            mass: values[1],
-            length: values[2],
-            reset_theta_bound: values[3],
-            reset_thetadot_bound: values[4],
-            dt: values[5],
-            max_speed: values[6],
-            max_torque: values[7],
+            gravity: values[IDX_GRAVITY],
+            mass: values[IDX_MASS],
+            length: values[IDX_LENGTH],
+            reset_theta_bound: values[IDX_RESET_THETA_BOUND],
+            reset_thetadot_bound: values[IDX_RESET_THETADOT_BOUND],
+            dt: values[IDX_DT],
+            max_speed: values[IDX_MAX_SPEED],
+            max_torque: values[IDX_MAX_TORQUE],
         })
     }
 
@@ -279,12 +273,21 @@ impl PendulumParams {
 mod tests {
     use super::*;
 
-    #[test]
-    fn schema_is_well_formed() {
-        PENDULUM_PARAM_SCHEMA
-            .validate_schema()
-            .expect("Pendulum schema is well formed");
-    }
+    super::super::contract::params_contract_tests!(
+        PendulumParams,
+        "Pendulum",
+        index_table: [
+            (IDX_GRAVITY, "gravity"),
+            (IDX_MASS, "mass"),
+            (IDX_LENGTH, "length"),
+            (IDX_RESET_THETA_BOUND, "reset_theta_bound"),
+            (IDX_RESET_THETADOT_BOUND, "reset_thetadot_bound"),
+            (IDX_DT, "dt"),
+            (IDX_MAX_SPEED, "max_speed"),
+            (IDX_MAX_TORQUE, "max_torque"),
+        ],
+        count: PENDULUM_PARAM_COUNT,
+    );
 
     /// The defaults are pinned as literals, not derived from the struct, so a change to either
     /// side of the owner has to be made deliberately in both.
@@ -330,27 +333,6 @@ mod tests {
         }
     }
 
-    /// The resident kernel indexes the device buffer by these constants, so a reordering of the
-    /// schema that left them alone would silently feed the kernel the wrong field.
-    #[test]
-    fn the_index_table_matches_the_schema_declaration_order() {
-        let expected = [
-            (IDX_GRAVITY, "gravity"),
-            (IDX_MASS, "mass"),
-            (IDX_LENGTH, "length"),
-            (IDX_RESET_THETA_BOUND, "reset_theta_bound"),
-            (IDX_RESET_THETADOT_BOUND, "reset_thetadot_bound"),
-            (IDX_DT, "dt"),
-            (IDX_MAX_SPEED, "max_speed"),
-            (IDX_MAX_TORQUE, "max_torque"),
-        ];
-        assert_eq!(PENDULUM_PARAM_SCHEMA.fields().len(), PENDULUM_PARAM_COUNT);
-        for (index, name) in expected {
-            assert_eq!(PENDULUM_PARAM_SCHEMA.fields()[index].name, name);
-            assert_eq!(PENDULUM_PARAM_SCHEMA.index_of(name), Some(index));
-        }
-    }
-
     /// The exact `f32` values the resident kernel used to bake as literals. If a default moves,
     /// this fails before any GPU agreement test does, and says which number moved.
     #[test]
@@ -383,22 +365,5 @@ mod tests {
         params.reset_thetadot_bound = 9.0;
         assert!(params.validate().is_err());
         assert!(PendulumParams::from_values_checked(&params.to_values()).is_err());
-    }
-
-    #[test]
-    fn every_corner_of_the_default_randomization_box_is_valid() {
-        // A sampler told to draw from the declared default ranges must never produce a level the
-        // environment then refuses; that would make randomization silently lossy.
-        let schema = PendulumParams::schema();
-        let mut low = Vec::new();
-        let mut high = Vec::new();
-        for field in schema.fields() {
-            low.push(field.default_range.0);
-            high.push(field.default_range.1);
-        }
-        for corner in [low, high] {
-            PendulumParams::from_values_checked(&corner)
-                .expect("every corner of the default randomization box must be valid");
-        }
     }
 }

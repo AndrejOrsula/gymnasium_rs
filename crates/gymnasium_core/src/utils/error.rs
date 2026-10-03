@@ -21,6 +21,29 @@ where
     }
 }
 
+/// Wrap `source` as a failed scalar environment `operation` that left the provider in
+/// `disposition`.
+pub(crate) fn environment_operation_error(
+    operation: EnvironmentOperation,
+    disposition: MutationDisposition,
+    source: GymnasiumError,
+) -> GymnasiumError {
+    GymnasiumError::EnvironmentOperationError {
+        operation,
+        disposition,
+        source: Box::new(source),
+    }
+}
+
+/// Wrap `source` as a failed scalar environment `operation` after which nothing is known about the
+/// provider's state.
+pub(crate) fn provider_unknown(
+    operation: EnvironmentOperation,
+    source: GymnasiumError,
+) -> GymnasiumError {
+    environment_operation_error(operation, MutationDisposition::ProviderUnknown, source)
+}
+
 /// Whether `error` is a typed refusal reporting that nothing changed.
 ///
 /// A wrapper that receives one from the environment it wraps passes it through and stays usable:

@@ -91,31 +91,15 @@
 
 use std::borrow::Cow;
 
-use super::{CloseState, close_already_attempted, finish_close};
+use super::lifecycle::StackLifecycle;
 use crate::{
     EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
     env::{
         RenderOutput, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
         VectorResetReturn, VectorStepReturn,
     },
-    utils::error::{catch_provider_call, reports_unchanged},
+    utils::error::{catch_provider_call, environment_operation_error, reports_unchanged},
 };
-
-fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {
-    environment_operation_error(operation, MutationDisposition::ProviderUnknown, source)
-}
-
-fn environment_operation_error(
-    operation: EnvironmentOperation,
-    disposition: MutationDisposition,
-    source: GymnasiumError,
-) -> GymnasiumError {
-    GymnasiumError::EnvironmentOperationError {
-        operation,
-        disposition,
-        source: Box::new(source),
-    }
-}
 
 /// Abstraction for wrapping [`VectorEnv`] instances with additional functionality.
 ///
@@ -331,8 +315,7 @@ pub struct WrappedVectorEnv<V: VectorEnv, W: VectorWrapper<V>> {
     /// The batched counterpart, from [`VectorWrapper::batched_observation_space`]; post-wrap
     /// step/reset observations are proved against this declared space.
     batched_observation_space: V::BatchedObservationSpace,
-    close_state: CloseState,
-    disposition: MutationDisposition,
+    lifecycle: StackLifecycle,
 }
 
 impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
@@ -358,8 +341,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
             wrapper,
             observation_space,
             batched_observation_space,
-            close_state: CloseState::new(1),
-            disposition: MutationDisposition::Unchanged,
+            lifecycle: StackLifecycle::new(1),
         }
     }
 
@@ -387,33 +369,11 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     /// [`MutationDisposition::Closed`].
     #[must_use]
     pub const fn disposition(&self) -> MutationDisposition {
-        self.disposition
-    }
-
-    fn ensure_operation_allowed(&self, operation: EnvironmentOperation) -> Result<()> {
-        if self.close_state.started {
-            return Err(environment_operation_error(
-                operation,
-                MutationDisposition::Closed,
-                GymnasiumError::EnvLifecycleError(format!("{operation} called after close")),
-            ));
-        }
-        if !matches!(self.disposition, MutationDisposition::Unchanged)
-            && !matches!(operation, EnvironmentOperation::Reset)
-        {
-            return Err(environment_operation_error(
-                operation,
-                self.disposition,
-                GymnasiumError::EnvLifecycleError(format!(
-                    "{operation} called while wrapped provider state is unknown; call reset first"
-                )),
-            ));
-        }
-        Ok(())
+        self.lifecycle.disposition()
     }
 
     fn ensure_mutable_access_allowed(&self) -> Result<()> {
-        if self.close_state.started {
+        if self.lifecycle.close_started() {
             return Err(environment_operation_error(
                 EnvironmentOperation::InnerMut,
                 MutationDisposition::Closed,
@@ -425,27 +385,10 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         Ok(())
     }
 
-    fn fail_operation<T>(
-        &mut self,
-        operation: EnvironmentOperation,
-        source: GymnasiumError,
-    ) -> Result<T> {
-        self.disposition = MutationDisposition::ProviderUnknown;
-        Err(provider_unknown(operation, source))
-    }
-
-    fn fail_reset<T>(&mut self, source: GymnasiumError, inner_reset_completed: bool) -> Result<T> {
-        // Once the provider returned a reset, later unsupported-option errors belong to
-        // post-processing and cannot establish unchanged admission state.
-        if !inner_reset_completed && reports_unchanged(&source) {
-            return Err(source);
-        }
-        self.fail_operation(EnvironmentOperation::Reset, source)
-    }
-
     fn ensure_reset_allowed(&self, options: &VectorResetOptions) -> Result<()> {
-        self.ensure_operation_allowed(EnvironmentOperation::Reset)?;
-        if matches!(self.disposition, MutationDisposition::Unchanged) {
+        self.lifecycle.ensure(EnvironmentOperation::Reset)?;
+        let disposition = self.lifecycle.disposition();
+        if matches!(disposition, MutationDisposition::Unchanged) {
             return Ok(());
         }
 
@@ -453,12 +396,12 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
             .clone()
             .resolve(self.env.num_envs())
             .map_err(|source| {
-                environment_operation_error(EnvironmentOperation::Reset, self.disposition, source)
+                environment_operation_error(EnvironmentOperation::Reset, disposition, source)
             })?;
         if !plan.reset_mask().iter().all(|reset| *reset) {
             return Err(environment_operation_error(
                 EnvironmentOperation::Reset,
-                self.disposition,
+                disposition,
                 GymnasiumError::EnvLifecycleError(
                     "unknown wrapped vector state requires a full-worker reset".to_string(),
                 ),
@@ -474,7 +417,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     /// field cannot be observed by this adapter; use this method when possible.
     pub fn env_mut(&mut self) -> Result<&mut V> {
         self.ensure_mutable_access_allowed()?;
-        self.disposition = MutationDisposition::ProviderUnknown;
+        self.lifecycle.invalidate();
         Ok(&mut self.env)
     }
 
@@ -485,7 +428,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     /// observed by this adapter; use this method when possible.
     pub fn wrapper_mut(&mut self) -> Result<&mut W> {
         self.ensure_mutable_access_allowed()?;
-        self.disposition = MutationDisposition::ProviderUnknown;
+        self.lifecycle.invalidate();
         Ok(&mut self.wrapper)
     }
 
@@ -499,7 +442,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         V::BatchedObservationSpace: Clone,
     {
         self.ensure_mutable_access_allowed()?;
-        self.disposition = MutationDisposition::ProviderUnknown;
+        self.lifecycle.invalidate();
         let result = mutate(&mut self.env);
         self.refresh_spaces()?;
         Ok(result)
@@ -514,7 +457,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
         V::BatchedObservationSpace: Clone,
     {
         self.ensure_mutable_access_allowed()?;
-        self.disposition = MutationDisposition::ProviderUnknown;
+        self.lifecycle.invalidate();
         let result = mutate(&mut self.wrapper);
         self.refresh_spaces()?;
         Ok(result)
@@ -541,7 +484,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
                 Cow::Borrowed(self.env.batched_observation_space()),
             )
             .into_owned();
-        self.disposition = MutationDisposition::ProviderUnknown;
+        self.lifecycle.invalidate();
         Ok(())
     }
 
@@ -550,7 +493,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     where
         V: Sized,
     {
-        self.ensure_operation_allowed(EnvironmentOperation::Step)?;
+        self.lifecycle.ensure(EnvironmentOperation::Step)?;
         let mut inner_refused = false;
         match catch_provider_call(EnvironmentOperation::Step, || {
             self.step_inner(actions, &mut inner_refused)
@@ -559,7 +502,7 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
             // The vector refused the step and says nothing changed; the pre-step hook only
             // validates, so the wrapper is as healthy as before and a masked reset stays valid.
             Err(source) if inner_refused => Err(source),
-            Err(source) => self.fail_operation(EnvironmentOperation::Step, source),
+            Err(source) => self.lifecycle.fail(EnvironmentOperation::Step, source),
         }
     }
 
@@ -613,10 +556,10 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
             self.reset_inner(options, &mut inner_reset_completed)
         }) {
             Ok(reset_return) => {
-                self.disposition = MutationDisposition::Unchanged;
+                self.lifecycle.reset_succeeded();
                 Ok(reset_return)
             }
-            Err(source) => self.fail_reset(source, inner_reset_completed),
+            Err(source) => self.lifecycle.fail_reset(source, inner_reset_completed),
         }
     }
 
@@ -650,10 +593,10 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
 
     /// Wrapper for [`VectorEnv::render()`] that applies the [`VectorWrapper`] hooks in sequence.
     pub fn render(&mut self) -> Result<Vec<RenderOutput>> {
-        self.ensure_operation_allowed(EnvironmentOperation::Render)?;
+        self.lifecycle.ensure(EnvironmentOperation::Render)?;
         match catch_provider_call(EnvironmentOperation::Render, || self.render_inner()) {
             Ok(render_output) => Ok(render_output),
-            Err(source) => self.fail_operation(EnvironmentOperation::Render, source),
+            Err(source) => self.lifecycle.fail(EnvironmentOperation::Render, source),
         }
     }
 
@@ -668,45 +611,13 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
 
     /// Wrapper for [`VectorEnv::close()`] that applies the [`VectorWrapper`] hooks in sequence.
     pub fn close(&mut self) -> Result<()> {
-        if self.close_state.started {
-            return if self.close_state.failed {
-                Err(close_already_attempted())
-            } else {
-                Ok(())
-            };
-        }
-        self.close_state.started = true;
-        // A panic in any stage leaves close terminal and unsuccessful. A normal completion below
-        // clears this pessimistic value after every stage has been attempted.
-        self.close_state.failed = true;
-        self.disposition = MutationDisposition::Closed;
-
-        let mut failures = Vec::new();
-        self.close_state.pre_attempted[0] = true;
-        if let Err(source) = catch_provider_call(EnvironmentOperation::Close, || {
-            self.wrapper.pre_close(&self.env)
-        }) {
-            failures.push(("pre_close[0]".to_string(), source));
-        }
-
-        self.close_state.inner_attempted = true;
-        if let Err(source) = catch_provider_call(EnvironmentOperation::Close, || self.env.close()) {
-            failures.push(("inner_close".to_string(), source));
-        }
-
-        self.close_state.post_attempted[0] = true;
-        if let Err(source) = catch_provider_call(EnvironmentOperation::Close, || {
-            self.wrapper.post_close(&self.env)
-        }) {
-            failures.push(("post_close[0]".to_string(), source));
-        }
-
-        if failures.is_empty() {
-            self.close_state.failed = false;
-            Ok(())
-        } else {
-            finish_close(failures)
-        }
+        let mut stack = (&mut self.wrapper, &mut self.env);
+        self.lifecycle.run_close(
+            &mut stack,
+            |(wrapper, env), _| wrapper.pre_close(env),
+            |(_, env)| env.close(),
+            |(wrapper, env), _| wrapper.post_close(env),
+        )
     }
 }
 

@@ -36,32 +36,24 @@ use super::point_mass_params::{POINT_MASS_PARAM_COUNT, PointMassParams};
 /// PointMass's per-lane scene: the arena and the mass, sized by the lane's own arena bound.
 impl super::resident::ResidentSceneEnv for WgpuResidentPointMass {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
-        let observations =
-            <Self as super::resident::ResidentContinuousEnv>::lane_observations(self)?;
-        observations
-            .iter()
-            .enumerate()
-            .map(|(lane, obs)| {
-                let params = PointMassParams::from_values(&self.core.lane_params_f64(lane)?)?;
-                let state = super::point_mass::PointMassState::new(
-                    f64::from(obs[0]),
-                    f64::from(obs[1]),
-                    f64::from(obs[2]),
-                    f64::from(obs[3]),
-                );
-                Ok(super::visual::point_mass_scene(state, &params))
-            })
-            .collect()
+        let observations = <Self as ResidentContinuousEnv>::lane_observations(self)?;
+        family::lane_scenes(
+            &self.core,
+            "PointMass",
+            Self::OBS_DIM,
+            observations.iter().map(Vec::as_slice),
+            super::scene::point_mass_state,
+            super::visual::point_mass_scene,
+        )
     }
 }
 
 #[cfg(test)]
 use super::resident::ResidentFailureStage;
+use super::resident::family::{self, ResidentAction, ResidentFamily};
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, catch_provider_panic,
-    check_resident_params, hash_draw, launch_dims, resident_lease, validate_buffer_bytes,
-    validate_device_continuous_action_buffer, validate_device_continuous_action_buffer_async,
-    validate_launch_elements,
+    check_resident_params, hash_draw, launch_dims, validate_buffer_bytes, validate_launch_elements,
 };
 
 /// Units per cube (mirrors the resident Pendulum block); bounds the cubecl thread count.
@@ -70,8 +62,10 @@ const PM_CUBE_BLOCK: u32 = 64;
 /// The step cap at which the never-terminating PointMass autoresets — the CPU env's
 /// `POINT_MASS_MAX_EPISODE_STEPS`. Baked into the kernel AND re-exported as
 /// [`ResidentContinuousEnv::MAX_EPISODE_STEPS`] from the SAME const (the resident Pendulum's
-/// pattern), so the two can never drift.
-const PM_STEP_CAP: u32 = 200;
+/// pattern), so the two can never drift. Derived from that host const itself, so the resident cap
+/// and the registered TimeLimit cannot drift apart either.
+const PM_STEP_CAP: u32 = super::point_mass::POINT_MASS_MAX_EPISODE_STEPS as u32;
+const _: () = assert!(super::point_mass::POINT_MASS_MAX_EPISODE_STEPS <= u32::MAX as u64);
 
 /// Fully on-device PointMass step WITH step-cap autoreset. The bounds and coefficients quoted
 /// below are the defaults; each is read per lane from `params`. A live lane steps the physics
@@ -328,10 +322,7 @@ impl WgpuResidentPointMass {
     /// kernel, with no host synchronisation: the parameters never leave the device between the
     /// write and the draw.
     pub fn set_params(&mut self, params: PointMassParams) -> GymnasiumResult<()> {
-        {
-            check_resident_params(&params)?;
-            self.core.set_all_params(&params.to_f32_values())
-        }
+        family::set_params(self, params)
     }
 
     /// Give one lane its own level, leaving every other lane untouched.
@@ -340,10 +331,7 @@ impl WgpuResidentPointMass {
     /// whole `[N, P]` buffer from the host mirror. That is one allocation and no readback, which
     /// is why the mirror exists.
     pub fn set_lane_params(&mut self, lane: usize, params: PointMassParams) -> GymnasiumResult<()> {
-        {
-            check_resident_params(&params)?;
-            self.core.set_lane_params(lane, &params.to_f32_values())
-        }
+        family::set_lane_params(self, lane, params)
     }
 
     /// Change selected lanes with one replacement parameter upload.
@@ -354,16 +342,7 @@ impl WgpuResidentPointMass {
         &mut self,
         updates: &[(usize, PointMassParams)],
     ) -> GymnasiumResult<()> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::SetParams)?;
-        let rows = updates
-            .iter()
-            .map(|(lane, params)| {
-                check_resident_params(params)?;
-                Ok((*lane, params.to_f32_values()))
-            })
-            .collect::<GymnasiumResult<Vec<_>>>()?;
-        self.core.set_lanes_params(&rows)
+        family::set_lanes_params(self, updates)
     }
 
     /// Last known resident mutation disposition. Provider failures are terminally gated as
@@ -450,18 +429,7 @@ impl WgpuResidentPointMass {
     /// `reset_device`). Nothing crosses to the host; a wasm caller reads the fresh state later
     /// via [`ResidentContinuousEnv::obs_packed_buffer`].
     pub fn try_reset_device(&mut self) -> GymnasiumResult<()> {
-        self.core.reset_flags()?;
-        let result = catch_provider_panic("PointMass reset allocation and launch", || {
-            let client = self.core.client();
-            // The autoreset action buffer is [N, ACT_DIM] wide, matching the step kernel's read.
-            let reset_actions =
-                vec![0.0f32; self.core.num_envs * <Self as ResidentContinuousEnv>::ACT_DIM];
-            self.launch_step_handle(client.create_from_slice(f32::as_bytes(&reset_actions)))
-        });
-        match result {
-            Ok(_) => Ok(()),
-            Err(source) => Err(self.core.reset_failure(source)),
-        }
+        family::try_reset_device(self)
     }
 
     /// Compatibility reset convenience. Use [`Self::try_reset_device`] for a typed provider
@@ -481,11 +449,14 @@ impl ResidentContinuousEnv for WgpuResidentPointMass {
     /// (`[-2, 2]`, still symmetric). [`Self::ACTION_LOW_PER_DIM`]/[`Self::ACTION_HIGH_PER_DIM`]
     /// are the authoritative bounds; [`ResidentContinuousEnv::action_bounds`] validates and
     /// serves them, and `step_device` validates actions against them per dimension.
-    const ACTION_LOW: f32 = -2.0;
-    const ACTION_HIGH: f32 = 2.0;
-    /// Per-dimension action bounds: thrust `ax ∈ [-1, 1]`, `ay ∈ [-2, 2]`.
-    const ACTION_LOW_PER_DIM: &'static [f32] = &[-1.0, -2.0];
-    const ACTION_HIGH_PER_DIM: &'static [f32] = &[1.0, 2.0];
+    const ACTION_LOW: f32 =
+        param_layout::DEFAULT_ACTION_LOW[0].min(param_layout::DEFAULT_ACTION_LOW[1]);
+    const ACTION_HIGH: f32 =
+        param_layout::DEFAULT_ACTION_HIGH[0].max(param_layout::DEFAULT_ACTION_HIGH[1]);
+    /// Per-dimension action bounds: thrust `ax ∈ [-1, 1]`, `ay ∈ [-2, 2]`, from the parameter
+    /// schema's default action bounds, which are `Static` for a resident env.
+    const ACTION_LOW_PER_DIM: &'static [f32] = &param_layout::DEFAULT_ACTION_LOW;
+    const ACTION_HIGH_PER_DIM: &'static [f32] = &param_layout::DEFAULT_ACTION_HIGH;
     /// PointMass never self-terminates; the resident kernel resets at this fixed step cap.
     /// Defined from the in-kernel `PM_STEP_CAP` so the two cannot drift.
     const MAX_EPISODE_STEPS: usize = PM_STEP_CAP as usize;
@@ -512,21 +483,13 @@ impl ResidentContinuousEnv for WgpuResidentPointMass {
     }
 
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::Render)?;
-        let handle = self.obs_packed_handle().map_err(|source| {
-            ResidentCore::unchanged_failure(gymnasium_core::EnvironmentOperation::Render, source)
-        })?;
         // SAFETY (`resident_lease`): `obs_packed_handle` allocates its output from THIS env's
-        // own `self.core.client()`, whose selector is `self.core.device()` — the device passed
-        // here.
+        // own `self.core.client()`, whose selector is `self.core.device()` — the device
+        // recorded.
         unsafe {
-            resident_lease(
-                handle,
-                vec![self.core.num_envs, Self::OBS_DIM],
-                gymnasium_core::DeviceDType::F32,
-                self.core.device(),
-            )
+            family::fresh_output_lease(&self.core, vec![self.core.num_envs, Self::OBS_DIM], || {
+                self.obs_packed_handle()
+            })
         }
     }
 
@@ -537,34 +500,37 @@ impl ResidentContinuousEnv for WgpuResidentPointMass {
     /// per-dimension bounds remain immutable device data, and the transition signals/observation
     /// remain device leases.
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        let validated = validate_device_continuous_action_buffer(
-            &action,
-            &[self.core.num_envs, Self::ACT_DIM],
-            self.core.device(),
-            self.core.action_validation(),
-        )
-        .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator established all action metadata and values, and returned
-        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
-        unsafe { self.step_device_unchecked(validated) }
+        family::step_device(self, action)
     }
 
     async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        self.core
-            .ensure_ready(gymnasium_core::EnvironmentOperation::Step)?;
-        let validated = validate_device_continuous_action_buffer_async(
-            &action,
-            &[self.core.num_envs, Self::ACT_DIM],
-            self.core.device(),
-            self.core.action_validation(),
-        )
-        .await
-        .map_err(|source| self.core.validation_failure(source))?;
-        // SAFETY: the checked validator established all action metadata and values, and returned
-        // a fresh copy of them, so a later write to the caller's buffer cannot reach the step.
-        unsafe { self.step_device_unchecked(validated) }
+        family::step_device_async(self, action).await
+    }
+}
+
+impl ResidentFamily for WgpuResidentPointMass {
+    type Params = PointMassParams;
+    const ACTION: ResidentAction = ResidentAction::Continuous {
+        act_dim: <Self as ResidentContinuousEnv>::ACT_DIM,
+    };
+    const OBSERVATION_ROW: &'static [usize] = &[<Self as ResidentContinuousEnv>::OBS_DIM];
+    const RESET_LABEL: &'static str = "PointMass reset allocation and launch";
+    const UNCHECKED_STEP_LABEL: &'static str = "PointMass unchecked resident step launch";
+
+    fn core(&self) -> &ResidentCore {
+        &self.core
+    }
+
+    fn core_mut(&mut self) -> &mut ResidentCore {
+        &mut self.core
+    }
+
+    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep> {
+        WgpuResidentPointMass::launch_step_handle(self, action)
+    }
+
+    fn observation_handle(&self) -> GymnasiumResult<Handle> {
+        self.obs_packed_handle()
     }
 }
 
@@ -600,23 +566,7 @@ impl WgpuResidentPointMass {
         &mut self,
         action: CubeClWgpuBuffer,
     ) -> GymnasiumResult<DeviceStep> {
-        let result = catch_provider_panic("PointMass unchecked resident step launch", || {
-            let step = self.launch_step_handle(action.into_handle())?;
-            let observation = self.obs_packed_handle().map_err(|source| {
-                self.core
-                    .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)
-            })?;
-            Ok(step.with_observation(
-                observation,
-                vec![self.core.num_envs, Self::OBS_DIM],
-                gymnasium_core::DeviceDType::F32,
-            ))
-        });
-        match result {
-            Ok(step) => Ok(step),
-            Err(source) => Err(self
-                .core
-                .poisoned_failure(gymnasium_core::EnvironmentOperation::Step, source)),
-        }
+        // SAFETY: forwarded to this method's caller contract above.
+        unsafe { family::step_device_unchecked(self, action) }
     }
 }

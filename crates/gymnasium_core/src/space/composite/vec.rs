@@ -3,7 +3,8 @@ use crate::{
     backend::{DType, TensorLike},
     space::{
         DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue,
-        SpaceSampleUniform, SpaceSemantics, tensor_values, try_reserve_space,
+        SpaceSampleUniform, SpaceSemantics, checked_element_count, tensor_values,
+        try_reserve_space,
     },
 };
 use std::borrow::Cow;
@@ -262,10 +263,8 @@ pub(super) fn member_offsets<'a>(
     let mut offsets = try_reserve_space(shapes.size_hint().0, "composite member offsets")?;
     let mut start = 0usize;
     for shape in shapes {
-        let len = shape.iter().try_fold(1usize, |acc, dim| {
-            acc.checked_mul(*dim).ok_or_else(|| {
-                GymnasiumError::SpaceError("composite space shape overflow".to_string())
-            })
+        let len = checked_element_count(shape).ok_or_else(|| {
+            GymnasiumError::SpaceError("composite space shape overflow".to_string())
         })?;
         let end = start.checked_add(len).ok_or_else(|| {
             GymnasiumError::SpaceError("composite space shape overflow".to_string())
@@ -296,10 +295,7 @@ where
     }
 
     for (index, (start, end)) in offsets.clone().enumerate() {
-        let expected = match member_shape(index)
-            .iter()
-            .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))
-        {
+        let expected = match checked_element_count(member_shape(index)) {
             Some(expected) => expected,
             None => {
                 return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
@@ -332,10 +328,7 @@ where
         }
     };
 
-    let expected_total = match shape
-        .iter()
-        .try_fold(1usize, |acc, dim| acc.checked_mul(*dim))
-    {
+    let expected_total = match checked_element_count(shape) {
         Some(expected_total) => expected_total,
         None => {
             return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {

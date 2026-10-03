@@ -5,6 +5,8 @@ pub mod catalog;
 #[cfg(feature = "ndarray")]
 pub mod classic_control;
 #[cfg(feature = "ndarray")]
+mod cleanup;
+#[cfg(feature = "ndarray")]
 pub mod preview;
 #[cfg(all(feature = "ndarray", feature = "dataset"))]
 pub mod rollout;

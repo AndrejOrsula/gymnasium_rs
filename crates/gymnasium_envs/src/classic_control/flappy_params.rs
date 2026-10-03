@@ -29,6 +29,8 @@ use gymnasium_core::{
     EnvParams, GymnasiumError, GymnasiumResult, ParamField, ParamKind, ParamSchema, Scale,
 };
 
+use super::contract::MAGNITUDE_MAX;
+
 /// Defaults, kept as named constants so the schema, the struct, and the kernels cannot drift.
 pub(crate) const DEFAULT_GRAVITY: f64 = 0.5;
 pub(crate) const DEFAULT_FLAP_VELOCITY: f64 = -2.0;
@@ -76,13 +78,6 @@ pub const IDX_GAP_DRAW_SPAN: usize = 5;
 
 /// Number of `f32` slots one lane occupies in the device parameter buffer.
 pub const FLAPPY_PARAM_COUNT: usize = 6;
-
-/// Hard domain shared by the physics magnitudes.
-///
-/// Wide rather than physical on purpose: an environment-design loop may ask for a world nobody
-/// would play, and the schema's job is to reject values that are not numbers, not values that are
-/// unusual.
-const MAGNITUDE_MAX: f64 = 1.0e6;
 
 /// Flappy's parameters, shared by the host and resident twins.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -223,6 +218,20 @@ impl EnvParams for FlappyParams {
 mod tests {
     use super::*;
 
+    super::super::contract::params_contract_tests!(
+        FlappyParams,
+        "Flappy",
+        index_table: [
+            (IDX_GRAVITY, "gravity"),
+            (IDX_FLAP_VELOCITY, "flap_velocity"),
+            (IDX_SCROLL_SPEED, "scroll_speed"),
+            (IDX_GAP_HALF_HEIGHT, "gap_half_height"),
+            (IDX_GAP_DRAW_LOW, "gap_draw_low"),
+            (IDX_GAP_DRAW_SPAN, "gap_draw_span"),
+        ],
+        count: FLAPPY_PARAM_COUNT,
+    );
+
     /// The geometry constants this module owns equal the literals the kernels bake.
     ///
     /// CubeCL kernel bodies cannot read a host `const`, so the literals are copied there by hand.
@@ -240,13 +249,6 @@ mod tests {
         assert_eq!(WORLD_HEIGHT, 16.0);
         assert_eq!(PIPE_RESPAWN_X, 16.0);
         assert_eq!(SPAWN_Y, 8.0);
-    }
-
-    #[test]
-    fn schema_is_well_formed() {
-        FLAPPY_PARAM_SCHEMA
-            .validate_schema()
-            .expect("Flappy schema is well formed");
     }
 
     /// Pinned as literals, not derived from the struct, so a change to either side of the owner
@@ -277,25 +279,6 @@ mod tests {
         assert_eq!(STEP_REWARD, 1.0);
     }
 
-    /// The kernels index the device buffer by these constants, so a reordering of the schema that
-    /// left them alone would silently feed every kernel the wrong field.
-    #[test]
-    fn the_index_table_matches_the_schema_declaration_order() {
-        let expected = [
-            (IDX_GRAVITY, "gravity"),
-            (IDX_FLAP_VELOCITY, "flap_velocity"),
-            (IDX_SCROLL_SPEED, "scroll_speed"),
-            (IDX_GAP_HALF_HEIGHT, "gap_half_height"),
-            (IDX_GAP_DRAW_LOW, "gap_draw_low"),
-            (IDX_GAP_DRAW_SPAN, "gap_draw_span"),
-        ];
-        assert_eq!(FLAPPY_PARAM_SCHEMA.fields().len(), FLAPPY_PARAM_COUNT);
-        for (index, name) in expected {
-            assert_eq!(FLAPPY_PARAM_SCHEMA.fields()[index].name, name);
-            assert_eq!(FLAPPY_PARAM_SCHEMA.index_of(name), Some(index));
-        }
-    }
-
     /// Every field is dynamic: none of them touches a shape, a space, or the spec.
     #[test]
     fn every_field_is_dynamic() {
@@ -314,22 +297,5 @@ mod tests {
         params.gap_draw_span = 14.0;
         assert!(params.validate().is_err());
         assert!(FlappyParams::from_values_checked(&params.to_values()).is_err());
-    }
-
-    #[test]
-    fn every_corner_of_the_default_randomization_box_is_valid() {
-        // A sampler told to draw from the declared default ranges must never produce a level the
-        // environment then refuses; that would make randomization silently lossy.
-        let schema = FlappyParams::schema();
-        let mut low = Vec::new();
-        let mut high = Vec::new();
-        for field in schema.fields() {
-            low.push(field.default_range.0);
-            high.push(field.default_range.1);
-        }
-        for corner in [low, high] {
-            FlappyParams::from_values_checked(&corner)
-                .expect("every corner of the default randomization box must be valid");
-        }
     }
 }

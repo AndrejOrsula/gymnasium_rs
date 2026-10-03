@@ -1,12 +1,13 @@
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
-    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
+    RenderOutput, ResetOptions, ResetReturn, StepReturn,
     space::{BoxSpace, DiscreteSpace},
 };
 use rand::{RngExt, rngs::StdRng};
 use std::time::Duration;
 
-use super::cart_pole_params::{CART_POLE_PARAM_SCHEMA, CartPoleParams};
+use super::cart_pole_params::CartPoleParams;
+use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
     impl_classic_config, observation, render_frame, seeded_rng, validate_observable_config,
@@ -42,6 +43,31 @@ impl CartPoleState {
 
     pub fn observation(self) -> GymnasiumResult<Observation> {
         observation([self.x, self.x_dot, self.theta, self.theta_dot])
+    }
+}
+
+impl ClassicState for CartPoleState {
+    type Params = CartPoleParams;
+    const ENV_NAME: &'static str = "CartPole";
+    const FIELD_NAMES: &'static [&'static str] = &["x", "x_dot", "theta", "theta_dot"];
+
+    fn from_fields(values: &[f64]) -> Option<Self> {
+        let [x, x_dot, theta, theta_dot] = values else {
+            return None;
+        };
+        Some(Self::new(*x, *x_dot, *theta, *theta_dot))
+    }
+
+    /// Positions inside the observation space's `2 * threshold` domains; velocities finite and
+    /// representable as `f32` observations.
+    fn validate(&self, params: &CartPoleParams) -> GymnasiumResult<()> {
+        let x_domain = -(params.x_threshold * 2.0)..=(params.x_threshold * 2.0);
+        let theta_domain =
+            -(params.theta_threshold_radians * 2.0)..=(params.theta_threshold_radians * 2.0);
+        validate_state_field("CartPole", "x", self.x, x_domain)?;
+        validate_observable_config("CartPole", "initial_state x_dot", self.x_dot)?;
+        validate_state_field("CartPole", "theta", self.theta, theta_domain)?;
+        validate_observable_config("CartPole", "initial_state theta_dot", self.theta_dot)
     }
 }
 
@@ -103,24 +129,15 @@ pub(super) fn validate_cart_pole_config(cfg: &CartPoleConfig) -> GymnasiumResult
     // One reset range feeds all four state fields, so it must fit the
     // tightest per-field domain (the pole angle's); the positions' wider
     // `[-2 * X_THRESHOLD, 2 * X_THRESHOLD]` domain then holds a fortiori.
-    let x_domain = -(cfg.params.x_threshold * 2.0)..=(cfg.params.x_threshold * 2.0);
     let theta_domain =
         -(cfg.params.theta_threshold_radians * 2.0)..=(cfg.params.theta_threshold_radians * 2.0);
     validate_reset_range(
         "CartPole",
         cfg.params.reset_low,
         cfg.params.reset_high,
-        theta_domain.clone(),
+        theta_domain,
     )?;
-    CART_POLE_PARAM_SCHEMA.check_values(&cfg.params.to_values())?;
-    cfg.params.validate()?;
-    if let Some(state) = cfg.initial_state {
-        validate_state_field("CartPole", "x", state.x, x_domain)?;
-        validate_observable_config("CartPole", "initial_state x_dot", state.x_dot)?;
-        validate_state_field("CartPole", "theta", state.theta, theta_domain)?;
-        validate_observable_config("CartPole", "initial_state theta_dot", state.theta_dot)?;
-    }
-    Ok(())
+    validate_params_and_state(&cfg.params, cfg.initial_state)
 }
 
 pub struct CartPoleEnv {
@@ -190,14 +207,7 @@ impl CartPoleEnv {
     ) -> GymnasiumResult<ResetReturn<Self>> {
         let state = match pinned {
             Some(state) => {
-                let params = self.cfg.params;
-                let x_domain = -(params.x_threshold * 2.0)..=(params.x_threshold * 2.0);
-                let theta_domain = -(params.theta_threshold_radians * 2.0)
-                    ..=(params.theta_threshold_radians * 2.0);
-                validate_state_field("CartPole", "x", state.x, x_domain)?;
-                validate_observable_config("CartPole", "initial_state x_dot", state.x_dot)?;
-                validate_state_field("CartPole", "theta", state.theta, theta_domain)?;
-                validate_observable_config("CartPole", "initial_state theta_dot", state.theta_dot)?;
+                state.validate(&self.cfg.params)?;
                 state
             }
             None => self.reset_state(),
@@ -205,24 +215,9 @@ impl CartPoleEnv {
         self.state = Some(state);
         self.steps_beyond_terminated = None;
 
-        let mut info = Info::new();
-        let non_default = self.cfg.params.to_non_default_map();
-        if !non_default.is_empty() {
-            info.insert(
-                gymnasium_core::PARAMS_KEY,
-                gymnasium_core::InfoValue::Map(non_default),
-            );
-        }
-        if let Some(tag) = tag {
-            info.insert(
-                gymnasium_core::TAG_KEY,
-                gymnasium_core::InfoValue::String(tag.to_string()),
-            );
-        }
-
         Ok(ResetReturn {
             observation: state.observation()?,
-            info,
+            info: reset_info(&self.cfg.params, tag),
         })
     }
 
@@ -388,35 +383,9 @@ impl Env for CartPoleEnv {
         Self: Sized,
     {
         // Decode and validate the whole candidate before reseeding or publishing parameters.
-        let request = options.native_scalar_reset()?;
-        let mut params = self.cfg.params;
-        if let Some(map) = request.params {
-            params.apply_map(map, true)?;
-        }
-
-        let pinned = match &request.initial_state {
-            Some(values) => {
-                let [x, x_dot, theta, theta_dot] = values.as_slice() else {
-                    return Err(GymnasiumError::ValueError(format!(
-                        "CartPole initial_state needs exactly 4 values \
-                         [x, x_dot, theta, theta_dot], got {}",
-                        values.len()
-                    )));
-                };
-                Some(CartPoleState::new(*x, *x_dot, *theta, *theta_dot))
-            }
-            None => None,
-        };
-        self.validate_reset_candidate(&params, request.initial_state.as_deref())?;
-
-        if let Some(seed) = request.seed {
-            self.rng = seeded_rng(Some(seed));
-        }
-        if request.params.is_some() {
-            // Validated above with the candidate, against these same current parameters.
-            self.cfg.params = params;
-        }
-        self.reset_core_with(pinned, request.tag)
+        let (pinned, tag) = decode_reset_request::<Self, CartPoleState>(self, &options)?
+            .commit(&mut self.rng, &mut self.cfg.params);
+        self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -454,22 +423,7 @@ impl ParameterizedEnv for CartPoleEnv {
         initial_state: Option<&[f64]>,
     ) -> GymnasiumResult<()> {
         self.validate_params(params)?;
-        let Some(values) = initial_state else {
-            return Ok(());
-        };
-        let [x, x_dot, theta, theta_dot] = values else {
-            return Err(GymnasiumError::ValueError(format!(
-                "CartPole initial_state needs exactly 4 values [x, x_dot, theta, theta_dot], got {}",
-                values.len()
-            )));
-        };
-        let x_domain = -(params.x_threshold * 2.0)..=(params.x_threshold * 2.0);
-        let theta_domain =
-            -(params.theta_threshold_radians * 2.0)..=(params.theta_threshold_radians * 2.0);
-        validate_state_field("CartPole", "x", *x, x_domain)?;
-        validate_observable_config("CartPole", "initial_state x_dot", *x_dot)?;
-        validate_state_field("CartPole", "theta", *theta, theta_domain)?;
-        validate_observable_config("CartPole", "initial_state theta_dot", *theta_dot)
+        CartPoleState::validate_values(initial_state, params)
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {

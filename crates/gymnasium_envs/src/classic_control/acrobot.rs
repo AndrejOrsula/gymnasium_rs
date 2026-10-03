@@ -1,13 +1,14 @@
 use std::{f64::consts::PI, time::Duration};
 
 use gymnasium_core::{
-    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry,
-    RenderMode, RenderOutput, ResetOptions, ResetReturn, StepReturn,
+    Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParameterizedEnv, Registry, RenderMode,
+    RenderOutput, ResetOptions, ResetReturn, StepReturn,
     space::{BoxSpace, DiscreteSpace},
 };
 use rand::{RngExt, rngs::StdRng};
 
-use super::acrobot_params::{ACROBOT_PARAM_SCHEMA, AcrobotParams};
+use super::acrobot_params::AcrobotParams;
+use super::contract::{ClassicState, decode_reset_request, reset_info, validate_params_and_state};
 use super::{
     DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
     impl_classic_config, observation, render_frame, seeded_rng, validate_finite_config,
@@ -56,6 +57,38 @@ impl AcrobotState {
     ) -> GymnasiumResult<Observation> {
         let (sin_t2, cos_t2) = super::separate_sin_cos(self.theta2);
         observation([cos_t1, sin_t1, cos_t2, sin_t2, self.dtheta1, self.dtheta2])
+    }
+}
+
+impl ClassicState for AcrobotState {
+    type Params = AcrobotParams;
+    const ENV_NAME: &'static str = "Acrobot";
+    const FIELD_NAMES: &'static [&'static str] = &["theta1", "theta2", "dtheta1", "dtheta2"];
+
+    fn from_fields(values: &[f64]) -> Option<Self> {
+        let [theta1, theta2, dtheta1, dtheta2] = values else {
+            return None;
+        };
+        Some(Self::new(*theta1, *theta2, *dtheta1, *dtheta2))
+    }
+
+    fn validate(&self, params: &AcrobotParams) -> GymnasiumResult<()> {
+        // The joint angles are trig-encoded into the observation, so any finite angle observes
+        // in-space; the angular velocities have declared observation-space domains.
+        validate_finite_config("Acrobot", "initial_state theta1", self.theta1)?;
+        validate_finite_config("Acrobot", "initial_state theta2", self.theta2)?;
+        validate_state_field(
+            "Acrobot",
+            "dtheta1",
+            self.dtheta1,
+            -params.max_vel_1..=params.max_vel_1,
+        )?;
+        validate_state_field(
+            "Acrobot",
+            "dtheta2",
+            self.dtheta2,
+            -params.max_vel_2..=params.max_vel_2,
+        )
     }
 }
 
@@ -151,45 +184,16 @@ impl AcrobotEnv {
     ) -> GymnasiumResult<ResetReturn<Self>> {
         let state = match pinned {
             Some(state) => {
-                let params = self.cfg.params;
-                validate_finite_config("Acrobot", "initial_state theta1", state.theta1)?;
-                validate_finite_config("Acrobot", "initial_state theta2", state.theta2)?;
-                validate_state_field(
-                    "Acrobot",
-                    "dtheta1",
-                    state.dtheta1,
-                    -params.max_vel_1..=params.max_vel_1,
-                )?;
-                validate_state_field(
-                    "Acrobot",
-                    "dtheta2",
-                    state.dtheta2,
-                    -params.max_vel_2..=params.max_vel_2,
-                )?;
+                state.validate(&self.cfg.params)?;
                 state
             }
             None => self.reset_state(),
         };
         self.state = Some(state);
 
-        let mut info = Info::new();
-        let non_default = self.cfg.params.to_non_default_map();
-        if !non_default.is_empty() {
-            info.insert(
-                gymnasium_core::PARAMS_KEY,
-                gymnasium_core::InfoValue::Map(non_default),
-            );
-        }
-        if let Some(tag) = tag {
-            info.insert(
-                gymnasium_core::TAG_KEY,
-                gymnasium_core::InfoValue::String(tag.to_string()),
-            );
-        }
-
         Ok(ResetReturn {
             observation: state.observation()?,
-            info,
+            info: reset_info(&self.cfg.params, tag),
         })
     }
 
@@ -235,19 +239,7 @@ impl Env for AcrobotEnv {
     where
         Self: Sized,
     {
-        ACROBOT_PARAM_SCHEMA.check_values(&cfg.params.to_values())?;
-        cfg.params.validate()?;
-        if let Some(state) = cfg.initial_state {
-            // The joint angles are trig-encoded into the observation, so any
-            // finite angle observes in-space; the angular velocities have
-            // declared observation-space domains.
-            validate_finite_config("Acrobot", "initial_state theta1", state.theta1)?;
-            validate_finite_config("Acrobot", "initial_state theta2", state.theta2)?;
-            let max_vel_1 = cfg.params.max_vel_1;
-            let max_vel_2 = cfg.params.max_vel_2;
-            validate_state_field("Acrobot", "dtheta1", state.dtheta1, -max_vel_1..=max_vel_1)?;
-            validate_state_field("Acrobot", "dtheta2", state.dtheta2, -max_vel_2..=max_vel_2)?;
-        }
+        validate_params_and_state(&cfg.params, cfg.initial_state)?;
 
         let params = cfg.params;
         Ok(Self {
@@ -335,35 +327,9 @@ impl Env for AcrobotEnv {
         Self: Sized,
     {
         // Decode and validate the whole candidate before reseeding or publishing parameters.
-        let request = options.native_scalar_reset()?;
-        let mut params = self.cfg.params;
-        if let Some(map) = request.params {
-            params.apply_map(map, true)?;
-        }
-
-        let pinned = match &request.initial_state {
-            Some(values) => {
-                let [theta1, theta2, dtheta1, dtheta2] = values.as_slice() else {
-                    return Err(GymnasiumError::ValueError(format!(
-                        "Acrobot initial_state needs exactly 4 values \
-                         [theta1, theta2, dtheta1, dtheta2], got {}",
-                        values.len()
-                    )));
-                };
-                Some(AcrobotState::new(*theta1, *theta2, *dtheta1, *dtheta2))
-            }
-            None => None,
-        };
-        self.validate_reset_candidate(&params, request.initial_state.as_deref())?;
-
-        if let Some(seed) = request.seed {
-            self.rng = seeded_rng(Some(seed));
-        }
-        if request.params.is_some() {
-            // Validated above with the candidate, against these same current parameters.
-            self.cfg.params = params;
-        }
-        self.reset_core_with(pinned, request.tag)
+        let (pinned, tag) = decode_reset_request::<Self, AcrobotState>(self, &options)?
+            .commit(&mut self.rng, &mut self.cfg.params);
+        self.reset_core_with(pinned, tag)
     }
 
     fn render(&mut self) -> GymnasiumResult<RenderOutput> {
@@ -403,29 +369,7 @@ impl ParameterizedEnv for AcrobotEnv {
         initial_state: Option<&[f64]>,
     ) -> GymnasiumResult<()> {
         self.validate_params(params)?;
-        let Some(values) = initial_state else {
-            return Ok(());
-        };
-        let [theta1, theta2, dtheta1, dtheta2] = values else {
-            return Err(GymnasiumError::ValueError(format!(
-                "Acrobot initial_state needs exactly 4 values [theta1, theta2, dtheta1, dtheta2], got {}",
-                values.len()
-            )));
-        };
-        validate_finite_config("Acrobot", "initial_state theta1", *theta1)?;
-        validate_finite_config("Acrobot", "initial_state theta2", *theta2)?;
-        validate_state_field(
-            "Acrobot",
-            "dtheta1",
-            *dtheta1,
-            -params.max_vel_1..=params.max_vel_1,
-        )?;
-        validate_state_field(
-            "Acrobot",
-            "dtheta2",
-            *dtheta2,
-            -params.max_vel_2..=params.max_vel_2,
-        )
+        AcrobotState::validate_values(initial_state, params)
     }
 
     fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {

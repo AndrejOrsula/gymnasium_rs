@@ -471,9 +471,7 @@ impl NativeEnvCatalog {
     /// Construct a scalar environment of whichever action family the ID
     /// registers, for consumers that drive it with sampled actions.
     pub fn make_family(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeFamilyEnv> {
-        self.reject_resident_only(cfg.env_id())?;
-        let descriptor = self.descriptor(cfg.env_id())?;
-        match descriptor.action_kind() {
+        match self.host_action_kind(cfg.env_id())? {
             NativeActionKind::Discrete => self.make_discrete(cfg).map(AnyNativeFamilyEnv::Discrete),
             NativeActionKind::Continuous => self
                 .make_continuous(cfg)
@@ -487,9 +485,7 @@ impl NativeEnvCatalog {
         &self,
         cfg: NativeVectorEnvConfig,
     ) -> GymnasiumResult<AnyNativeFamilyVectorEnv> {
-        self.reject_resident_only(cfg.env_id())?;
-        let descriptor = self.descriptor(cfg.env_id())?;
-        match descriptor.action_kind() {
+        match self.host_action_kind(cfg.env_id())? {
             NativeActionKind::Discrete => self
                 .make_discrete_vector(cfg)
                 .map(AnyNativeFamilyVectorEnv::Discrete),
@@ -497,5 +493,12 @@ impl NativeEnvCatalog {
                 .make_continuous_vector(cfg)
                 .map(AnyNativeFamilyVectorEnv::Continuous),
         }
+    }
+
+    /// The family preflight both `make_family*` doors share: refuse a resident-only row with its
+    /// truthful reason, then resolve which typed door the row's action family needs.
+    fn host_action_kind(&self, env_id: &str) -> GymnasiumResult<NativeActionKind> {
+        self.reject_resident_only(env_id)?;
+        Ok(self.descriptor(env_id)?.action_kind())
     }
 }

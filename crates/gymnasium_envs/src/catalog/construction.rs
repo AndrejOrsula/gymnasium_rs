@@ -13,10 +13,12 @@ use gymnasium_core::{
 };
 
 use super::adapters::{adapter_for_id, continuous_adapter_for_id};
+use super::descriptors::render_mode_declared;
 use super::{
     AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
     NativeCapability, NativeEnvCatalog, unsupported_capability,
 };
+use crate::cleanup::derive_seed;
 
 /// Construction config for a scalar Rust-native environment.
 #[derive(Clone, Debug)]
@@ -245,14 +247,12 @@ impl NativeVectorEnvConfig {
         if let Some(base_seed) = self.base_seed {
             return (0..self.num_envs)
                 .map(|worker_index| {
-                    base_seed
-                        .checked_add(worker_index as u64)
-                        .map(Some)
-                        .ok_or_else(|| {
-                            GymnasiumError::InvalidConfigError(format!(
-                                "Native vector env seed overflows u64 at worker {worker_index}",
-                            ))
-                        })
+                    derive_seed(
+                        base_seed,
+                        worker_index,
+                        "Native vector env seed overflows u64 at worker",
+                    )
+                    .map(Some)
                 })
                 .collect();
         }
@@ -398,15 +398,15 @@ impl NativeEnvCatalog {
             execution = "scalar",
         );
         let _entered = span.enter();
-        let registered_spec = self.spec(cfg.env_id())?.clone();
-        span.record("environment_id", registered_spec.id());
-        let adapter = adapter_for_id(registered_spec.id()).ok_or_else(|| {
-            unsupported_capability(registered_spec.id(), "discrete-action scalar construction")
-        })?;
-        validate_render_support(&registered_spec, cfg.render_mode())?;
-        let kind = adapter.kind();
+        let registered_spec = self.traced_spec(&span, cfg.env_id())?;
+        let adapter = admit_adapter(
+            &registered_spec,
+            cfg.render_mode(),
+            adapter_for_id,
+            "discrete-action scalar construction",
+        )?;
         let inner = adapter.make(&self.registry, &cfg)?;
-        AnyNativeEnv::from_parts(registered_spec, kind, inner)
+        AnyNativeEnv::from_parts(registered_spec, inner)
     }
 
     pub fn make_continuous(&self, cfg: NativeEnvConfig) -> GymnasiumResult<AnyNativeContinuousEnv> {
@@ -418,15 +418,13 @@ impl NativeEnvCatalog {
             execution = "scalar",
         );
         let _entered = span.enter();
-        let registered_spec = self.spec(cfg.env_id())?.clone();
-        span.record("environment_id", registered_spec.id());
-        let adapter = continuous_adapter_for_id(registered_spec.id()).ok_or_else(|| {
-            unsupported_capability(
-                registered_spec.id(),
-                "continuous-action scalar construction",
-            )
-        })?;
-        validate_render_support(&registered_spec, cfg.render_mode())?;
+        let registered_spec = self.traced_spec(&span, cfg.env_id())?;
+        let adapter = admit_adapter(
+            &registered_spec,
+            cfg.render_mode(),
+            continuous_adapter_for_id,
+            "continuous-action scalar construction",
+        )?;
         let inner = adapter.make(&self.registry, &cfg)?;
         AnyNativeContinuousEnv::from_parts(registered_spec, inner)
     }
@@ -463,17 +461,18 @@ impl NativeEnvCatalog {
             auto_reset_mode = cfg.auto_reset_mode().as_str(),
         );
         let _entered = span.enter();
+        // Vector order: size before resolution, seeds before the adapter lookup.
         validate_vector_count(cfg.num_envs())?;
-        let registered_spec = self.spec(cfg.env_id())?.clone();
-        span.record("environment_id", registered_spec.id());
+        let registered_spec = self.traced_spec(&span, cfg.env_id())?;
         let seeds = cfg.seeds()?;
-        let adapter = adapter_for_id(registered_spec.id()).ok_or_else(|| {
-            unsupported_capability(registered_spec.id(), "discrete-action vector construction")
-        })?;
-        validate_render_support(&registered_spec, cfg.render_mode())?;
-        let kind = adapter.kind();
+        let adapter = admit_adapter(
+            &registered_spec,
+            cfg.render_mode(),
+            adapter_for_id,
+            "discrete-action vector construction",
+        )?;
         let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
-        AnyNativeVectorEnv::from_parts(registered_spec, kind, inner)
+        AnyNativeVectorEnv::from_parts(registered_spec, inner)
     }
 
     pub fn make_continuous_vector(
@@ -490,20 +489,43 @@ impl NativeEnvCatalog {
             auto_reset_mode = cfg.auto_reset_mode().as_str(),
         );
         let _entered = span.enter();
+        // Vector order: size before resolution, seeds before the adapter lookup.
         validate_vector_count(cfg.num_envs())?;
-        let registered_spec = self.spec(cfg.env_id())?.clone();
-        span.record("environment_id", registered_spec.id());
+        let registered_spec = self.traced_spec(&span, cfg.env_id())?;
         let seeds = cfg.seeds()?;
-        let adapter = continuous_adapter_for_id(registered_spec.id()).ok_or_else(|| {
-            unsupported_capability(
-                registered_spec.id(),
-                "continuous-action vector construction",
-            )
-        })?;
-        validate_render_support(&registered_spec, cfg.render_mode())?;
+        let adapter = admit_adapter(
+            &registered_spec,
+            cfg.render_mode(),
+            continuous_adapter_for_id,
+            "continuous-action vector construction",
+        )?;
         let inner = adapter.make_vector(&self.registry, &cfg, seeds)?;
         AnyNativeContinuousVectorEnv::from_parts(registered_spec, inner)
     }
+
+    /// Resolve the registered spec for a construction door and record its canonical ID on the
+    /// door's span. The span itself stays at each door so its literal name and fields are
+    /// visible where they are emitted.
+    fn traced_spec(&self, span: &tracing::Span, env_id: &str) -> GymnasiumResult<EnvSpec> {
+        let registered_spec = self.spec(env_id)?.clone();
+        span.record("environment_id", registered_spec.id());
+        Ok(registered_spec)
+    }
+}
+
+/// The construction preflight every `make_*` door shares after resolution: find the row's
+/// adapter for the door's action family (a typed capability error naming `capability` when the
+/// row is of the other family), then refuse an undeclared render mode, all before any
+/// environment is constructed.
+fn admit_adapter<A: 'static>(
+    spec: &EnvSpec,
+    render_mode: &RenderMode,
+    lookup: fn(&str) -> Option<&'static A>,
+    capability: &'static str,
+) -> GymnasiumResult<&'static A> {
+    let adapter = lookup(spec.id()).ok_or_else(|| unsupported_capability(spec.id(), capability))?;
+    validate_render_support(spec, render_mode)?;
+    Ok(adapter)
 }
 
 fn validate_vector_count(num_envs: usize) -> GymnasiumResult<()> {
@@ -518,12 +540,10 @@ fn validate_vector_count(num_envs: usize) -> GymnasiumResult<()> {
 /// Reject a requested render mode that the environment's registered spec does
 /// not declare, before any environment is constructed. `Other("ansi")` is
 /// accepted as the Python-parity alias of a declared `Text` mode, matching the
-/// classic-control render dispatch.
+/// classic-control render dispatch (the rule lives in `render_mode_declared`).
 fn validate_render_support(spec: &EnvSpec, requested: &RenderMode) -> GymnasiumResult<()> {
     let supported = spec.render_modes();
-    let text_alias = matches!(requested, RenderMode::Other(mode) if mode == "ansi")
-        && supported.contains(&RenderMode::Text);
-    if supported.contains(requested) || text_alias {
+    if render_mode_declared(supported, requested) {
         return Ok(());
     }
 

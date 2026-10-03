@@ -1,15 +1,14 @@
 use std::collections::BTreeMap;
 
 use gymnasium_core::{
-    Env, EnvParams, GymnasiumResult, InfoValue, ParamSchema, Registry, RenderMode, SyncVectorEnv,
-    WrappedEnv,
+    Env, EnvParams, GymnasiumResult, InfoValue, ParamSchema, Registry, SyncVectorEnv, WrappedEnv,
 };
 
 use crate::classic_control::{
-    ACROBOT_ID, AcrobotEnv, CART_POLE_ID, CartPoleEnv, ClassicConfig, FLAPPY_ID, FlappyEnv,
-    MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarContinuousEnv, MountainCarEnv,
-    PENDULUM_ID, POINT_MASS_ID, PendulumEnv, PointMassEnv, acrobot_params::AcrobotParams,
-    cart_pole_params::CartPoleParams, flappy_params::FlappyParams,
+    ACROBOT_ID, AcrobotEnv, CART_POLE_ID, CLASSIC_CONTROL_RENDER_MODES, CartPoleEnv, ClassicConfig,
+    FLAPPY_ID, FlappyEnv, MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarContinuousEnv,
+    MountainCarEnv, PENDULUM_ID, POINT_MASS_ID, PendulumEnv, PointMassEnv,
+    acrobot_params::AcrobotParams, cart_pole_params::CartPoleParams, flappy_params::FlappyParams,
     mountain_car_continuous_params::MountainCarContinuousParams,
     mountain_car_params::MountainCarParams, pendulum_params::PendulumParams,
     point_mass_params::PointMassParams, register_acrobot, register_cart_pole, register_flappy,
@@ -17,6 +16,10 @@ use crate::classic_control::{
     register_point_mass,
 };
 
+use super::erased::{
+    AnyNativeContinuousEnvInner, AnyNativeContinuousVectorEnvInner, AnyNativeEnvInner,
+    AnyNativeVectorEnvInner, HostRow,
+};
 use super::{
     NativeActionKind, NativeBoxBounds, NativeCapability, NativeEnvCapabilities, NativeEnvConfig,
     NativeSpaceSchema, NativeVectorEnvConfig,
@@ -57,55 +60,55 @@ impl NativeEnvKind {
     }
 }
 
-pub(super) enum AnyNativeEnvInner {
-    CartPole(WrappedEnv<CartPoleEnv>),
-    MountainCar(WrappedEnv<MountainCarEnv>),
-    Acrobot(WrappedEnv<AcrobotEnv>),
-    Flappy(WrappedEnv<FlappyEnv>),
+/// Scalar and vector construction of one row's host environment into its family's inner enums.
+///
+/// Both factories are the generic host factories below instantiated for the row's environment
+/// type, so the only per-row construction fact is the type itself.
+pub(super) struct HostAdapter<S, V> {
+    make: fn(&Registry, &NativeEnvConfig) -> GymnasiumResult<S>,
+    make_vector: fn(&Registry, &NativeVectorEnvConfig, Vec<Option<u64>>) -> GymnasiumResult<V>,
 }
 
-pub(super) enum AnyNativeVectorEnvInner {
-    CartPole(SyncVectorEnv<WrappedEnv<CartPoleEnv>>),
-    MountainCar(SyncVectorEnv<WrappedEnv<MountainCarEnv>>),
-    Acrobot(SyncVectorEnv<WrappedEnv<AcrobotEnv>>),
-    Flappy(SyncVectorEnv<WrappedEnv<FlappyEnv>>),
+impl<S, V> HostAdapter<S, V> {
+    /// The adapter of the roster row whose environment type is `E`.
+    pub(super) const fn of<E>() -> Self
+    where
+        E: HostRow<Scalar = S, Vector = V> + 'static,
+        E::Config: ClassicConfig,
+        E::ActionSpace: Clone,
+        E::ObservationSpace: Clone,
+    {
+        Self {
+            make: make_host::<E>,
+            make_vector: make_host_vector::<E>,
+        }
+    }
+
+    pub(super) fn make(&self, registry: &Registry, cfg: &NativeEnvConfig) -> GymnasiumResult<S> {
+        (self.make)(registry, cfg)
+    }
+
+    pub(super) fn make_vector(
+        &self,
+        registry: &Registry,
+        cfg: &NativeVectorEnvConfig,
+        seeds: Vec<Option<u64>>,
+    ) -> GymnasiumResult<V> {
+        (self.make_vector)(registry, cfg, seeds)
+    }
 }
 
-pub(super) enum AnyNativeContinuousEnvInner {
-    Pendulum(WrappedEnv<PendulumEnv>),
-    MountainCarContinuous(WrappedEnv<MountainCarContinuousEnv>),
-    PointMass(WrappedEnv<PointMassEnv>),
-}
+/// Construction adapter of a discrete-action row.
+pub(super) type DiscreteHostAdapter = HostAdapter<AnyNativeEnvInner, AnyNativeVectorEnvInner>;
 
-pub(super) enum AnyNativeContinuousVectorEnvInner {
-    Pendulum(SyncVectorEnv<WrappedEnv<PendulumEnv>>),
-    MountainCarContinuous(SyncVectorEnv<WrappedEnv<MountainCarContinuousEnv>>),
-    PointMass(SyncVectorEnv<WrappedEnv<PointMassEnv>>),
-}
-
-pub(super) struct NativeEnvAdapter {
-    kind: NativeEnvKind,
-    make: fn(&Registry, &NativeEnvConfig) -> GymnasiumResult<AnyNativeEnvInner>,
-    make_vector: fn(
-        &Registry,
-        &NativeVectorEnvConfig,
-        Vec<Option<u64>>,
-    ) -> GymnasiumResult<AnyNativeVectorEnvInner>,
-}
-
-pub(super) struct NativeContinuousEnvAdapter {
-    make: fn(&Registry, &NativeEnvConfig) -> GymnasiumResult<AnyNativeContinuousEnvInner>,
-    make_vector: fn(
-        &Registry,
-        &NativeVectorEnvConfig,
-        Vec<Option<u64>>,
-    ) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner>,
-}
+/// Construction adapter of a continuous-action row.
+pub(super) type ContinuousHostAdapter =
+    HostAdapter<AnyNativeContinuousEnvInner, AnyNativeContinuousVectorEnvInner>;
 
 /// The single action-family construction owner of one registration entry.
 pub(super) enum NativeFamilyAdapter {
-    Discrete(NativeEnvAdapter),
-    Continuous(NativeContinuousEnvAdapter),
+    Discrete(DiscreteHostAdapter),
+    Continuous(ContinuousHostAdapter),
 }
 
 impl NativeFamilyAdapter {
@@ -116,14 +119,14 @@ impl NativeFamilyAdapter {
         }
     }
 
-    const fn discrete(&self) -> Option<&NativeEnvAdapter> {
+    const fn discrete(&self) -> Option<&DiscreteHostAdapter> {
         match self {
             Self::Discrete(adapter) => Some(adapter),
             Self::Continuous(_) => None,
         }
     }
 
-    const fn continuous(&self) -> Option<&NativeContinuousEnvAdapter> {
+    const fn continuous(&self) -> Option<&ContinuousHostAdapter> {
         match self {
             Self::Continuous(adapter) => Some(adapter),
             Self::Discrete(_) => None,
@@ -137,9 +140,9 @@ impl NativeFamilyAdapter {
 /// spec registration (identity, aliases, episode limits, and the declared
 /// typed render support consumed by the catalog's construction preflight), and
 /// the single action-family construction adapter. Adding a native environment
-/// means adding exactly one entry here; [`super::NativeEnvCatalog::new`]
-/// verifies that the registered registry contents and this table stay a
-/// one-to-one match.
+/// means adding exactly one entry here (built from its [`CatalogRow`] facts) and
+/// one roster row in `erased`; [`super::NativeEnvCatalog::new`] verifies that the
+/// registered registry contents and this table stay a one-to-one match.
 pub(super) struct NativeEnvRegistration {
     id: &'static str,
     register: fn(&mut Registry) -> GymnasiumResult<()>,
@@ -172,48 +175,6 @@ impl NativeEnvRegistration {
     }
 }
 
-impl NativeContinuousEnvAdapter {
-    pub(super) fn make(
-        &self,
-        registry: &Registry,
-        cfg: &NativeEnvConfig,
-    ) -> GymnasiumResult<AnyNativeContinuousEnvInner> {
-        (self.make)(registry, cfg)
-    }
-
-    pub(super) fn make_vector(
-        &self,
-        registry: &Registry,
-        cfg: &NativeVectorEnvConfig,
-        seeds: Vec<Option<u64>>,
-    ) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner> {
-        (self.make_vector)(registry, cfg, seeds)
-    }
-}
-
-impl NativeEnvAdapter {
-    pub(super) const fn kind(&self) -> NativeEnvKind {
-        self.kind
-    }
-
-    pub(super) fn make(
-        &self,
-        registry: &Registry,
-        cfg: &NativeEnvConfig,
-    ) -> GymnasiumResult<AnyNativeEnvInner> {
-        (self.make)(registry, cfg)
-    }
-
-    pub(super) fn make_vector(
-        &self,
-        registry: &Registry,
-        cfg: &NativeVectorEnvConfig,
-        seeds: Vec<Option<u64>>,
-    ) -> GymnasiumResult<AnyNativeVectorEnvInner> {
-        (self.make_vector)(registry, cfg, seeds)
-    }
-}
-
 /// A catalog row with no host implementation.
 ///
 /// Resident-only rows are discoverable and carry truthful capabilities, but they are deliberately
@@ -231,21 +192,6 @@ pub(super) struct NativeResidentRegistration {
     /// Parameter schema this resident row publishes during discovery.
     pub(super) params_schema: fn() -> ParamSchema,
 }
-
-/// Flappy is a 16x16 single-channel pixel environment with a two-action discrete space.
-const FLAPPY_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Discrete {
-    shape: &[1],
-    start: 0,
-    n: 2,
-};
-
-const FLAPPY_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
-    shape: &[1, 16, 16],
-    bounds: NativeBoxBounds::Identical {
-        low: 0.0,
-        high: 1.0,
-    },
-};
 
 /// Rows that ship no host implementation. Empty since Flappy gained its host twin; the seam stays
 /// so discovery keeps refusing host construction for any future device-only row.
@@ -289,128 +235,41 @@ pub(super) fn action_kind_for_id(id: &str) -> Option<NativeActionKind> {
     registration_for_id(id).map(|registration| registration.adapter.action_kind())
 }
 
-pub(super) fn adapter_for_id(id: &str) -> Option<&'static NativeEnvAdapter> {
+pub(super) fn adapter_for_id(id: &str) -> Option<&'static DiscreteHostAdapter> {
     registration_for_id(id).and_then(|registration| registration.adapter.discrete())
 }
 
-pub(super) fn continuous_adapter_for_id(id: &str) -> Option<&'static NativeContinuousEnvAdapter> {
+pub(super) fn continuous_adapter_for_id(id: &str) -> Option<&'static ContinuousHostAdapter> {
     registration_for_id(id).and_then(|registration| registration.adapter.continuous())
 }
 
-const SHAPE_1: &[usize] = &[1];
-const SHAPE_2: &[usize] = &[2];
-const SHAPE_3: &[usize] = &[3];
-const SHAPE_4: &[usize] = &[4];
-const SHAPE_6: &[usize] = &[6];
+/// A scalar discrete domain `0..n`, the action space of every discrete row.
+const fn discrete_actions(n: usize) -> NativeSpaceSchema {
+    NativeSpaceSchema::Discrete {
+        shape: &[1],
+        start: 0,
+        n,
+    }
+}
 
-/// Keep this list in lockstep with `classic_control::finish_spec`: these are
-/// the modes every host classic-control implementation actually dispatches.
-const CLASSIC_CONTROL_RENDER_MODES: &[RenderMode] = &[
-    RenderMode::None,
-    RenderMode::Text,
-    RenderMode::Human,
-    RenderMode::Scene,
-];
+/// An f32 box whose every element shares one bound pair.
+const fn uniform_box(shape: &'static [usize], low: f32, high: f32) -> NativeSpaceSchema {
+    NativeSpaceSchema::Box {
+        shape,
+        bounds: NativeBoxBounds::Identical { low, high },
+    }
+}
 
-const CART_POLE_THETA_BOUND: f32 = (12.0_f64 * 2.0 * std::f64::consts::PI / 360.0 * 2.0) as f32;
-// The published observation bounds normalize against the schema defaults, not against a
-// constructed environment's parameters, so a descriptor stays byte-stable.
-const ACROBOT_MAX_VEL_1: f32 = crate::classic_control::acrobot_params::DEFAULT_MAX_VEL_1 as f32;
-const ACROBOT_MAX_VEL_2: f32 = crate::classic_control::acrobot_params::DEFAULT_MAX_VEL_2 as f32;
-
-const CART_POLE_OBSERVATION_BOUNDS: &[(f32, f32)] = &[
-    (-4.8, 4.8),
-    (f32::NEG_INFINITY, f32::INFINITY),
-    (-CART_POLE_THETA_BOUND, CART_POLE_THETA_BOUND),
-    (f32::NEG_INFINITY, f32::INFINITY),
-];
-const MOUNTAIN_CAR_OBSERVATION_BOUNDS: &[(f32, f32)] = &[(-1.2, 0.6), (-0.07, 0.07)];
-const ACROBOT_OBSERVATION_BOUNDS: &[(f32, f32)] = &[
-    (-1.0, 1.0),
-    (-1.0, 1.0),
-    (-1.0, 1.0),
-    (-1.0, 1.0),
-    (-ACROBOT_MAX_VEL_1, ACROBOT_MAX_VEL_1),
-    (-ACROBOT_MAX_VEL_2, ACROBOT_MAX_VEL_2),
-];
-const PENDULUM_OBSERVATION_BOUNDS: &[(f32, f32)] = &[(-1.0, 1.0), (-1.0, 1.0), (-8.0, 8.0)];
-const MOUNTAIN_CAR_CONTINUOUS_OBSERVATION_BOUNDS: &[(f32, f32)] = &[(-1.2, 0.6), (-0.07, 0.07)];
-const POINT_MASS_ACTION_BOUNDS: &[(f32, f32)] = &[(-1.0, 1.0), (-2.0, 2.0)];
-const POINT_MASS_OBSERVATION_BOUNDS: &[(f32, f32)] =
-    &[(-3.0, 3.0), (-3.0, 3.0), (-5.0, 5.0), (-5.0, 5.0)];
-
-const CART_POLE_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Discrete {
-    shape: SHAPE_1,
-    start: 0,
-    n: 2,
-};
-const MOUNTAIN_CAR_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Discrete {
-    shape: SHAPE_1,
-    start: 0,
-    n: 3,
-};
-const ACROBOT_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Discrete {
-    shape: SHAPE_1,
-    start: 0,
-    n: 3,
-};
-const PENDULUM_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
-    shape: SHAPE_1,
-    bounds: super::NativeBoxBounds::Identical {
-        low: -2.0,
-        high: 2.0,
-    },
-};
-const MOUNTAIN_CAR_CONTINUOUS_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
-    shape: SHAPE_1,
-    bounds: super::NativeBoxBounds::Identical {
-        low: -1.0,
-        high: 1.0,
-    },
-};
-const POINT_MASS_ACTION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
-    shape: SHAPE_2,
-    bounds: super::NativeBoxBounds::Independent {
-        bounds: POINT_MASS_ACTION_BOUNDS,
-    },
-};
-
-const CART_POLE_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
-    shape: SHAPE_4,
-    bounds: super::NativeBoxBounds::Independent {
-        bounds: CART_POLE_OBSERVATION_BOUNDS,
-    },
-};
-const MOUNTAIN_CAR_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
-    shape: SHAPE_2,
-    bounds: super::NativeBoxBounds::Independent {
-        bounds: MOUNTAIN_CAR_OBSERVATION_BOUNDS,
-    },
-};
-const ACROBOT_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
-    shape: SHAPE_6,
-    bounds: super::NativeBoxBounds::Independent {
-        bounds: ACROBOT_OBSERVATION_BOUNDS,
-    },
-};
-const PENDULUM_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
-    shape: SHAPE_3,
-    bounds: super::NativeBoxBounds::Independent {
-        bounds: PENDULUM_OBSERVATION_BOUNDS,
-    },
-};
-const MOUNTAIN_CAR_CONTINUOUS_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
-    shape: SHAPE_2,
-    bounds: super::NativeBoxBounds::Independent {
-        bounds: MOUNTAIN_CAR_CONTINUOUS_OBSERVATION_BOUNDS,
-    },
-};
-const POINT_MASS_OBSERVATION_SCHEMA: NativeSpaceSchema = NativeSpaceSchema::Box {
-    shape: SHAPE_4,
-    bounds: super::NativeBoxBounds::Independent {
-        bounds: POINT_MASS_OBSERVATION_BOUNDS,
-    },
-};
+/// An f32 box with one bound pair per flattened element.
+const fn per_element_box(
+    shape: &'static [usize],
+    bounds: &'static [(f32, f32)],
+) -> NativeSpaceSchema {
+    NativeSpaceSchema::Box {
+        shape,
+        bounds: NativeBoxBounds::Independent { bounds },
+    }
+}
 
 const fn dataset_capability() -> NativeCapability {
     if cfg!(feature = "dataset") {
@@ -443,7 +302,9 @@ const fn resident_capability() -> NativeCapability {
     }
 }
 
-const fn discrete_capabilities_with_resident(
+/// Capabilities every host classic-control row shares; rows differ only in their natural
+/// playback rate and whether a device-resident twin exists.
+const fn classic_capabilities(
     fps: u32,
     resident_execution: NativeCapability,
 ) -> NativeEnvCapabilities {
@@ -462,146 +323,136 @@ const fn discrete_capabilities_with_resident(
     )
 }
 
-const fn continuous_capabilities_with_resident(
-    fps: u32,
-    resident_execution: NativeCapability,
-) -> NativeEnvCapabilities {
-    NativeEnvCapabilities::new(
-        CLASSIC_CONTROL_RENDER_MODES,
-        Some(fps),
-        NativeCapability::Supported,
-        VECTOR_PREVIEW_UNSUPPORTED,
-        dataset_capability(),
-        dataset_capability(),
-        dataset_capability(),
-        dataset_capability(),
-        NativeCapability::Supported,
-        NativeCapability::Supported,
-        resident_execution,
-    )
+/// One host environment's static catalog facts, declared together per environment type.
+///
+/// Construction is not listed here: it is the roster's [`HostRow::ADAPTER`] for the same type.
+/// [`host_row`] assembles these into the environment's registration entry.
+trait CatalogRow: HostRow {
+    const ID: &'static str;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()>;
+    const ACTION_SCHEMA: NativeSpaceSchema;
+    const OBSERVATION_SCHEMA: NativeSpaceSchema;
+    const CAPABILITIES: NativeEnvCapabilities;
+    const PARAMS_SCHEMA: fn() -> ParamSchema;
 }
 
-const fn discrete_capabilities(fps: u32) -> NativeEnvCapabilities {
-    NativeEnvCapabilities::new(
-        CLASSIC_CONTROL_RENDER_MODES,
-        Some(fps),
-        NativeCapability::Supported,
-        VECTOR_PREVIEW_UNSUPPORTED,
-        dataset_capability(),
-        dataset_capability(),
-        dataset_capability(),
-        dataset_capability(),
-        NativeCapability::Supported,
-        NativeCapability::Supported,
-        RESIDENT_EXECUTION_UNSUPPORTED,
-    )
+const fn host_row<E: CatalogRow>() -> NativeEnvRegistration {
+    NativeEnvRegistration {
+        id: E::ID,
+        register: E::REGISTER,
+        adapter: E::ADAPTER,
+        action_schema: E::ACTION_SCHEMA,
+        observation_schema: E::OBSERVATION_SCHEMA,
+        capabilities: E::CAPABILITIES,
+        params_schema: E::PARAMS_SCHEMA,
+    }
 }
 
-const CART_POLE_CAPABILITIES: NativeEnvCapabilities =
-    discrete_capabilities_with_resident(50, resident_capability());
-const MOUNTAIN_CAR_CAPABILITIES: NativeEnvCapabilities = discrete_capabilities(30);
-const ACROBOT_CAPABILITIES: NativeEnvCapabilities = discrete_capabilities(5);
-const FLAPPY_CAPABILITIES: NativeEnvCapabilities =
-    discrete_capabilities_with_resident(30, resident_capability());
-const PENDULUM_CAPABILITIES: NativeEnvCapabilities =
-    continuous_capabilities_with_resident(20, resident_capability());
-const MOUNTAIN_CAR_CONTINUOUS_CAPABILITIES: NativeEnvCapabilities =
-    continuous_capabilities_with_resident(30, resident_capability());
-const POINT_MASS_CAPABILITIES: NativeEnvCapabilities =
-    continuous_capabilities_with_resident(20, resident_capability());
+// The published observation bounds normalize against the schema defaults, not against a
+// constructed environment's parameters, so a descriptor stays byte-stable.
+const CART_POLE_THETA_BOUND: f32 = (12.0_f64 * 2.0 * std::f64::consts::PI / 360.0 * 2.0) as f32;
+const ACROBOT_MAX_VEL_1: f32 = crate::classic_control::acrobot_params::DEFAULT_MAX_VEL_1 as f32;
+const ACROBOT_MAX_VEL_2: f32 = crate::classic_control::acrobot_params::DEFAULT_MAX_VEL_2 as f32;
+
+impl CatalogRow for CartPoleEnv {
+    const ID: &'static str = CART_POLE_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_cart_pole;
+    const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(2);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[4],
+        &[
+            (-4.8, 4.8),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (-CART_POLE_THETA_BOUND, CART_POLE_THETA_BOUND),
+            (f32::NEG_INFINITY, f32::INFINITY),
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(50, resident_capability());
+    const PARAMS_SCHEMA: fn() -> ParamSchema = CartPoleParams::schema;
+}
+
+impl CatalogRow for MountainCarEnv {
+    const ID: &'static str = MOUNTAIN_CAR_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_mountain_car;
+    const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(3);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema =
+        per_element_box(&[2], &[(-1.2, 0.6), (-0.07, 0.07)]);
+    const CAPABILITIES: NativeEnvCapabilities =
+        classic_capabilities(30, RESIDENT_EXECUTION_UNSUPPORTED);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = MountainCarParams::schema;
+}
+
+impl CatalogRow for AcrobotEnv {
+    const ID: &'static str = ACROBOT_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_acrobot;
+    const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(3);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[6],
+        &[
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-ACROBOT_MAX_VEL_1, ACROBOT_MAX_VEL_1),
+            (-ACROBOT_MAX_VEL_2, ACROBOT_MAX_VEL_2),
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities =
+        classic_capabilities(5, RESIDENT_EXECUTION_UNSUPPORTED);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = AcrobotParams::schema;
+}
+
+impl CatalogRow for PendulumEnv {
+    const ID: &'static str = PENDULUM_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_pendulum;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], -2.0, 2.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema =
+        per_element_box(&[3], &[(-1.0, 1.0), (-1.0, 1.0), (-8.0, 8.0)]);
+    const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(20, resident_capability());
+    const PARAMS_SCHEMA: fn() -> ParamSchema = PendulumParams::schema;
+}
+
+impl CatalogRow for MountainCarContinuousEnv {
+    const ID: &'static str = MOUNTAIN_CAR_CONTINUOUS_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_mountain_car_continuous;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema =
+        per_element_box(&[2], &[(-1.2, 0.6), (-0.07, 0.07)]);
+    const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(30, resident_capability());
+    const PARAMS_SCHEMA: fn() -> ParamSchema = MountainCarContinuousParams::schema;
+}
+
+impl CatalogRow for PointMassEnv {
+    const ID: &'static str = POINT_MASS_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_point_mass;
+    const ACTION_SCHEMA: NativeSpaceSchema = per_element_box(&[2], &[(-1.0, 1.0), (-2.0, 2.0)]);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema =
+        per_element_box(&[4], &[(-3.0, 3.0), (-3.0, 3.0), (-5.0, 5.0), (-5.0, 5.0)]);
+    const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(20, resident_capability());
+    const PARAMS_SCHEMA: fn() -> ParamSchema = PointMassParams::schema;
+}
+
+/// Flappy is a 16x16 single-channel pixel environment with a two-action discrete space.
+impl CatalogRow for FlappyEnv {
+    const ID: &'static str = FLAPPY_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_flappy;
+    const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(2);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(&[1, 16, 16], 0.0, 1.0);
+    const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(30, resident_capability());
+    const PARAMS_SCHEMA: fn() -> ParamSchema = FlappyParams::schema;
+}
 
 /// The one registration table: spec registration, static action/observation
 /// schemas, capability dispositions, and scalar/vector construction for every
-/// native environment.
+/// native environment, in registration order.
 const REGISTRATIONS: [NativeEnvRegistration; 7] = [
-    NativeEnvRegistration {
-        id: CART_POLE_ID,
-        register: register_cart_pole,
-        adapter: NativeFamilyAdapter::Discrete(NativeEnvAdapter {
-            kind: NativeEnvKind::CartPole,
-            make: make_cart_pole,
-            make_vector: make_cart_pole_vector,
-        }),
-        action_schema: CART_POLE_ACTION_SCHEMA,
-        observation_schema: CART_POLE_OBSERVATION_SCHEMA,
-        capabilities: CART_POLE_CAPABILITIES,
-        params_schema: CartPoleParams::schema,
-    },
-    NativeEnvRegistration {
-        id: MOUNTAIN_CAR_ID,
-        register: register_mountain_car,
-        adapter: NativeFamilyAdapter::Discrete(NativeEnvAdapter {
-            kind: NativeEnvKind::MountainCar,
-            make: make_mountain_car,
-            make_vector: make_mountain_car_vector,
-        }),
-        action_schema: MOUNTAIN_CAR_ACTION_SCHEMA,
-        observation_schema: MOUNTAIN_CAR_OBSERVATION_SCHEMA,
-        capabilities: MOUNTAIN_CAR_CAPABILITIES,
-        params_schema: MountainCarParams::schema,
-    },
-    NativeEnvRegistration {
-        id: ACROBOT_ID,
-        register: register_acrobot,
-        adapter: NativeFamilyAdapter::Discrete(NativeEnvAdapter {
-            kind: NativeEnvKind::Acrobot,
-            make: make_acrobot,
-            make_vector: make_acrobot_vector,
-        }),
-        action_schema: ACROBOT_ACTION_SCHEMA,
-        observation_schema: ACROBOT_OBSERVATION_SCHEMA,
-        capabilities: ACROBOT_CAPABILITIES,
-        params_schema: AcrobotParams::schema,
-    },
-    NativeEnvRegistration {
-        id: PENDULUM_ID,
-        register: register_pendulum,
-        adapter: NativeFamilyAdapter::Continuous(NativeContinuousEnvAdapter {
-            make: make_pendulum,
-            make_vector: make_pendulum_vector,
-        }),
-        action_schema: PENDULUM_ACTION_SCHEMA,
-        observation_schema: PENDULUM_OBSERVATION_SCHEMA,
-        capabilities: PENDULUM_CAPABILITIES,
-        params_schema: PendulumParams::schema,
-    },
-    NativeEnvRegistration {
-        id: MOUNTAIN_CAR_CONTINUOUS_ID,
-        register: register_mountain_car_continuous,
-        adapter: NativeFamilyAdapter::Continuous(NativeContinuousEnvAdapter {
-            make: make_mountain_car_continuous,
-            make_vector: make_mountain_car_continuous_vector,
-        }),
-        action_schema: MOUNTAIN_CAR_CONTINUOUS_ACTION_SCHEMA,
-        observation_schema: MOUNTAIN_CAR_CONTINUOUS_OBSERVATION_SCHEMA,
-        capabilities: MOUNTAIN_CAR_CONTINUOUS_CAPABILITIES,
-        params_schema: MountainCarContinuousParams::schema,
-    },
-    NativeEnvRegistration {
-        id: POINT_MASS_ID,
-        register: register_point_mass,
-        adapter: NativeFamilyAdapter::Continuous(NativeContinuousEnvAdapter {
-            make: make_point_mass,
-            make_vector: make_point_mass_vector,
-        }),
-        action_schema: POINT_MASS_ACTION_SCHEMA,
-        observation_schema: POINT_MASS_OBSERVATION_SCHEMA,
-        capabilities: POINT_MASS_CAPABILITIES,
-        params_schema: PointMassParams::schema,
-    },
-    NativeEnvRegistration {
-        id: FLAPPY_ID,
-        register: register_flappy,
-        adapter: NativeFamilyAdapter::Discrete(NativeEnvAdapter {
-            kind: NativeEnvKind::Flappy,
-            make: make_flappy,
-            make_vector: make_flappy_vector,
-        }),
-        action_schema: FLAPPY_ACTION_SCHEMA,
-        observation_schema: FLAPPY_OBSERVATION_SCHEMA,
-        capabilities: FLAPPY_CAPABILITIES,
-        params_schema: FlappyParams::schema,
-    },
+    host_row::<CartPoleEnv>(),
+    host_row::<MountainCarEnv>(),
+    host_row::<AcrobotEnv>(),
+    host_row::<PendulumEnv>(),
+    host_row::<MountainCarContinuousEnv>(),
+    host_row::<PointMassEnv>(),
+    host_row::<FlappyEnv>(),
 ];
 
 /// Apply a construction-time parameter override map to a classic-control config.
@@ -644,33 +495,27 @@ where
     }
 }
 
-/// Build one scalar env of type `E` from a catalog config, wrapping the result
-/// in the matching `AnyNativeEnvInner` variant. Every discrete env's factory is
-/// this call with a different `E`/`wrap`.
-fn make_scalar<E>(
-    registry: &Registry,
-    cfg: &NativeEnvConfig,
-    wrap: fn(WrappedEnv<E>) -> AnyNativeEnvInner,
-) -> GymnasiumResult<AnyNativeEnvInner>
+/// Build one scalar env of roster type `E` from a catalog config and wrap it in
+/// its family's inner variant. Every row's scalar factory is this function.
+fn make_host<E>(registry: &Registry, cfg: &NativeEnvConfig) -> GymnasiumResult<E::Scalar>
 where
-    E: Env + 'static,
+    E: HostRow + 'static,
     E::Config: ClassicConfig,
 {
     let mut env_cfg = E::Config::from_seed_render(cfg.seed(), cfg.render_mode().clone());
     apply_param_overrides(&mut env_cfg, cfg.params())?;
-    make_wrapped::<E>(registry, cfg, env_cfg).map(wrap)
+    make_wrapped::<E>(registry, cfg, env_cfg).map(E::wrap)
 }
 
-/// Vector counterpart of [`make_scalar`]: build one env of type `E` per seed and
-/// wrap them in a `SyncVectorEnv`.
-fn make_scalar_vector<E>(
+/// Vector counterpart of [`make_host`]: build one env of type `E` per seed and
+/// wrap them in a `SyncVectorEnv` held by the family's vector variant.
+fn make_host_vector<E>(
     registry: &Registry,
     cfg: &NativeVectorEnvConfig,
     seeds: Vec<Option<u64>>,
-    wrap: fn(SyncVectorEnv<WrappedEnv<E>>) -> AnyNativeVectorEnvInner,
-) -> GymnasiumResult<AnyNativeVectorEnvInner>
+) -> GymnasiumResult<E::Vector>
 where
-    E: Env + 'static,
+    E: HostRow + 'static,
     E::Config: ClassicConfig,
     E::ActionSpace: Clone,
     E::ObservationSpace: Clone,
@@ -687,164 +532,5 @@ where
             registry.make::<E>(env_id, env_cfg)
         }
     });
-    SyncVectorEnv::from_env_fns(env_fns, cfg.auto_reset_mode()).map(wrap)
-}
-
-fn make_cart_pole(
-    registry: &Registry,
-    cfg: &NativeEnvConfig,
-) -> GymnasiumResult<AnyNativeEnvInner> {
-    make_scalar::<CartPoleEnv>(registry, cfg, AnyNativeEnvInner::CartPole)
-}
-
-fn make_cart_pole_vector(
-    registry: &Registry,
-    cfg: &NativeVectorEnvConfig,
-    seeds: Vec<Option<u64>>,
-) -> GymnasiumResult<AnyNativeVectorEnvInner> {
-    make_scalar_vector::<CartPoleEnv>(registry, cfg, seeds, AnyNativeVectorEnvInner::CartPole)
-}
-
-fn make_mountain_car(
-    registry: &Registry,
-    cfg: &NativeEnvConfig,
-) -> GymnasiumResult<AnyNativeEnvInner> {
-    make_scalar::<MountainCarEnv>(registry, cfg, AnyNativeEnvInner::MountainCar)
-}
-
-fn make_mountain_car_vector(
-    registry: &Registry,
-    cfg: &NativeVectorEnvConfig,
-    seeds: Vec<Option<u64>>,
-) -> GymnasiumResult<AnyNativeVectorEnvInner> {
-    make_scalar_vector::<MountainCarEnv>(registry, cfg, seeds, AnyNativeVectorEnvInner::MountainCar)
-}
-
-fn make_acrobot(registry: &Registry, cfg: &NativeEnvConfig) -> GymnasiumResult<AnyNativeEnvInner> {
-    make_scalar::<AcrobotEnv>(registry, cfg, AnyNativeEnvInner::Acrobot)
-}
-
-fn make_acrobot_vector(
-    registry: &Registry,
-    cfg: &NativeVectorEnvConfig,
-    seeds: Vec<Option<u64>>,
-) -> GymnasiumResult<AnyNativeVectorEnvInner> {
-    make_scalar_vector::<AcrobotEnv>(registry, cfg, seeds, AnyNativeVectorEnvInner::Acrobot)
-}
-
-fn make_flappy(registry: &Registry, cfg: &NativeEnvConfig) -> GymnasiumResult<AnyNativeEnvInner> {
-    make_scalar::<FlappyEnv>(registry, cfg, AnyNativeEnvInner::Flappy)
-}
-
-fn make_flappy_vector(
-    registry: &Registry,
-    cfg: &NativeVectorEnvConfig,
-    seeds: Vec<Option<u64>>,
-) -> GymnasiumResult<AnyNativeVectorEnvInner> {
-    make_scalar_vector::<FlappyEnv>(registry, cfg, seeds, AnyNativeVectorEnvInner::Flappy)
-}
-
-fn make_continuous_scalar<E>(
-    registry: &Registry,
-    cfg: &NativeEnvConfig,
-    wrap: fn(WrappedEnv<E>) -> AnyNativeContinuousEnvInner,
-) -> GymnasiumResult<AnyNativeContinuousEnvInner>
-where
-    E: Env + 'static,
-    E::Config: ClassicConfig,
-{
-    let mut env_cfg = E::Config::from_seed_render(cfg.seed(), cfg.render_mode().clone());
-    apply_param_overrides(&mut env_cfg, cfg.params())?;
-    make_wrapped::<E>(registry, cfg, env_cfg).map(wrap)
-}
-
-fn make_continuous_vector<E>(
-    registry: &Registry,
-    cfg: &NativeVectorEnvConfig,
-    seeds: Vec<Option<u64>>,
-    wrap: fn(SyncVectorEnv<WrappedEnv<E>>) -> AnyNativeContinuousVectorEnvInner,
-) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner>
-where
-    E: Env + 'static,
-    E::Config: ClassicConfig,
-    E::ActionSpace: Clone,
-    E::ObservationSpace: Clone,
-{
-    let env_id = cfg.env_id();
-    let render_mode = cfg.render_mode().clone();
-    let overrides = cfg.params().clone();
-    let env_fns = seeds.into_iter().map(move |seed| {
-        let render_mode = render_mode.clone();
-        let overrides = overrides.clone();
-        move || {
-            let mut env_cfg = E::Config::from_seed_render(seed, render_mode.clone());
-            apply_param_overrides(&mut env_cfg, &overrides)?;
-            registry.make::<E>(env_id, env_cfg)
-        }
-    });
-    SyncVectorEnv::from_env_fns(env_fns, cfg.auto_reset_mode()).map(wrap)
-}
-
-fn make_pendulum(
-    registry: &Registry,
-    cfg: &NativeEnvConfig,
-) -> GymnasiumResult<AnyNativeContinuousEnvInner> {
-    make_continuous_scalar::<PendulumEnv>(registry, cfg, AnyNativeContinuousEnvInner::Pendulum)
-}
-
-fn make_pendulum_vector(
-    registry: &Registry,
-    cfg: &NativeVectorEnvConfig,
-    seeds: Vec<Option<u64>>,
-) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner> {
-    make_continuous_vector::<PendulumEnv>(
-        registry,
-        cfg,
-        seeds,
-        AnyNativeContinuousVectorEnvInner::Pendulum,
-    )
-}
-
-fn make_mountain_car_continuous(
-    registry: &Registry,
-    cfg: &NativeEnvConfig,
-) -> GymnasiumResult<AnyNativeContinuousEnvInner> {
-    make_continuous_scalar::<MountainCarContinuousEnv>(
-        registry,
-        cfg,
-        AnyNativeContinuousEnvInner::MountainCarContinuous,
-    )
-}
-
-fn make_mountain_car_continuous_vector(
-    registry: &Registry,
-    cfg: &NativeVectorEnvConfig,
-    seeds: Vec<Option<u64>>,
-) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner> {
-    make_continuous_vector::<MountainCarContinuousEnv>(
-        registry,
-        cfg,
-        seeds,
-        AnyNativeContinuousVectorEnvInner::MountainCarContinuous,
-    )
-}
-
-fn make_point_mass(
-    registry: &Registry,
-    cfg: &NativeEnvConfig,
-) -> GymnasiumResult<AnyNativeContinuousEnvInner> {
-    make_continuous_scalar::<PointMassEnv>(registry, cfg, AnyNativeContinuousEnvInner::PointMass)
-}
-
-fn make_point_mass_vector(
-    registry: &Registry,
-    cfg: &NativeVectorEnvConfig,
-    seeds: Vec<Option<u64>>,
-) -> GymnasiumResult<AnyNativeContinuousVectorEnvInner> {
-    make_continuous_vector::<PointMassEnv>(
-        registry,
-        cfg,
-        seeds,
-        AnyNativeContinuousVectorEnvInner::PointMass,
-    )
+    SyncVectorEnv::from_env_fns(env_fns, cfg.auto_reset_mode()).map(E::wrap_vector)
 }

@@ -22,6 +22,7 @@ use crate::{
     MutationDisposition, RenderMode, RenderOutput, ResetOptions, ResetReturn, Result, StepReturn,
     backend::TensorLike,
     space::{DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace},
+    utils::error::{environment_operation_error as operation_error, provider_unknown},
 };
 use pyo3::types::PyAnyMethods;
 use std::collections::BTreeMap;
@@ -29,22 +30,6 @@ use std::collections::BTreeMap;
 type ObsDynSpace<T> = DynSpaceSampleUniform<T, ObsTensor<T>>;
 type PythonResetOutput<T> = (ObsTensor<T>, pyo3::Py<pyo3::types::PyDict>);
 type PythonStepOutput<T> = (ObsTensor<T>, f32, bool, bool, pyo3::Py<pyo3::types::PyDict>);
-
-fn operation_error(
-    operation: EnvironmentOperation,
-    disposition: MutationDisposition,
-    source: GymnasiumError,
-) -> GymnasiumError {
-    GymnasiumError::EnvironmentOperationError {
-        operation,
-        disposition,
-        source: Box::new(source),
-    }
-}
-
-fn provider_unknown(operation: EnvironmentOperation, source: GymnasiumError) -> GymnasiumError {
-    operation_error(operation, MutationDisposition::ProviderUnknown, source)
-}
 
 pub struct PythonEnv<T: crate::DType + ObsElement> {
     pub cfg: PythonEnvConfig,

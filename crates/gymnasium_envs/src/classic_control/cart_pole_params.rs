@@ -17,6 +17,8 @@ use gymnasium_core::{
     ParamSchema, Scale,
 };
 
+use super::contract::MAGNITUDE_MAX;
+
 pub(crate) const DEFAULT_GRAVITY: f64 = 9.8;
 pub(crate) const DEFAULT_MASS_CART: f64 = 1.0;
 pub(crate) const DEFAULT_MASS_POLE: f64 = 0.1;
@@ -27,8 +29,6 @@ pub(crate) const DEFAULT_THETA_THRESHOLD_RADIANS: f64 = 12.0 * 2.0 * std::f64::c
 pub(crate) const DEFAULT_X_THRESHOLD: f64 = 2.4;
 pub(crate) const DEFAULT_RESET_LOW: f64 = -0.05;
 pub(crate) const DEFAULT_RESET_HIGH: f64 = 0.05;
-
-const MAGNITUDE_MAX: f64 = 1.0e6;
 
 /// Finite level bound for the two velocity components of an initial state.
 ///
@@ -293,17 +293,17 @@ impl EnvParams for CartPoleParams {
 
     fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
         Ok(Self {
-            gravity: values[0],
-            mass_cart: values[1],
-            mass_pole: values[2],
-            length: values[3],
-            force_mag: values[4],
-            reset_low: values[5],
-            reset_high: values[6],
-            sutton_barto_reward: values[7] != 0.0,
-            tau: values[8],
-            x_threshold: values[9],
-            theta_threshold_radians: values[10],
+            gravity: values[IDX_GRAVITY],
+            mass_cart: values[IDX_MASS_CART],
+            mass_pole: values[IDX_MASS_POLE],
+            length: values[IDX_LENGTH],
+            force_mag: values[IDX_FORCE_MAG],
+            reset_low: values[IDX_RESET_LOW],
+            reset_high: values[IDX_RESET_HIGH],
+            sutton_barto_reward: values[IDX_SUTTON_BARTO_REWARD] != 0.0,
+            tau: values[IDX_TAU],
+            x_threshold: values[IDX_X_THRESHOLD],
+            theta_threshold_radians: values[IDX_THETA_THRESHOLD_RADIANS],
         })
     }
 
@@ -346,12 +346,24 @@ impl CartPoleParams {
 mod tests {
     use super::*;
 
-    #[test]
-    fn schema_is_well_formed() {
-        CART_POLE_PARAM_SCHEMA
-            .validate_schema()
-            .expect("CartPole schema is well formed");
-    }
+    super::super::contract::params_contract_tests!(
+        CartPoleParams,
+        "CartPole",
+        index_table: [
+            (IDX_GRAVITY, "gravity"),
+            (IDX_MASS_CART, "mass_cart"),
+            (IDX_MASS_POLE, "mass_pole"),
+            (IDX_LENGTH, "length"),
+            (IDX_FORCE_MAG, "force_mag"),
+            (IDX_RESET_LOW, "reset_low"),
+            (IDX_RESET_HIGH, "reset_high"),
+            (IDX_SUTTON_BARTO_REWARD, "sutton_barto_reward"),
+            (IDX_TAU, "tau"),
+            (IDX_X_THRESHOLD, "x_threshold"),
+            (IDX_THETA_THRESHOLD_RADIANS, "theta_threshold_radians"),
+        ],
+        count: CART_POLE_PARAM_COUNT,
+    );
 
     #[test]
     fn defaults_match_the_gymnasium_reference_values() {
@@ -420,49 +432,6 @@ mod tests {
         let restored = CartPoleParams::from_values_checked(&params.to_values()).unwrap();
         assert!(restored.sutton_barto_reward);
         assert_eq!(restored, params);
-    }
-
-    #[test]
-    fn every_corner_of_the_default_randomization_box_is_valid() {
-        let schema = CartPoleParams::schema();
-        let low: Vec<f64> = schema
-            .fields()
-            .iter()
-            .map(|field| field.default_range.0)
-            .collect();
-        let high: Vec<f64> = schema
-            .fields()
-            .iter()
-            .map(|field| field.default_range.1)
-            .collect();
-        for corner in [low, high] {
-            CartPoleParams::from_values_checked(&corner)
-                .expect("every corner of the default randomization box must be valid");
-        }
-    }
-
-    /// The CubeCL kernels index the device buffer by these constants, so a reordering of the
-    /// schema that left them alone would silently feed every kernel the wrong field.
-    #[test]
-    fn the_index_table_matches_the_schema_declaration_order() {
-        let expected = [
-            (IDX_GRAVITY, "gravity"),
-            (IDX_MASS_CART, "mass_cart"),
-            (IDX_MASS_POLE, "mass_pole"),
-            (IDX_LENGTH, "length"),
-            (IDX_FORCE_MAG, "force_mag"),
-            (IDX_RESET_LOW, "reset_low"),
-            (IDX_RESET_HIGH, "reset_high"),
-            (IDX_SUTTON_BARTO_REWARD, "sutton_barto_reward"),
-            (IDX_TAU, "tau"),
-            (IDX_X_THRESHOLD, "x_threshold"),
-            (IDX_THETA_THRESHOLD_RADIANS, "theta_threshold_radians"),
-        ];
-        assert_eq!(CART_POLE_PARAM_SCHEMA.fields().len(), CART_POLE_PARAM_COUNT);
-        for (index, name) in expected {
-            assert_eq!(CART_POLE_PARAM_SCHEMA.fields()[index].name, name);
-            assert_eq!(CART_POLE_PARAM_SCHEMA.index_of(name), Some(index));
-        }
     }
 
     /// The exact `f32` values the CubeCL kernels used to bake as literals, including the two

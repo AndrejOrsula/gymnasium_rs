@@ -9,6 +9,8 @@ use gymnasium_core::{
     ParamSchema, Scale,
 };
 
+use super::contract::MAGNITUDE_MAX;
+
 pub(crate) const DEFAULT_ARENA_BOUND: f64 = 3.0;
 pub(crate) const DEFAULT_MAX_SPEED: f64 = 5.0;
 pub(crate) const DEFAULT_DT: f64 = 0.05;
@@ -82,7 +84,7 @@ const FIELDS: &[ParamField] = &[
         "arena_bound",
         ParamKind::F64,
         DEFAULT_ARENA_BOUND,
-        (1.0e-6, 1.0e6),
+        (1.0e-6, MAGNITUDE_MAX),
     )
     .with_mutability(ParamMutability::Static)
     // The smallest arena a sampler may draw must still contain the largest reset ring it may
@@ -95,7 +97,7 @@ const FIELDS: &[ParamField] = &[
         "max_speed",
         ParamKind::F64,
         DEFAULT_MAX_SPEED,
-        (1.0e-6, 1.0e6),
+        (1.0e-6, MAGNITUDE_MAX),
     )
     .with_mutability(ParamMutability::Static)
     .with_default_range(1.0, 10.0)
@@ -109,7 +111,7 @@ const FIELDS: &[ParamField] = &[
         "action_low_x",
         ParamKind::F64,
         DEFAULT_ACTION_LOW[0] as f64,
-        (-1.0e6, 0.0),
+        (-MAGNITUDE_MAX, 0.0),
     )
     .with_mutability(ParamMutability::Static)
     .with_default_range(-2.0, -1.0)
@@ -118,7 +120,7 @@ const FIELDS: &[ParamField] = &[
         "action_low_y",
         ParamKind::F64,
         DEFAULT_ACTION_LOW[1] as f64,
-        (-1.0e6, 0.0),
+        (-MAGNITUDE_MAX, 0.0),
     )
     .with_mutability(ParamMutability::Static)
     .with_default_range(-3.0, -2.0)
@@ -127,7 +129,7 @@ const FIELDS: &[ParamField] = &[
         "action_high_x",
         ParamKind::F64,
         DEFAULT_ACTION_HIGH[0] as f64,
-        (0.0, 1.0e6),
+        (0.0, MAGNITUDE_MAX),
     )
     .with_mutability(ParamMutability::Static)
     .with_default_range(1.0, 2.0)
@@ -136,7 +138,7 @@ const FIELDS: &[ParamField] = &[
         "action_high_y",
         ParamKind::F64,
         DEFAULT_ACTION_HIGH[1] as f64,
-        (0.0, 1.0e6),
+        (0.0, MAGNITUDE_MAX),
     )
     .with_mutability(ParamMutability::Static)
     .with_default_range(2.0, 3.0)
@@ -274,17 +276,17 @@ impl EnvParams for PointMassParams {
 
     fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
         Ok(Self {
-            drag: values[0],
-            action_cost: values[1],
-            reset_radius_low: values[2],
-            reset_radius_high: values[3],
-            arena_bound: values[4],
-            max_speed: values[5],
-            dt: values[6],
-            action_low_x: values[7],
-            action_low_y: values[8],
-            action_high_x: values[9],
-            action_high_y: values[10],
+            drag: values[IDX_DRAG],
+            action_cost: values[IDX_ACTION_COST],
+            reset_radius_low: values[IDX_RESET_RADIUS_LOW],
+            reset_radius_high: values[IDX_RESET_RADIUS_HIGH],
+            arena_bound: values[IDX_ARENA_BOUND],
+            max_speed: values[IDX_MAX_SPEED],
+            dt: values[IDX_DT],
+            action_low_x: values[IDX_ACTION_LOW_X],
+            action_low_y: values[IDX_ACTION_LOW_Y],
+            action_high_x: values[IDX_ACTION_HIGH_X],
+            action_high_y: values[IDX_ACTION_HIGH_Y],
         })
     }
 
@@ -327,12 +329,24 @@ impl PointMassParams {
 mod tests {
     use super::*;
 
-    #[test]
-    fn schema_is_well_formed() {
-        POINT_MASS_PARAM_SCHEMA
-            .validate_schema()
-            .expect("PointMass schema is well formed");
-    }
+    super::super::contract::params_contract_tests!(
+        PointMassParams,
+        "PointMass",
+        index_table: [
+            (IDX_DRAG, "drag"),
+            (IDX_ACTION_COST, "action_cost"),
+            (IDX_RESET_RADIUS_LOW, "reset_radius_low"),
+            (IDX_RESET_RADIUS_HIGH, "reset_radius_high"),
+            (IDX_ARENA_BOUND, "arena_bound"),
+            (IDX_MAX_SPEED, "max_speed"),
+            (IDX_DT, "dt"),
+            (IDX_ACTION_LOW_X, "action_low_x"),
+            (IDX_ACTION_LOW_Y, "action_low_y"),
+            (IDX_ACTION_HIGH_X, "action_high_x"),
+            (IDX_ACTION_HIGH_Y, "action_high_y"),
+        ],
+        count: POINT_MASS_PARAM_COUNT,
+    );
 
     #[test]
     fn defaults_match_the_shipped_values() {
@@ -365,52 +379,6 @@ mod tests {
         assert!(params.validate().is_ok());
         params.arena_bound = 2.0;
         assert!(params.validate().is_err());
-    }
-
-    #[test]
-    fn every_corner_of_the_default_randomization_box_is_valid() {
-        let schema = PointMassParams::schema();
-        let low: Vec<f64> = schema
-            .fields()
-            .iter()
-            .map(|field| field.default_range.0)
-            .collect();
-        let high: Vec<f64> = schema
-            .fields()
-            .iter()
-            .map(|field| field.default_range.1)
-            .collect();
-        for corner in [low, high] {
-            PointMassParams::from_values_checked(&corner)
-                .expect("every corner of the default randomization box must be valid");
-        }
-    }
-
-    /// The resident kernel indexes the device buffer by these constants, so a reordering of the
-    /// schema that left them alone would silently feed the kernel the wrong field.
-    #[test]
-    fn the_index_table_matches_the_schema_declaration_order() {
-        let expected = [
-            (IDX_DRAG, "drag"),
-            (IDX_ACTION_COST, "action_cost"),
-            (IDX_RESET_RADIUS_LOW, "reset_radius_low"),
-            (IDX_RESET_RADIUS_HIGH, "reset_radius_high"),
-            (IDX_ARENA_BOUND, "arena_bound"),
-            (IDX_MAX_SPEED, "max_speed"),
-            (IDX_DT, "dt"),
-            (IDX_ACTION_LOW_X, "action_low_x"),
-            (IDX_ACTION_LOW_Y, "action_low_y"),
-            (IDX_ACTION_HIGH_X, "action_high_x"),
-            (IDX_ACTION_HIGH_Y, "action_high_y"),
-        ];
-        assert_eq!(
-            POINT_MASS_PARAM_SCHEMA.fields().len(),
-            POINT_MASS_PARAM_COUNT
-        );
-        for (index, name) in expected {
-            assert_eq!(POINT_MASS_PARAM_SCHEMA.fields()[index].name, name);
-            assert_eq!(POINT_MASS_PARAM_SCHEMA.index_of(name), Some(index));
-        }
     }
 
     /// The exact `f32` values the resident kernel used to bake as literals. If a default moves,
