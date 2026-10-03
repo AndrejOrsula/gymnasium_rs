@@ -19,7 +19,8 @@ downstream compatibility gates.
 
 Core/sys feed envs and the facade; CLI/TUI/Python consume the facade. Training,
 replay policy and learning checkpoints belong to the separate Oniro repository.
-Generated artifacts follow the [generator guide](crates/gymnasium_sys/README.md).
+Generated artifacts follow the [generator guide](crates/gymnasium_sys/README.md). [web/](web/)
+holds the detached browser demo site (not a workspace member).
 
 ## Rust and Python
 
@@ -33,10 +34,10 @@ gymnasium = "0.1"
 
 Before publication, use this checkout through a path dependency. Enable `envs`
 for the native implementations; see [Rust examples](crates/gymnasium/examples/).
-Registry/make usage belongs to [registration API docs](crates/gymnasium_core/src/registration.rs)
-and [executable examples in tests](crates/gymnasium_core/tests/registration.rs).
-Dataset recording/export uses the [rollout API](crates/gymnasium_envs/src/rollout/mod.rs)
-and [dataset tests](crates/gymnasium_core/tests/dataset.rs).
+Registry/make usage is shown by the [registration tests](crates/gymnasium_core/tests/registration.rs).
+Native rollouts record through the [rollout API](crates/gymnasium_envs/src/rollout/mod.rs),
+which drives the core [dataset recorders and writers](crates/gymnasium_core/src/dataset/mod.rs)
+(see the [dataset tests](crates/gymnasium_core/tests/dataset.rs)).
 
 Build the Python package from this checkout with Python >=3.10:
 
@@ -59,6 +60,13 @@ observations, rewards, terminated, truncated, infos = vec.step([[0.0, 0.0], [0.0
 vec.close()
 ```
 
+Importing `gymnasium_rs` also registers every native ID with Gymnasium under a
+folded name, so `gymnasium.make("rs/ClassicControlCartPole-v0")` works; there
+Gymnasium owns the time limit. The package exports `make`, `make_vec`,
+`available_env_ids`, `has_envs`/`HAS_ENVS` (whether the wheel bundles native
+environments), `RustEnv`/`RustVectorEnv` (Gymnasium-compatible wrappers) and the
+low-level `NativeEnv`/`NativeVectorEnv`.
+
 The host catalog contains CartPole, MountainCar, Acrobot, Pendulum,
 MountainCarContinuous, PointMass and Flappy. Discrete and continuous families have
 typed scalar/vector factories; PointMass has two-dimensional actions with
@@ -77,6 +85,8 @@ independent bounds, and Flappy observes one `[1, 16, 16]` pixel frame. Upstream 
 | burn | Tensor conversion, not a complete training backend |
 | cubecl-wgpu | Facade native resident WGPU paths; crate wiring differs |
 | cubecl-cpu | gymnasium_envs experimental CubeCL/MLIR CPU path; not release-supported |
+| serde | Serialize/Deserialize for Info, parameter schemas and wrapper statistics snapshots (dataset enables it in core) |
+| python (CLI) | Run Python-hosted Gymnasium IDs from the `gymnasium` executable |
 
 PythonEnv handles Box action spaces. PythonDiscreteActionEnv,
 PythonMultiBinaryActionEnv and PythonMultiDiscreteActionEnv provide the matching
@@ -103,7 +113,7 @@ and report alias conflicts instead of hiding them with a copy.
 
 `BatchSpace` semantic comparisons retain both batch layout and the single space's
 domain. Equal layouts with different bounds or discrete ranges are incompatible,
-including inside nested spaces. `SpaceSemantics` now includes `Batch { shape, single }`; exhaustive matches need that arm. The witness stores one child
+including inside nested spaces. `SpaceSemantics::Batch { shape, single }` describes them. The witness stores one child
 regardless of worker count. External shape-only spaces retain their fallback.
 
 Burn ranked conversions preserve the requested floating dtype and explicit device
@@ -117,8 +127,7 @@ or an explicit `TensorLike<f32>`/`TensorLike<f64>` call when inference is ambigu
 ## Parameters and wrappers
 
 Native Pendulum, MountainCarContinuous and PointMass reward ranges include the
-actual f32 action endpoints and reward rounding. Their numerical minima changed;
-stored metadata remains readable. MountainCarContinuous and PointMass ranges cover
+actual f32 action endpoints and reward rounding. MountainCarContinuous and PointMass ranges cover
 in-space actions; accepted out-of-space actions retain their raw penalties.
 
 Environment authors can compose host reward functions through
@@ -180,8 +189,8 @@ reset info. Scalar/vector DomainRandomization sample at actual reset boundaries.
 Selected vector lanes draw in ascending order from their own construction
 parameters; explicit reset parameters override sampled values. Preflight rejection
 preserves the sampler stream; provider failures follow lifecycle disposition rules.
-Sampler callbacks and direct callers now use `SamplerRng` (ChaCha12Rng), replacing
-sampler-facing `StdRng` annotations. Native environment generators remain `StdRng`.
+Sampler callbacks and direct callers use `SamplerRng` (ChaCha12Rng); native
+environment generators use `StdRng`.
 Sampler transactions copy state through ChaCha12's supported state API; the RNG
 type itself does not implement Rust's `Clone` trait.
 
@@ -294,7 +303,9 @@ TUI defaults to a backend-independent widget layer; envs adds native adapters,
 runner adds Crossterm, and graphics adds experimental ratatui-image protocol
 infrastructure. CLI ratatui enables envs/runner, not graphics. Scene rendering
 uses Braille and truecolor by default; octants/indexed color are optional.
-FrameWidget provides codec-free RGB half-blocks. No production application opts
+FrameWidget provides codec-free RGB half-blocks. The interactive runner quits on
+`q`, Esc or Ctrl-C; other Control/Alt chords are unbound. `view --count`,
+`--width` and `--height` are each capped at 1,024. No production application opts
 into terminal protocols; kitty/sixel/iTerm2 support is unclaimed. Detection is
 explicit opt-in and stdout-only; stderr stays portable. Headless/PTY tests do not
 prove real terminal protocol support.
@@ -317,7 +328,7 @@ work. Observation and pixel readbacks require the exact documented shape, f32
 dtype and environment device selector; equal element counts are insufficient.
 Pixel conversion supports one, two or three channels and preserves lane order.
 Resident Pendulum normalizes reset angles outside \[-pi, pi\] before storing them;
-wide reset ranges now produce costs consistent with the observed angle. In-range
+wide reset ranges produce costs consistent with the observed angle. In-range
 reset draws and default trajectories retain their behavior.
 
 CubeClWgpuBuffer leases retain device-selector, shape and dtype metadata. Checked
@@ -341,10 +352,9 @@ the call. Fresh outputs preserve
 old leases. ProviderUnknown/Poisoned resident failures require reconstruction;
 observed provider validation failures also gate reuse, including errors from
 cancelled readback drains. Invalid actions and healthy cancellation remain
-recoverable. Resident `disposition()` queries now read runtime health and are no
-longer `const fn`. Process aborts, foreign panics and unreported asynchronous
-device failures are not contained.
-`set_lanes_params` validates a batch before replacing/uploading the full parameter buffer once.
+recoverable. Resident `disposition()` queries read runtime health. Process aborts, foreign panics
+and unreported asynchronous device failures are not contained. `set_lanes_params` validates a
+batch before replacing/uploading the full parameter buffer once.
 
 ## Datasets and resource limits
 
@@ -399,9 +409,9 @@ metric export and trace propagation are not implemented.
 Telemetry schema 2 records canonical native environment IDs only after lookup.
 Subscribers must capture span updates; failed lookup leaves the ID unset.
 Python construction IDs, dataset metadata IDs, registry entry points and provider
-version strings are no longer structured fields. Custom Python render modes use
+version strings are not structured fields. Custom Python render modes use
 the category `other`; original provider arguments, dataset contents and mandatory
-errors retain their values. Consumers that require schema 1 fields must migrate.
+errors retain their values.
 
 Dockerfile builds the locked checkout with digest-pinned bases and installs its
 wheel. [Build](.docker/build.bash), [run](.docker/run.bash),
@@ -432,6 +442,21 @@ The configured wheel matrix is manylinux_2_28_x86_64, Windows x86_64, macOS x86_
 and macOS arm64. CI selects self-hosted OS/architecture runner labels;
 Windows/macOS validation is deferred from the current Linux milestone. Cross-built
 Linux arm64 is not claimed. Rust/dataset/PTY evidence is Linux-only.
+
+## Known limits
+
+- Native environments are classic control plus PointMass and Flappy; Box2D,
+  MuJoCo, toy_text and Atari are reachable only through the Python adapter.
+- Vector environments are synchronous; `make` applies only TimeLimit (no
+  OrderEnforcing or PassiveEnvChecker).
+- Discrete spaces have shape `[1]` and non-negative values; Text is ASCII
+  alphanumeric with `min_len >= 1`.
+- Rewards are f32 (Python vector rewards are float32). Python-hosted environments
+  need Box observation spaces, stay on their creating thread, hold the GIL while
+  stepping and cannot be pickled; vector observation batches are capped at
+  1,000,000 elements.
+- Classic control has no `rgb_array` render mode, so RecordVideo does not apply.
+- Wheels are built for CPython 3.10 only.
 
 ## License
 

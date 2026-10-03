@@ -3,7 +3,9 @@
 //! # Private seam map
 //!
 //! The crate root owns only the `#[pymodule]` registration surface
-//! (`gymnasium_rs`, `available_env_ids`, `has_envs`, `HAS_ENVS`); every other
+//! (`gymnasium_rs`: the `NativeEnv`/`NativeVectorEnv` classes, `available_env_ids`,
+//! `has_envs`, `HAS_ENVS`, the private `_max_episode_steps`/`_reward_threshold`
+//! registration helpers and the `PYTHON_CONVERSION_*` limits); every other
 //! extension invariant has ONE private owner:
 //!
 //! - `scalar` — the scalar native-env adapter state machine: the `NativeEnv`

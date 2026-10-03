@@ -240,9 +240,10 @@ pub(crate) fn python_gymnasium_trace_with_kwargs(
         Ok(output) => output,
         // A missing interpreter is the one condition under which parity genuinely cannot
         // be checked. Skipping silently would let every parity test pass while verifying
-        // nothing, so the skip has to be asked for: a developer-optional job may skip only
-        // with an explicit reason, and the opt-out is that reason. Without it this is a
-        // hard failure, so a `python3` that disappears from CI cannot quietly delete this coverage.
+        // nothing, so the skip has to be asked for: an optional job may skip only with an
+        // explicit reason, and the opt-out is that reason.
+        // Without it this is a hard failure, so a `python3` that disappears from CI cannot
+        // quietly delete this coverage.
         Err(err) if err.kind() == std::io::ErrorKind::NotFound => {
             return if std::env::var_os(SKIP_PYTHON_PARITY_VAR).is_some() {
                 Ok(None)
