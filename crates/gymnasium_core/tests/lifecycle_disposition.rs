@@ -1038,3 +1038,132 @@ fn an_unchanged_reset_refusal_keeps_checked_and_repeated_envs_usable() {
     control.borrow_mut().refuse_reset_unchanged = false;
     env.step(action()).expect("the episode continues");
 }
+
+/// Action hook whose refusal is switched on from the test; `typed` makes it return an error that
+/// already carries a provider-unknown disposition.
+struct RefusingActionHook {
+    refuse: Rc<Cell<bool>>,
+    typed: bool,
+}
+
+impl RefusingActionHook {
+    fn refusal(&self) -> GymnasiumResult<()> {
+        if !self.refuse.get() {
+            return Ok(());
+        }
+        let source = GymnasiumError::ValueError("action refused by hook".to_string());
+        Err(if self.typed {
+            GymnasiumError::provider_unknown(EnvironmentOperation::Step, source)
+        } else {
+            source
+        })
+    }
+}
+
+impl Wrapper<TestEnv> for RefusingActionHook {
+    fn wrap_action(&self, _: &TestEnv, _: &mut Tensor) -> GymnasiumResult<()> {
+        self.refusal()
+    }
+}
+
+impl VectorWrapper<SyncVectorEnv<TestEnv>> for RefusingActionHook {
+    fn wrap_actions(&self, _: &SyncVectorEnv<TestEnv>, _: &mut Tensor) -> GymnasiumResult<()> {
+        self.refusal()
+    }
+}
+
+/// An action hook cannot change the provider, so its plain error refuses the step as `Unchanged`
+/// and the stack stays usable; an error that already carries a disposition keeps it.
+#[test]
+fn an_action_hook_refusal_is_unchanged_and_keeps_the_stack_usable() {
+    let control = Rc::new(RefCell::new(Control::default()));
+    let refuse = Rc::new(Cell::new(false));
+    let events = Rc::new(Cell::new(0_usize));
+    struct CountPreStep(Rc<Cell<usize>>);
+    impl Wrapper<TestEnv> for CountPreStep {
+        fn pre_step(&mut self, _: &TestEnv) -> GymnasiumResult<()> {
+            self.0.set(self.0.get() + 1);
+            Ok(())
+        }
+    }
+    // The refusing hook is added first, so it runs after the counting wrapper's pre-step.
+    let mut scalar = WrappedEnv::new(env(control.clone()))
+        .with_wrapper(RefusingActionHook {
+            refuse: refuse.clone(),
+            typed: false,
+        })
+        .with_wrapper(CountPreStep(events.clone()))
+        .checked();
+    scalar.reset().unwrap();
+    refuse.set(true);
+    let error = expect_error(scalar.step(action()));
+    assert!(
+        error.to_string().contains("action refused by hook"),
+        "{error}"
+    );
+    assert_environment_error(
+        error,
+        EnvironmentOperation::Step,
+        MutationDisposition::Unchanged,
+    );
+    assert_eq!(control.borrow().steps, 0);
+    assert_eq!(events.get(), 1);
+    assert_eq!(scalar.disposition(), MutationDisposition::Unchanged);
+    assert_eq!(scalar.state(), EnvLifecycleState::Ready);
+    refuse.set(false);
+    scalar.step(action()).expect("no recovery reset is needed");
+    assert_eq!(control.borrow().steps, 1);
+
+    let control = Rc::new(RefCell::new(Control::default()));
+    let refuse = Rc::new(Cell::new(false));
+    let mut typed = WrappedEnv::new(env(control.clone())).with_wrapper(RefusingActionHook {
+        refuse: refuse.clone(),
+        typed: true,
+    });
+    typed.reset().unwrap();
+    refuse.set(true);
+    assert_environment_error(
+        expect_error(typed.step(action())),
+        EnvironmentOperation::Step,
+        MutationDisposition::ProviderUnknown,
+    );
+    assert_eq!(typed.disposition(), MutationDisposition::ProviderUnknown);
+    refuse.set(false);
+    assert!(
+        typed.step(action()).is_err(),
+        "a recovery reset is required"
+    );
+    typed.reset().unwrap();
+    typed.step(action()).unwrap();
+
+    let control = Rc::new(RefCell::new(Control::default()));
+    let refuse = Rc::new(Cell::new(false));
+    let inner = SyncVectorEnv::from_envs(
+        vec![env(control.clone()), env(control.clone())],
+        VectorAutoResetMode::Disabled,
+    )
+    .unwrap();
+    let mut vector = WrappedVectorEnv::new(
+        inner,
+        RefusingActionHook {
+            refuse: refuse.clone(),
+            typed: false,
+        },
+    );
+    let actions = || Tensor::zeros(ndarray::IxDyn(&[2, 1]));
+    vector.reset(VectorResetOptions::new()).unwrap();
+    refuse.set(true);
+    assert_environment_error(
+        expect_error(vector.step(actions())),
+        EnvironmentOperation::Step,
+        MutationDisposition::Unchanged,
+    );
+    assert_eq!(control.borrow().steps, 0);
+    assert_eq!(vector.disposition(), MutationDisposition::Unchanged);
+    refuse.set(false);
+    vector
+        .reset(VectorResetOptions::new().with_reset_mask(vec![true, false]))
+        .expect("a masked reset stays available");
+    vector.step(actions()).unwrap();
+    assert_eq!(control.borrow().steps, 2);
+}

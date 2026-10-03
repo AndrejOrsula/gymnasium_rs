@@ -379,7 +379,7 @@ pub trait Space<A: DType, T: TensorLike<A>> {
     ///
     /// `true` if the value is valid for the space, `false` otherwise.
     ///
-    /// The built-in fundamental spaces refuse a tensor that is not contiguous
+    /// The built-in spaces, fundamental and composite, refuse a tensor that is not contiguous
     /// ([`SpaceCheckIssue::NonContiguous`] from [`Space::check`]) before reading its values, so
     /// membership depends on layout where Gymnasium looks only at shape, dtype and values; call
     /// [`TensorLike::ensure_contiguous`] first for a strided or transposed view.

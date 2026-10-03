@@ -3,7 +3,7 @@ use crate::{
     backend::{DType, TensorLike},
     space::{
         DynSpaceSampleUniform, SpaceBatchabilityIssue, SpaceCheck, SpaceCheckIssue,
-        SpaceSampleUniform, SpaceSemantics, checked_element_count, tensor_values,
+        SpaceSampleUniform, SpaceSemantics, checked_element_count, checked_tensor_values,
         try_reserve_space,
     },
 };
@@ -319,14 +319,9 @@ where
         }
     }
 
-    let values = match tensor_values::<A, T>(value) {
-        Ok(values) => values,
-        Err(reason) => {
-            return Err(SpaceCheck::Invalid(SpaceCheckIssue::TensorReadError {
-                reason,
-            }));
-        }
-    };
+    // Refuse a non-contiguous tensor before reading it, as the fundamental spaces do, so a value
+    // is accepted or refused the same way inside a composite as on its own.
+    let values = checked_tensor_values::<A, T>(value)?;
 
     let expected_total = match checked_element_count(shape) {
         Some(expected_total) => expected_total,

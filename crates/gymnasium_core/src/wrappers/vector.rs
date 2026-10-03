@@ -91,7 +91,7 @@
 
 use std::borrow::Cow;
 
-use super::lifecycle::StackLifecycle;
+use super::lifecycle::{StackLifecycle, action_hook_error};
 use crate::{
     EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
     env::{
@@ -109,6 +109,11 @@ use crate::{
 pub trait VectorWrapper<V: VectorEnv> {
     /// In-place modification of the batched actions used by [`VectorEnv::step()`]. Applied
     /// before [`VectorWrapper::pre_step()`].
+    ///
+    /// As with [`Wrapper::wrap_action`](crate::Wrapper::wrap_action), this hook must not change
+    /// the provider: [`WrappedVectorEnv`] reports its error as a refusal with
+    /// [`MutationDisposition::Unchanged`] (an error that already carries a disposition keeps it)
+    /// and stays usable, so a masked reset remains available.
     fn wrap_actions(&self, _env: &V, _actions: &mut V::BatchedActionTensorLike) -> Result<()> {
         Ok(())
     }
@@ -499,8 +504,9 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
             self.step_inner(actions, &mut inner_refused)
         }) {
             Ok(step_return) => Ok(step_return),
-            // The vector refused the step and says nothing changed; the pre-step hook only
-            // validates, so the wrapper is as healthy as before and a masked reset stays valid.
+            // The vector or an action hook refused the step and says nothing changed; the
+            // pre-step hook only validates, so the wrapper is as healthy as before and a masked
+            // reset stays valid.
             Err(source) if inner_refused => Err(source),
             Err(source) => self.lifecycle.fail(EnvironmentOperation::Step, source),
         }
@@ -514,8 +520,17 @@ impl<V: VectorEnv, W: VectorWrapper<V>> WrappedVectorEnv<V, W> {
     where
         V: Sized,
     {
-        self.wrapper.wrap_actions(&self.env, &mut actions)?;
-        self.wrapper.pre_step(&self.env)?;
+        // An action hook must not change the provider, so its failure refuses the step like the
+        // vector's own `Unchanged` refusal, as does a pre-step hook that reports `Unchanged`:
+        // nothing has reached a worker yet.
+        let mut refuse = |error: GymnasiumError| {
+            *inner_refused = reports_unchanged(&error);
+            error
+        };
+        self.wrapper
+            .wrap_actions(&self.env, &mut actions)
+            .map_err(|error| refuse(action_hook_error(error)))?;
+        self.wrapper.pre_step(&self.env).map_err(&mut refuse)?;
 
         let mut step_return = self.env.step(actions).inspect_err(|error| {
             *inner_refused = reports_unchanged(error);

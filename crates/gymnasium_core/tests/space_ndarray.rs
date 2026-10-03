@@ -671,6 +671,41 @@ fn dict_space_keeps_insertion_order_for_keys_and_validation() {
     );
 }
 
+/// A composite refuses a non-contiguous value before reading it, exactly as its members would on
+/// their own, so the same values are never accepted inside a Tuple or Dict and refused alone.
+#[test]
+fn composite_spaces_refuse_non_contiguous_values_like_their_members() {
+    let member = || BoxSpace::new_identical_bounds(vec![3], -1.0, 1.0).unwrap();
+    let tuple =
+        TupleSpace::<f32, ArrayF32>::new(vec![DynSpaceSampleUniform::new(member())]).unwrap();
+    let dict = DictSpace::<f32, ArrayF32>::new(vec![(
+        "a".to_string(),
+        DynSpaceSampleUniform::new(member()),
+    )])
+    .unwrap();
+    // Every second element of a six-element array: shape [3], in bounds, stride 2.
+    let strided_view = array_f32(&[6], vec![0.0, 9.0, 0.5, 9.0, -0.5, 9.0])
+        .slice_move(ndarray::s![..;2])
+        .into_dyn();
+    assert!(!strided_view.is_standard_layout());
+    assert_eq!(strided_view.shape(), &[3]);
+    let strided = array_f32(&[3], vec![0.0, 0.5, -0.5]);
+
+    for check in [
+        member().check(&strided_view),
+        tuple.check(&strided_view),
+        dict.check(&strided_view),
+    ] {
+        assert_eq!(check.issue(), Some(&SpaceCheckIssue::NonContiguous));
+    }
+    assert!(!tuple.contains(&strided_view));
+    assert!(!dict.contains(&strided_view));
+    // The same values in standard layout are members of all three.
+    assert!(member().contains(&strided));
+    assert!(tuple.contains(&strided));
+    assert!(dict.contains(&strided));
+}
+
 /// Terminology test: Tuple/Dict composite spaces are **flattened homogeneous tensor** spaces,
 /// exactly as documented. The public value representation is one flat rank-1 tensor of one dtype
 /// whose elements are the member tensors concatenated in declared order — heterogeneous member

@@ -2,7 +2,10 @@
 
 use std::borrow::Cow;
 
-use super::{Wrapper, lifecycle::StackLifecycle};
+use super::{
+    Wrapper,
+    lifecycle::{StackLifecycle, action_hook_error},
+};
 use crate::{
     EnvironmentOperation, GymnasiumError, MutationDisposition, Result,
     env::{Env, RenderOutput, ResetOptions, ResetReturn, StepReturn},
@@ -144,8 +147,8 @@ impl<E: Env> WrappedEnv<E> {
             self.step_inner(action, &mut inner_refused)
         }) {
             Ok(step_return) => Ok(step_return),
-            // The environment refused the step and says nothing changed; the pre-step hooks only
-            // validate, so the stack is as healthy as before.
+            // The environment or an action hook refused the step and says nothing changed; the
+            // pre-step hooks only validate, so the stack is as healthy as before.
             Err(source) if inner_refused => Err(source),
             Err(source) => self.lifecycle.fail(EnvironmentOperation::Step, source),
         }
@@ -159,9 +162,19 @@ impl<E: Env> WrappedEnv<E> {
         // The last-added wrapper faces the caller: its action space is the one published, so the
         // action passes through the wrappers from the outermost inward, as nested Gymnasium
         // wrappers would transform it. Outputs then travel back out from the innermost.
+        // An action hook must not change the provider, so its failure refuses the step like the
+        // environment's own `Unchanged` refusal, as does a pre-step hook that reports `Unchanged`:
+        // the inner step never ran, and the hooks that already ran only validate (see
+        // `Wrapper::pre_step`).
+        let mut refuse = |error: GymnasiumError| {
+            *inner_refused = reports_unchanged(&error);
+            error
+        };
         for wrapper in self.wrappers.iter_mut().rev() {
-            wrapper.wrap_action(&self.env, &mut action)?;
-            wrapper.pre_step(&self.env)?;
+            wrapper
+                .wrap_action(&self.env, &mut action)
+                .map_err(|error| refuse(action_hook_error(error)))?;
+            wrapper.pre_step(&self.env).map_err(&mut refuse)?;
         }
 
         let mut step_return = self.env.step(action).inspect_err(|error| {

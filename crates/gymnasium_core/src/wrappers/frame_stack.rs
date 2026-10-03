@@ -114,6 +114,29 @@ impl<E: Env> FrameStackObservation<E> {
     }
 }
 
+/// The member of a box closest to zero, element by element: zero clamped into each element's
+/// `[low, high]`, as Gymnasium's `create_zero_array` builds it. `element_count` sizes identical
+/// bounds; independent bounds already hold one pair per element.
+pub(super) fn closest_to_zero_frame<V: Zero + PartialOrd + Copy>(
+    bounds: &BoxBounds<V>,
+    element_count: usize,
+) -> Vec<V> {
+    let zero = V::zero();
+    let closest_to_zero = |&(low, high): &(V, V)| {
+        if low > zero {
+            low
+        } else if high < zero {
+            high
+        } else {
+            zero
+        }
+    };
+    match bounds {
+        BoxBounds::Identical(bounds) => vec![closest_to_zero(bounds); element_count],
+        BoxBounds::Independent(bounds) => bounds.iter().map(closest_to_zero).collect(),
+    }
+}
+
 impl<E> FrameStackObservation<E>
 where
     E: Env<ObservationSpace = BoxSpace<<E as Env>::DType>>,
@@ -134,20 +157,7 @@ where
         match &self.padding {
             FrameStackPadding::Reset => Ok(None),
             FrameStackPadding::Zero => {
-                let zero = <E as Env>::DType::zero();
-                let closest_to_zero = |&(low, high): &(E::DType, E::DType)| {
-                    if low > zero {
-                        low
-                    } else if high < zero {
-                        high
-                    } else {
-                        zero
-                    }
-                };
-                Ok(Some(match space.bounds() {
-                    BoxBounds::Identical(bounds) => vec![closest_to_zero(bounds); element_count],
-                    BoxBounds::Independent(bounds) => bounds.iter().map(closest_to_zero).collect(),
-                }))
+                Ok(Some(closest_to_zero_frame(space.bounds(), element_count)))
             }
             FrameStackPadding::Custom(values) => {
                 if values.len() != element_count {

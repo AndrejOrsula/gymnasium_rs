@@ -4,9 +4,15 @@
 //! `Dict` sorts keys when constructed from a plain mapping, so callers that
 //! compare flattened values must construct both spaces with the same order.
 //!
+//! A text space flattens like Gymnasium's `Text`: one character index per
+//! position up to `max_len`, padded with the charset size. Indices follow the
+//! sorted charset (`0-9`, then `A-Z`, then `a-z`), the order Gymnasium uses from
+//! `b415c4203` on; Gymnasium 1.3.0 orders its default charset by string hash, so
+//! its indices change with `PYTHONHASHSEED`.
+//!
 //! Every function returns [`GymnasiumResult`](crate::GymnasiumResult). A space
-//! without a fixed numeric flattening (text, external, or batch spaces) or with
-//! a flattened dimension that overflows `usize` is a
+//! without a fixed numeric flattening (external or batch spaces, or a text space
+//! inside a tuple or dict) or with a flattened dimension that overflows `usize` is a
 //! [`GymnasiumError::SpaceError`]; a malformed value or a failed allocation is a
 //! [`GymnasiumError::ValueError`]; tensor errors propagate unchanged. Outputs are
 //! reserved fallibly, so a space too large to materialize returns an error
@@ -135,7 +141,10 @@ pub fn flatdim<S: FlatSpace>(space: &S) -> Result<usize>
 where
     S::Element: ToPrimitive,
 {
-    flatdim_semantics(&space.flat_semantics())
+    match space.flat_semantics() {
+        SpaceSemantics::Text { max_len, .. } => Ok(max_len),
+        semantics => flatdim_semantics(&semantics),
+    }
 }
 
 /// Flatten a value to a rank-one tensor, one-hot encoding discrete values.
@@ -145,10 +154,17 @@ where
 /// out-of-bounds, NaN, or non-binary values flatten successfully. The value must
 /// have the space's shape. Only one-hot encoding needs a range check: each
 /// `Discrete` and `MultiDiscrete` element must lie inside its declared range.
+///
+/// A text value is a rank-one tensor of at most `max_len` alphanumeric character codes, of any
+/// length (the minimum length is not enforced, as in Gymnasium).
 pub fn flatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
     space: &S,
     value: &T,
 ) -> Result<T> {
+    let semantics = space.semantics();
+    if let SpaceSemantics::Text { max_len, .. } = semantics {
+        return T::from_vec(flatten_text(max_len, value)?);
+    }
     let actual = value.shape();
     if actual.as_ref() != space.shape() {
         return Err(invalid_value(format!(
@@ -157,7 +173,6 @@ pub fn flatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
             actual.as_ref()
         )));
     }
-    let semantics = space.semantics();
     let dim = flatdim_semantics(&semantics)?;
     let values = value.to_vec()?;
     let mut output = try_reserve_space(dim, "flattened values")?;
@@ -166,11 +181,20 @@ pub fn flatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
 }
 
 /// Reverse [`flatten`] for values that contain a valid one-hot encoding.
+///
+/// A flattened text value yields the characters of every index below the charset size, in order,
+/// skipping the padding index wherever it appears, as Gymnasium does; an index outside the
+/// flattened box `[0, charset size]` is refused where Gymnasium would skip it or index from the
+/// end.
 pub fn unflatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
     space: &S,
     value: &T,
 ) -> Result<T> {
     let semantics = space.semantics();
+    if let SpaceSemantics::Text { max_len, .. } = semantics {
+        let output = unflatten_text(max_len, &value.to_vec()?)?;
+        return T::from_shape_vec(&[output.len()], output);
+    }
     let expected = flatdim_semantics(&semantics)?;
     let values = value.to_vec()?;
     if values.len() != expected {
@@ -187,7 +211,8 @@ pub fn unflatten<A: FlatElement, T: TensorLike<A>, S: Space<A, T>>(
 /// Construct the flattened equivalent as a one-dimensional `BoxSpace`.
 ///
 /// Discrete, `MultiDiscrete`, and `MultiBinary` components become `[0, 1]`
-/// bounds; `Box` components keep their element bounds. The result always uses
+/// bounds; `Box` components keep their element bounds; a text space becomes
+/// `max_len` elements bounded by `[0, charset size]`. The result always uses
 /// independent bounds. Every bound vector is reserved fallibly, so a space too
 /// large to materialize returns [`GymnasiumError::ValueError`] instead of
 /// panicking.
@@ -197,10 +222,100 @@ where
     <S::Element as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
     let semantics = space.flat_semantics();
+    if let SpaceSemantics::Text { max_len, .. } = semantics {
+        let padding = S::Element::from_usize(TEXT_CHARSET_SIZE)
+            .ok_or_else(|| unsupported("text charset size does not fit the element type"))?;
+        let mut bounds = try_reserve_space(max_len, "flattened space bounds")?;
+        bounds.extend(std::iter::repeat_n((S::Element::zero(), padding), max_len));
+        return BoxSpace::new_independent_bounds(vec![max_len], bounds);
+    }
     let dim = flatdim_semantics(&semantics)?;
     let mut bounds = try_reserve_space(dim, "flattened space bounds")?;
     push_flat_bounds(&semantics, &mut bounds)?;
     BoxSpace::new_independent_bounds(vec![dim], bounds)
+}
+
+/// Size of the ASCII-alphanumeric charset, which is also the flattened text padding index.
+const TEXT_CHARSET_SIZE: usize = 62;
+
+/// Index of an ASCII-alphanumeric character in the sorted charset `0-9`, `A-Z`, `a-z`.
+fn text_char_index(code: u8) -> Option<usize> {
+    match code {
+        b'0'..=b'9' => Some(usize::from(code - b'0')),
+        b'A'..=b'Z' => Some(10 + usize::from(code - b'A')),
+        b'a'..=b'z' => Some(36 + usize::from(code - b'a')),
+        _ => None,
+    }
+}
+
+/// Character code at `index` of the sorted charset; the inverse of [`text_char_index`].
+fn text_char_code(index: usize) -> Option<u8> {
+    let index = u8::try_from(index).ok()?;
+    match index {
+        0..=9 => Some(b'0' + index),
+        10..=35 => Some(b'A' + (index - 10)),
+        36..=61 => Some(b'a' + (index - 36)),
+        _ => None,
+    }
+}
+
+fn flatten_text<A: FlatElement, T: TensorLike<A>>(max_len: usize, value: &T) -> Result<Vec<A>> {
+    let shape = value.shape();
+    if shape.len() != 1 {
+        return Err(invalid_value(format!(
+            "text value must be rank one, got shape {:?}",
+            shape.as_ref()
+        )));
+    }
+    let values = value.to_vec()?;
+    if values.len() > max_len {
+        return Err(invalid_value(format!(
+            "text value has {} characters, more than max_len {max_len}",
+            values.len()
+        )));
+    }
+    let padding = A::from_usize(TEXT_CHARSET_SIZE)
+        .ok_or_else(|| unsupported("text charset size does not fit the element type"))?;
+    let mut output = try_reserve_space(max_len, "flattened values")?;
+    for (position, code) in values.iter().enumerate() {
+        let index = code
+            .to_u8()
+            .and_then(text_char_index)
+            .and_then(A::from_usize)
+            .ok_or_else(|| {
+                invalid_value(format!(
+                    "text character at position {position} is not ASCII alphanumeric"
+                ))
+            })?;
+        output.push(index);
+    }
+    output.extend(std::iter::repeat_n(padding, max_len - values.len()));
+    Ok(output)
+}
+
+fn unflatten_text<A: FlatElement>(max_len: usize, values: &[A]) -> Result<Vec<A>> {
+    if values.len() != max_len {
+        return Err(invalid_value(format!(
+            "expected {max_len} flattened values, got {}",
+            values.len()
+        )));
+    }
+    let mut output = try_reserve_space(max_len, "unflattened values")?;
+    for (position, value) in values.iter().enumerate() {
+        let index = value.to_usize().filter(|index| *index <= TEXT_CHARSET_SIZE);
+        let Some(index) = index else {
+            return Err(invalid_value(format!(
+                "flattened text index at position {position} is outside [0, {TEXT_CHARSET_SIZE}]"
+            )));
+        };
+        if let Some(code) = text_char_code(index) {
+            output.push(
+                A::from_u8(code)
+                    .ok_or_else(|| invalid_value("text character does not fit its dtype"))?,
+            );
+        }
+    }
+    Ok(output)
 }
 
 fn unsupported(what: &str) -> GymnasiumError {
@@ -599,11 +714,94 @@ mod tests {
         );
     }
 
+    /// Expected values come from Gymnasium `b415c4203` (`utils.flatten(Text(5), "a0Z")` and
+    /// friends), which sorts the default charset and so gives the same indices under every
+    /// `PYTHONHASHSEED`.
     #[test]
-    fn variable_length_text_has_a_typed_unsupported_error() {
-        let space = crate::space::TextSpace::<u8>::new(4).expect("valid text space");
+    fn text_flattens_to_sorted_charset_indices_like_gymnasium() {
+        let space = crate::space::TextSpace::<u8>::new(5).expect("valid text space");
+        assert_eq!(flatdim(&space).expect("flatdim"), 5);
+        let flat_space = flatten_space(&space).expect("flatten_space");
+        assert_eq!(Space::<u8, ArrayD<u8>>::shape(&flat_space), &[5]);
+        assert_eq!(
+            flat_space.bounds(),
+            &crate::space::BoxBounds::Independent(vec![(0, 62); 5])
+        );
+
+        let text = tensor(&[3], b"a0Z".to_vec());
+        let flat = flatten(&space, &text).expect("flatten");
+        assert_eq!(values(&flat), vec![36, 0, 35, 62, 62]);
+        assert!(flat_space.contains(&flat));
+        assert_eq!(
+            values(&unflatten(&space, &flat).expect("unflatten")),
+            b"a0Z"
+        );
+
+        let empty = tensor::<u8>(&[0], vec![]);
+        assert_eq!(
+            values(&flatten(&space, &empty).expect("empty")),
+            vec![62; 5]
+        );
+        let restored = unflatten(&space, &tensor(&[5], vec![62; 5])).expect("all padding");
+        assert_eq!(restored.shape(), &[0]);
+        assert_eq!(
+            values(&unflatten(&space, &tensor(&[5], vec![61, 62, 35, 9, 62])).expect("gaps")),
+            b"zZ9",
+            "padding is skipped wherever it appears"
+        );
+
+        // Every character of the charset round-trips through its own index.
+        let charset = (b'0'..=b'9')
+            .chain(b'A'..=b'Z')
+            .chain(b'a'..=b'z')
+            .collect::<Vec<u8>>();
+        let wide = crate::space::TextSpace::<u8>::new(62).expect("valid text space");
+        let flat = flatten(&wide, &tensor(&[62], charset.clone())).expect("charset");
+        assert_eq!(values(&flat), (0..62).collect::<Vec<u8>>());
+        assert_eq!(
+            values(&unflatten(&wide, &flat).expect("charset back")),
+            charset
+        );
+    }
+
+    #[test]
+    fn text_flattening_refuses_values_outside_the_encoding() {
+        let space = crate::space::TextSpace::<u8>::new(3).expect("valid text space");
+        for bad in [
+            tensor(&[4], b"abcd".to_vec()),
+            tensor(&[2], b"a-".to_vec()),
+            tensor(&[1, 2], b"ab".to_vec()),
+        ] {
+            assert!(matches!(
+                flatten(&space, &bad),
+                Err(GymnasiumError::ValueError(_))
+            ));
+        }
+        for bad in [vec![0, 63, 62], vec![0, 255, 62]] {
+            assert!(matches!(
+                unflatten(&space, &tensor(&[3], bad)),
+                Err(GymnasiumError::ValueError(_))
+            ));
+        }
         assert!(matches!(
-            flatdim(&space),
+            unflatten(&space, &tensor(&[2], vec![0, 1])),
+            Err(GymnasiumError::ValueError(_))
+        ));
+    }
+
+    /// A composite needs a fixed segment per member, which variable-length text does not have.
+    #[test]
+    fn text_inside_a_composite_keeps_a_typed_unsupported_error() {
+        let tuple = TupleSpace::<u8, ArrayD<u8>>::new(vec![DynSpaceSampleUniform::new(
+            crate::space::TextSpace::<u8>::new(4).expect("valid text space"),
+        )])
+        .expect("tuple");
+        assert!(matches!(
+            flatdim(&tuple),
+            Err(GymnasiumError::SpaceError(message)) if message.contains("TextSpace")
+        ));
+        assert!(matches!(
+            flatten_space(&tuple),
             Err(GymnasiumError::SpaceError(message)) if message.contains("TextSpace")
         ));
     }

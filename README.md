@@ -239,10 +239,14 @@ cargo run --locked -p gymnasium --features envs --example curriculum_inputs
 CheckedEnv enforces lifecycle ordering; SyncVectorEnv::reset_checked checks masks
 against previous autoresets; `VectorResetOptions::with_base_seed` seeds worker `i`
 with `seed + i`. Gymnasium-style `RescaleAction`, `ClipAction` (to the action
-box's own bounds), observation/reward clipping, closure transforms and
-`FrameStackObservation` complement the wrappers below;
-discrete spaces offer masked or probability sampling and `space::flat` provides
-`flatdim`/`flatten`/`unflatten`/`flatten_space`. ActionRepeat aggregates rewards and nonzero integer
+box's own bounds; wrap each worker for vector clipping), observation/reward
+clipping, closure transforms, `FrameStackObservation` and `DelayObservation`
+complement the wrappers below. An action refused by an action wrapper (such as
+a wrong shape), or by an environment that reports it unchanged, leaves a
+wrapper stack usable without a reset. Discrete spaces offer masked or
+probability sampling and `space::flat` provides
+`flatdim`/`flatten`/`unflatten`/`flatten_space`, including Gymnasium's `Text`
+encoding in sorted charset order. ActionRepeat aggregates rewards and nonzero integer
 elapsed_steps, stopping at termination/truncation. Statistics wrappers preserve
 raw episode returns when placed closest to the environment. Vector observation
 normalization includes reset observations in shared statistics; final observations

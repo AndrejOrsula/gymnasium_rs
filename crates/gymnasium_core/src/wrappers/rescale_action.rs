@@ -469,9 +469,21 @@ mod integration_tests {
             let inner = ProbeEnv::make();
             let rescale = RescaleAction::try_new(&inner, -1.0, 1.0).unwrap();
             let mut env = WrappedEnv::new(inner).with_wrapper(rescale);
+            env.reset().unwrap();
             let bad_shape = Array::from_shape_vec(IxDyn(&shape), values).unwrap();
-            assert!(env.step(bad_shape).is_err());
+            assert!(matches!(
+                env.step(bad_shape),
+                Err(GymnasiumError::EnvironmentOperationError {
+                    disposition: MutationDisposition::Unchanged,
+                    ..
+                })
+            ));
             assert_eq!(env.inner().steps, 0);
+            // The refusal reached no provider, so no recovery reset is needed.
+            assert_eq!(env.disposition(), MutationDisposition::Unchanged);
+            env.step(Array::from_shape_vec(IxDyn(&[2]), vec![0.0, 0.0]).unwrap())
+                .expect("the stack stays usable");
+            assert_eq!(env.inner().steps, 1);
         }
     }
 

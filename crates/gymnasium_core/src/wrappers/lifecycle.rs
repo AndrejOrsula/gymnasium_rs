@@ -62,6 +62,27 @@ fn finish_close(failures: Vec<(String, GymnasiumError)>) -> Result<()> {
     }
 }
 
+/// Classify an error returned by an action hook ([`Wrapper::wrap_action`](super::Wrapper::wrap_action)
+/// or [`VectorWrapper::wrap_actions`](super::vector::VectorWrapper::wrap_actions)).
+///
+/// The hook borrows its wrapper and the provider immutably and only rewrites the caller's action,
+/// which is dropped on failure; its contract forbids changing the provider, so an error without a
+/// disposition is a refusal of the step and is reported as [`MutationDisposition::Unchanged`].
+/// An error that already carries a disposition keeps it.
+pub(super) fn action_hook_error(source: GymnasiumError) -> GymnasiumError {
+    match source {
+        GymnasiumError::EnvironmentOperationError { .. }
+        | GymnasiumError::VectorOperationError { .. }
+        | GymnasiumError::PrimaryAndCleanupError { .. }
+        | GymnasiumError::UnsupportedResetOptions { .. } => source,
+        source => environment_operation_error(
+            EnvironmentOperation::Step,
+            MutationDisposition::Unchanged,
+            source,
+        ),
+    }
+}
+
 fn close_already_attempted() -> GymnasiumError {
     environment_operation_error(
         EnvironmentOperation::Close,

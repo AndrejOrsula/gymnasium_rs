@@ -8,6 +8,7 @@ use crate::{
 pub mod action_repeat;
 pub mod clip_action;
 pub mod clipping;
+pub mod delay_observation;
 pub mod domain_randomization;
 pub mod frame_stack;
 mod lifecycle;
@@ -26,6 +27,7 @@ pub mod vector_normalize_reward;
 pub mod vector_record_episode_statistics;
 pub use clip_action::ClipAction;
 pub use clipping::{ClipObservation, ClipReward, VectorClipObservation, VectorClipReward};
+pub use delay_observation::DelayObservation;
 pub use frame_stack::{FrameStackObservation, FrameStackPadding};
 pub use rescale_action::{RescaleAction, RescaleActionBound};
 pub use transform::{
@@ -42,6 +44,14 @@ pub trait Wrapper<E: Env> {
     /// This wrapper is applied before [`Wrapper::pre_step()`]. Actions pass through the wrapper
     /// sequence in reverse, from the last-added wrapper (whose action space is published) to the
     /// first, which hands the action to the environment.
+    ///
+    /// This hook borrows the wrapper and the environment immutably and must not change the
+    /// provider (for example through interior mutability in the environment): [`WrappedEnv`]
+    /// treats its error as a refusal of the step, returns it as a
+    /// [`GymnasiumError::EnvironmentOperationError`](crate::GymnasiumError::EnvironmentOperationError)
+    /// with [`MutationDisposition::Unchanged`](crate::MutationDisposition::Unchanged), and stays
+    /// usable without a reset, as when the environment refuses a step. An error that already
+    /// carries a disposition is returned with it.
     fn wrap_action(&self, _env: &E, _action: &mut E::ActionTensorLike) -> Result<()> {
         Ok(())
     }
@@ -49,7 +59,8 @@ pub trait Wrapper<E: Env> {
     /// Custom call before [`Env::step()`], made in the same reverse order as
     /// [`Wrapper::wrap_action()`].
     ///
-    /// If the environment then refuses the step and reports
+    /// If the environment, or the [`Wrapper::wrap_action()`] of a wrapper visited after this one,
+    /// then refuses the step and reports
     /// [`MutationDisposition::Unchanged`](crate::MutationDisposition::Unchanged), the refusal is
     /// returned as-is and the wrapped environment stays usable, so this hook must not commit state
     /// that assumes the step happened; the same holds for the reset hook.

@@ -24,6 +24,11 @@ use crate::{
 ///
 /// Unlike [`ActionClipping`](crate::ActionClipping), which clamps to one fixed range, the bounds
 /// here are per element and come from the space.
+///
+/// Gymnasium's vector `ClipAction` corresponds to wrapping each worker of a
+/// [`SyncVectorEnv`](crate::SyncVectorEnv): every float worker publishes the unbounded box, so the
+/// batched action space admits out-of-bounds rows, and each worker clips its own row. Integer
+/// workers keep their bounded box, so the batched space still refuses out-of-bounds rows.
 pub struct ClipAction<E: Env> {
     /// Shape and bounds of the wrapped box, re-read from the incoming space by
     /// [`Wrapper::action_space`]. A box's independent bounds always hold one pair per element of
@@ -204,6 +209,34 @@ mod tests {
         assert_eq!(env.inner().steps, 1);
     }
 
+    /// Gymnasium's vector `ClipAction` is per-worker clipping here: each worker publishes the
+    /// unbounded box, so the batched space admits out-of-bounds rows and every worker clips its
+    /// own row to its own bounds.
+    #[test]
+    fn per_worker_clip_clips_every_row_of_a_vector_step() {
+        use crate::{SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorResetOptions};
+
+        let worker = || {
+            let inner = ProbeEnv::make();
+            let clip = ClipAction::new(&inner);
+            WrappedEnv::new(inner).with_wrapper(clip)
+        };
+        let mut vector =
+            SyncVectorEnv::from_envs(vec![worker(), worker()], VectorAutoResetMode::Disabled)
+                .unwrap();
+        let actions =
+            Array::from_shape_vec(IxDyn(&[2, 3]), vec![-7.0, 3.0, 9.0, 1.0, 0.0, -0.25]).unwrap();
+        assert!(vector.batched_action_space().contains(&actions));
+        vector.reset(VectorResetOptions::new()).unwrap();
+        vector.step(actions).unwrap();
+        let received = vector
+            .envs()
+            .iter()
+            .map(|env| env.inner().received.clone())
+            .collect::<Vec<_>>();
+        assert_eq!(received, vec![vec![-2.0, 3.0, 0.5], vec![1.0, 1.0, 0.0]]);
+    }
+
     #[test]
     fn clip_keeps_nan_and_infinite_values_follow_the_bounds() {
         let inner = ProbeEnv::make();
@@ -243,9 +276,20 @@ mod tests {
         );
         assert_eq!(action.to_vec().unwrap(), vec![0.0, 0.0]);
 
+        // The refusal reaches no provider, so the stack reports it unchanged and stays usable.
         let mut env = WrappedEnv::new(inner).with_wrapper(clip);
         env.reset().unwrap();
-        assert!(env.step(tensor(vec![0.0, 0.0])).is_err());
+        assert!(matches!(
+            env.step(tensor(vec![0.0, 0.0])),
+            Err(GymnasiumError::EnvironmentOperationError {
+                disposition: crate::MutationDisposition::Unchanged,
+                ..
+            })
+        ));
         assert_eq!(env.inner().steps, 0);
+        assert_eq!(env.disposition(), crate::MutationDisposition::Unchanged);
+        env.step(tensor(vec![0.0, 0.0, 0.0]))
+            .expect("no recovery reset is needed");
+        assert_eq!(env.inner().steps, 1);
     }
 }

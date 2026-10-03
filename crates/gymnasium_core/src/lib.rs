@@ -98,6 +98,7 @@ pub use wrappers::{
     clipping::{
         ActionClipping, ClipObservation, ClipReward, VectorClipObservation, VectorClipReward,
     },
+    delay_observation::DelayObservation,
     domain_randomization::DomainRandomization,
     frame_stack::{FrameStackObservation, FrameStackPadding},
     normalize::{NormalizeObservation, NormalizeObservationState},
