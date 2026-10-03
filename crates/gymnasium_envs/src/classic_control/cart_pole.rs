@@ -140,6 +140,59 @@ pub(super) fn validate_cart_pole_config(cfg: &CartPoleConfig) -> GymnasiumResult
     validate_params_and_state(&cfg.params, cfg.initial_state)
 }
 
+/// Draw a reset state uniformly from `params`' reset bounds, one draw per field in field order.
+///
+/// The scalar and host-vector environments both reset through this function, so a shared seed
+/// yields the same draws from either.
+pub(super) fn sample_initial_state(params: &CartPoleParams, rng: &mut StdRng) -> CartPoleState {
+    let low = params.reset_low;
+    let high = params.reset_high;
+    CartPoleState::new(
+        rng.random_range(low..high),
+        rng.random_range(low..high),
+        rng.random_range(low..high),
+        rng.random_range(low..high),
+    )
+}
+
+/// Whether `state` lies beyond the cart-position or pole-angle threshold.
+///
+/// The predicate reads the instance's parameters, not the schema defaults: a caller that narrows
+/// the pole angle must get an environment that terminates there.
+pub(super) fn is_terminated(params: &CartPoleParams, state: CartPoleState) -> bool {
+    state.x < -params.x_threshold
+        || state.x > params.x_threshold
+        || state.theta < -params.theta_threshold_radians
+        || state.theta > params.theta_threshold_radians
+}
+
+/// Reward for one step of a lane whose post-termination counter is `steps_beyond_terminated`,
+/// advancing that counter when the step `terminated`.
+///
+/// The default regime pays 1.0 per surviving step and for the terminating step, then 0.0 for
+/// every step after it; `sutton_barto_reward` pays 0.0 per surviving step and -1.0 from the
+/// terminating step on.
+pub(super) fn step_reward(
+    params: &CartPoleParams,
+    steps_beyond_terminated: &mut Option<u64>,
+    terminated: bool,
+) -> f32 {
+    let sutton_barto = params.sutton_barto_reward;
+    if terminated {
+        if let Some(steps) = steps_beyond_terminated {
+            *steps += 1;
+            if sutton_barto { -1.0 } else { 0.0 }
+        } else {
+            *steps_beyond_terminated = Some(0);
+            if sutton_barto { -1.0 } else { 1.0 }
+        }
+    } else if sutton_barto {
+        0.0
+    } else {
+        1.0
+    }
+}
+
 pub struct CartPoleEnv {
     cfg: CartPoleConfig,
     action_space: DiscreteSpace,
@@ -175,21 +228,10 @@ impl CartPoleEnv {
         spec.with_decision_interval(Duration::from_secs_f64(self.cfg.params.tau))
     }
 
-    fn sample_initial_state(&mut self) -> CartPoleState {
-        let low = self.cfg.params.reset_low;
-        let high = self.cfg.params.reset_high;
-        CartPoleState::new(
-            self.rng.random_range(low..high),
-            self.rng.random_range(low..high),
-            self.rng.random_range(low..high),
-            self.rng.random_range(low..high),
-        )
-    }
-
     fn reset_state(&mut self) -> CartPoleState {
         self.cfg
             .initial_state
-            .unwrap_or_else(|| self.sample_initial_state())
+            .unwrap_or_else(|| sample_initial_state(&self.cfg.params, &mut self.rng))
     }
 
     fn reset_core(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
@@ -330,32 +372,8 @@ impl Env for CartPoleEnv {
             }
         }
 
-        let terminated = next.x < -params.x_threshold
-            || next.x > params.x_threshold
-            || next.theta < -params.theta_threshold_radians
-            || next.theta > params.theta_threshold_radians;
-
-        let reward = if terminated {
-            if let Some(steps) = &mut self.steps_beyond_terminated {
-                *steps += 1;
-                if self.cfg.params.sutton_barto_reward {
-                    -1.0
-                } else {
-                    0.0
-                }
-            } else {
-                self.steps_beyond_terminated = Some(0);
-                if self.cfg.params.sutton_barto_reward {
-                    -1.0
-                } else {
-                    1.0
-                }
-            }
-        } else if self.cfg.params.sutton_barto_reward {
-            0.0
-        } else {
-            1.0
-        };
+        let terminated = is_terminated(&params, next);
+        let reward = step_reward(&params, &mut self.steps_beyond_terminated, terminated);
 
         self.state = Some(next);
         Ok(StepReturn {

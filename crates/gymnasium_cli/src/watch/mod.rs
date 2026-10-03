@@ -29,7 +29,7 @@ use std::{
 };
 
 use gymnasium_tui::{
-    rendering::{Buffer, Rect},
+    rendering::{Buffer, Rect, clear_area},
     runner::{
         RunnerAction, RunnerConfig, RunnerMode, RunnerState, TerminalApp, run_stdout,
         validate_stdout_terminal,
@@ -137,16 +137,8 @@ pub(super) fn watch(request: WatchRequest<'_>) -> CliResult<()> {
         .map_err(|error| CliError::unsupported(error.to_string()))
 }
 
-// Buffer drawing primitives shared by the trajectory and metrics views.
-
-fn clear_area(area: Rect, buffer: &mut Buffer) {
-    let area = area.intersection(*buffer.area());
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            buffer[(x, y)].reset();
-        }
-    }
-}
+// Buffer drawing primitives shared by the trajectory and metrics views. Clearing is the
+// TUI's `clear_area`, imported above so both views keep reaching it through `super`.
 
 fn content_below(area: Rect, lines: u16) -> Rect {
     let skipped = lines.min(area.height);

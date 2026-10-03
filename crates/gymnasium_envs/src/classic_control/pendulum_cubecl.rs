@@ -437,6 +437,10 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
         let _ = self.try_reset_device();
     }
 
+    fn try_reset(&mut self) -> GymnasiumResult<()> {
+        self.try_reset_device()
+    }
+
     fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
         // SAFETY (`resident_lease`): `obs_packed_handle` allocates its output from THIS env's own
         // `self.core.client()`, whose selector is `self.core.device()` — the device recorded.

@@ -94,13 +94,21 @@ pub use utils::{
 pub use wrappers::{
     WrappedEnv, Wrapper,
     action_repeat::ActionRepeat,
-    clipping::ActionClipping,
+    clipping::{
+        ActionClipping, ClipObservation, ClipReward, VectorClipObservation, VectorClipReward,
+    },
     domain_randomization::DomainRandomization,
+    frame_stack::{FrameStackObservation, FrameStackPadding},
     normalize::{NormalizeObservation, NormalizeObservationState},
     normalize_reward::{NormalizeReward, NormalizeRewardState},
     param_sampler::{ParamDistribution, ParamSampler, SamplerRng},
     record_episode_statistics::{RecordEpisodeStatistics, RecordEpisodeStatisticsState},
+    rescale_action::{RescaleAction, RescaleActionBound},
     time_limit::TimeLimit,
+    transform::{
+        TransformAction, TransformObservation, TransformReward, VectorTransformObservation,
+        VectorTransformReward,
+    },
     vector::{VectorWrapper, WrappedVectorEnv},
     vector_domain_randomization::VectorDomainRandomization,
     vector_normalize::VectorNormalizeObservation,

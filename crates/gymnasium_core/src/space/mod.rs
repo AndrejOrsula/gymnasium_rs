@@ -6,10 +6,12 @@ use std::borrow::Cow;
 
 pub mod composite;
 mod r#dyn;
+pub mod flat;
 pub mod fundamental;
 
 pub use composite::{DictSpace, TupleSpace};
 pub use r#dyn::DynSpaceSampleUniform;
+pub use flat::{FlatElement, FlatSpace, flatdim, flatten, flatten_space, unflatten};
 pub use fundamental::{
     AlphanumericSpace, BoxBounds, BoxSpace, DiscreteSpace, MultiBinarySpace, MultiDiscreteSpace,
     TextSpace,
@@ -36,6 +38,102 @@ pub(crate) fn try_reserve_space<T>(capacity: usize, description: &str) -> Result
         ))
     })?;
     Ok(values)
+}
+
+/// Absolute tolerance of the probability-sum check, matching `np.isclose`'s default `atol`.
+const PROBABILITY_SUM_ATOL: f64 = 1e-8;
+/// Relative tolerance of the probability-sum check, matching `np.isclose`'s default `rtol`.
+const PROBABILITY_SUM_RTOL: f64 = 1e-5;
+
+/// Validate a probability vector exactly as [`sample_probability`] would, without drawing.
+///
+/// Entries must be finite and lie in `[0, 1]`, and their sum must equal one within
+/// Python Gymnasium's `np.isclose(sum, 1)` tolerance (`1e-8 + 1e-5`).
+pub(crate) fn validate_probability(probabilities: &[f64], expected: usize) -> Result<()> {
+    if probabilities.len() != expected {
+        return Err(GymnasiumError::ValueError(format!(
+            "probability length must be {expected}, got {}",
+            probabilities.len()
+        )));
+    }
+    if probabilities
+        .iter()
+        .any(|p| !p.is_finite() || !(0.0..=1.0).contains(p))
+    {
+        return Err(GymnasiumError::ValueError(
+            "probabilities must be finite values in [0, 1]".into(),
+        ));
+    }
+    let sum: f64 = probabilities.iter().sum();
+    if (sum - 1.0).abs() > PROBABILITY_SUM_ATOL + PROBABILITY_SUM_RTOL {
+        return Err(GymnasiumError::ValueError(format!(
+            "probabilities must sum to one within 1e-8 + 1e-5 (np.isclose), got {sum}"
+        )));
+    }
+    Ok(())
+}
+
+/// Choose from a normalized probability vector, rejecting malformed inputs and
+/// never returning a zero-probability entry.
+pub(crate) fn sample_probability(
+    probabilities: &[f64],
+    expected: usize,
+    rng: &mut rand::rngs::StdRng,
+) -> Result<usize> {
+    validate_probability(probabilities, expected)?;
+    Ok(draw_probability(probabilities, rng))
+}
+
+/// Draw from a probability vector already accepted by [`validate_probability`].
+///
+/// Draws only when more than one entry has positive weight. The draw is scaled by the actual
+/// sum, so a sum inside the tolerance but not exactly one never biases toward the last entry.
+pub(crate) fn draw_probability(probabilities: &[f64], rng: &mut rand::rngs::StdRng) -> usize {
+    use rand::RngExt;
+    let mut positive = probabilities
+        .iter()
+        .enumerate()
+        .filter(|(_, probability)| **probability > 0.0);
+    let Some((only, _)) = positive.next() else {
+        unreachable!("validated probabilities sum to one, so one entry is positive")
+    };
+    if positive.next().is_none() {
+        return only;
+    }
+    let sum: f64 = probabilities.iter().sum();
+    let mut draw = rng.random_range(0.0..sum);
+    let mut last_positive = only;
+    for (index, &probability) in probabilities.iter().enumerate() {
+        if probability > 0.0 {
+            last_positive = index;
+            if draw < probability {
+                return index;
+            }
+            draw -= probability;
+        }
+    }
+    // Rounding in the running subtraction can leave `draw` just above the final weight.
+    last_positive
+}
+
+/// Return an index selected uniformly from enabled entries, or zero for an
+/// empty mask. Uses no allocation and draws only when multiple choices exist.
+pub(crate) fn sample_mask(mask: &[bool], rng: &mut rand::rngs::StdRng) -> usize {
+    use rand::RngExt;
+    let count = mask.iter().filter(|allowed| **allowed).count();
+    if count < 2 {
+        return mask.iter().position(|allowed| *allowed).unwrap_or(0);
+    }
+    let mut selected = rng.random_range(0..count);
+    for (index, allowed) in mask.iter().enumerate() {
+        if *allowed {
+            if selected == 0 {
+                return index;
+            }
+            selected -= 1;
+        }
+    }
+    unreachable!("selected mask index is below the enabled count")
 }
 
 /// Shared `check()` preamble: reject non-contiguous tensors, then read the values.
@@ -532,7 +630,72 @@ impl std::fmt::Display for SpaceCheckIssue {
 
 #[cfg(test)]
 mod tests {
-    use super::checked_element_count;
+    use super::{checked_element_count, sample_mask, sample_probability, validate_probability};
+    use rand::SeedableRng;
+
+    #[test]
+    fn sample_mask_draws_only_enabled_entries_uniformly() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(3);
+        let mask = [true, false, true, false, true];
+        let mut counts = [0usize; 5];
+        for _ in 0..3000 {
+            counts[sample_mask(&mask, &mut rng)] += 1;
+        }
+        assert_eq!((counts[1], counts[3]), (0, 0));
+        for index in [0, 2, 4] {
+            assert!((850..=1150).contains(&counts[index]), "{counts:?}");
+        }
+        // Zero or one enabled entries consume no randomness.
+        let mut fresh = rand::rngs::StdRng::seed_from_u64(9);
+        let mut used = rand::rngs::StdRng::seed_from_u64(9);
+        assert_eq!(sample_mask(&[false; 3], &mut used), 0);
+        assert_eq!(sample_mask(&[false, true, false], &mut used), 1);
+        assert_eq!(
+            sample_mask(&mask, &mut used),
+            sample_mask(&mask, &mut fresh)
+        );
+    }
+
+    #[test]
+    fn sample_probability_follows_weights_and_skips_zero_entries() {
+        let mut rng = rand::rngs::StdRng::seed_from_u64(5);
+        let probability = [0.2, 0.0, 0.5, 0.3];
+        let mut counts = [0usize; 4];
+        for _ in 0..10_000 {
+            counts[sample_probability(&probability, 4, &mut rng).expect("valid")] += 1;
+        }
+        assert_eq!(counts[1], 0);
+        for (count, p) in counts.iter().zip(probability) {
+            let frequency = *count as f64 / 10_000.0;
+            assert!((frequency - p).abs() < 0.03, "{counts:?}");
+        }
+        assert_eq!(
+            sample_probability(&[0.0, 1.0, 0.0], 3, &mut rng).expect("valid"),
+            1
+        );
+    }
+
+    #[test]
+    fn probability_validation_matches_numpy_isclose_tolerance() {
+        // Ten float32 tenths sum to 1 + 1.49e-8: rejected by a bare 1e-8 tolerance, accepted
+        // by Python Gymnasium's `np.isclose(sum, 1)`.
+        let tenths = [f64::from(0.1f32); 10];
+        assert!(validate_probability(&tenths, 10).is_ok());
+        assert!(validate_probability(&[0.5, 0.5 + 9e-6], 2).is_ok());
+        for (probability, expected) in [
+            (&[0.5, 0.5 + 2e-5][..], 2),
+            (&[0.0, 0.0][..], 2),
+            (&[f64::NAN, 1.0][..], 2),
+            (&[-0.5, 1.5][..], 2),
+            (&[1.0, f64::INFINITY][..], 2),
+            (&[1.0][..], 2),
+        ] {
+            assert!(
+                validate_probability(probability, expected).is_err(),
+                "{probability:?}"
+            );
+        }
+    }
 
     #[test]
     fn checked_element_count_multiplies_and_refuses_overflow() {

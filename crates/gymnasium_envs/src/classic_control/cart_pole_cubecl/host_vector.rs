@@ -8,9 +8,12 @@ use gymnasium_core::{
     space::{BoxSpace, DiscreteSpace, Space},
     split_batched_tensor,
 };
-use rand::{RngExt, rngs::StdRng};
+use rand::rngs::StdRng;
 
-use super::super::cart_pole::{CartPoleConfig, CartPoleState, validate_cart_pole_config};
+use super::super::cart_pole::{
+    CartPoleConfig, CartPoleState, is_terminated, sample_initial_state, step_reward,
+    validate_cart_pole_config,
+};
 use super::super::resident::{catch_provider_panic, validate_launch_elements};
 use super::super::{DiscreteAction, Observation, observation, seeded_rng};
 #[cfg(feature = "cubecl-cpu")]
@@ -20,14 +23,10 @@ use super::physics::WgpuPhysics;
 use super::physics::{CartPolePhysics, validate_physics_output};
 
 fn host_step_error(source: GymnasiumError) -> GymnasiumError {
-    GymnasiumError::EnvironmentOperationError {
-        operation: EnvironmentOperation::Step,
-        // The provider may have launched, mutated its own state, or queued device work
-        // before returning an error/panic. This opaque legacy physics door provides no
-        // rollback proof, so only the host env's own state is known to be unchanged.
-        disposition: MutationDisposition::ProviderUnknown,
-        source: Box::new(source),
-    }
+    // The provider may have launched, mutated its own state, or queued device work
+    // before returning an error/panic. This opaque legacy physics door provides no
+    // rollback proof, so only the host env's own state is known to be unchanged.
+    GymnasiumError::provider_unknown(EnvironmentOperation::Step, source)
 }
 
 fn host_step_postcondition_error(source: GymnasiumError) -> GymnasiumError {
@@ -176,14 +175,14 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
         if matches!(self.disposition, MutationDisposition::Unchanged) {
             Ok(())
         } else {
-            Err(GymnasiumError::EnvironmentOperationError {
+            Err(GymnasiumError::environment_operation(
                 operation,
-                disposition: self.disposition,
-                source: Box::new(GymnasiumError::EnvLifecycleError(format!(
+                self.disposition,
+                GymnasiumError::EnvLifecycleError(format!(
                     "CartPole host physics is unavailable after {}; reconstruct the environment",
                     self.disposition
-                ))),
-            })
+                )),
+            ))
         }
     }
 
@@ -194,11 +193,11 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
 
     fn host_post_commit_failure(&mut self, source: GymnasiumError) -> GymnasiumError {
         self.disposition = MutationDisposition::Poisoned;
-        GymnasiumError::EnvironmentOperationError {
-            operation: EnvironmentOperation::Step,
-            disposition: MutationDisposition::Poisoned,
-            source: Box::new(source),
-        }
+        GymnasiumError::environment_operation(
+            EnvironmentOperation::Step,
+            MutationDisposition::Poisoned,
+            source,
+        )
     }
 
     /// Last known mutation disposition for this host-state vector environment.
@@ -212,56 +211,14 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
         self.disposition
     }
 
-    fn sample_initial_state(&mut self) -> CartPoleState {
-        let low = self.cfg.params.reset_low;
-        let high = self.cfg.params.reset_high;
-        CartPoleState::new(
-            self.rng.random_range(low..high),
-            self.rng.random_range(low..high),
-            self.rng.random_range(low..high),
-            self.rng.random_range(low..high),
-        )
-    }
-
     fn reset_state(&mut self) -> CartPoleState {
         self.cfg
             .initial_state
-            .unwrap_or_else(|| self.sample_initial_state())
-    }
-
-    /// The termination predicate reads this environment's parameters, not the schema defaults:
-    /// a caller that narrows the pole angle must get an environment that terminates there.
-    fn terminated(&self, state: CartPoleState) -> bool {
-        let params = &self.cfg.params;
-        state.x < -params.x_threshold
-            || state.x > params.x_threshold
-            || state.theta < -params.theta_threshold_radians
-            || state.theta > params.theta_threshold_radians
+            .unwrap_or_else(|| sample_initial_state(&self.cfg.params, &mut self.rng))
     }
 
     fn obs_of(state: CartPoleState) -> GymnasiumResult<Observation> {
         observation([state.x, state.x_dot, state.theta, state.theta_dot])
-    }
-
-    fn reward_for(&mut self, worker: usize, terminated: bool) -> f32 {
-        let sutton_barto = self.cfg.params.sutton_barto_reward;
-        if terminated {
-            // The `Some` arm mirrors the scalar env's "reward 0 after the terminal
-            // step" rule. Under the vector autoreset contract it is never taken (a
-            // done worker is reset or errored before being re-stepped), so a
-            // terminating step always sees `None`; kept for scalar fidelity.
-            if let Some(steps) = &mut self.steps_beyond_terminated[worker] {
-                *steps += 1;
-                if sutton_barto { -1.0 } else { 0.0 }
-            } else {
-                self.steps_beyond_terminated[worker] = Some(0);
-                if sutton_barto { -1.0 } else { 1.0 }
-            }
-        } else if sutton_barto {
-            0.0
-        } else {
-            1.0
-        }
     }
 
     #[cfg(test)]
@@ -500,8 +457,15 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
                         next_theta[worker_index],
                         next_theta_dot[worker_index],
                     );
-                    let terminated = self.terminated(next);
-                    let reward = self.reward_for(worker_index, terminated);
+                    let terminated = is_terminated(&self.cfg.params, next);
+                    // The scalar reward's "0 after the terminal step" arm is never taken here:
+                    // under the vector autoreset contract a done worker is reset or errored
+                    // before being re-stepped, so a terminating step always sees `None`.
+                    let reward = step_reward(
+                        &self.cfg.params,
+                        &mut self.steps_beyond_terminated[worker_index],
+                        terminated,
+                    );
                     let next_obs = Self::obs_of(next)?;
                     self.states[worker_index] = Some(next);
 

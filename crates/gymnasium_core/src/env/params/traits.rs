@@ -197,7 +197,6 @@ pub trait ParameterizedEnv {
         self.set_params(params)
     }
 
-    /// Apply `name=value` text describing `Dynamic` parameters.
     /// The physics-only surface a domain-randomization loop searches.
     ///
     /// See [`ParamSchema::box_space`] for what it includes and why.
@@ -228,6 +227,7 @@ pub trait ParameterizedEnv {
         <Self::Params as EnvParams>::level_schema()
     }
 
+    /// Apply `name=value` text describing `Dynamic` parameters.
     fn set_params_text(&mut self, text: &str) -> Result<()> {
         let mut params = self.params().clone();
         params.apply_text(text, true)?;

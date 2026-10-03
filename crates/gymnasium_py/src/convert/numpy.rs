@@ -19,6 +19,7 @@ use super::limits::PythonConversionBudget;
 /// unchanged.
 #[cfg(feature = "envs")]
 struct NumpyApi {
+    ndarray: Py<PyAny>,
     frombuffer: Py<PyAny>,
     empty: Py<PyAny>,
     float32: Py<PyAny>,
@@ -35,6 +36,7 @@ fn numpy_api(py: Python<'_>) -> PyResult<&'static NumpyApi> {
     NUMPY_API.get_or_try_init(py, || {
         let numpy = PyModule::import(py, "numpy")?;
         Ok(NumpyApi {
+            ndarray: numpy.getattr("ndarray")?.unbind(),
             frombuffer: numpy.getattr("frombuffer")?.unbind(),
             empty: numpy.getattr("empty")?.unbind(),
             float32: numpy.getattr("float32")?.unbind(),
@@ -43,6 +45,16 @@ fn numpy_api(py: Python<'_>) -> PyResult<&'static NumpyApi> {
             object_: numpy.getattr("object_")?.unbind(),
         })
     })
+}
+
+/// Whether `object`'s type is exactly `numpy.ndarray`.
+///
+/// Subclasses may override `tolist`/`shape`, which the generic action
+/// conversion calls, so only the exact type qualifies for a direct buffer
+/// read. An unimportable `numpy` simply reports `false`.
+#[cfg(feature = "envs")]
+pub(super) fn is_exact_numpy_array(object: &Bound<'_, PyAny>) -> bool {
+    numpy_api(object.py()).is_ok_and(|numpy| object.get_type().is(numpy.ndarray.bind(object.py())))
 }
 
 /// Rejects a typed payload whose length differs from its shape's element count.
@@ -82,11 +94,24 @@ pub(crate) fn numpy_array_f32(
     shape: &[usize],
     data: Vec<f32>,
 ) -> PyResult<Py<PyAny>> {
+    numpy_array_f32_from_slice(py, shape, &data)
+}
+
+/// Builds a `float32` array of `shape` from borrowed C-order values.
+///
+/// The values are copied exactly once, into the array's own `bytearray`, so a
+/// caller holding contiguous data need not first copy it into a `Vec`.
+#[cfg(feature = "envs")]
+pub(super) fn numpy_array_f32_from_slice(
+    py: Python<'_>,
+    shape: &[usize],
+    data: &[f32],
+) -> PyResult<Py<PyAny>> {
     validate_typed_payload(shape, data.len())?;
     let numpy = numpy_api(py)?;
-    let len = std::mem::size_of_val(data.as_slice());
+    let len = std::mem::size_of_val(data);
     let buffer = PyByteArray::new_with(py, len, |bytes| {
-        for (chunk, value) in bytes.chunks_exact_mut(size_of::<f32>()).zip(&data) {
+        for (chunk, value) in bytes.chunks_exact_mut(size_of::<f32>()).zip(data) {
             chunk.copy_from_slice(&value.to_ne_bytes());
         }
         Ok(())

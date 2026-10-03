@@ -250,12 +250,13 @@ where
                         num_elements,
                     )));
                 }
-                BoxDistribution::Independent(
+                let mut samplers = try_reserve_space(bounds.len(), "Box space bound samplers")?;
+                samplers.extend(
                     bounds
                         .iter()
-                        .map(|(low, high)| make_bound_sampler(*low, *high))
-                        .collect(),
-                )
+                        .map(|(low, high)| make_bound_sampler(*low, *high)),
+                );
+                BoxDistribution::Independent(samplers)
             }
         };
 

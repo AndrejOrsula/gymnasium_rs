@@ -1,15 +1,13 @@
 //! Private vector native-environment adapter owner: the [`NativeVecEnv`]
-//! discrete/continuous dispatch state machine behind the Python-facing
+//! wrapper around the family-erased catalog vector behind the Python-facing
 //! `NativeVectorEnv` extension class ([`PyNativeVectorEnv`]), its
-//! `make_native_vector_env` construction seam (both the `envs` catalog-backed
-//! variant and the non-`envs` unavailable stub), and the vector
-//! reset-argument parsing policy (per-worker seed lists and reset masks).
+//! `make_native_vector_env` construction seam, and the vector reset-argument
+//! parsing policy (per-worker seed lists and reset masks). Without `envs` the
+//! wrapper comes from the `unavailable` stand-in.
 
+use gymnasium::{EnvSpec, RenderMode, VectorAutoResetMode};
 #[cfg(feature = "envs")]
-use gymnasium::VectorEnv as RustVectorEnv;
-use gymnasium::{EnvSpec, RenderMode, VectorAutoResetMode, VectorResetOptions};
-#[cfg(feature = "envs")]
-use pyo3::exceptions::PyNotImplementedError;
+use gymnasium::{VectorEnv as RustVectorEnv, VectorResetOptions, envs::AnyNativeFamilyVectorEnv};
 #[cfg(feature = "envs")]
 use pyo3::exceptions::PyValueError;
 use pyo3::prelude::*;
@@ -26,23 +24,20 @@ use crate::convert::{
     discrete_space_to_py, gymnasium_error_to_py, multi_discrete_space_to_py, vector_render_to_py,
     vector_reset_to_py, vector_step_to_py,
 };
-#[cfg(not(feature = "envs"))]
-use crate::envs_unavailable_error;
-#[cfg(feature = "envs")]
-use crate::modes::parse_auto_reset_mode;
-#[cfg(feature = "envs")]
-use crate::modes::parse_render_mode;
 use crate::modes::{metadata_to_py, render_mode_to_python};
+#[cfg(feature = "envs")]
+use crate::modes::{parse_auto_reset_mode, parse_render_mode};
+#[cfg(not(feature = "envs"))]
+use crate::unavailable::{NativeVecEnv, envs_unavailable_error};
 
-#[cfg_attr(not(feature = "envs"), allow(dead_code))]
-pub(crate) enum NativeVecEnv {
-    #[cfg(feature = "envs")]
-    Discrete(gymnasium::envs::AnyNativeVectorEnv),
-    #[cfg(feature = "envs")]
-    Continuous(gymnasium::envs::AnyNativeContinuousVectorEnv),
-    #[cfg(not(feature = "envs"))]
-    Unavailable,
-}
+/// The family-erased catalog vector the `NativeVectorEnv` class delegates to.
+///
+/// Every operation goes through the handle except action and action-space
+/// conversion, the places the families genuinely differ. Stepping matches the
+/// typed family once, because the batched action tensor and the typed step
+/// return it converts both depend on it.
+#[cfg(feature = "envs")]
+pub(crate) struct NativeVecEnv(AnyNativeFamilyVectorEnv);
 
 #[pyclass(name = "NativeVectorEnv", unsendable)]
 pub(crate) struct PyNativeVectorEnv {
@@ -155,7 +150,7 @@ impl PyNativeVectorEnv {
     /// Per-lane parameter values, in lane order.
     #[getter]
     fn params(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        self.inner.params_py(py, self.num_envs)
+        self.inner.params_py(py)
     }
 
     /// The environment's published parameter schema, in schema order.
@@ -180,65 +175,7 @@ impl PyNativeVectorEnv {
         reset_mask: Option<&Bound<'_, PyAny>>,
         params: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        {
-            let _ = (self, py, seed, reset_mask, params);
-            Err(envs_unavailable_error())
-        }
-
-        #[cfg(feature = "envs")]
-        {
-            let mut seeds = parse_vector_seed(seed, self.num_envs)?;
-            let reset_mask = parse_reset_mask(reset_mask, self.num_envs)?;
-            // An int seed expands to `seed + lane` for every lane, as in Gymnasium, which then
-            // ignores the lanes a mask keeps. Only an explicit per-lane seed on a kept lane is
-            // the caller's mistake worth refusing.
-            let seed_is_int = seed.is_some_and(|seed| seed.extract::<u64>().is_ok());
-            if seed_is_int && let (Some(seeds), Some(mask)) = (seeds.as_mut(), reset_mask.as_ref())
-            {
-                for (seed, &selected) in seeds.iter_mut().zip(mask) {
-                    if !selected {
-                        *seed = None;
-                    }
-                }
-            }
-            let worker_params = parse_worker_params(params, self.num_envs)?;
-            let mut options = VectorResetOptions::new();
-            if let Some(reset_mask) = reset_mask {
-                options = options.with_reset_mask(reset_mask);
-            }
-            if let Some(seeds) = seeds.clone() {
-                options = options.with_worker_seeds(seeds);
-            }
-            if let Some(worker_params) = worker_params {
-                // Worker options carry both halves, so a per-lane seed and a per-lane parameter
-                // write in the same call reach the same lane together instead of one silently
-                // replacing the other.
-                let worker_options = worker_params
-                    .into_iter()
-                    .enumerate()
-                    .map(|(lane, params)| {
-                        let mut lane_options = gymnasium::ResetOptions::new();
-                        if let Some(Some(seed)) = seeds.as_ref().map(|seeds| seeds[lane]) {
-                            lane_options = lane_options.with_seed(seed);
-                        }
-                        match params {
-                            Some(params) if !params.is_empty() => {
-                                let mut info = std::collections::BTreeMap::new();
-                                info.insert(
-                                    gymnasium::PARAMS_KEY.to_string(),
-                                    gymnasium::InfoValue::Map(params),
-                                );
-                                lane_options.with_info(info)
-                            }
-                            _ => lane_options,
-                        }
-                    })
-                    .collect::<Vec<_>>();
-                options = options.with_worker_options(worker_options);
-            }
-            self.inner.reset_py(py, options)
-        }
+        self.inner.reset_py(py, seed, reset_mask, params)
     }
 
     fn step(&mut self, py: Python<'_>, actions: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
@@ -254,165 +191,135 @@ impl PyNativeVectorEnv {
     }
 }
 
+#[cfg(feature = "envs")]
 impl NativeVecEnv {
     fn single_action_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        let _ = py;
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => discrete_space_to_py(py, env.action_space()),
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => box_space_f32_to_py(py, env.action_space()),
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
+        match &self.0 {
+            AnyNativeFamilyVectorEnv::Discrete(env) => discrete_space_to_py(py, env.action_space()),
+            AnyNativeFamilyVectorEnv::Continuous(env) => {
+                box_space_f32_to_py(py, env.action_space())
+            }
         }
     }
 
     fn single_observation_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        let _ = py;
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => box_space_f32_to_py(py, env.observation_space()),
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => box_space_f32_to_py(py, env.observation_space()),
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
-        }
+        box_space_f32_to_py(py, self.0.observation_space())
     }
 
     fn action_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        let _ = py;
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => {
+        match &self.0 {
+            AnyNativeFamilyVectorEnv::Discrete(env) => {
                 multi_discrete_space_to_py(py, env.action_space(), env.num_envs())
             }
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => {
+            AnyNativeFamilyVectorEnv::Continuous(env) => {
                 batched_box_space_f32_to_py(py, env.action_space(), env.num_envs())
             }
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
         }
     }
 
     fn observation_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        let _ = py;
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => {
-                batched_box_space_f32_to_py(py, env.observation_space(), env.num_envs())
-            }
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => {
-                batched_box_space_f32_to_py(py, env.observation_space(), env.num_envs())
-            }
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
-        }
+        batched_box_space_f32_to_py(py, self.0.observation_space(), self.0.num_envs())
     }
 
-    fn params_py(&self, py: Python<'_>, num_envs: usize) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        {
-            let _ = (py, num_envs);
-            match self {
-                Self::Unavailable => Err(envs_unavailable_error()),
-            }
-        }
-        #[cfg(feature = "envs")]
-        {
-            let lanes = pyo3::types::PyList::empty(py);
-            for lane in 0..num_envs {
-                let map = match self {
-                    Self::Discrete(env) => env.worker_params_map(lane),
-                    Self::Continuous(env) => env.worker_params_map(lane),
-                }
+    fn params_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
+        let lanes = PyList::empty(py);
+        for lane in 0..self.0.num_envs() {
+            let map = self
+                .0
+                .worker_params_map(lane)
                 .map_err(gymnasium_error_to_py)?;
-                lanes.append(crate::params::params_to_py(py, &map)?)?;
-            }
-            Ok(lanes.into_any().unbind())
+            lanes.append(crate::params::params_to_py(py, &map)?)?;
         }
+        Ok(lanes.into_any().unbind())
     }
 
     fn params_schema_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => crate::params::schema_to_py(py, &env.params_schema()),
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => crate::params::schema_to_py(py, &env.params_schema()),
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => {
-                let _ = py;
-                Err(envs_unavailable_error())
-            }
-        }
+        crate::params::schema_to_py(py, &self.0.params_schema())
     }
 
     fn set_params_py(&mut self, params: &Bound<'_, PyAny>, index: Option<usize>) -> PyResult<()> {
-        #[cfg(not(feature = "envs"))]
-        {
-            let _ = (params, index);
-            match self {
-                Self::Unavailable => Err(envs_unavailable_error()),
-            }
+        let map = crate::params::params_from_py(params)?;
+        match index {
+            Some(lane) => self.0.set_worker_params_map(lane, &map),
+            None => self.0.set_all_params_map(&map),
         }
-        #[cfg(feature = "envs")]
-        {
-            let map = crate::params::params_from_py(params)?;
-            match (self, index) {
-                (Self::Discrete(env), Some(lane)) => env.set_worker_params_map(lane, &map),
-                (Self::Continuous(env), Some(lane)) => env.set_worker_params_map(lane, &map),
-                (Self::Discrete(env), None) => env.set_all_params_map(&map),
-                (Self::Continuous(env), None) => env.set_all_params_map(&map),
-            }
-            .map_err(gymnasium_error_to_py)
-        }
+        .map_err(gymnasium_error_to_py)
     }
 
-    #[cfg_attr(not(feature = "envs"), allow(dead_code))]
-    fn reset_py(&mut self, py: Python<'_>, options: VectorResetOptions) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        {
-            let _ = py;
-            let _ = options;
-        }
-
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => {
-                let reset = env.reset(options).map_err(gymnasium_error_to_py)?;
-                vector_reset_to_py(py, reset.observations, reset.infos)
+    /// Parse the Python reset arguments against this vector's width, then reset.
+    fn reset_py(
+        &mut self,
+        py: Python<'_>,
+        seed: Option<&Bound<'_, PyAny>>,
+        reset_mask: Option<&Bound<'_, PyAny>>,
+        params: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<Py<PyAny>> {
+        let num_envs = self.0.num_envs();
+        let mut seeds = parse_vector_seed(seed, num_envs)?;
+        let reset_mask = parse_reset_mask(reset_mask, num_envs)?;
+        // An int seed expands to `seed + lane` for every lane, as in Gymnasium, which then
+        // ignores the lanes a mask keeps. Only an explicit per-lane seed on a kept lane is
+        // the caller's mistake worth refusing.
+        let seed_is_int = seed.is_some_and(|seed| seed.extract::<u64>().is_ok());
+        if seed_is_int && let (Some(seeds), Some(mask)) = (seeds.as_mut(), reset_mask.as_ref()) {
+            for (seed, &selected) in seeds.iter_mut().zip(mask) {
+                if !selected {
+                    *seed = None;
+                }
             }
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => {
-                let reset = env.reset(options).map_err(gymnasium_error_to_py)?;
-                vector_reset_to_py(py, reset.observations, reset.infos)
-            }
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
         }
+        let worker_params = parse_worker_params(params, num_envs)?;
+        let mut options = VectorResetOptions::new();
+        if let Some(reset_mask) = reset_mask {
+            options = options.with_reset_mask(reset_mask);
+        }
+        if let Some(seeds) = seeds.clone() {
+            options = options.with_worker_seeds(seeds);
+        }
+        if let Some(worker_params) = worker_params {
+            // Worker options carry both halves, so a per-lane seed and a per-lane parameter
+            // write in the same call reach the same lane together instead of one silently
+            // replacing the other.
+            let worker_options = worker_params
+                .into_iter()
+                .enumerate()
+                .map(|(lane, params)| {
+                    let mut lane_options = gymnasium::ResetOptions::new();
+                    if let Some(Some(seed)) = seeds.as_ref().map(|seeds| seeds[lane]) {
+                        lane_options = lane_options.with_seed(seed);
+                    }
+                    match params {
+                        Some(params) if !params.is_empty() => {
+                            let mut info = std::collections::BTreeMap::new();
+                            info.insert(
+                                gymnasium::PARAMS_KEY.to_string(),
+                                gymnasium::InfoValue::Map(params),
+                            );
+                            lane_options.with_info(info)
+                        }
+                        _ => lane_options,
+                    }
+                })
+                .collect::<Vec<_>>();
+            options = options.with_worker_options(worker_options);
+        }
+        let (observations, infos, _) = self
+            .0
+            .reset(options)
+            .map_err(gymnasium_error_to_py)?
+            .into_parts();
+        vector_reset_to_py(py, observations, infos)
     }
 
     fn step_py(&mut self, py: Python<'_>, actions: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        {
-            let _ = py;
-            let _ = actions;
-        }
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => {
+        match &mut self.0 {
+            AnyNativeFamilyVectorEnv::Discrete(env) => {
                 let actions = discrete_actions_from_py(actions, env.num_envs())?;
                 let actions = batched_discrete_actions(actions, env.num_envs())?;
                 let step = env.step(actions).map_err(gymnasium_error_to_py)?;
                 vector_step_to_py(py, step, env.num_envs())
             }
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => {
+            AnyNativeFamilyVectorEnv::Continuous(env) => {
                 let num_envs = env.num_envs();
                 // Both conversions finish before `step` needs a mutable borrow,
                 // so the declared shape is read in place instead of copied.
@@ -422,48 +329,19 @@ impl NativeVecEnv {
                 let step = env.step(actions).map_err(gymnasium_error_to_py)?;
                 vector_step_to_py(py, step, num_envs)
             }
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
         }
     }
 
     fn render_py(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        let _ = py;
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => {
-                vector_render_to_py(py, env.render().map_err(gymnasium_error_to_py)?)
-            }
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => {
-                vector_render_to_py(py, env.render().map_err(gymnasium_error_to_py)?)
-            }
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
-        }
+        vector_render_to_py(py, self.0.render().map_err(gymnasium_error_to_py)?)
     }
 
     fn render_fps(&self) -> Option<u32> {
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => env.render_fps(),
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => env.render_fps(),
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => None,
-        }
+        self.0.render_fps()
     }
 
     fn close_py(&mut self) -> PyResult<()> {
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => env.close().map_err(gymnasium_error_to_py),
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => env.close().map_err(gymnasium_error_to_py),
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
-        }
+        self.0.close().map_err(gymnasium_error_to_py)
     }
 }
 
@@ -495,48 +373,18 @@ pub(crate) fn make_native_vector_env(
         )));
     }
 
-    let descriptor = catalog.descriptor(env_id).map_err(gymnasium_error_to_py)?;
+    // The family door refuses an unknown or resident-only ID with the same
+    // errors as the typed doors it selects.
     let cfg = gymnasium::envs::NativeVectorEnvConfig::new(env_id, num_envs)
         .with_worker_seeds(seeds)
         .with_render_mode(render_mode)
         .with_auto_reset_mode(auto_reset_mode)
         .with_params_map(params.clone());
-    let env = match descriptor.action_kind() {
-        gymnasium::envs::NativeActionKind::Discrete => NativeVecEnv::Discrete(
-            catalog
-                .make_discrete_vector(cfg)
-                .map_err(gymnasium_error_to_py)?,
-        ),
-        gymnasium::envs::NativeActionKind::Continuous => NativeVecEnv::Continuous(
-            catalog
-                .make_continuous_vector(cfg)
-                .map_err(gymnasium_error_to_py)?,
-        ),
-        _ => {
-            return Err(PyNotImplementedError::new_err(format!(
-                "Native action family '{}' is not supported",
-                descriptor.action_kind().as_str()
-            )));
-        }
-    };
-    let spec = match &env {
-        NativeVecEnv::Discrete(env) => env.spec().clone(),
-        NativeVecEnv::Continuous(env) => env.spec().clone(),
-    };
-    Ok((env, spec))
-}
-
-#[cfg(not(feature = "envs"))]
-#[allow(dead_code)]
-pub(crate) fn make_native_vector_env(
-    _env_id: &str,
-    _num_envs: usize,
-    _seeds: Option<Vec<Option<u64>>>,
-    _render_mode: RenderMode,
-    _auto_reset_mode: VectorAutoResetMode,
-    _params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
-) -> PyResult<(NativeVecEnv, EnvSpec)> {
-    Err(envs_unavailable_error())
+    let env = catalog
+        .make_family_vector(cfg)
+        .map_err(gymnasium_error_to_py)?;
+    let spec = env.spec().clone();
+    Ok((NativeVecEnv(env), spec))
 }
 
 #[cfg(feature = "envs")]

@@ -1,5 +1,6 @@
 use crate::space::{
     Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, checked_tensor_values,
+    sample_mask, sample_probability,
 };
 use crate::{GymnasiumError, Result, backend::TensorLike};
 
@@ -71,6 +72,47 @@ where
 }
 
 impl DiscreteSpace {
+    /// Sample using an optional validity mask or probability vector.
+    ///
+    /// The mask and probability vector each have length `n`; they are mutually
+    /// exclusive. A mask draws only when it enables multiple values; an empty
+    /// mask returns `start`. A probability vector draws only when multiple
+    /// entries have positive weight.
+    /// Probabilities must be finite, lie in `[0, 1]`, and sum to one within
+    /// Python Gymnasium's `np.isclose` tolerance (`1e-8 + 1e-5`).
+    /// Zero-probability entries are never selected. With neither argument, use
+    /// [`SpaceSampleUniform::sample`] to preserve the original sampling stream.
+    pub fn sample_with_mask<T>(
+        &self,
+        rng: &mut rand::rngs::StdRng,
+        mask: Option<&[bool]>,
+        probability: Option<&[f64]>,
+    ) -> Result<T>
+    where
+        T: TensorLike<usize>,
+    {
+        if mask.is_some() && probability.is_some() {
+            return Err(GymnasiumError::ValueError(
+                "mask and probability are mutually exclusive".into(),
+            ));
+        }
+        let offset = if let Some(mask) = mask {
+            if mask.len() != self.range.end - self.range.start {
+                return Err(GymnasiumError::ValueError(format!(
+                    "Discrete mask length must be {}, got {}",
+                    self.range.end - self.range.start,
+                    mask.len()
+                )));
+            }
+            sample_mask(mask, rng)
+        } else if let Some(probability) = probability {
+            sample_probability(probability, self.range.end - self.range.start, rng)?
+        } else {
+            rand::distr::Distribution::sample(&self.dist, rng) - self.range.start
+        };
+        T::from_vec(vec![self.range.start + offset])
+    }
+
     /// Value-only membership test shared by [`Space::check`] and
     /// [`Space::check_batched_values`]: the caller has already proven the shape and
     /// contiguity, so only element count and range remain.

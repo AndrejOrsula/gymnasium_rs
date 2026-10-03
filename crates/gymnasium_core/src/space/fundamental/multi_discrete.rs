@@ -1,6 +1,6 @@
 use crate::space::{
-    Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, try_reserve_space,
-    with_checked_tensor_values,
+    Space, SpaceCheck, SpaceCheckIssue, SpaceSampleUniform, SpaceSemantics, draw_probability,
+    sample_mask, try_reserve_space, validate_probability, with_checked_tensor_values,
 };
 use crate::{
     GymnasiumError, Result,
@@ -96,6 +96,97 @@ where
     V: DType + rand::distr::uniform::SampleUniform + num_traits::PrimInt + std::fmt::Debug,
     <V as rand::distr::uniform::SampleUniform>::Sampler: Clone,
 {
+    /// Sample from per-component masks or probability vectors.
+    ///
+    /// Each input is a flat concatenation of component vectors, with lengths
+    /// given by `nvec`; masks and probabilities are mutually exclusive. A
+    /// component whose mask is entirely false returns its `start` value.
+    /// Each component draws only when its mask enables multiple values or its
+    /// probability vector has multiple positive entries.
+    /// Probabilities must be finite, lie in `[0, 1]`, and sum to one within
+    /// Python Gymnasium's `np.isclose` tolerance (`1e-8 + 1e-5`) in every
+    /// component. Zero-probability entries are never selected. Every component
+    /// is validated before the first draw, so an `Err` leaves `rng` untouched.
+    /// With neither input, use [`SpaceSampleUniform::sample`] to retain its RNG stream.
+    pub fn sample_with_mask<T>(
+        &self,
+        rng: &mut rand::rngs::StdRng,
+        mask: Option<&[bool]>,
+        probability: Option<&[f64]>,
+    ) -> Result<T>
+    where
+        T: TensorLike<V>,
+    {
+        if mask.is_some() && probability.is_some() {
+            return Err(GymnasiumError::ValueError(
+                "mask and probability are mutually exclusive".into(),
+            ));
+        }
+        let count_at = |index: usize, count: V| {
+            count.to_usize().ok_or_else(|| {
+                GymnasiumError::SpaceError(format!("invalid MultiDiscrete count at index {index}"))
+            })
+        };
+        let expected = self
+            .nvec
+            .iter()
+            .enumerate()
+            .try_fold(0usize, |sum, (index, &n)| {
+                sum.checked_add(count_at(index, n)?).ok_or_else(|| {
+                    GymnasiumError::ValueError("MultiDiscrete mask length overflows usize".into())
+                })
+            })?;
+        for len in [mask.map(<[bool]>::len), probability.map(<[f64]>::len)]
+            .into_iter()
+            .flatten()
+        {
+            if len != expected {
+                return Err(GymnasiumError::ValueError(format!(
+                    "MultiDiscrete mask/probability length must be {expected}, got {len}"
+                )));
+            }
+        }
+        // Validate every component before drawing so a malformed later component cannot
+        // advance the RNG and then fail.
+        if let Some(probability) = probability {
+            let mut cursor = 0;
+            for (index, &count) in self.nvec.iter().enumerate() {
+                let count = count_at(index, count)?;
+                validate_probability(&probability[cursor..cursor + count], count).map_err(
+                    |error| {
+                        GymnasiumError::ValueError(format!(
+                            "MultiDiscrete probability component {index}: {error}"
+                        ))
+                    },
+                )?;
+                cursor += count;
+            }
+        }
+        let mut data = try_reserve_space(self.nvec.len(), "a MultiDiscrete space sample")?;
+        let mut cursor = 0;
+        for (index, (&count, &start)) in self.nvec.iter().zip(&self.start).enumerate() {
+            let count = count_at(index, count)?;
+            let offset = if let Some(mask) = mask {
+                Some(sample_mask(&mask[cursor..cursor + count], rng))
+            } else {
+                probability
+                    .map(|probability| draw_probability(&probability[cursor..cursor + count], rng))
+            };
+            let sampled = match offset {
+                Some(offset) => {
+                    start
+                        + V::from(offset).ok_or_else(|| {
+                            GymnasiumError::ValueError("sample offset does not fit dtype".into())
+                        })?
+                }
+                None => rand::distr::Distribution::sample(&self.dist[index], rng),
+            };
+            data.push(sampled);
+            cursor += count;
+        }
+        T::from_shape_vec(self.shape.as_slice(), data)
+    }
+
     /// Value-only membership test shared by [`Space::check`] and
     /// [`Space::check_batched_values`]: the caller has already proven the shape and
     /// contiguity, so only element count and per-element ranges remain.

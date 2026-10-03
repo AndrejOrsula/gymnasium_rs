@@ -8,23 +8,16 @@ pub mod frame;
 mod graphics;
 pub mod grid;
 pub mod headless;
+pub mod live;
 pub mod pacing;
 pub mod progress;
+pub mod rendering;
 #[cfg(feature = "runner")]
 pub mod runner;
 pub mod scene;
 pub mod series;
+pub mod text;
 pub mod tile;
-
-/// Backend-independent Ratatui primitives used by terminal-runner app
-/// implementations.
-///
-/// This intentional re-export lets downstream renderers implement the runner
-/// contract without depending directly on Ratatui or relying on transitive
-/// dependencies.
-pub mod rendering {
-    pub use ratatui_core::{buffer::Buffer, layout::Rect, widgets::Widget};
-}
 
 pub use chart::{TrendChart, TrendThreshold};
 pub use episodes::{
@@ -41,6 +34,7 @@ pub use frame::{FrameWidget, FrameWidgetError};
 pub use graphics::{GraphicsContext, GraphicsError, GraphicsFrameState};
 pub use grid::EnvGrid;
 pub use headless::{HeadlessTextTile, buffer_to_string, render_env_grid, render_text_grid};
+pub use live::{EpisodeProgress, TileVisual, TileVisualError};
 pub use pacing::Pacer;
 pub use progress::{ProgressMode, ProgressPane, ProgressState, ProgressWarning};
 #[cfg(feature = "runner")]

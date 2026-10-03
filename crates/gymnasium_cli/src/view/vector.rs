@@ -8,11 +8,11 @@
 use std::{num::NonZeroU32, time::Duration};
 
 use gymnasium::{
-    RenderMode, Scene, VectorAutoResetMode, VectorResetOptions, VectorWorkerStep,
-    VectorWorkerStepKind, split_batched_tensor,
+    RenderMode, VectorAutoResetMode, VectorResetOptions, VectorWorkerStep, VectorWorkerStepKind,
+    split_batched_tensor,
 };
 use gymnasium_tui::{
-    EnvGrid, EnvTile, TileContent, TileStatus,
+    EnvGrid, EnvTile, EpisodeProgress, TileStatus, TileVisual,
     rendering::{Buffer, Rect, Widget},
     runner::{RunnerMode, RunnerState, TerminalApp},
 };
@@ -26,41 +26,22 @@ struct VectorWorker {
     title: String,
     observation: gymnasium::envs::Observation,
     rng: StdRng,
-    reward: f64,
-    step: u64,
-    episode_return: f64,
-    terminated: bool,
-    truncated: bool,
-    pending_reset: bool,
-    text: String,
-    scene: Option<Scene>,
+    progress: EpisodeProgress,
+    visual: TileVisual,
 }
 
 impl VectorWorker {
     fn status(&self) -> TileStatus {
-        TileStatus::new(
-            self.reward,
-            self.step,
-            self.episode_return,
-            self.terminated,
-            self.truncated,
-        )
-    }
-
-    fn content(&self) -> TileContent<'_> {
-        self.scene
-            .as_ref()
-            .map_or(TileContent::Text(&self.text), TileContent::Scene)
+        self.progress.status()
     }
 
     fn replace_observation(
         &mut self,
         observation: gymnasium::envs::Observation,
-        visual: (Option<Scene>, String),
+        visual: TileVisual,
     ) {
         self.observation = observation;
-        self.scene = visual.0;
-        self.text = visual.1;
+        self.visual = visual;
     }
 }
 
@@ -132,22 +113,14 @@ impl VectorLiveApp {
             .zip(visuals)
             .zip(seeds)
             .enumerate()
-            .map(
-                |(index, ((observation, (scene, text)), seed))| VectorWorker {
-                    index,
-                    title: escape_terminal_text(&format!("{env_id} #{index}")),
-                    observation,
-                    rng: StdRng::seed_from_u64(seed),
-                    reward: 0.0,
-                    step: 0,
-                    episode_return: 0.0,
-                    terminated: false,
-                    truncated: false,
-                    pending_reset: false,
-                    text,
-                    scene,
-                },
-            )
+            .map(|(index, ((observation, visual), seed))| VectorWorker {
+                index,
+                title: escape_terminal_text(&format!("{env_id} #{index}")),
+                observation,
+                rng: StdRng::seed_from_u64(seed),
+                progress: EpisodeProgress::new(),
+                visual,
+            })
             .collect();
 
         let step_interval = render_interval(env.render_fps(), fallback_fps);
@@ -225,7 +198,9 @@ impl TerminalApp for VectorLiveApp {
         let tiles = self
             .workers
             .iter()
-            .map(|worker| EnvTile::new(&worker.title, worker.content()).status(worker.status()))
+            .map(|worker| {
+                EnvTile::new(&worker.title, worker.visual.content()).status(worker.status())
+            })
             .collect::<Vec<_>>();
         let grid = EnvGrid::new(&tiles)
             .focused_index(Some(state.focus()))
@@ -253,40 +228,32 @@ impl TerminalApp for VectorLiveApp {
 fn apply_vector_worker_update(
     worker: &mut VectorWorker,
     observation: gymnasium::envs::Observation,
-    visual: (Option<Scene>, String),
+    visual: TileVisual,
     semantic: VectorWorkerStep,
     reward: f64,
 ) -> CliResult<()> {
     match semantic.kind() {
         VectorWorkerStepKind::Transition => {
-            if worker.pending_reset {
+            if worker.progress.pending_reset() {
                 return Err(CliError::unsupported(format!(
                     "vector worker {} expected a next-step reset entry",
                     worker.index
                 )));
             }
             worker.replace_observation(observation, visual);
-            worker.reward = reward;
-            worker.step = worker.step.saturating_add(1);
-            worker.episode_return += reward;
-            worker.terminated = semantic.terminated();
-            worker.truncated = semantic.truncated();
-            worker.pending_reset = semantic.done();
+            worker
+                .progress
+                .on_transition(reward, semantic.terminated(), semantic.truncated());
         }
         VectorWorkerStepKind::NextStepAutoReset => {
-            if !worker.pending_reset {
+            if !worker.progress.pending_reset() {
                 return Err(CliError::unsupported(format!(
                     "vector worker {} reset without a preceding terminal transition",
                     worker.index
                 )));
             }
             worker.replace_observation(observation, visual);
-            worker.reward = 0.0;
-            worker.step = 0;
-            worker.episode_return = 0.0;
-            worker.terminated = false;
-            worker.truncated = false;
-            worker.pending_reset = false;
+            worker.progress.on_reset();
         }
         VectorWorkerStepKind::SameStepAutoReset => {
             return Err(CliError::unsupported(format!(
@@ -301,7 +268,7 @@ fn apply_vector_worker_update(
 fn vector_visuals(
     env: &mut gymnasium::envs::AnyNativeFamilyVectorEnv,
     worker_count: usize,
-) -> CliResult<Vec<(Option<Scene>, String)>> {
+) -> CliResult<Vec<TileVisual>> {
     let outputs = env.render()?;
     if outputs.len() != worker_count {
         return Err(CliError::unsupported(format!(
@@ -376,8 +343,7 @@ mod tests {
             {
                 assert_eq!(first_worker.index, index);
                 assert_eq!(first_worker.status(), TileStatus::default());
-                assert!(first_worker.scene.is_some());
-                assert_eq!(first_worker.text, "");
+                assert!(matches!(first_worker.visual, TileVisual::Scene(_)));
                 assert_eq!(
                     first_worker.observation.to_vec().unwrap(),
                     second_worker.observation.to_vec().unwrap()
@@ -416,11 +382,17 @@ mod tests {
 
         let terminal_worker = loop {
             app.tick().unwrap();
-            if let Some(index) = app.workers.iter().position(|worker| worker.pending_reset) {
+            if let Some(index) = app
+                .workers
+                .iter()
+                .position(|worker| worker.progress.pending_reset())
+            {
                 break index;
             }
             assert!(
-                app.workers.iter().all(|worker| worker.step < 1_000),
+                app.workers
+                    .iter()
+                    .all(|worker| worker.status().step < 1_000),
                 "seeded CartPole vector did not terminate or truncate"
             );
         };
@@ -428,14 +400,14 @@ mod tests {
         assert!(terminal.terminated || terminal.truncated);
         assert_ne!(terminal.terminated, terminal.truncated);
         assert!(terminal.step > 0);
-        assert!(app.workers[terminal_worker].pending_reset);
+        assert!(app.workers[terminal_worker].progress.pending_reset());
 
         app.tick().unwrap();
 
         let reset = &app.workers[terminal_worker];
         assert_eq!(reset.status(), TileStatus::default());
-        assert!(!reset.pending_reset);
-        assert!(reset.scene.is_some());
+        assert!(!reset.progress.pending_reset());
+        assert!(matches!(reset.visual, TileVisual::Scene(_)));
         app.close_vector().unwrap();
     }
 
@@ -524,26 +496,23 @@ mod tests {
             <gymnasium::envs::Observation as TensorLike<f32>>::from_shape_vec(&[1], vec![0.0])
                 .unwrap();
         let semantic = vector_worker_step(&observation, true, false, true, true);
+        let mut progress = EpisodeProgress::new();
+        progress.on_transition(5.0, false, false);
+        progress.on_transition(4.0, true, false);
         let mut worker = VectorWorker {
             index: 2,
             title: "worker".to_string(),
             observation: observation.clone(),
             rng: StdRng::seed_from_u64(0),
-            reward: 4.0,
-            step: 7,
-            episode_return: 9.0,
-            terminated: true,
-            truncated: false,
-            pending_reset: true,
-            text: "terminal".to_string(),
-            scene: None,
+            progress,
+            visual: TileVisual::Text("terminal".to_string()),
         };
         let before = worker.status();
 
         let error = apply_vector_worker_update(
             &mut worker,
             observation,
-            (None, "reset".to_string()),
+            TileVisual::Text("reset".to_string()),
             semantic,
             0.0,
         )
@@ -551,8 +520,8 @@ mod tests {
 
         assert!(error.to_string().contains("same-step autoreset"));
         assert_eq!(worker.status(), before);
-        assert!(worker.pending_reset);
-        assert_eq!(worker.text, "terminal");
+        assert!(worker.progress.pending_reset());
+        assert_eq!(worker.visual, TileVisual::Text("terminal".to_string()));
     }
 
     #[test]
@@ -569,27 +538,21 @@ mod tests {
             title: "worker".to_string(),
             observation: initial,
             rng: StdRng::seed_from_u64(0),
-            reward: 0.0,
-            step: 0,
-            episode_return: 0.0,
-            terminated: false,
-            truncated: false,
-            pending_reset: false,
-            text: String::new(),
-            scene: None,
+            progress: EpisodeProgress::new(),
+            visual: TileVisual::Text(String::new()),
         };
 
         apply_vector_worker_update(
             &mut worker,
             transition,
-            (None, "truncated".to_string()),
+            TileVisual::Text("truncated".to_string()),
             semantic,
             1.5,
         )
         .unwrap();
 
         assert_eq!(worker.status(), TileStatus::new(1.5, 1, 1.5, false, true));
-        assert!(worker.pending_reset);
+        assert!(worker.progress.pending_reset());
     }
 
     fn vector_worker_step(

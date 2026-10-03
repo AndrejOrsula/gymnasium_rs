@@ -1,7 +1,8 @@
 //! Private action-conversion owner (see the seam map in [`super`]): Python
 //! discrete/continuous actions to Rust values — scalar extraction with
-//! sequence/`tolist`/`item` coercion, vector action-sequence validation, and
-//! batched action tensor assembly.
+//! sequence/`tolist`/`item` coercion, vector action-sequence validation (with a
+//! direct buffer read for exact native `int64`/`float32` NumPy batches the
+//! generic walk would accept unchanged), and batched action tensor assembly.
 
 use pyo3::exceptions::{PyTypeError, PyValueError};
 use pyo3::prelude::*;
@@ -11,7 +12,8 @@ use pyo3::types::{
 
 use super::{
     error::gymnasium_error_to_py,
-    limits::{PythonConversionBudget, optional_shape},
+    limits::{PythonConversionBudget, PythonConversionLimits, optional_shape},
+    numpy::is_exact_numpy_array,
 };
 
 #[cfg(feature = "envs")]
@@ -97,6 +99,9 @@ pub(crate) fn discrete_actions_from_py(
     num_envs: usize,
 ) -> PyResult<Vec<usize>> {
     let mut budget = PythonConversionBudget::default();
+    if let Some(actions) = discrete_actions_from_numpy(actions, num_envs, budget.limits()) {
+        return Ok(actions);
+    }
     if num_envs == 1 {
         if let Ok(action) = discrete_action_from_py_with_budget(actions, &mut budget) {
             return Ok(vec![action]);
@@ -163,6 +168,57 @@ pub(crate) fn discrete_actions_from_py(
         "Vector discrete actions must be a sequence with length {num_envs}, got {}",
         actions.get_type().name()?
     )))
+}
+
+/// Reads the values of an exact, C-contiguous, native-byte-order
+/// `numpy.ndarray` whose element type is `T`, with its shape.
+///
+/// Returns `None` for every other input, including buffers this direct read
+/// cannot reproduce faithfully; callers then use the generic conversion walk.
+/// Explicit byte-order prefixes are refused here rather than trusting the
+/// buffer element check, which treats some of them as native.
+#[cfg(feature = "envs")]
+fn native_numpy_buffer<T: pyo3::buffer::Element>(
+    actions: &Bound<'_, PyAny>,
+) -> Option<(Vec<usize>, Vec<T>)> {
+    if actions.is_instance_of::<PyList>()
+        || actions.is_instance_of::<PyTuple>()
+        || !is_exact_numpy_array(actions)
+    {
+        return None;
+    }
+    let buffer = pyo3::buffer::PyBuffer::<T>::get(actions).ok()?;
+    if matches!(buffer.format().to_bytes().first(), Some(b'<' | b'>' | b'!'))
+        || !buffer.is_c_contiguous()
+    {
+        return None;
+    }
+    let shape = buffer.shape().to_vec();
+    let values = buffer.to_vec(actions.py()).ok()?;
+    Some((shape, values))
+}
+
+/// Direct read of a one-dimensional `int64` NumPy action batch.
+///
+/// Accepts exactly the arrays the generic `tolist` walk accepts unchanged
+/// (length `num_envs`, every value a valid `usize`, within the element budget
+/// that walk charges: one per worker for the sequence and one per action), and
+/// yields the same values. Everything else returns `None` so the generic walk
+/// reports its usual error.
+#[cfg(feature = "envs")]
+fn discrete_actions_from_numpy(
+    actions: &Bound<'_, PyAny>,
+    num_envs: usize,
+    limits: PythonConversionLimits,
+) -> Option<Vec<usize>> {
+    let (shape, values) = native_numpy_buffer::<i64>(actions)?;
+    if shape != [num_envs] || num_envs.checked_mul(2)? > limits.max_elements() {
+        return None;
+    }
+    values
+        .into_iter()
+        .map(|value| usize::try_from(value).ok())
+        .collect()
 }
 
 #[cfg(feature = "envs")]
@@ -249,10 +305,43 @@ pub(crate) fn continuous_actions_from_py(
             budget.limits().max_elements()
         )));
     }
+    if let Some(values) = continuous_actions_from_numpy(
+        actions,
+        num_envs,
+        action_shape,
+        action_elements,
+        budget.limits(),
+    ) {
+        return Ok(values);
+    }
     let (actual_shape, values) = flatten_continuous_action(actions, &mut budget)
         .map_err(|err| PyValueError::new_err(format!("Invalid vector continuous action: {err}")))?;
     let expected_shape = batched_action_shape(num_envs, action_shape);
 
+    if vector_continuous_shape_accepted(
+        &actual_shape,
+        &expected_shape,
+        num_envs,
+        action_shape,
+        action_elements,
+    ) {
+        return Ok(values);
+    }
+
+    Err(PyValueError::new_err(format!(
+        "Vector continuous actions must contain exactly {num_envs} actions with per-action shape {action_shape:?}; got shape {actual_shape:?}, expected shape {expected_shape:?}",
+    )))
+}
+
+/// Whether a flattened vector continuous action of `actual_shape` is accepted.
+#[cfg(feature = "envs")]
+fn vector_continuous_shape_accepted(
+    actual_shape: &[usize],
+    expected_shape: &[usize],
+    num_envs: usize,
+    action_shape: &[usize],
+    action_elements: usize,
+) -> bool {
     // A vector of one-dimensional actions has always accepted one scalar per
     // worker. Keep that convenience, but never flatten a genuinely multi-
     // dimensional action into a worker sequence.
@@ -260,13 +349,43 @@ pub(crate) fn continuous_actions_from_py(
     let scalar_convenience = action_elements == 1
         && (actual_shape == scalar_worker_shape
             || (num_envs == 1 && (actual_shape.is_empty() || actual_shape == action_shape)));
-    if actual_shape == expected_shape || scalar_convenience {
-        return Ok(values);
-    }
+    actual_shape == expected_shape || scalar_convenience
+}
 
-    Err(PyValueError::new_err(format!(
-        "Vector continuous actions must contain exactly {num_envs} actions with per-action shape {action_shape:?}; got shape {actual_shape:?}, expected shape {expected_shape:?}",
-    )))
+/// Direct read of a `float32` NumPy action batch.
+///
+/// Accepts only arrays the generic `tolist` walk accepts unchanged and maps to
+/// the same values: no zero-length dimension (`tolist` drops the trailing
+/// dimensions after one), no NaN (the walk round-trips each value through a
+/// Python float, which may alter a NaN payload), a rank whose walk stays within
+/// the depth budget (the array plus one level per dimension), and at most
+/// `(rank + 1) * len` charged elements (each list level plus each scalar).
+/// Everything else returns `None` so the generic walk reports its usual error.
+#[cfg(feature = "envs")]
+fn continuous_actions_from_numpy(
+    actions: &Bound<'_, PyAny>,
+    num_envs: usize,
+    action_shape: &[usize],
+    action_elements: usize,
+    limits: PythonConversionLimits,
+) -> Option<Vec<f32>> {
+    let (shape, values) = native_numpy_buffer::<f32>(actions)?;
+    if shape.contains(&0)
+        || shape.len() >= limits.max_depth()
+        || values.len().checked_mul(shape.len() + 1)? > limits.max_elements()
+        || values.iter().any(|value| value.is_nan())
+    {
+        return None;
+    }
+    let expected_shape = batched_action_shape(num_envs, action_shape);
+    vector_continuous_shape_accepted(
+        &shape,
+        &expected_shape,
+        num_envs,
+        action_shape,
+        action_elements,
+    )
+    .then_some(values)
 }
 
 #[cfg(feature = "envs")]
@@ -428,6 +547,97 @@ mod tests {
             let values = continuous_actions_from_py(outer.as_any(), 2, &[1])
                 .expect("shared action subobjects are valid");
             assert_eq!(values, vec![0.5, 0.5]);
+        });
+    }
+
+    /// Evaluates `expression` with NumPy imported as `np`.
+    fn numpy_value<'py>(py: Python<'py>, expression: &str) -> Bound<'py, PyAny> {
+        let locals = pyo3::types::PyDict::new(py);
+        locals.set_item("np", py.import("numpy").unwrap()).unwrap();
+        locals
+            .set_item(
+                "Sub",
+                py.eval(
+                    pyo3::ffi::c_str!("type('Sub', (__import__('numpy').ndarray,), {})"),
+                    None,
+                    None,
+                )
+                .unwrap(),
+            )
+            .unwrap();
+        let code = std::ffi::CString::new(expression).unwrap();
+        py.eval(&code, None, Some(&locals)).unwrap()
+    }
+
+    #[test]
+    fn direct_numpy_reads_take_only_exact_native_contiguous_arrays() {
+        Python::initialize();
+        Python::attach(|py| {
+            let limits = PythonConversionBudget::default().limits();
+            let discrete = |expression: &str, num_envs: usize| {
+                discrete_actions_from_numpy(&numpy_value(py, expression), num_envs, limits)
+            };
+            assert_eq!(
+                discrete("np.array([1, 0, 3], dtype=np.int64)", 3),
+                Some(vec![1, 0, 3])
+            );
+            assert_eq!(discrete("np.array([2], dtype=np.int64)", 1), Some(vec![2]));
+            for expression in [
+                "np.array([1, -1, 0], dtype=np.int64)",
+                "np.array([1, 0], dtype=np.int64)",
+                "np.array([[1, 0, 1]], dtype=np.int64)",
+                "np.array(1, dtype=np.int64)",
+                "np.array([1, 0, 1], dtype=np.int32)",
+                "np.array([1, 0, 1], dtype='>i8')",
+                "np.array([1, 0, 1, 0, 1, 0], dtype=np.int64)[::2]",
+                "np.array([1, 0, 1], dtype=np.int64).view(Sub)",
+                "np.array([True, False, True])",
+                "[1, 0, 1]",
+                "(1, 0, 1)",
+            ] {
+                assert_eq!(discrete(expression, 3), None, "{expression}");
+            }
+
+            let continuous = |expression: &str, num_envs: usize, action_shape: &[usize]| {
+                let action_elements = action_shape.iter().product();
+                continuous_actions_from_numpy(
+                    &numpy_value(py, expression),
+                    num_envs,
+                    action_shape,
+                    action_elements,
+                    limits,
+                )
+            };
+            assert_eq!(
+                continuous(
+                    "np.array([[0.5, -1.0], [2.0, -0.0]], dtype=np.float32)",
+                    2,
+                    &[2]
+                ),
+                Some(vec![0.5, -1.0, 2.0, -0.0])
+            );
+            assert_eq!(
+                continuous("np.array([0.5, -1.0, 2.0], dtype=np.float32)", 3, &[1]),
+                Some(vec![0.5, -1.0, 2.0])
+            );
+            // A 0-d array exports no shape, so it keeps the generic walk.
+            assert_eq!(
+                continuous("np.array(0.25, dtype=np.float32)", 1, &[1]),
+                None
+            );
+            for expression in [
+                "np.array([[0.5, np.nan], [2.0, 0.0]], dtype=np.float32)",
+                "np.zeros((2, 3), dtype=np.float32)",
+                "np.zeros((2, 0), dtype=np.float32)",
+                "np.zeros((2, 2), dtype=np.float64)",
+                "np.zeros((2, 2), dtype='>f4')",
+                "np.asfortranarray(np.arange(4, dtype=np.float32).reshape(2, 2))",
+                "np.zeros((2, 4), dtype=np.float32)[:, ::2]",
+                "np.zeros((2, 2), dtype=np.float32).view(Sub)",
+                "[[0.0, 0.0], [0.0, 0.0]]",
+            ] {
+                assert_eq!(continuous(expression, 2, &[2]), None, "{expression}");
+            }
         });
     }
 }

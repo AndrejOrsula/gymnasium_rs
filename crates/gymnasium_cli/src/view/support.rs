@@ -6,9 +6,10 @@
 
 use std::{fmt::Display, num::NonZeroU32, time::Duration};
 
-use gymnasium::{RenderOutput, Scene};
+use gymnasium::RenderOutput;
+use gymnasium_tui::{TileVisual, TileVisualError};
 
-use crate::{CliError, CliResult, cleanup, formatting::escape_terminal_text_preserving_newlines};
+use crate::{CliError, CliResult, cleanup};
 
 #[cfg(test)]
 pub(super) const DEFAULT_FALLBACK_FPS: NonZeroU32 = NonZeroU32::new(20).unwrap();
@@ -23,30 +24,30 @@ pub(super) fn tile_seed(base_seed: u64, index: usize) -> CliResult<u64> {
     })
 }
 
-pub(super) fn visual_for(
-    env: &mut gymnasium::envs::AnyNativeFamilyEnv,
-) -> CliResult<(Option<Scene>, String)> {
+pub(super) fn visual_for(env: &mut gymnasium::envs::AnyNativeFamilyEnv) -> CliResult<TileVisual> {
     visual_from_output(env.render()?, "scalar environment")
 }
 
-pub(super) fn visual_from_output(
-    output: RenderOutput,
-    context: &str,
-) -> CliResult<(Option<Scene>, String)> {
-    match output {
-        RenderOutput::Scene(scene) => Ok((Some(scene), String::new())),
-        RenderOutput::Text(text) => Ok((None, escape_terminal_text_preserving_newlines(&text))),
-        RenderOutput::None => Err(CliError::unsupported(format!(
+/// Lowers one scene-mode render result through the TUI's tile intake.
+///
+/// The live views request scene rendering, so an RGB frame is refused here even
+/// though a tile could draw it: it would mean the environment ignored the mode.
+pub(super) fn visual_from_output(output: RenderOutput, context: &str) -> CliResult<TileVisual> {
+    match TileVisual::from_render_output(output) {
+        Ok(TileVisual::Frame(frame)) => {
+            let (width, height, _) = frame.rgb_shape().unwrap_or_default();
+            Err(CliError::unsupported(format!(
+                "{context} returned an unsupported {width}x{height} RGB frame"
+            )))
+        }
+        Ok(visual) => Ok(visual),
+        Err(TileVisualError::NoOutput) => Err(CliError::unsupported(format!(
             "{context} returned no visual output"
         ))),
-        RenderOutput::RgbArray { width, height, .. } => Err(CliError::unsupported(format!(
-            "{context} returned an unsupported {width}x{height} RGB frame"
+        Err(TileVisualError::Opaque { type_name }) => Err(CliError::unsupported(format!(
+            "{context} returned unsupported opaque output '{type_name}'"
         ))),
-        RenderOutput::Opaque(output) => Err(CliError::unsupported(format!(
-            "{context} returned unsupported opaque output '{}'",
-            output.type_name()
-        ))),
-        _ => Err(CliError::unsupported(format!(
+        Err(_) => Err(CliError::unsupported(format!(
             "{context} returned a future unsupported render output"
         ))),
     }
@@ -230,13 +231,14 @@ mod tests {
 
     #[test]
     fn text_render_output_escapes_controls_but_preserves_lf() {
-        let (scene, text) = visual_from_output(
+        let TileVisual::Text(text) = visual_from_output(
             RenderOutput::text("frame\nnext\r\u{1b}[31m\u{85}"),
             "test environment",
         )
-        .unwrap();
+        .unwrap() else {
+            panic!("text render output must lower to a text visual");
+        };
 
-        assert!(scene.is_none());
         assert_eq!(text, "frame\nnext\\r\\u{1b}[31m\\u{85}");
         assert!(
             text.chars()

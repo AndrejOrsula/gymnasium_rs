@@ -15,8 +15,8 @@ mod return_types;
 mod vector;
 
 pub use checker::{
-    CheckIssue, CheckOptions, CheckReport, EnvCheckMode, check_env, check_parameterized_env,
-    check_parameterized_env_with_probes, check_params_reset_stability,
+    CheckIssue, CheckOptions, CheckReport, EnvCheckMode, check_env, check_env_with_factory,
+    check_parameterized_env, check_parameterized_env_with_probes, check_params_reset_stability,
 };
 pub use r#dyn::{BoxDynEnv, BoxDynEnvFor, DynEnv, DynEnvExt, DynResetReturn, DynStepReturn};
 pub use info::{ELAPSED_STEPS_KEY, Info, InfoValue, IntoInfo};
@@ -33,7 +33,7 @@ pub use vector::{
     BatchSpace, SyncVectorEnv, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions,
     VectorResetPlan, VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource,
     VectorStepReturn, VectorWorkerStep, VectorWorkerStepKind, batch_tensors, check_vector_env,
-    split_batched_tensor,
+    check_vector_env_with_factory, split_batched_tensor,
 };
 
 /// The main trait for implementing Reinforcement Learning environments.

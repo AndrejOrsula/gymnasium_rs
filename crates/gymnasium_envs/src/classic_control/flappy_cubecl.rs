@@ -495,6 +495,10 @@ impl ResidentPixelEnv for WgpuResidentFlappy {
         let _ = self.try_reset_device();
     }
 
+    fn try_reset_env(&mut self) -> GymnasiumResult<()> {
+        self.try_reset_device()
+    }
+
     fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
         // SAFETY (`resident_lease`): `render_packed_handle` allocates its output from THIS env's
         // own `self.core.client()`, whose selector is `self.device()` — the device recorded.

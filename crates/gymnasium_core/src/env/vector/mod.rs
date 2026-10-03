@@ -41,7 +41,7 @@ mod validation;
 pub use autoreset::SyncVectorEnv;
 pub use batch_space::BatchSpace;
 pub use batching::{batch_tensors, split_batched_tensor};
-pub use checker::check_vector_env;
+pub use checker::{check_vector_env, check_vector_env_with_factory};
 
 /// Autoreset behavior for vectorized environments.
 ///
@@ -75,6 +75,7 @@ impl VectorAutoResetMode {
 pub struct VectorResetOptions {
     reset_mask: Option<Vec<bool>>,
     worker_options: Option<Vec<ResetOptions>>,
+    base_seed: Option<u64>,
 }
 
 impl VectorResetOptions {
@@ -83,6 +84,7 @@ impl VectorResetOptions {
         Self {
             reset_mask: None,
             worker_options: None,
+            base_seed: None,
         }
     }
 
@@ -121,6 +123,18 @@ impl VectorResetOptions {
                 })
                 .collect(),
         );
+        self
+    }
+
+    /// Broadcast a base seed across selected workers: worker `i` receives `seed + i`.
+    ///
+    /// Addition is checked and returns an error rather than wrapping. Explicit per-worker seeds
+    /// supplied with [`Self::with_worker_options`] or [`Self::with_worker_seeds`] take precedence.
+    /// Workers excluded by `reset_mask` do not receive a seed, but all broadcast additions are
+    /// still checked for overflow.
+    #[must_use]
+    pub const fn with_base_seed(mut self, seed: u64) -> Self {
+        self.base_seed = Some(seed);
         self
     }
 

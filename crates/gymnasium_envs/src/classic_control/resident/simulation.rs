@@ -137,7 +137,7 @@ impl ResidentHealth {
         if matches!(self.disposition, MutationDisposition::Unchanged) {
             Ok(())
         } else {
-            Err(environment_operation_error(
+            Err(GymnasiumError::environment_operation(
                 operation,
                 self.disposition,
                 GymnasiumError::EnvLifecycleError(format!(
@@ -155,19 +155,7 @@ impl ResidentHealth {
         source: GymnasiumError,
     ) -> GymnasiumError {
         self.disposition = disposition;
-        environment_operation_error(operation, disposition, source)
-    }
-}
-
-fn environment_operation_error(
-    operation: EnvironmentOperation,
-    disposition: MutationDisposition,
-    source: GymnasiumError,
-) -> GymnasiumError {
-    GymnasiumError::EnvironmentOperationError {
-        operation,
-        disposition,
-        source: Box::new(source),
+        GymnasiumError::environment_operation(operation, disposition, source)
     }
 }
 
@@ -487,7 +475,7 @@ impl ResidentCore {
         operation: EnvironmentOperation,
         source: GymnasiumError,
     ) -> GymnasiumError {
-        environment_operation_error(operation, MutationDisposition::Unchanged, source)
+        GymnasiumError::environment_operation(operation, MutationDisposition::Unchanged, source)
     }
 
     /// Re-label a failure from the shared step helper as a reset failure while preserving the
@@ -503,7 +491,11 @@ impl ResidentCore {
         if matches!(self.disposition(), MutationDisposition::Unchanged) {
             self.provider_failure(EnvironmentOperation::Reset, source)
         } else {
-            environment_operation_error(EnvironmentOperation::Reset, self.disposition(), source)
+            GymnasiumError::environment_operation(
+                EnvironmentOperation::Reset,
+                self.disposition(),
+                source,
+            )
         }
     }
 

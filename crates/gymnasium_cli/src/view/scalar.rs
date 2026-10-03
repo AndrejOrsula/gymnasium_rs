@@ -6,9 +6,9 @@
 
 use std::{num::NonZeroU32, time::Duration};
 
-use gymnasium::{RenderMode, Scene};
+use gymnasium::RenderMode;
 use gymnasium_tui::{
-    EnvGrid, EnvTile, TileContent, TileStatus,
+    EnvGrid, EnvTile, EpisodeProgress, TileStatus, TileVisual,
     rendering::{Buffer, Rect, Widget},
     runner::{RunnerMode, RunnerState, TerminalApp},
 };
@@ -26,14 +26,8 @@ struct ScalarTile {
     env: gymnasium::envs::AnyNativeFamilyEnv,
     observation: gymnasium::envs::Observation,
     rng: StdRng,
-    reward: f64,
-    step: u64,
-    episode_return: f64,
-    terminated: bool,
-    truncated: bool,
-    pending_reset: bool,
-    text: String,
-    scene: Option<Scene>,
+    progress: EpisodeProgress,
+    visual: TileVisual,
     closed: bool,
 }
 
@@ -58,7 +52,7 @@ impl ScalarTile {
                 return Err(close_after_initialization_error(env, error.into(), index));
             }
         };
-        let (scene, text) = match visual_for(&mut env) {
+        let visual = match visual_for(&mut env) {
             Ok(visual) => visual,
             Err(error) => {
                 return Err(close_after_initialization_error(env, error, index));
@@ -71,63 +65,37 @@ impl ScalarTile {
             env,
             observation,
             rng: StdRng::seed_from_u64(seed),
-            reward: 0.0,
-            step: 0,
-            episode_return: 0.0,
-            terminated: false,
-            truncated: false,
-            pending_reset: false,
-            text,
-            scene,
+            progress: EpisodeProgress::new(),
+            visual,
             closed: false,
         })
     }
 
     fn tick(&mut self) -> CliResult<()> {
-        if self.pending_reset {
+        if self.progress.pending_reset() {
             self.observation = self.env.reset()?.observation;
-            self.reward = 0.0;
-            self.step = 0;
-            self.episode_return = 0.0;
-            self.terminated = false;
-            self.truncated = false;
-            self.pending_reset = false;
+            self.progress.on_reset();
             self.refresh_visual()?;
             return Ok(());
         }
 
         let transition = self.env.step_sampled(&mut self.rng)?;
         self.observation = transition.observation;
-        self.reward = f64::from(transition.reward);
-        self.step = self.step.saturating_add(1);
-        self.episode_return += self.reward;
-        self.terminated = transition.terminated;
-        self.truncated = transition.truncated;
-        self.pending_reset = self.terminated || self.truncated;
+        self.progress.on_transition(
+            f64::from(transition.reward),
+            transition.terminated,
+            transition.truncated,
+        );
         self.refresh_visual()
     }
 
     fn refresh_visual(&mut self) -> CliResult<()> {
-        let (scene, text) = visual_for(&mut self.env)?;
-        self.scene = scene;
-        self.text = text;
+        self.visual = visual_for(&mut self.env)?;
         Ok(())
     }
 
     fn status(&self) -> TileStatus {
-        TileStatus::new(
-            self.reward,
-            self.step,
-            self.episode_return,
-            self.terminated,
-            self.truncated,
-        )
-    }
-
-    fn content(&self) -> TileContent<'_> {
-        self.scene
-            .as_ref()
-            .map_or(TileContent::Text(&self.text), TileContent::Scene)
+        self.progress.status()
     }
 
     fn close(&mut self) -> CliResult<()> {
@@ -262,7 +230,7 @@ impl TerminalApp for ScalarLiveApp {
         let tiles = self
             .tiles
             .iter()
-            .map(|tile| EnvTile::new(&tile.title, tile.content()).status(tile.status()))
+            .map(|tile| EnvTile::new(&tile.title, tile.visual.content()).status(tile.status()))
             .collect::<Vec<_>>();
         let grid = EnvGrid::new(&tiles)
             .focused_index(Some(state.focus()))
@@ -338,9 +306,8 @@ mod tests {
                 assert_eq!(first_tile.index, index);
                 assert_eq!(first_tile.title, format!("{env_id} #{index}"));
                 assert_eq!(first_tile.status(), TileStatus::default());
-                assert!(!first_tile.pending_reset);
-                assert!(first_tile.scene.is_some());
-                assert_eq!(first_tile.text, "");
+                assert!(!first_tile.progress.pending_reset());
+                assert!(matches!(first_tile.visual, TileVisual::Scene(_)));
                 assert_eq!(
                     first_tile.observation.to_vec().unwrap(),
                     second_tile.observation.to_vec().unwrap()
@@ -367,23 +334,23 @@ mod tests {
 
         for _ in 0..1_000 {
             app.tick().unwrap();
-            if app.tiles[0].pending_reset {
+            if app.tiles[0].progress.pending_reset() {
                 break;
             }
         }
 
         let terminal = app.tiles[0].status();
-        assert!(app.tiles[0].pending_reset);
+        assert!(app.tiles[0].progress.pending_reset());
         assert!(terminal.terminated || terminal.truncated);
         assert_ne!(terminal.terminated, terminal.truncated);
         assert!(terminal.step > 0);
-        assert!(app.tiles[0].scene.is_some());
+        assert!(matches!(app.tiles[0].visual, TileVisual::Scene(_)));
 
         app.tick().unwrap();
 
         assert_eq!(app.tiles[0].status(), TileStatus::default());
-        assert!(!app.tiles[0].pending_reset);
-        assert!(app.tiles[0].scene.is_some());
+        assert!(!app.tiles[0].progress.pending_reset());
+        assert!(matches!(app.tiles[0].visual, TileVisual::Scene(_)));
         app.close_all().unwrap();
     }
 
@@ -443,14 +410,12 @@ mod tests {
         )
         .unwrap();
 
-        let (scene, text) = visual_for(&mut app.tiles[0].env).unwrap();
-        assert!(scene.is_some());
-        assert_eq!(text, "");
+        let visual = visual_for(&mut app.tiles[0].env).unwrap();
+        assert!(matches!(visual, TileVisual::Scene(_)));
 
-        let (scene, text) =
+        let visual =
             visual_from_output(RenderOutput::text("fallback"), "test environment").unwrap();
-        assert!(scene.is_none());
-        assert_eq!(text, "fallback");
+        assert_eq!(visual, TileVisual::Text("fallback".to_string()));
         app.close_all().unwrap();
     }
 

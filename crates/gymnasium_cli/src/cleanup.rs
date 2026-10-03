@@ -1,81 +1,34 @@
-use gymnasium::{EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition};
+use gymnasium::{
+    EnvironmentOperation, GymnasiumError, GymnasiumResult,
+    utils::cleanup::{self, CleanupPolicy},
+};
 
 use crate::{CliError, CliResult};
 
-/// Owns one constructed resource until the primary operation and its one close attempt finish.
-/// A failed close is still an attempt and is never retried. If unwinding or an early return skips
-/// `finish`, `Drop` performs one best-effort close and can only report failure through tracing.
-struct CleanupGuard<R, C>
-where
-    C: FnMut(&mut R) -> GymnasiumResult<()>,
-{
-    resource: R,
-    close: C,
-    close_attempted: bool,
-    close_succeeded: bool,
-}
+/// The CLI's rules for the shared close-exactly-once state machine: close failures become
+/// [`CliError`]s through [`provider_unknown_close`], dual failures keep both CLI errors, and a
+/// failure during drop can only be logged.
+struct CliCleanup;
 
-impl<R, C> CleanupGuard<R, C>
-where
-    C: FnMut(&mut R) -> GymnasiumResult<()>,
-{
-    fn new(resource: R, close: C) -> Self {
-        Self {
-            resource,
-            close,
-            close_attempted: false,
-            close_succeeded: false,
+impl CleanupPolicy for CliCleanup {
+    type Error = CliError;
+
+    fn close_failure(error: GymnasiumError) -> CliError {
+        provider_unknown_close(error)
+    }
+
+    fn primary_and_cleanup(primary: CliError, cleanup: CliError) -> CliError {
+        CliError::PrimaryAndCleanup {
+            primary: Box::new(primary),
+            cleanup: Box::new(cleanup),
         }
     }
 
-    fn resource_mut(&mut self) -> &mut R {
-        &mut self.resource
-    }
-
-    fn close_once(&mut self) -> CliResult<()> {
-        debug_assert!(!self.close_attempted, "cleanup attempted more than once");
-        self.close_attempted = true;
-        match (self.close)(&mut self.resource) {
-            Ok(()) => {
-                self.close_succeeded = true;
-                Ok(())
-            }
-            Err(error) => Err(provider_unknown_close(error)),
-        }
-    }
-
-    fn finish<T>(mut self, primary: CliResult<T>) -> CliResult<T> {
-        let cleanup = self.close_once();
-        debug_assert_eq!(self.close_succeeded, cleanup.is_ok());
-        match (primary, cleanup) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Err(primary), Ok(())) => Err(primary),
-            (Ok(_), Err(cleanup)) => Err(cleanup),
-            (Err(primary), Err(cleanup)) => Err(CliError::PrimaryAndCleanup {
-                primary: Box::new(primary),
-                cleanup: Box::new(cleanup),
-            }),
-        }
-    }
-}
-
-impl<R, C> Drop for CleanupGuard<R, C>
-where
-    C: FnMut(&mut R) -> GymnasiumResult<()>,
-{
-    fn drop(&mut self) {
-        if self.close_attempted {
-            return;
-        }
-
-        self.close_attempted = true;
-        match (self.close)(&mut self.resource) {
-            Ok(()) => self.close_succeeded = true,
-            Err(error) => tracing::error!(
-                error = %provider_unknown_close(error),
-                "best-effort resource cleanup failed during drop"
-            ),
-        }
+    fn report_drop_failure(error: CliError) {
+        tracing::error!(
+            error = %error,
+            "best-effort resource cleanup failed during drop"
+        );
     }
 }
 
@@ -90,12 +43,7 @@ pub(super) fn provider_unknown_close(error: GymnasiumError) -> CliError {
         return error.into();
     }
 
-    GymnasiumError::EnvironmentOperationError {
-        operation: EnvironmentOperation::Close,
-        disposition: MutationDisposition::ProviderUnknown,
-        source: Box::new(error),
-    }
-    .into()
+    GymnasiumError::provider_unknown(EnvironmentOperation::Close, error).into()
 }
 
 /// Run one operation against an owned resource and close that resource at most once afterward.
@@ -104,14 +52,13 @@ where
     F: FnOnce(&mut R) -> CliResult<T>,
     C: FnMut(&mut R) -> GymnasiumResult<()>,
 {
-    let mut guard = CleanupGuard::new(resource, close);
-    let primary = operation(guard.resource_mut());
-    guard.finish(primary)
+    cleanup::run_with_cleanup::<CliCleanup, _, _, _, _>(resource, operation, close)
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gymnasium::MutationDisposition;
     use std::{cell::Cell, rc::Rc};
 
     struct Resource {
@@ -196,7 +143,11 @@ mod tests {
     #[test]
     fn drop_performs_best_effort_close_only_when_unattempted() {
         let (resource, attempts) = resource(false);
-        drop(CleanupGuard::new(resource, close));
+        // An unwinding operation skips the normal close, leaving it to the guard's `Drop`.
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_with_cleanup::<_, (), _, _>(resource, |_| panic!("injected primary panic"), close)
+        }));
+        assert!(unwound.is_err());
         assert_eq!(attempts.get(), 1);
     }
 }

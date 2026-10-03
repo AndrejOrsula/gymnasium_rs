@@ -4,8 +4,8 @@
 //! statically typed through [`NativeEnvCatalog::make_discrete`] and
 //! [`NativeEnvCatalog::make_continuous`] (plus their vector counterparts).
 //! The older [`NativeEnvCatalog::make`] and [`NativeEnvCatalog::make_vector`]
-//! names remain discrete compatibility shims. Consumers that only drive an
-//! environment with sampled actions (text previews, live views) use
+//! names remain discrete compatibility shims. Consumers that hold one handle
+//! for every row (text previews, live views, host adapters) use
 //! [`NativeEnvCatalog::make_family`]/[`NativeEnvCatalog::make_family_vector`],
 //! which cover both families behind [`AnyNativeFamilyEnv`] and
 //! [`AnyNativeFamilyVectorEnv`].
@@ -36,11 +36,11 @@
 //!   dispatch): their `Env`/`VectorEnv` impls, erased return-type converters,
 //!   action admission, and the text-frame conversion capability policy behind
 //!   every erased `render_text*` door.
-//! - `family` — the sampled-action family erasure
+//! - `family` — the family erasure
 //!   ([`AnyNativeFamilyEnv`]/[`AnyNativeFamilyVectorEnv`]) over the two typed
-//!   erased families plus the `make_family*` construction doors, so previews
-//!   and live views drive any catalog row without matching on its action
-//!   family.
+//!   erased families plus the `make_family*` construction doors, so previews,
+//!   live views and host adapters drive any catalog row without matching on
+//!   its action family except where their action conversion differs.
 //!
 //! This module keeps the catalog handle itself and the capability-gated
 //! preview/rollout entry points.
@@ -67,7 +67,8 @@ pub use erased::{
     AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeVectorEnv,
 };
 pub use family::{
-    AnyNativeFamilyEnv, AnyNativeFamilyVectorEnv, NativeFamilyVectorReset, NativeFamilyVectorStep,
+    AnyNativeFamilyEnv, AnyNativeFamilyVectorEnv, NativeFamilyAction, NativeFamilyVectorReset,
+    NativeFamilyVectorStep,
 };
 
 use gymnasium_core::{EnvSpec, GymnasiumError, GymnasiumResult, Registry};

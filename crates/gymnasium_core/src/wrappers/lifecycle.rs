@@ -12,32 +12,24 @@ use crate::{
     },
 };
 
-/// Tracks the independent stages of a wrapper close operation.
+/// Tracks a wrapper close operation.
 ///
-/// The stage flags are set before provider or wrapper code runs. This makes a close operation
+/// `started` is set before any provider or wrapper code runs. This makes a close operation
 /// terminal even when a stage reports an error (or unwinds before later stages can run).
 struct CloseState {
     started: bool,
-    pre_attempted: Vec<bool>,
-    inner_attempted: bool,
-    post_attempted: Vec<bool>,
+    /// Wrappers whose `pre_close`/`post_close` stages run around the inner close.
+    wrapper_count: usize,
     failed: bool,
 }
 
 impl CloseState {
-    fn new(wrapper_count: usize) -> Self {
+    const fn new(wrapper_count: usize) -> Self {
         Self {
             started: false,
-            pre_attempted: vec![false; wrapper_count],
-            inner_attempted: false,
-            post_attempted: vec![false; wrapper_count],
+            wrapper_count,
             failed: false,
         }
-    }
-
-    fn add_wrapper(&mut self) {
-        self.pre_attempted.push(false);
-        self.post_attempted.push(false);
     }
 }
 
@@ -106,12 +98,12 @@ impl StackLifecycle {
 
     /// Register one more wrapper's pre- and post-close stages.
     pub(super) fn add_wrapper(&mut self) {
-        self.close_state.add_wrapper();
+        self.close_state.wrapper_count += 1;
     }
 
     /// Number of wrappers whose close stages are registered; `run_close` visits exactly these.
-    pub(super) fn wrapper_count(&self) -> usize {
-        self.close_state.pre_attempted.len()
+    pub(super) const fn wrapper_count(&self) -> usize {
+        self.close_state.wrapper_count
     }
 
     /// Refuse `operation` once close has started.
@@ -204,9 +196,9 @@ impl StackLifecycle {
         self.close_state.failed = true;
         self.disposition = MutationDisposition::Closed;
 
+        let wrapper_count = self.close_state.wrapper_count;
         let mut failures = Vec::new();
-        for wrapper_index in 0..self.close_state.pre_attempted.len() {
-            self.close_state.pre_attempted[wrapper_index] = true;
+        for wrapper_index in 0..wrapper_count {
             if let Err(source) = catch_provider_call(EnvironmentOperation::Close, || {
                 pre_close(stack, wrapper_index)
             }) {
@@ -214,14 +206,12 @@ impl StackLifecycle {
             }
         }
 
-        self.close_state.inner_attempted = true;
         if let Err(source) = catch_provider_call(EnvironmentOperation::Close, || inner_close(stack))
         {
             failures.push(("inner_close".to_string(), source));
         }
 
-        for wrapper_index in 0..self.close_state.post_attempted.len() {
-            self.close_state.post_attempted[wrapper_index] = true;
+        for wrapper_index in 0..wrapper_count {
             if let Err(source) = catch_provider_call(EnvironmentOperation::Close, || {
                 post_close(stack, wrapper_index)
             }) {

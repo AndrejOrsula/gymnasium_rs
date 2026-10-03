@@ -29,13 +29,13 @@ pub mod point_mass;
 #[cfg(feature = "cubecl-wgpu")]
 pub mod point_mass_cubecl;
 pub mod point_mass_params;
-/// Shared surface for the GPU-resident wedge envs: the [`resident::ResidentPixelEnv`] and
-/// [`resident::ResidentContinuousEnv`] traits plus [`resident::DeviceStep`], with the resident
-/// area's cross-cutting concerns (runtime acquisition, device-lease validation, simulation
-/// policy, host summaries) isolated as PRIVATE per-concern submodules shared by
-/// `cart_pole_cubecl`/`pendulum_cubecl`/`mountain_car_continuous_cubecl`/`point_mass_cubecl`/
-/// `flappy_cubecl` (see the
-/// seam map in `resident`'s module doc). `pub` under `cubecl-wgpu` (unchanged public surface);
+/// Shared surface for the GPU-resident wedge envs: the [`resident::ResidentPixelEnv`],
+/// [`resident::ResidentContinuousEnv`] and [`resident::ResidentDiscreteEnv`] traits plus
+/// [`resident::DeviceStep`], with the resident area's cross-cutting concerns (runtime acquisition,
+/// device-lease validation, simulation policy, host summaries) isolated as PRIVATE per-concern
+/// submodules shared by `cart_pole_cubecl`/`pendulum_cubecl`/`mountain_car_continuous_cubecl`/
+/// `point_mass_cubecl`/`flappy_cubecl` (see the seam map in `resident`'s module doc). `pub` under
+/// `cubecl-wgpu` (unchanged public surface);
 /// under `cubecl-cpu` alone it is a private module that exists only so `cart_pole_cubecl`'s
 /// `cubecl-cpu` physics backend can reach the shared `launch_dims`/`validate_launch_elements`
 /// grid/extent owners.
@@ -56,7 +56,9 @@ pub use pendulum_cubecl::WgpuResidentPendulum;
 #[cfg(feature = "cubecl-wgpu")]
 pub use point_mass_cubecl::WgpuResidentPointMass;
 #[cfg(feature = "cubecl-wgpu")]
-pub use resident::{DeviceStep, ResidentContinuousEnv, ResidentPixelEnv, ResidentSceneEnv};
+pub use resident::{
+    DeviceStep, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentPixelEnv, ResidentSceneEnv,
+};
 
 pub use acrobot::{
     ACROBOT_ID, ACROBOT_MAX_EPISODE_STEPS, AcrobotConfig, AcrobotEnv, AcrobotState,

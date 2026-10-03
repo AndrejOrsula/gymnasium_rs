@@ -21,27 +21,21 @@ where
     }
 }
 
-/// Wrap `source` as a failed scalar environment `operation` that left the provider in
-/// `disposition`.
+/// Crate-local spelling of [`GymnasiumError::environment_operation`].
 pub(crate) fn environment_operation_error(
     operation: EnvironmentOperation,
     disposition: MutationDisposition,
     source: GymnasiumError,
 ) -> GymnasiumError {
-    GymnasiumError::EnvironmentOperationError {
-        operation,
-        disposition,
-        source: Box::new(source),
-    }
+    GymnasiumError::environment_operation(operation, disposition, source)
 }
 
-/// Wrap `source` as a failed scalar environment `operation` after which nothing is known about the
-/// provider's state.
+/// Crate-local spelling of [`GymnasiumError::provider_unknown`].
 pub(crate) fn provider_unknown(
     operation: EnvironmentOperation,
     source: GymnasiumError,
 ) -> GymnasiumError {
-    environment_operation_error(operation, MutationDisposition::ProviderUnknown, source)
+    GymnasiumError::provider_unknown(operation, source)
 }
 
 /// Whether `error` is a typed refusal reporting that nothing changed.
@@ -420,4 +414,32 @@ pub enum GymnasiumError {
     RegistrationError(String),
     #[error("Gymnasium package version mismatch: {0}")]
     VersionMismatchError(String),
+}
+
+impl GymnasiumError {
+    /// Wrap `source` as a failed scalar environment `operation` that left the provider in
+    /// `disposition`.
+    ///
+    /// This builds [`GymnasiumError::EnvironmentOperationError`]; every crate that classifies a
+    /// scalar operation failure uses it so the boxing of `source` has one owner.
+    #[must_use]
+    pub fn environment_operation(
+        operation: EnvironmentOperation,
+        disposition: MutationDisposition,
+        source: Self,
+    ) -> Self {
+        Self::EnvironmentOperationError {
+            operation,
+            disposition,
+            source: Box::new(source),
+        }
+    }
+
+    /// Wrap `source` as a failed scalar environment `operation` after which nothing is known
+    /// about the provider's state: [`Self::environment_operation`] with
+    /// [`MutationDisposition::ProviderUnknown`].
+    #[must_use]
+    pub fn provider_unknown(operation: EnvironmentOperation, source: Self) -> Self {
+        Self::environment_operation(operation, MutationDisposition::ProviderUnknown, source)
+    }
 }

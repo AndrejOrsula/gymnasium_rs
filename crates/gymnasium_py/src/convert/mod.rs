@@ -18,10 +18,13 @@
 //!   passthrough) and the per-worker vector render tuple.
 //! - `action` — action conversion: Python discrete/continuous actions to Rust
 //!   values, with scalar sequence/`tolist`/`item` coercion, vector
-//!   action-sequence validation, and batched action tensor assembly.
+//!   action-sequence validation (plus a direct NumPy buffer read that accepts
+//!   only what the generic walk accepts unchanged), and batched action tensor
+//!   assembly.
 //! - `numpy` — typed NumPy array construction (dtype selection plus reshape)
-//!   shared by the other conversion owners; the crate root re-exports the
-//!   helpers `transition`/`info` reach through `crate::` paths.
+//!   and the exact-`ndarray` type check, shared by the other conversion
+//!   owners; the crate root re-exports the helpers `transition`/`info` reach
+//!   through `crate::` paths.
 //! - `error` — error conversion: `GymnasiumError` to Python exception
 //!   classes, including structured operation-error unwrapping.
 //!

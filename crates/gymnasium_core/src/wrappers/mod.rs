@@ -8,18 +8,28 @@ use crate::{
 pub mod action_repeat;
 pub mod clipping;
 pub mod domain_randomization;
+pub mod frame_stack;
 mod lifecycle;
 pub mod normalize;
 pub mod normalize_reward;
 pub mod param_sampler;
 pub mod record_episode_statistics;
+pub mod rescale_action;
 mod stats;
 pub mod time_limit;
+pub mod transform;
 pub mod vector;
 pub mod vector_domain_randomization;
 pub mod vector_normalize;
 pub mod vector_normalize_reward;
 pub mod vector_record_episode_statistics;
+pub use clipping::{ClipObservation, ClipReward, VectorClipObservation, VectorClipReward};
+pub use frame_stack::{FrameStackObservation, FrameStackPadding};
+pub use rescale_action::{RescaleAction, RescaleActionBound};
+pub use transform::{
+    TransformAction, TransformObservation, TransformReward, VectorTransformObservation,
+    VectorTransformReward,
+};
 mod wrapped_env;
 
 pub use wrapped_env::WrappedEnv;

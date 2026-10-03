@@ -13,10 +13,11 @@ use super::super::cart_pole_params::{CART_POLE_PARAM_COUNT, CartPoleParams};
 use super::super::resident::ResidentFailureStage;
 use super::super::resident::family::{self, ResidentAction, ResidentFamily};
 use super::super::resident::{
-    ActionValidationSpec, DeviceRead, DeviceStep, ResidentCore, ResidentPixelEnv, ResidentSceneEnv,
-    catch_provider_panic, check_resident_params, launch_dims, read_device_bytes_batch,
-    read_device_values, validate_buffer_bytes, validate_host_discrete_action_row,
-    validate_host_discrete_action_rows, validate_launch_elements,
+    ActionValidationSpec, DeviceRead, DeviceStep, ResidentCore, ResidentDiscreteEnv,
+    ResidentPixelEnv, ResidentSceneEnv, catch_provider_panic, check_resident_params, launch_dims,
+    read_device_bytes_batch, read_device_values, validate_buffer_bytes,
+    validate_host_discrete_action_row, validate_host_discrete_action_rows,
+    validate_launch_elements,
 };
 use super::kernels::{CARTPOLE_CUBE_BLOCK, cartpole_autoreset_step, pack_obs, render_pixels};
 
@@ -515,6 +516,10 @@ impl ResidentPixelEnv for WgpuResidentCartPole {
         WgpuResidentCartPole::reset_device(self);
     }
 
+    fn try_reset_env(&mut self) -> GymnasiumResult<()> {
+        WgpuResidentCartPole::try_reset_device(self)
+    }
+
     fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
         // SAFETY (`resident_lease`): `render_packed_handle` allocates its output from THIS env's
         // own `self.core.client()`, whose selector is `self.device()` — the device recorded.
@@ -544,6 +549,43 @@ impl ResidentPixelEnv for WgpuResidentCartPole {
 
     async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
         family::step_device_async(self, action).await
+    }
+}
+
+/// The resident CartPole as a generic [`ResidentDiscreteEnv`]: the state-vector view of the same
+/// simulation the pixel impl drives, for a state-space policy. Every method forwards to the
+/// inherent impl, and the step doors to the pixel trait's, so both traits advance the same lanes
+/// through one validation and kernel path.
+impl ResidentDiscreteEnv for WgpuResidentCartPole {
+    const OBS_DIM: usize = WgpuResidentCartPole::OBS_DIM;
+    const N_ACTIONS: usize = WgpuResidentCartPole::N_ACTIONS;
+
+    fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        WgpuResidentCartPole::try_new_on(num_envs, seed, device)
+    }
+
+    fn num_envs(&self) -> usize {
+        WgpuResidentCartPole::num_envs(self)
+    }
+
+    fn device(&self) -> &WgpuDevice {
+        WgpuResidentCartPole::device(self)
+    }
+
+    fn try_reset_device(&mut self) -> GymnasiumResult<()> {
+        WgpuResidentCartPole::try_reset_device(self)
+    }
+
+    fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+        WgpuResidentCartPole::obs_packed_buffer(self)
+    }
+
+    fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        <Self as ResidentPixelEnv>::step_device(self, action)
+    }
+
+    async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        <Self as ResidentPixelEnv>::step_device_async(self, action).await
     }
 }
 

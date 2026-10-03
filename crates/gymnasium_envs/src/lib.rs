@@ -16,8 +16,9 @@ pub use catalog::{
     AnyNativeContinuousEnv, AnyNativeContinuousVectorEnv, AnyNativeEnv, AnyNativeFamilyEnv,
     AnyNativeFamilyVectorEnv, AnyNativeVectorEnv, NativeActionKind, NativeBoxBounds,
     NativeCapability, NativeDiscreteDomain, NativeEnvCapabilities, NativeEnvCatalog,
-    NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind, NativeFamilyVectorReset,
-    NativeFamilyVectorStep, NativeResidentEnvConfig, NativeSpaceSchema, NativeVectorEnvConfig,
+    NativeEnvConfig, NativeEnvDescriptor, NativeEnvKind, NativeFamilyAction,
+    NativeFamilyVectorReset, NativeFamilyVectorStep, NativeResidentEnvConfig, NativeSpaceSchema,
+    NativeVectorEnvConfig,
 };
 #[cfg(feature = "cubecl-cpu")]
 pub use classic_control::cart_pole_cubecl::CubeCartPoleVectorEnv;
@@ -53,8 +54,9 @@ pub use classic_control::{
 };
 #[cfg(feature = "cubecl-wgpu")]
 pub use classic_control::{
-    ResidentContinuousEnv, ResidentPixelEnv, ResidentSceneEnv, WgpuResidentFlappy,
-    WgpuResidentMountainCarContinuous, WgpuResidentPendulum, WgpuResidentPointMass,
+    ResidentContinuousEnv, ResidentDiscreteEnv, ResidentPixelEnv, ResidentSceneEnv,
+    WgpuResidentFlappy, WgpuResidentMountainCarContinuous, WgpuResidentPendulum,
+    WgpuResidentPointMass,
 };
 #[cfg(feature = "ndarray")]
 pub use preview::{NativeTextFrame, NativeTextPreview, NativeTextPreviewConfig};

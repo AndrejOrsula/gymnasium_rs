@@ -4,7 +4,7 @@ use core::cmp::Ordering;
 
 use ratatui_core::{buffer::Buffer, layout::Rect, widgets::Widget};
 
-use crate::{EnvTile, tile::tile_content_area};
+use crate::{EnvTile, rendering::clear_area, tile::tile_content_area};
 
 /// A reusable grid of borrowed environment tiles.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -74,7 +74,7 @@ impl Widget for &EnvGrid<'_> {
         if area.is_empty() {
             return;
         }
-        clear(area, buf);
+        clear_area(area, buf);
 
         let effective_focus = self.effective_focus();
         if self.zoom_to_focused
@@ -321,14 +321,6 @@ fn partition_offset(total: u16, index: usize, parts: usize) -> u16 {
     let parts = u128::try_from(parts).unwrap_or(u128::MAX);
     let offset = u128::from(total).saturating_mul(index) / parts;
     u16::try_from(offset).unwrap_or(total).min(total)
-}
-
-fn clear(area: Rect, buf: &mut Buffer) {
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            buf[(x, y)].reset();
-        }
-    }
 }
 
 #[cfg(test)]

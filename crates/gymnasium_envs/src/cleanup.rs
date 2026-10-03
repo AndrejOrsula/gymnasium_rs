@@ -2,93 +2,40 @@
 //! environment: text previews and rollout recording.
 //!
 //! Both drivers construct an environment, run one primary operation, and must close it exactly
-//! once whatever happened, then report the primary and cleanup outcomes truthfully. Both also
-//! derive per-lane seeds from one base seed. Keeping those rules here gives each one owner instead
-//! of a copy per driver.
+//! once whatever happened, then report the primary and cleanup outcomes truthfully. Core's
+//! [`gymnasium_core::utils::cleanup`] owns that state machine; this module owns the crate's policy
+//! for it. Both drivers also derive per-lane seeds from one base seed. Keeping those rules here
+//! gives each one owner instead of a copy per driver.
 
 use gymnasium_core::{
-    EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition, VectorOperation,
+    EnvironmentOperation, GymnasiumError, GymnasiumResult, VectorOperation,
+    utils::cleanup::{self, CleanupPolicy},
 };
 
-/// Owns one constructed native environment until its primary operation and one close attempt
-/// finish. A failed close is still an attempt and is never retried. If unwinding or an early
-/// return skips [`NativeCleanupGuard::finish`], `Drop` performs one best-effort close and can only
-/// report a failure through tracing.
-struct NativeCleanupGuard<R, C>
-where
-    C: FnMut(&mut R) -> GymnasiumResult<()>,
-{
-    resource: R,
-    close: C,
-    constructed: bool,
-    close_attempted: bool,
-    close_succeeded: bool,
-}
+/// This crate's rules for core's close-exactly-once state machine: a close failure keeps an
+/// existing scalar or vector `Close` classification, dual failures become
+/// [`GymnasiumError::PrimaryAndCleanupError`], and a failure during drop can only be logged.
+struct NativeCleanup;
 
-impl<R, C> NativeCleanupGuard<R, C>
-where
-    C: FnMut(&mut R) -> GymnasiumResult<()>,
-{
-    fn new(resource: R, close: C) -> Self {
-        Self {
-            resource,
-            close,
-            constructed: true,
-            close_attempted: false,
-            close_succeeded: false,
+impl CleanupPolicy for NativeCleanup {
+    type Error = GymnasiumError;
+
+    fn close_failure(error: GymnasiumError) -> GymnasiumError {
+        provider_unknown_close(error)
+    }
+
+    fn primary_and_cleanup(primary: GymnasiumError, cleanup: GymnasiumError) -> GymnasiumError {
+        GymnasiumError::PrimaryAndCleanupError {
+            primary: Box::new(primary),
+            cleanup: Box::new(cleanup),
         }
     }
 
-    fn resource_mut(&mut self) -> &mut R {
-        debug_assert!(self.constructed);
-        &mut self.resource
-    }
-
-    fn close_once(&mut self) -> GymnasiumResult<()> {
-        debug_assert!(self.constructed);
-        debug_assert!(!self.close_attempted, "cleanup attempted more than once");
-        self.close_attempted = true;
-        match (self.close)(&mut self.resource) {
-            Ok(()) => {
-                self.close_succeeded = true;
-                Ok(())
-            }
-            Err(error) => Err(provider_unknown_close(error)),
-        }
-    }
-
-    fn finish<T>(mut self, primary: GymnasiumResult<T>) -> GymnasiumResult<T> {
-        let cleanup = self.close_once();
-        debug_assert_eq!(self.close_succeeded, cleanup.is_ok());
-        match (primary, cleanup) {
-            (Ok(value), Ok(())) => Ok(value),
-            (Err(primary), Ok(())) => Err(primary),
-            (Ok(_), Err(cleanup)) => Err(cleanup),
-            (Err(primary), Err(cleanup)) => Err(GymnasiumError::PrimaryAndCleanupError {
-                primary: Box::new(primary),
-                cleanup: Box::new(cleanup),
-            }),
-        }
-    }
-}
-
-impl<R, C> Drop for NativeCleanupGuard<R, C>
-where
-    C: FnMut(&mut R) -> GymnasiumResult<()>,
-{
-    fn drop(&mut self) {
-        if !self.constructed || self.close_attempted {
-            return;
-        }
-
-        self.close_attempted = true;
-        match (self.close)(&mut self.resource) {
-            Ok(()) => self.close_succeeded = true,
-            Err(error) => tracing::error!(
-                error = ?provider_unknown_close(error),
-                "best-effort native environment cleanup failed during drop"
-            ),
-        }
+    fn report_drop_failure(error: GymnasiumError) {
+        tracing::error!(
+            error = ?error,
+            "best-effort native environment cleanup failed during drop"
+        );
     }
 }
 
@@ -106,11 +53,7 @@ fn provider_unknown_close(error: GymnasiumError) -> GymnasiumError {
         return error;
     }
 
-    GymnasiumError::EnvironmentOperationError {
-        operation: EnvironmentOperation::Close,
-        disposition: MutationDisposition::ProviderUnknown,
-        source: Box::new(error),
-    }
+    GymnasiumError::provider_unknown(EnvironmentOperation::Close, error)
 }
 
 /// Run one operation against an owned native environment and close it at most once afterward.
@@ -123,9 +66,7 @@ where
     F: FnOnce(&mut R) -> GymnasiumResult<T>,
     C: FnMut(&mut R) -> GymnasiumResult<()>,
 {
-    let mut guard = NativeCleanupGuard::new(resource, close);
-    let primary = operation(guard.resource_mut());
-    guard.finish(primary)
+    cleanup::run_with_cleanup::<NativeCleanup, _, _, _, _>(resource, operation, close)
 }
 
 /// Seed of lane `index` derived from `base`: `base + index`, refused rather than wrapped on
@@ -141,6 +82,7 @@ pub(crate) fn derive_seed(base: u64, index: usize, overflow_context: &str) -> Gy
 #[cfg(test)]
 mod tests {
     use super::*;
+    use gymnasium_core::MutationDisposition;
     use std::{cell::Cell, rc::Rc};
 
     struct Resource {
@@ -275,7 +217,11 @@ mod tests {
     #[test]
     fn drop_performs_best_effort_close_only_when_unattempted() {
         let (resource, attempts) = make_resource(false);
-        drop(NativeCleanupGuard::new(resource, close));
+        // An unwinding operation skips the normal close, leaving it to the guard's `Drop`.
+        let unwound = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
+            run_with_cleanup::<_, (), _, _>(resource, |_| panic!("injected primary panic"), close)
+        }));
+        assert!(unwound.is_err());
         assert_eq!(attempts.get(), 1);
 
         let (resource, attempts) = make_resource(true);

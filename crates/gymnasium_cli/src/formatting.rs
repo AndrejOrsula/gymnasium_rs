@@ -8,6 +8,10 @@ use std::{fmt::Write as _, path::Path};
 /// while leaving ordinary Unicode (including non-ASCII text) unchanged. This
 /// helper is for human terminal sinks only; structured serializers must retain
 /// their original values.
+///
+/// `gymnasium_tui::text` carries the same rule for the TUI's own render
+/// intake. The TUI is an optional dependency here, so the CLI keeps its copy in
+/// every build; a test pins the two to identical output when both are linked.
 pub(super) fn escape_terminal_text(text: &str) -> String {
     escape_terminal_text_with_newline_policy(text, false)
 }
@@ -297,5 +301,28 @@ mod tests {
                 .all(|character| !character.is_control()),
             "summary contains a terminal control: {borrowed_summary:?}"
         );
+    }
+
+    #[cfg(feature = "ratatui")]
+    #[test]
+    fn cli_escaping_matches_the_tui_render_intake() {
+        let mut samples = (0..=0x2000_u32)
+            .filter_map(char::from_u32)
+            .map(String::from)
+            .collect::<Vec<_>>();
+        samples.push("frame\nnext\r\u{1b}[31m\u{85}\u{7f}-é中😀".to_string());
+
+        for sample in &samples {
+            assert_eq!(
+                escape_terminal_text(sample),
+                gymnasium_tui::text::escape_terminal_text(sample),
+                "{sample:?}"
+            );
+            assert_eq!(
+                escape_terminal_text_preserving_newlines(sample),
+                gymnasium_tui::text::escape_terminal_text_preserving_newlines(sample),
+                "{sample:?}"
+            );
+        }
     }
 }

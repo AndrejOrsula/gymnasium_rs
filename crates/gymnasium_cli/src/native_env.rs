@@ -1,5 +1,6 @@
 use gymnasium::{
-    CheckOptions, Env, EnvExt, GymnasiumResult, RenderMode, space::SpaceSampleUniform,
+    CheckOptions, Env, EnvExt, GymnasiumResult, RenderMode, envs::AnyNativeFamilyEnv,
+    space::SpaceSampleUniform,
 };
 
 use crate::{
@@ -108,29 +109,14 @@ pub(super) fn check_env(
         CheckOptions::warning()
     }
     .with_seed(seed);
-    let report = match descriptor.action_kind() {
-        gymnasium::envs::NativeActionKind::Discrete => {
-            let env = catalog.make_discrete(
-                gymnasium::envs::NativeEnvConfig::new(env_id)
-                    .with_seed(seed)
-                    .with_params_map(param_overrides.clone()),
-            )?;
-            check_typed_env(env, options)?
-        }
-        gymnasium::envs::NativeActionKind::Continuous => {
-            let env = catalog.make_continuous(
-                gymnasium::envs::NativeEnvConfig::new(env_id)
-                    .with_seed(seed)
-                    .with_params_map(param_overrides.clone()),
-            )?;
-            check_typed_env(env, options)?
-        }
-        _ => {
-            return Err(crate::CliError::unsupported(format!(
-                "native action family '{}' is not supported by this CLI",
-                descriptor.action_kind().as_str()
-            )));
-        }
+    // The checker drives the typed `Env`, so the family handle is opened back up here.
+    let report = match catalog.make_family(
+        gymnasium::envs::NativeEnvConfig::new(env_id)
+            .with_seed(seed)
+            .with_params_map(param_overrides.clone()),
+    )? {
+        AnyNativeFamilyEnv::Discrete(env) => check_typed_env(env, options)?,
+        AnyNativeFamilyEnv::Continuous(env) => check_typed_env(env, options)?,
     };
 
     println!("env_id: {}", escape_terminal_text(descriptor.id()));
@@ -186,27 +172,15 @@ pub(super) fn rollout(
         .with_seed(seed)
         .with_render_mode(render_mode.clone())
         .with_params_map(param_overrides);
-    match descriptor.action_kind() {
-        gymnasium::envs::NativeActionKind::Discrete => rollout_typed_env(
-            catalog.make_discrete(cfg)?,
-            descriptor.id(),
-            steps,
-            seed,
-            render_mode,
-            param_line.as_deref(),
-        ),
-        gymnasium::envs::NativeActionKind::Continuous => rollout_typed_env(
-            catalog.make_continuous(cfg)?,
-            descriptor.id(),
-            steps,
-            seed,
-            render_mode,
-            param_line.as_deref(),
-        ),
-        _ => Err(crate::CliError::unsupported(format!(
-            "native action family '{}' is not supported by this CLI",
-            descriptor.action_kind().as_str()
-        ))),
+    // The rollout printer samples the typed action space, so the family handle is opened back up.
+    let param_line = param_line.as_deref();
+    match catalog.make_family(cfg)? {
+        AnyNativeFamilyEnv::Discrete(env) => {
+            rollout_typed_env(env, descriptor.id(), steps, seed, render_mode, param_line)
+        }
+        AnyNativeFamilyEnv::Continuous(env) => {
+            rollout_typed_env(env, descriptor.id(), steps, seed, render_mode, param_line)
+        }
     }
 }
 

@@ -72,6 +72,70 @@ where
 }
 
 impl MultiBinarySpace {
+    /// Sample with an optional fixed/random mask or per-element probability.
+    ///
+    /// A mask has one value per element: `0` fixes zero, `1` fixes one, and
+    /// `2` requests an unbiased random bit. Probabilities must be finite and
+    /// lie in `[0, 1]`; mask value `2` and probabilities strictly between the
+    /// endpoints consume one random draw per element. Endpoint probabilities
+    /// and fixed mask values consume none. The options are mutually exclusive
+    /// and fully validated before the first draw, so an `Err` leaves `rng`
+    /// untouched. With neither option, use [`SpaceSampleUniform::sample`] to
+    /// preserve its RNG stream.
+    pub fn sample_with_mask<T>(
+        &self,
+        rng: &mut rand::rngs::StdRng,
+        mask: Option<&[u8]>,
+        probability: Option<&[f64]>,
+    ) -> Result<T>
+    where
+        T: TensorLike<u8>,
+    {
+        use rand::RngExt;
+        if mask.is_some() && probability.is_some() {
+            return Err(GymnasiumError::ValueError(
+                "mask and probability are mutually exclusive".into(),
+            ));
+        }
+        let len = self.num_elements();
+        if let Some(mask) = mask
+            && (mask.len() != len || mask.iter().any(|value| *value > 2))
+        {
+            return Err(GymnasiumError::ValueError(format!(
+                "MultiBinary mask must have {len} values, each 0, 1, or 2"
+            )));
+        }
+        if let Some(probability) = probability
+            && (probability.len() != len
+                || probability
+                    .iter()
+                    .any(|p| !p.is_finite() || !(0.0..=1.0).contains(p)))
+        {
+            return Err(GymnasiumError::ValueError(format!(
+                "MultiBinary probability must have {len} finite values in [0, 1]"
+            )));
+        }
+        let mut values = try_reserve_space(len, "a MultiBinary space sample")?;
+        for index in 0..len {
+            values.push(if let Some(mask) = mask {
+                match mask[index] {
+                    0 | 1 => mask[index],
+                    _ => rand::distr::Distribution::sample(&self.dist, rng),
+                }
+            } else if let Some(probability) = probability {
+                let p = probability[index];
+                if p == 0.0 {
+                    0
+                } else {
+                    u8::from(p == 1.0 || rng.random::<f64>() < p)
+                }
+            } else {
+                rand::distr::Distribution::sample(&self.dist, rng)
+            });
+        }
+        T::from_shape_vec(self.shape.as_slice(), values)
+    }
+
     /// Value-only membership test shared by [`Space::check`] and
     /// [`Space::check_batched_values`]: the caller has already proven the shape and
     /// contiguity, so only element count and binary values remain.

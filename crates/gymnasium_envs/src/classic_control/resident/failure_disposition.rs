@@ -604,3 +604,271 @@ fn point_mass_validation_provider_failure_is_terminal_sync_and_async() {
         point_mass_obs_lease
     );
 }
+
+/// Witnesses for the fallible trait resets and the state-observation discrete trait.
+///
+/// A separate module because importing [`ResidentDiscreteEnv`] beside [`ResidentPixelEnv`] makes
+/// resident CartPole's method-call `step_device` ambiguous, and the matrices above call it that
+/// way. Every call here names its trait.
+mod trait_doors {
+    use super::{action_u32, assert_reset_error, read_f32};
+    use crate::classic_control::cart_pole_cubecl::WgpuResidentCartPole;
+    use crate::classic_control::flappy_cubecl::WgpuResidentFlappy;
+    use crate::classic_control::mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous;
+    use crate::classic_control::pendulum_cubecl::WgpuResidentPendulum;
+    use crate::classic_control::point_mass_cubecl::WgpuResidentPointMass;
+    use crate::classic_control::resident::{
+        DeviceStep, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFailureStage,
+        ResidentPixelEnv,
+    };
+    use cubecl::future::block_on;
+    use cubecl::wgpu::WgpuDevice;
+    use gymnasium_core::{
+        CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult, MutationDisposition,
+        VectorAutoResetMode,
+    };
+
+    /// Healthy trait reset succeeds; after an injected reset-provider failure the trait reset
+    /// returns it, the infallible door still swallows it, and the gate stays terminal.
+    fn assert_pixel_try_reset_reports<E: ResidentPixelEnv>(
+        mut env: E,
+        inject: impl FnOnce(&mut E),
+    ) {
+        env.try_reset_env().expect("healthy pixel trait reset");
+        inject(&mut env);
+        assert_reset_error(env.try_reset_env(), MutationDisposition::ProviderUnknown);
+        env.reset_env();
+        assert_reset_error(env.try_reset_env(), MutationDisposition::ProviderUnknown);
+    }
+
+    fn assert_continuous_try_reset_reports<E: ResidentContinuousEnv>(
+        mut env: E,
+        inject: impl FnOnce(&mut E),
+    ) {
+        env.try_reset().expect("healthy continuous trait reset");
+        inject(&mut env);
+        assert_reset_error(env.try_reset(), MutationDisposition::ProviderUnknown);
+        env.reset();
+        assert_reset_error(env.try_reset(), MutationDisposition::ProviderUnknown);
+    }
+
+    #[test]
+    fn pixel_trait_try_reset_env_returns_the_provider_failure() {
+        assert_pixel_try_reset_reports(
+            <WgpuResidentCartPole as ResidentPixelEnv>::new(2, 701),
+            |env| env.inject_failure(ResidentFailureStage::ResetProvider),
+        );
+        assert_pixel_try_reset_reports(
+            <WgpuResidentFlappy as ResidentPixelEnv>::new(2, 702),
+            |env| env.inject_failure(ResidentFailureStage::ResetProvider),
+        );
+    }
+
+    #[test]
+    fn continuous_trait_try_reset_returns_the_provider_failure() {
+        assert_continuous_try_reset_reports(WgpuResidentPendulum::new(2, 703), |env| {
+            env.inject_failure(ResidentFailureStage::ResetProvider);
+        });
+        assert_continuous_try_reset_reports(
+            WgpuResidentMountainCarContinuous::new(2, 704),
+            |env| env.inject_failure(ResidentFailureStage::ResetProvider),
+        );
+        assert_continuous_try_reset_reports(WgpuResidentPointMass::new(2, 705), |env| {
+            env.inject_failure(ResidentFailureStage::ResetProvider);
+        });
+    }
+
+    /// Generic state-space driver: everything a discrete trainer touches, through the trait only.
+    fn drive_discrete<E: ResidentDiscreteEnv>(seed: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let mut env = E::try_new_on(3, seed, WgpuDevice::default()).expect("discrete build");
+        assert_eq!(env.num_envs(), 3);
+        assert_eq!(env.device(), &WgpuDevice::default());
+        assert_eq!(E::AUTO_RESET_MODE, VectorAutoResetMode::NextStep);
+        env.try_reset_device().expect("discrete reset");
+        let lease = env.obs_packed_buffer().expect("discrete obs lease");
+        assert_eq!(lease.shape(), &[3, E::OBS_DIM]);
+        assert_eq!(lease.dtype(), DeviceDType::F32);
+        let reset_obs = read_f32(Ok(lease));
+
+        let out_of_domain = u32::try_from(E::N_ACTIONS).expect("small action count");
+        assert!(
+            env.step_device(action_u32(&[0, out_of_domain, 1], vec![3]))
+                .is_err(),
+            "an out-of-domain action must be rejected"
+        );
+        assert_eq!(
+            read_f32(env.obs_packed_buffer()),
+            reset_obs,
+            "a rejected action must leave resident state unchanged"
+        );
+
+        let step = env
+            .step_device(action_u32(&[0, 1, 1], vec![3]))
+            .expect("discrete step");
+        assert_eq!(step.num_envs(), 3);
+        let stepped_obs = read_f32(env.obs_packed_buffer());
+        block_on(env.step_device_async(action_u32(&[1, 0, 1], vec![3])))
+            .expect("discrete async step");
+        (reset_obs, stepped_obs, read_f32(env.obs_packed_buffer()))
+    }
+
+    #[test]
+    fn cart_pole_discrete_trait_matches_the_inherent_and_pixel_doors() {
+        let through_trait = drive_discrete::<WgpuResidentCartPole>(711);
+
+        let mut control =
+            WgpuResidentCartPole::try_new_on(3, 711, WgpuDevice::default()).expect("control build");
+        control.try_reset_device().expect("control reset");
+        let reset_obs = read_f32(control.obs_packed_buffer());
+        <WgpuResidentCartPole as ResidentPixelEnv>::step_device(
+            &mut control,
+            action_u32(&[0, 1, 1], vec![3]),
+        )
+        .expect("control step");
+        let stepped_obs = read_f32(control.obs_packed_buffer());
+        block_on(
+            <WgpuResidentCartPole as ResidentPixelEnv>::step_device_async(
+                &mut control,
+                action_u32(&[1, 0, 1], vec![3]),
+            ),
+        )
+        .expect("control async step");
+        let async_obs = read_f32(control.obs_packed_buffer());
+
+        assert_eq!(through_trait, (reset_obs, stepped_obs, async_obs));
+    }
+
+    #[test]
+    fn cart_pole_discrete_trait_reset_returns_the_provider_failure() {
+        let mut env = <WgpuResidentCartPole as ResidentDiscreteEnv>::new(2, 712);
+        <WgpuResidentCartPole as ResidentDiscreteEnv>::try_reset_device(&mut env)
+            .expect("healthy discrete reset");
+        env.inject_failure(ResidentFailureStage::ResetProvider);
+        assert_reset_error(
+            <WgpuResidentCartPole as ResidentDiscreteEnv>::try_reset_device(&mut env),
+            MutationDisposition::ProviderUnknown,
+        );
+        assert_eq!(env.disposition(), MutationDisposition::ProviderUnknown);
+    }
+
+    /// A third-party implementor written against the pre-existing required methods only. Needs
+    /// no adapter: it never touches a provider.
+    #[derive(Default)]
+    struct LegacyDouble {
+        device: WgpuDevice,
+        resets: usize,
+    }
+
+    fn unsupported<T>() -> GymnasiumResult<T> {
+        Err(GymnasiumError::ValueError("test double".to_string()))
+    }
+
+    impl ResidentPixelEnv for LegacyDouble {
+        const N_ACTIONS: usize = 2;
+        const RENDER_C: usize = 1;
+        const RENDER_H: usize = 1;
+        const RENDER_W: usize = 1;
+
+        fn try_new_on(_: usize, _: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+            Ok(Self { device, resets: 0 })
+        }
+        fn num_envs(&self) -> usize {
+            1
+        }
+        fn device(&self) -> &WgpuDevice {
+            &self.device
+        }
+        fn reset_env(&mut self) {
+            self.resets += 1;
+        }
+        fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+            unsupported()
+        }
+        fn step_device(&mut self, _: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+            unsupported()
+        }
+    }
+
+    impl ResidentContinuousEnv for LegacyDouble {
+        const OBS_DIM: usize = 1;
+        const ACT_DIM: usize = 1;
+        const ACTION_LOW: f32 = -1.0;
+        const ACTION_HIGH: f32 = 1.0;
+        const ACTION_LOW_PER_DIM: &'static [f32] = &[-1.0];
+        const ACTION_HIGH_PER_DIM: &'static [f32] = &[1.0];
+        const MAX_EPISODE_STEPS: usize = 1;
+
+        fn try_new_on(_: usize, _: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+            Ok(Self { device, resets: 0 })
+        }
+        fn num_envs(&self) -> usize {
+            1
+        }
+        fn device(&self) -> &WgpuDevice {
+            &self.device
+        }
+        fn reset(&mut self) {
+            self.resets += 10;
+        }
+        fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+            unsupported()
+        }
+        fn step_device(&mut self, _: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+            unsupported()
+        }
+    }
+
+    impl ResidentDiscreteEnv for LegacyDouble {
+        const OBS_DIM: usize = 1;
+        const N_ACTIONS: usize = 2;
+
+        fn try_new_on(_: usize, _: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+            Ok(Self { device, resets: 0 })
+        }
+        fn num_envs(&self) -> usize {
+            1
+        }
+        fn device(&self) -> &WgpuDevice {
+            &self.device
+        }
+        fn try_reset_device(&mut self) -> GymnasiumResult<()> {
+            self.resets += 100;
+            Ok(())
+        }
+        fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+            unsupported()
+        }
+        fn step_device(&mut self, _: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+            unsupported()
+        }
+    }
+
+    #[test]
+    fn provided_trait_resets_forward_to_the_infallible_reset() {
+        let mut env = LegacyDouble::default();
+        <LegacyDouble as ResidentPixelEnv>::try_reset_env(&mut env)
+            .expect("default pixel try_reset_env forwards to reset_env");
+        assert_eq!(env.resets, 1);
+        <LegacyDouble as ResidentContinuousEnv>::try_reset(&mut env)
+            .expect("default continuous try_reset forwards to reset");
+        assert_eq!(env.resets, 11);
+        <LegacyDouble as ResidentDiscreteEnv>::try_reset_device(&mut env)
+            .expect("required discrete reset");
+        assert_eq!(env.resets, 111);
+    }
+
+    #[test]
+    fn discrete_default_async_step_is_a_typed_unsupported_capability() {
+        let mut env = LegacyDouble::default();
+        match block_on(<LegacyDouble as ResidentDiscreteEnv>::step_device_async(
+            &mut env,
+            action_u32(&[0], vec![1]),
+        )) {
+            Err(GymnasiumError::UnsupportedEnvironmentCapability { capability, .. }) => {
+                assert_eq!(capability, "asynchronous resident stepping");
+            }
+            Err(other) => panic!("expected unsupported capability, got {other:?}"),
+            Ok(_) => panic!("the default async door must not step"),
+        }
+    }
+}

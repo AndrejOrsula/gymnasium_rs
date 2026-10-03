@@ -1,19 +1,24 @@
 //! Private family-erasure owner of the native catalog (see the seam map in
-//! [`super`]): the sampled-action [`AnyNativeFamilyEnv`] and
-//! [`AnyNativeFamilyVectorEnv`] drivers that present both action families
-//! behind one surface for consumers that never choose an action themselves —
-//! text previews and live terminal views. The typed `Env`/`VectorEnv` families
-//! stay in the sibling `erased` owner; this module only samples actions from
-//! the wrapped family's own action space and forwards the observation-typed
-//! results, so a consumer written against it works for every catalog row
-//! without matching on the action family.
+//! [`super`]): the [`AnyNativeFamilyEnv`] and [`AnyNativeFamilyVectorEnv`]
+//! handles that present both action families behind one surface. Consumers
+//! that never choose an action themselves (text previews, live terminal views)
+//! drive them with actions sampled from the wrapped family's own action space;
+//! host adapters that do choose actions (the Python extension, the web demo)
+//! hold the same handles and reach the typed family only where their action
+//! conversion genuinely differs, stepping a scalar handle through
+//! [`AnyNativeFamilyEnv::step_action`]. The typed `Env`/`VectorEnv` families
+//! stay in the sibling `erased` owner; this module only forwards to them and
+//! returns the observation-typed results, so a consumer written against it
+//! works for every catalog row without matching on the action family.
 
 use std::collections::BTreeMap;
 
 use gymnasium_core::{
-    DynResetReturn, DynStepReturn, Env, EnvSpec, GymnasiumResult, InfoValue, ParamSchema,
-    RenderOutput, VectorAutoResetMode, VectorEnv, VectorResetOptions, VectorResetReturn,
-    VectorStepReturn, VectorWorkerStep, space::SpaceSampleUniform,
+    DynResetReturn, DynStepReturn, Env, EnvSpec, GymnasiumError, GymnasiumResult, Info, InfoValue,
+    ParamSchema, RenderOutput, ResetOptions, ResetReturn, StepReturn, VectorAutoResetMode,
+    VectorEnv, VectorInfo, VectorResetOptions, VectorResetReturn, VectorStepReturn,
+    VectorWorkerStep,
+    space::{BoxSpace, SpaceSampleUniform},
 };
 use rand::rngs::StdRng;
 
@@ -24,12 +29,13 @@ use super::{
 use crate::classic_control::Observation;
 
 /// Scalar Rust-native environment of either action family, driven by actions
-/// sampled from its own action space.
+/// sampled from its own action space or chosen by the caller.
 ///
 /// Observations, rewards, and render output are family-independent, so
 /// consumers that only need to advance an environment (previews, live views)
 /// hold this type instead of matching on [`NativeActionKind`]. Typed access
-/// stays available through [`Self::as_discrete`]/[`Self::as_continuous`].
+/// stays available through [`Self::as_discrete`]/[`Self::as_continuous`] or by
+/// matching the variants.
 pub enum AnyNativeFamilyEnv {
     /// A discrete-action catalog environment.
     Discrete(AnyNativeEnv),
@@ -78,22 +84,65 @@ impl AnyNativeFamilyEnv {
     /// Exact single-observation shape declared by the observation space.
     #[must_use]
     pub fn observation_shape(&self) -> &[usize] {
+        self.observation_space().shape()
+    }
+
+    /// The observation space, an `f32` box for every catalog row whatever its
+    /// action family.
+    #[must_use]
+    pub fn observation_space(&self) -> &BoxSpace<f32> {
         match self {
-            Self::Discrete(env) => Env::observation_space(env).shape(),
-            Self::Continuous(env) => Env::observation_space(env).shape(),
+            Self::Discrete(env) => Env::observation_space(env),
+            Self::Continuous(env) => Env::observation_space(env),
         }
     }
 
     pub fn reset(&mut self) -> GymnasiumResult<DynResetReturn<Observation>> {
         match self {
-            Self::Discrete(env) => env.reset().map(|reset| DynResetReturn {
-                observation: reset.observation,
-                info: reset.info,
-            }),
-            Self::Continuous(env) => env.reset().map(|reset| DynResetReturn {
-                observation: reset.observation,
-                info: reset.info,
-            }),
+            Self::Discrete(env) => env.reset().map(dyn_reset),
+            Self::Continuous(env) => env.reset().map(dyn_reset),
+        }
+    }
+
+    /// Reset with explicit options (a seed, reset-time parameter writes, an
+    /// initial state); see [`Env::reset_with`].
+    pub fn reset_with(
+        &mut self,
+        options: ResetOptions,
+    ) -> GymnasiumResult<DynResetReturn<Observation>> {
+        match self {
+            Self::Discrete(env) => env.reset_with(options).map(dyn_reset),
+            Self::Continuous(env) => env.reset_with(options).map(dyn_reset),
+        }
+    }
+
+    /// Step with an action the caller chose, given as host values.
+    ///
+    /// The values are encoded through the wrapped family's own door
+    /// ([`AnyNativeEnv::discrete_action`] or
+    /// [`AnyNativeContinuousEnv::continuous_action_values`]) before stepping,
+    /// so encoding, admission and their errors are exactly those of stepping
+    /// the typed family directly. An action of the other family is a
+    /// `TypeError` and steps nothing.
+    pub fn step_action(
+        &mut self,
+        action: NativeFamilyAction,
+    ) -> GymnasiumResult<DynStepReturn<Observation, f32>> {
+        match (self, action) {
+            (Self::Discrete(env), NativeFamilyAction::Discrete(action)) => {
+                let action = env.discrete_action(action)?;
+                env.step(action).map(dyn_step)
+            }
+            (Self::Continuous(env), NativeFamilyAction::Continuous(values)) => {
+                let action = env.continuous_action_values(values)?;
+                env.step(action).map(dyn_step)
+            }
+            (env, action) => Err(GymnasiumError::TypeError(format!(
+                "{} takes {} actions, got a {} action",
+                env.env_id(),
+                env.action_kind().as_str(),
+                action.action_kind().as_str()
+            ))),
         }
     }
 
@@ -110,23 +159,11 @@ impl AnyNativeFamilyEnv {
         match self {
             Self::Discrete(env) => {
                 let action = Env::action_space(env).sample(rng)?;
-                env.step(action).map(|step| DynStepReturn {
-                    observation: step.observation,
-                    reward: step.reward,
-                    terminated: step.terminated,
-                    truncated: step.truncated,
-                    info: step.info,
-                })
+                env.step(action).map(dyn_step)
             }
             Self::Continuous(env) => {
                 let action = Env::action_space(env).sample(rng)?;
-                env.step(action).map(|step| DynStepReturn {
-                    observation: step.observation,
-                    reward: step.reward,
-                    terminated: step.terminated,
-                    truncated: step.truncated,
-                    info: step.info,
-                })
+                env.step(action).map(dyn_step)
             }
         }
     }
@@ -196,9 +233,55 @@ impl AnyNativeFamilyEnv {
     }
 }
 
+/// One action for an [`AnyNativeFamilyEnv`], in host values and tagged with
+/// the action family it belongs to; see [`AnyNativeFamilyEnv::step_action`].
+#[derive(Clone, Debug, PartialEq)]
+pub enum NativeFamilyAction {
+    /// An index into a discrete action space.
+    Discrete(usize),
+    /// The row-major values of one continuous action, in the declared shape.
+    Continuous(Vec<f32>),
+}
+
+impl NativeFamilyAction {
+    /// The action family this action belongs to.
+    #[must_use]
+    pub const fn action_kind(&self) -> NativeActionKind {
+        match self {
+            Self::Discrete(_) => NativeActionKind::Discrete,
+            Self::Continuous(_) => NativeActionKind::Continuous,
+        }
+    }
+}
+
+/// Move a typed family's reset return into the family-independent shape.
+fn dyn_reset<E>(reset: ResetReturn<E>) -> DynResetReturn<Observation>
+where
+    E: Env<TensorLike = Observation, InfoType = Info>,
+{
+    DynResetReturn {
+        observation: reset.observation,
+        info: reset.info,
+    }
+}
+
+/// Move a typed family's step return into the family-independent shape.
+fn dyn_step<E>(step: StepReturn<E>) -> DynStepReturn<Observation, f32>
+where
+    E: Env<TensorLike = Observation, RewardType = f32, InfoType = Info>,
+{
+    DynStepReturn {
+        observation: step.observation,
+        reward: step.reward,
+        terminated: step.terminated,
+        truncated: step.truncated,
+        info: step.info,
+    }
+}
+
 /// Sync vector over Rust-native environments of either action family, driven
-/// by per-worker sampled actions. The vector counterpart of
-/// [`AnyNativeFamilyEnv`].
+/// by per-worker sampled actions or, through its typed variants, by batched
+/// actions the caller chose. The vector counterpart of [`AnyNativeFamilyEnv`].
 pub enum AnyNativeFamilyVectorEnv {
     /// A discrete-action catalog vector.
     Discrete(AnyNativeVectorEnv),
@@ -227,6 +310,16 @@ impl NativeFamilyVectorReset {
         match self {
             Self::Discrete(reset) => &reset.reset_mask,
             Self::Continuous(reset) => &reset.reset_mask,
+        }
+    }
+
+    /// Move out the observations, infos and reset mask, for consumers that
+    /// hand the fields on by value.
+    #[must_use]
+    pub fn into_parts(self) -> (Observation, VectorInfo, Vec<bool>) {
+        match self {
+            Self::Discrete(reset) => (reset.observations, reset.infos, reset.reset_mask),
+            Self::Continuous(reset) => (reset.observations, reset.infos, reset.reset_mask),
         }
     }
 }
@@ -338,9 +431,16 @@ impl AnyNativeFamilyVectorEnv {
     /// Exact single-worker observation shape declared by the observation space.
     #[must_use]
     pub fn observation_shape(&self) -> &[usize] {
+        self.observation_space().shape()
+    }
+
+    /// The single-worker observation space, an `f32` box for every catalog
+    /// row whatever its action family.
+    #[must_use]
+    pub fn observation_space(&self) -> &BoxSpace<f32> {
         match self {
-            Self::Discrete(env) => env.observation_space().shape(),
-            Self::Continuous(env) => env.observation_space().shape(),
+            Self::Discrete(env) => env.observation_space(),
+            Self::Continuous(env) => env.observation_space(),
         }
     }
 
@@ -366,7 +466,7 @@ impl AnyNativeFamilyVectorEnv {
         let num_envs = self.num_envs();
         let rngs = rngs.into_iter().collect::<Vec<_>>();
         if rngs.len() != num_envs {
-            return Err(gymnasium_core::GymnasiumError::ValueError(format!(
+            return Err(GymnasiumError::ValueError(format!(
                 "{} vector step expected one RNG per worker ({num_envs}), got {}",
                 self.env_id(),
                 rngs.len()
@@ -500,5 +600,108 @@ impl NativeEnvCatalog {
     fn host_action_kind(&self, env_id: &str) -> GymnasiumResult<NativeActionKind> {
         self.reject_resident_only(env_id)?;
         Ok(self.descriptor(env_id)?.action_kind())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use gymnasium_core::{GymnasiumError, ResetOptions, TensorLike, VectorResetOptions};
+
+    use super::*;
+
+    /// A host action through the family door replays the typed family's own
+    /// encode-and-step path, for every host row and both reset doors.
+    #[test]
+    fn step_action_and_reset_with_replay_the_typed_families() {
+        let catalog = NativeEnvCatalog::new().unwrap();
+        for id in catalog.ids() {
+            let cfg = || NativeEnvConfig::new(id).with_seed(3);
+            let mut family = catalog.make_family(cfg()).unwrap();
+            let options = || ResetOptions::new().with_seed(11);
+            let reset = family.reset_with(options()).unwrap().observation;
+            let (action, typed_reset, typed_step) = match family.action_kind() {
+                NativeActionKind::Discrete => {
+                    let mut typed = catalog.make_discrete(cfg()).unwrap();
+                    let reset = typed.reset_with(options()).unwrap().observation;
+                    let step = typed.step(typed.discrete_action(1).unwrap()).unwrap();
+                    (NativeFamilyAction::Discrete(1), reset, step.observation)
+                }
+                NativeActionKind::Continuous => {
+                    let mut typed = catalog.make_continuous(cfg()).unwrap();
+                    let len = Env::action_space(&typed).shape().iter().product::<usize>();
+                    let values = vec![0.25; len];
+                    let reset = typed.reset_with(options()).unwrap().observation;
+                    let action = typed.continuous_action_values(values.clone()).unwrap();
+                    let step = typed.step(action).unwrap();
+                    (
+                        NativeFamilyAction::Continuous(values),
+                        reset,
+                        step.observation,
+                    )
+                }
+            };
+            assert_eq!(family.observation_space().shape(), reset.shape(), "{id}");
+            assert_eq!(
+                reset.to_vec().unwrap(),
+                typed_reset.to_vec().unwrap(),
+                "{id}"
+            );
+            let step = family.step_action(action).unwrap();
+            assert_eq!(
+                step.observation.to_vec().unwrap(),
+                typed_step.to_vec().unwrap(),
+                "{id} host-action step diverged from the typed family"
+            );
+        }
+    }
+
+    #[test]
+    fn step_action_refuses_the_other_family_without_stepping() {
+        let catalog = NativeEnvCatalog::new().unwrap();
+        let mut env = catalog
+            .make_family(NativeEnvConfig::new("rs/classic_control/cart_pole").with_seed(3))
+            .unwrap();
+        env.reset().unwrap();
+        let Err(error) = env.step_action(NativeFamilyAction::Continuous(vec![0.0])) else {
+            panic!("a continuous action must not step a discrete environment");
+        };
+        assert!(matches!(error, GymnasiumError::TypeError(_)), "{error:?}");
+        assert!(
+            error
+                .to_string()
+                .contains("takes discrete actions, got a continuous action"),
+            "{error}"
+        );
+
+        let mut typed = catalog
+            .make_discrete(NativeEnvConfig::new("rs/classic_control/cart_pole").with_seed(3))
+            .unwrap();
+        typed.reset().unwrap();
+        let expected = typed.step(typed.discrete_action(0).unwrap()).unwrap();
+        let step = env.step_action(NativeFamilyAction::Discrete(0)).unwrap();
+        assert_eq!(
+            step.observation.to_vec().unwrap(),
+            expected.observation.to_vec().unwrap()
+        );
+    }
+
+    #[test]
+    fn vector_reset_parts_match_the_accessors() {
+        let catalog = NativeEnvCatalog::new().unwrap();
+        let mut vector = catalog
+            .make_family_vector(
+                NativeVectorEnvConfig::new("rs/classic_control/pendulum", 2).with_seed(3),
+            )
+            .unwrap();
+        assert_eq!(
+            vector.observation_space().shape(),
+            vector.observation_shape()
+        );
+        let reset = vector.reset(VectorResetOptions::new()).unwrap();
+        let observations = reset.observations().to_vec().unwrap();
+        let mask = reset.reset_mask().to_vec();
+        let (parts_observations, _, parts_mask) = reset.into_parts();
+        assert_eq!(parts_observations.to_vec().unwrap(), observations);
+        assert_eq!(parts_mask, mask);
     }
 }

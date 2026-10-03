@@ -4,11 +4,12 @@
 //!
 //! A resident environment keeps its whole state on the GPU, so this owner never
 //! holds an observation. It holds the environment, and each redraw asks the
-//! environment for one view per lane: a [`Scene`] for the state-space rows and
-//! an RGB [`RenderFrame`] for the pixel row, displayed by the portable frame
-//! widget. This app does not opt into terminal graphics protocols. Actions come from one seeded host
-//! RNG per lane, uploaded through the environment's own checked host-action
-//! door, so the viewer needs no device vocabulary of its own.
+//! environment for one view per lane: a [`Scene`](gymnasium::Scene) for the
+//! state-space rows and an RGB [`RenderFrame`](gymnasium::RenderFrame) for the
+//! pixel row, displayed by the portable frame widget. This app does not opt
+//! into terminal graphics protocols. Actions come from one seeded host RNG per
+//! lane, uploaded through the environment's own checked host-action door, so
+//! the viewer needs no device vocabulary of its own.
 
 use std::{num::NonZeroU32, time::Duration};
 
@@ -17,9 +18,8 @@ use gymnasium::envs::{
     WgpuResidentCartPole, WgpuResidentFlappy, WgpuResidentMountainCarContinuous,
     WgpuResidentPendulum, WgpuResidentPointMass,
 };
-use gymnasium::{RenderFrame, Scene};
 use gymnasium_tui::{
-    EnvGrid, EnvTile, TileContent,
+    EnvGrid, EnvTile, TileVisual,
     rendering::{Buffer, Rect, Widget},
     runner::{RunnerMode, RunnerState, TerminalApp},
 };
@@ -34,21 +34,6 @@ use super::support::{render_interval, tile_seed};
 /// Resident rows publish no `render_fps` (they are a device tier, not a
 /// Gymnasium spec), so the viewer's own cadence is the only one there is.
 const RESIDENT_FALLBACK_FPS: Option<u32> = None;
-
-/// One lane's current view, owned by the app because a tile borrows it.
-enum LaneView {
-    Scene(Scene),
-    Frame(Box<RenderFrame>),
-}
-
-impl LaneView {
-    fn content(&self) -> TileContent<'_> {
-        match self {
-            Self::Scene(scene) => TileContent::Scene(scene),
-            Self::Frame(frame) => TileContent::Frame(frame),
-        }
-    }
-}
 
 /// The device-resident environments a terminal view can drive.
 ///
@@ -122,32 +107,34 @@ impl ResidentEnv {
     /// Flappy is shown as its rendered frame because that is the observation a
     /// policy trains on and the reason the pixel tier exists; the state-space
     /// rows are shown as scenes because a scene stays legible at any tile size.
-    fn lane_views(&self) -> CliResult<Vec<LaneView>> {
+    ///
+    /// Each lane's view is a [`TileVisual`], owned by the app because a tile borrows it.
+    fn lane_views(&self) -> CliResult<Vec<TileVisual>> {
         let views = match self {
             Self::Flappy(env) => env
                 .render_frames()?
                 .into_iter()
-                .map(|frame| LaneView::Frame(Box::new(frame)))
+                .map(|frame| TileVisual::Frame(Box::new(frame)))
                 .collect(),
             Self::CartPole(env) => env
                 .lane_scenes()?
                 .into_iter()
-                .map(LaneView::Scene)
+                .map(TileVisual::Scene)
                 .collect(),
             Self::Pendulum(env) => env
                 .lane_scenes()?
                 .into_iter()
-                .map(LaneView::Scene)
+                .map(TileVisual::Scene)
                 .collect(),
             Self::MountainCarContinuous(env) => env
                 .lane_scenes()?
                 .into_iter()
-                .map(LaneView::Scene)
+                .map(TileVisual::Scene)
                 .collect(),
             Self::PointMass(env) => env
                 .lane_scenes()?
                 .into_iter()
-                .map(LaneView::Scene)
+                .map(TileVisual::Scene)
                 .collect(),
         };
         Ok(views)
@@ -204,7 +191,7 @@ pub(super) struct ResidentLiveApp {
     env: ResidentEnv,
     titles: Vec<String>,
     rngs: Vec<StdRng>,
-    views: Vec<LaneView>,
+    views: Vec<TileVisual>,
     step_interval: Duration,
 }
 

@@ -2,15 +2,13 @@
 
 use std::collections::{BTreeMap, VecDeque};
 
-use gymnasium::envs::{
-    NativeActionKind, NativeBoxBounds, NativeEnvCatalog, NativeEnvConfig, NativeSpaceSchema,
-};
+use gymnasium::envs::{NativeBoxBounds, NativeEnvCatalog, NativeEnvConfig, NativeSpaceSchema};
 use gymnasium::{
     GymnasiumError, GymnasiumResult, InfoValue, ParamSchema, RenderMode, RenderOutput, Scene,
 };
 
 use crate::controller;
-use crate::lane::{Lane, LaneEnv};
+use crate::lane::Lane;
 use crate::params::{axis_value, param_value};
 use crate::rng::SplitMix64;
 
@@ -101,7 +99,6 @@ impl Swarm {
         let descriptor = catalog.descriptor(id)?;
         let env_id = descriptor.id().to_owned();
         let domain = action_domain(descriptor.action_schema())?;
-        let kind = descriptor.action_kind();
         let mut built = Vec::with_capacity(lanes);
         for lane in 0..lanes {
             let lane_seed = seed.wrapping_add(lane as u64);
@@ -111,17 +108,8 @@ impl Swarm {
                 .with_seed(lane_seed)
                 .with_render_mode(RenderMode::Scene)
                 .without_time_limit();
-            let env = match kind {
-                NativeActionKind::Discrete => LaneEnv::Discrete(catalog.make_discrete(cfg)?),
-                NativeActionKind::Continuous => LaneEnv::Continuous(catalog.make_continuous(cfg)?),
-                other => {
-                    return Err(GymnasiumError::ValueError(format!(
-                        "unsupported action kind {other:?} for {env_id}"
-                    )));
-                }
-            };
             let mut lane = Lane {
-                env,
+                env: catalog.make_family(cfg)?,
                 seed: lane_seed,
                 rng: SplitMix64::for_actions(lane_seed),
                 obs: Vec::new(),

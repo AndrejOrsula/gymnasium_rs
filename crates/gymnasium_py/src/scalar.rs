@@ -1,39 +1,41 @@
-//! Private scalar native-environment adapter owner: the [`NativeEnv`]
-//! discrete/continuous dispatch state machine behind the Python-facing
-//! `NativeEnv` extension class ([`PyNativeEnv`]), plus its `make_native_env`
-//! construction seam (both the `envs` catalog-backed variant and the
-//! non-`envs` unavailable stub).
+//! Private scalar native-environment adapter owner: the [`NativeEnv`] wrapper
+//! around the family-erased catalog handle behind the Python-facing
+//! `NativeEnv` extension class ([`PyNativeEnv`]), its seeded-replacement state
+//! machine, and its `make_native_env` construction seam. Without `envs` the
+//! wrapper and the seam come from the `unavailable` stand-in.
 
 #[cfg(feature = "envs")]
-use gymnasium::Env;
-use gymnasium::{EnvSpec, RenderMode};
+use std::collections::BTreeMap;
+use std::marker::PhantomData;
+
 #[cfg(feature = "envs")]
-use pyo3::exceptions::PyNotImplementedError;
+use gymnasium::{
+    Env, InfoValue,
+    envs::{AnyNativeFamilyEnv, catalog::NativeFamilyAction},
+};
+use gymnasium::{EnvSpec, RenderMode};
 use pyo3::exceptions::PyRuntimeError;
 use pyo3::prelude::*;
 use pyo3::types::PyAny;
-use std::marker::PhantomData;
 
 #[cfg(feature = "envs")]
 use crate::convert::{
     box_space_f32_to_py, continuous_action_from_py, discrete_action_from_py, discrete_space_to_py,
     gymnasium_error_to_py, render_to_py, reset_to_py, step_to_py,
 };
-#[cfg(not(feature = "envs"))]
-use crate::envs_unavailable_error;
 #[cfg(feature = "envs")]
 use crate::modes::parse_render_mode;
 use crate::modes::{metadata_to_py, render_mode_to_python};
+#[cfg(not(feature = "envs"))]
+use crate::unavailable::{NativeEnv, envs_unavailable_error, make_native_env};
 
-#[cfg_attr(not(feature = "envs"), allow(dead_code))]
-pub(crate) enum NativeEnv {
-    #[cfg(feature = "envs")]
-    Discrete(gymnasium::envs::AnyNativeEnv),
-    #[cfg(feature = "envs")]
-    Continuous(gymnasium::envs::AnyNativeContinuousEnv),
-    #[cfg(not(feature = "envs"))]
-    Unavailable,
-}
+/// The family-erased catalog handle the `NativeEnv` class delegates to.
+///
+/// Every operation goes through the handle except action and action-space
+/// conversion, the two places the families genuinely differ, which match the
+/// family once each.
+#[cfg(feature = "envs")]
+pub(crate) struct NativeEnv(AnyNativeFamilyEnv);
 
 /// Owns a constructed replacement until it is either transferred or closed once.
 ///
@@ -293,30 +295,7 @@ impl PyNativeEnv {
         tag: Option<&Bound<'_, PyAny>>,
     ) -> PyResult<Py<PyAny>> {
         self.ensure_usable()?;
-        #[cfg(feature = "envs")]
-        let reset_params = match params {
-            Some(params) => crate::params::params_from_py(params)?,
-            None => std::collections::BTreeMap::new(),
-        };
-        #[cfg(feature = "envs")]
-        let reset_initial_state = match initial_state {
-            Some(initial_state) => Some(crate::params::initial_state_from_py(initial_state)?),
-            None => None,
-        };
-        #[cfg(feature = "envs")]
-        let reset_tag = match tag {
-            Some(tag) => Some(crate::params::tag_from_py(tag)?),
-            None => None,
-        };
-        #[cfg(not(feature = "envs"))]
-        let reset_params = {
-            let _ = (params, initial_state, tag);
-            std::collections::BTreeMap::new()
-        };
-        #[cfg(not(feature = "envs"))]
-        let reset_initial_state: Option<Vec<gymnasium::InfoValue>> = None;
-        #[cfg(not(feature = "envs"))]
-        let reset_tag: Option<String> = None;
+        let request = NativeEnv::reset_request(params, initial_state, tag)?;
         if seed.is_some() {
             // A seeded reset replaces the environment, so the replacement is constructed with the
             // parameters the caller last wrote rather than with the schema defaults: reseeding is
@@ -335,14 +314,7 @@ impl PyNativeEnv {
                         &current_params,
                         self.time_limit,
                     ),
-                    |inner| {
-                        inner.reset_py_with(
-                            py,
-                            &reset_params,
-                            reset_initial_state.as_deref(),
-                            reset_tag.as_deref(),
-                        )
-                    },
+                    |inner| inner.reset_py_with(py, &request),
                     |inner| inner.close_py(),
                     |primary, cleanup| combine_python_errors(py, primary, cleanup),
                 )
@@ -370,12 +342,7 @@ impl PyNativeEnv {
             self.env_id = self.spec.id().to_string();
             return Ok(reset);
         }
-        self.inner.reset_py_with(
-            py,
-            &reset_params,
-            reset_initial_state.as_deref(),
-            reset_tag.as_deref(),
-        )
+        self.inner.reset_py_with(py, &request)
     }
 
     fn step(&mut self, py: Python<'_>, action: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
@@ -404,237 +371,148 @@ impl PyNativeEnv {
     }
 }
 
+/// Reset arguments parsed once, before a seeded reset constructs its
+/// replacement, so a malformed argument is refused first and both reset paths
+/// apply the same writes.
+#[cfg(feature = "envs")]
+pub(crate) struct ResetRequest {
+    params: BTreeMap<String, InfoValue>,
+    initial_state: Option<Vec<InfoValue>>,
+    tag: Option<String>,
+}
+
+#[cfg(feature = "envs")]
+impl ResetRequest {
+    fn is_empty(&self) -> bool {
+        self.params.is_empty() && self.initial_state.is_none() && self.tag.is_none()
+    }
+
+    fn options(&self) -> gymnasium::ResetOptions {
+        let mut info = BTreeMap::new();
+        if !self.params.is_empty() {
+            info.insert(
+                gymnasium::PARAMS_KEY.to_string(),
+                InfoValue::Map(self.params.clone()),
+            );
+        }
+        if let Some(initial_state) = &self.initial_state {
+            info.insert(
+                gymnasium::INITIAL_STATE_KEY.to_string(),
+                InfoValue::List(initial_state.clone()),
+            );
+        }
+        if let Some(tag) = &self.tag {
+            info.insert(
+                gymnasium::TAG_KEY.to_string(),
+                InfoValue::String(tag.clone()),
+            );
+        }
+        gymnasium::ResetOptions::new().with_info(info)
+    }
+}
+
+#[cfg(feature = "envs")]
 impl NativeEnv {
+    /// Parse the reset arguments in their documented order: parameters,
+    /// initial state, tag.
+    fn reset_request(
+        params: Option<&Bound<'_, PyAny>>,
+        initial_state: Option<&Bound<'_, PyAny>>,
+        tag: Option<&Bound<'_, PyAny>>,
+    ) -> PyResult<ResetRequest> {
+        let params = match params {
+            Some(params) => crate::params::params_from_py(params)?,
+            None => BTreeMap::new(),
+        };
+        let initial_state = match initial_state {
+            Some(initial_state) => Some(crate::params::initial_state_from_py(initial_state)?),
+            None => None,
+        };
+        let tag = match tag {
+            Some(tag) => Some(crate::params::tag_from_py(tag)?),
+            None => None,
+        };
+        Ok(ResetRequest {
+            params,
+            initial_state,
+            tag,
+        })
+    }
+
     fn action_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        let _ = py;
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => discrete_space_to_py(py, env.action_space()),
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => box_space_f32_to_py(py, env.action_space()),
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
+        match &self.0 {
+            AnyNativeFamilyEnv::Discrete(env) => discrete_space_to_py(py, env.action_space()),
+            AnyNativeFamilyEnv::Continuous(env) => box_space_f32_to_py(py, env.action_space()),
         }
     }
 
     fn observation_space_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        let _ = py;
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => box_space_f32_to_py(py, env.observation_space()),
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => box_space_f32_to_py(py, env.observation_space()),
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
-        }
+        box_space_f32_to_py(py, self.0.observation_space())
     }
 
     /// Current parameters as the map codec's own representation.
-    fn params_map_raw(&self) -> std::collections::BTreeMap<String, gymnasium::InfoValue> {
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => env.params_map(),
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => env.params_map(),
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => std::collections::BTreeMap::new(),
-        }
+    fn params_map_raw(&self) -> BTreeMap<String, InfoValue> {
+        self.0.params_map()
     }
 
     fn params_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        {
-            let _ = py;
-            match self {
-                Self::Unavailable => Err(envs_unavailable_error()),
-            }
-        }
-        #[cfg(feature = "envs")]
         crate::params::params_to_py(py, &self.params_map_raw())
     }
 
     fn params_schema_py(&self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => crate::params::schema_to_py(py, &env.params_schema()),
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => crate::params::schema_to_py(py, &env.params_schema()),
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => {
-                let _ = py;
-                Err(envs_unavailable_error())
-            }
-        }
+        crate::params::schema_to_py(py, &self.0.params_schema())
     }
 
     fn set_params_py(&mut self, params: &Bound<'_, PyAny>) -> PyResult<()> {
-        #[cfg(not(feature = "envs"))]
-        {
-            let _ = params;
-            match self {
-                Self::Unavailable => Err(envs_unavailable_error()),
-            }
-        }
-        #[cfg(feature = "envs")]
-        {
-            let map = crate::params::params_from_py(params)?;
-            match self {
-                Self::Discrete(env) => env.set_params_map(&map).map_err(gymnasium_error_to_py),
-                Self::Continuous(env) => env.set_params_map(&map).map_err(gymnasium_error_to_py),
-            }
-        }
+        let map = crate::params::params_from_py(params)?;
+        self.0.set_params_map(&map).map_err(gymnasium_error_to_py)
     }
 
-    /// Reset, optionally writing `Dynamic` parameters for this reset onward.
+    /// Reset, writing the request's `Dynamic` parameters, initial state and
+    /// tag for this reset onward.
     ///
-    /// An empty map takes the plain reset path, so a caller that passes no
-    /// parameters exercises exactly the code it did before.
-    fn reset_py_with(
-        &mut self,
-        py: Python<'_>,
-        params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
-        initial_state: Option<&[gymnasium::InfoValue]>,
-        tag: Option<&str>,
-    ) -> PyResult<Py<PyAny>> {
-        if params.is_empty() && initial_state.is_none() && tag.is_none() {
-            return self.reset_py(py);
+    /// An empty request takes the plain reset path, so a caller that passes no
+    /// reset arguments exercises exactly the code it did before.
+    fn reset_py_with(&mut self, py: Python<'_>, request: &ResetRequest) -> PyResult<Py<PyAny>> {
+        let reset = if request.is_empty() {
+            self.0.reset()
+        } else {
+            self.0.reset_with(request.options())
         }
-        #[cfg(not(feature = "envs"))]
-        {
-            let _ = (py, initial_state, tag);
-            Err(envs_unavailable_error())
-        }
-        #[cfg(feature = "envs")]
-        {
-            let mut info = std::collections::BTreeMap::new();
-            if !params.is_empty() {
-                info.insert(
-                    gymnasium::PARAMS_KEY.to_string(),
-                    gymnasium::InfoValue::Map(params.clone()),
-                );
-            }
-            if let Some(initial_state) = initial_state {
-                info.insert(
-                    gymnasium::INITIAL_STATE_KEY.to_string(),
-                    gymnasium::InfoValue::List(initial_state.to_vec()),
-                );
-            }
-            if let Some(tag) = tag {
-                info.insert(
-                    gymnasium::TAG_KEY.to_string(),
-                    gymnasium::InfoValue::String(tag.to_owned()),
-                );
-            }
-            let options = gymnasium::ResetOptions::new().with_info(info);
-            match self {
-                Self::Discrete(env) => {
-                    let reset = env.reset_with(options).map_err(gymnasium_error_to_py)?;
-                    reset_to_py(py, reset.observation, reset.info)
-                }
-                Self::Continuous(env) => {
-                    let reset = env.reset_with(options).map_err(gymnasium_error_to_py)?;
-                    reset_to_py(py, reset.observation, reset.info)
-                }
-            }
-        }
-    }
-
-    fn reset_py(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        let _ = py;
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => {
-                let reset = env.reset().map_err(gymnasium_error_to_py)?;
-                reset_to_py(py, reset.observation, reset.info)
-            }
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => {
-                let reset = env.reset().map_err(gymnasium_error_to_py)?;
-                reset_to_py(py, reset.observation, reset.info)
-            }
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
-        }
+        .map_err(gymnasium_error_to_py)?;
+        reset_to_py(py, reset.observation, reset.info)
     }
 
     fn step_py(&mut self, py: Python<'_>, action: &Bound<'_, PyAny>) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        {
-            let _ = py;
-            let _ = action;
-        }
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => {
-                let action = discrete_action_from_py(action)?;
-                let action = env.discrete_action(action).map_err(gymnasium_error_to_py)?;
-                let step = env.step(action).map_err(gymnasium_error_to_py)?;
-                step_to_py(
-                    py,
-                    step.observation,
-                    step.reward,
-                    step.terminated,
-                    step.truncated,
-                    step.info,
-                )
+        let action = match &self.0 {
+            AnyNativeFamilyEnv::Discrete(_) => {
+                NativeFamilyAction::Discrete(discrete_action_from_py(action)?)
             }
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => {
-                let values = continuous_action_from_py(action, env.action_space().shape())?;
-                let action = env
-                    .continuous_action_values(values)
-                    .map_err(gymnasium_error_to_py)?;
-                let step = env.step(action).map_err(gymnasium_error_to_py)?;
-                step_to_py(
-                    py,
-                    step.observation,
-                    step.reward,
-                    step.terminated,
-                    step.truncated,
-                    step.info,
-                )
-            }
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
-        }
+            AnyNativeFamilyEnv::Continuous(env) => NativeFamilyAction::Continuous(
+                continuous_action_from_py(action, env.action_space().shape())?,
+            ),
+        };
+        let step = self.0.step_action(action).map_err(gymnasium_error_to_py)?;
+        step_to_py(
+            py,
+            step.observation,
+            step.reward,
+            step.terminated,
+            step.truncated,
+            step.info,
+        )
     }
 
     fn render_py(&mut self, py: Python<'_>) -> PyResult<Py<PyAny>> {
-        #[cfg(not(feature = "envs"))]
-        let _ = py;
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => render_to_py(py, env.render().map_err(gymnasium_error_to_py)?),
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => render_to_py(py, env.render().map_err(gymnasium_error_to_py)?),
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
-        }
+        render_to_py(py, self.0.render().map_err(gymnasium_error_to_py)?)
     }
 
     fn render_fps(&self) -> Option<u32> {
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => env.render_fps(),
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => env.render_fps(),
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => None,
-        }
+        self.0.render_fps()
     }
 
     fn close_py(&mut self) -> PyResult<()> {
-        match self {
-            #[cfg(feature = "envs")]
-            Self::Discrete(env) => env.close().map_err(gymnasium_error_to_py),
-            #[cfg(feature = "envs")]
-            Self::Continuous(env) => env.close().map_err(gymnasium_error_to_py),
-            #[cfg(not(feature = "envs"))]
-            Self::Unavailable => Err(envs_unavailable_error()),
-        }
+        self.0.close().map_err(gymnasium_error_to_py)
     }
 }
 
@@ -643,14 +521,14 @@ pub(crate) fn make_native_env(
     env_id: &str,
     seed: Option<u64>,
     render_mode: RenderMode,
-    params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
+    params: &BTreeMap<String, InfoValue>,
     time_limit: bool,
 ) -> PyResult<(NativeEnv, EnvSpec)> {
     let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
     // Render-mode support is validated by the catalog's construction owner
     // against the registered spec; unsupported modes fail before construction
-    // and surface as Python ValueError.
-    let descriptor = catalog.descriptor(env_id).map_err(gymnasium_error_to_py)?;
+    // and surface as Python ValueError. The family door refuses an unknown or
+    // resident-only ID with the same errors as the typed doors it selects.
     let mut cfg = gymnasium::envs::NativeEnvConfig::new(env_id)
         .with_optional_seed(seed)
         .with_render_mode(render_mode)
@@ -658,38 +536,9 @@ pub(crate) fn make_native_env(
     if !time_limit {
         cfg = cfg.without_time_limit();
     }
-    let env = match descriptor.action_kind() {
-        gymnasium::envs::NativeActionKind::Discrete => {
-            NativeEnv::Discrete(catalog.make_discrete(cfg).map_err(gymnasium_error_to_py)?)
-        }
-        gymnasium::envs::NativeActionKind::Continuous => NativeEnv::Continuous(
-            catalog
-                .make_continuous(cfg)
-                .map_err(gymnasium_error_to_py)?,
-        ),
-        _ => {
-            return Err(PyNotImplementedError::new_err(format!(
-                "Native action family '{}' is not supported",
-                descriptor.action_kind().as_str()
-            )));
-        }
-    };
-    let spec = match &env {
-        NativeEnv::Discrete(env) => env.spec().clone(),
-        NativeEnv::Continuous(env) => env.spec().clone(),
-    };
-    Ok((env, spec))
-}
-
-#[cfg(not(feature = "envs"))]
-pub(crate) fn make_native_env(
-    _env_id: &str,
-    _seed: Option<u64>,
-    _render_mode: RenderMode,
-    _params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
-    _time_limit: bool,
-) -> PyResult<(NativeEnv, EnvSpec)> {
-    Err(envs_unavailable_error())
+    let env = catalog.make_family(cfg).map_err(gymnasium_error_to_py)?;
+    let spec = env.spec().clone();
+    Ok((NativeEnv(env), spec))
 }
 
 #[cfg(test)]

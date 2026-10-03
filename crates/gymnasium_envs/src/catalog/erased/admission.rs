@@ -56,9 +56,9 @@ pub(super) fn admit_continuous_action(
 }
 
 fn unchanged_step_error(message: String) -> GymnasiumError {
-    GymnasiumError::EnvironmentOperationError {
-        operation: gymnasium_core::EnvironmentOperation::Step,
-        disposition: gymnasium_core::MutationDisposition::Unchanged,
-        source: Box::new(GymnasiumError::ValueError(message)),
-    }
+    GymnasiumError::environment_operation(
+        gymnasium_core::EnvironmentOperation::Step,
+        gymnasium_core::MutationDisposition::Unchanged,
+        GymnasiumError::ValueError(message),
+    )
 }

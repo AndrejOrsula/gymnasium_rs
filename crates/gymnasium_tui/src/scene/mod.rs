@@ -29,8 +29,10 @@ use color::terminal_color;
 use gymnasium::Scene;
 use primitives::{SceneShape, letterboxed_area};
 use raster::RasterTransform;
-use ratatui_core::{buffer::Buffer, layout::Rect, symbols::Marker, widgets::Widget};
+use ratatui_core::{buffer::Buffer, layout::Rect, style::Style, symbols::Marker, widgets::Widget};
 use ratatui_widgets::canvas::Canvas;
+
+use crate::rendering::clear_area;
 
 #[cfg(test)]
 use color::nearest_xterm;
@@ -190,12 +192,8 @@ impl Widget for &SceneWidget<'_> {
         }
 
         let background = terminal_color(self.options.background, self.options.color_mode);
-        for y in visible.top()..visible.bottom() {
-            for x in visible.left()..visible.right() {
-                buf[(x, y)].reset();
-                buf[(x, y)].set_bg(background);
-            }
-        }
+        clear_area(visible, buf);
+        buf.set_style(visible, Style::new().bg(background));
         let draw_area = letterboxed_area(area, self.scene.aspect_ratio);
         let visible_draw_area = draw_area.intersection(*buf.area());
         if visible_draw_area.is_empty() {

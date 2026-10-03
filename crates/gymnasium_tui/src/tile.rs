@@ -11,7 +11,7 @@ use ratatui_core::{
 };
 use ratatui_widgets::{block::Block, borders::Borders, paragraph::Paragraph};
 
-use crate::{FrameWidget, SceneWidget};
+use crate::{FrameWidget, SceneWidget, rendering::clear_area};
 
 /// Borrowed content rendered inside an [`EnvTile`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -175,7 +175,7 @@ impl<'a> EnvTile<'a> {
             return;
         }
 
-        clear(area, buf);
+        clear_area(area, buf);
 
         let focus_style = if focused {
             Style::default()
@@ -239,14 +239,6 @@ fn split_inner(inner: Rect, has_status: bool) -> (Rect, Option<Rect>) {
 impl Widget for &EnvTile<'_> {
     fn render(self, area: Rect, buf: &mut Buffer) {
         self.render_with_focus(area, buf, self.focused);
-    }
-}
-
-fn clear(area: Rect, buf: &mut Buffer) {
-    for y in area.top()..area.bottom() {
-        for x in area.left()..area.right() {
-            buf[(x, y)].reset();
-        }
     }
 }
 

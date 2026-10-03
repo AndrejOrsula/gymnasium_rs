@@ -2,8 +2,11 @@
 
 use rand::{SeedableRng, rngs::StdRng};
 
-use super::{VectorEnv, VectorResetOptions, validation};
-use crate::env::checker::{finish, sample_checked_action};
+use super::{VectorAutoResetMode, VectorEnv, VectorResetOptions, validation};
+use crate::env::checker::{
+    PROBE_STEPS, finish, probe_copy_action, probe_failed, probe_rewards_equal, probe_tensors_equal,
+    run_determinism_probe, sample_checked_action,
+};
 use crate::env::{CheckOptions, CheckReport};
 use crate::{Result, Space, space::SpaceSampleUniform};
 
@@ -134,6 +137,169 @@ where
     finish(report, options)
 }
 
+/// Check a fresh vector environment for conformance, then two more for repeatable resets and a
+/// short fixed-action trajectory.
+///
+/// Calling this function opts into the determinism probe, which [`check_vector_env`] never runs.
+/// The factory is called up to three times. The first instance receives the normal
+/// [`check_vector_env`] conformance check; failure to construct it is returned as an error, as
+/// there is nothing to check, and a strict conformance failure returns before the probe runs. The
+/// probe resets every worker of the other two instances with
+/// [`VectorResetOptions::with_base_seed`] using the checker seed and compares reset observations,
+/// infos, and masks, then steps both with identical batched actions sampled from the seeded
+/// checker RNG for up to three steps. With [`VectorAutoResetMode::Disabled`] the trajectory stops
+/// after any worker terminates or truncates; other modes continue through their autoreset. It
+/// reports the first differing field as a `determinism` issue. Observations, final observations,
+/// and rewards are compared within Gymnasium's float tolerance exactly as
+/// [`check_env_with_factory`](crate::env::check_env_with_factory) documents; every other field
+/// compares exactly.
+///
+/// A checker seed whose per-worker seeds `seed..=seed + num_envs - 1` overflow `u64` for the
+/// conformance instance's worker count cannot seed the probe; it is reported as a
+/// `determinism_seed` issue and no probe instance is constructed.
+///
+/// Probe construction, reset, step, sampling, and tensor-copy failures are also `determinism`
+/// issues rather than errors, so [`EnvCheckMode::Warn`](crate::env::EnvCheckMode::Warn) still
+/// returns the report; an implementation that rejects per-worker seeds is reported this way.
+/// Close is attempted exactly once on every constructed probe instance, including when the
+/// second construction fails; each close failure is reported as its own `determinism` issue after
+/// the probe outcome, matching how [`check_vector_env`] reports close failures. Provider panics
+/// are not contained.
+pub fn check_vector_env_with_factory<V, F>(
+    mut factory: F,
+    options: CheckOptions,
+) -> Result<CheckReport>
+where
+    V: VectorEnv,
+    V::DType: PartialEq,
+    V::BatchedActionSpace: SpaceSampleUniform<V::ActionDType, V::BatchedActionTensorLike>,
+    F: FnMut() -> Result<V>,
+{
+    let mut env = factory()?;
+    let num_envs = env.num_envs();
+    let mut report = check_vector_env(&mut env, options)?;
+    if let Some(message) = probe_seed_overflow(options.seed, num_envs) {
+        report.push(DETERMINISM_SEED_CHECK, message);
+    } else {
+        run_determinism_probe(
+            &mut report,
+            factory,
+            |left, right| probe_vector_determinism(left, right, options.seed),
+            V::close,
+        );
+    }
+    finish(report, options)
+}
+
+/// The issue category for a checker seed that cannot seed every probe worker.
+const DETERMINISM_SEED_CHECK: &str = "determinism_seed";
+
+/// Explain why `seed` cannot be broadcast as `seed + worker_index` across `num_envs` workers, or
+/// `None` when every worker seed fits in `u64`.
+fn probe_seed_overflow(seed: u64, num_envs: usize) -> Option<String> {
+    let last_worker = num_envs.saturating_sub(1) as u64;
+    seed.checked_add(last_worker).is_none().then(|| {
+        format!(
+            "checker seed {seed} overflows the per-worker probe seeds of {num_envs} workers; use a \
+             seed of at most {}",
+            u64::MAX - last_worker
+        )
+    })
+}
+
+fn probe_vector_determinism<V>(
+    left: &mut V,
+    right: &mut V,
+    seed: u64,
+) -> std::result::Result<(), String>
+where
+    V: VectorEnv,
+    V::DType: PartialEq,
+    V::BatchedActionSpace: SpaceSampleUniform<V::ActionDType, V::BatchedActionTensorLike>,
+{
+    let left_reset = left
+        .reset(VectorResetOptions::new().with_base_seed(seed))
+        .map_err(probe_failed("first instance reset"))?;
+    let right_reset = right
+        .reset(VectorResetOptions::new().with_base_seed(seed))
+        .map_err(probe_failed("second instance reset"))?;
+    if !probe_tensors_equal(&left_reset.observations, &right_reset.observations)? {
+        return Err("reset observations differ".to_owned());
+    }
+    if left_reset.infos != right_reset.infos {
+        return Err("reset infos differ".to_owned());
+    }
+    if left_reset.reset_mask != right_reset.reset_mask {
+        return Err("reset masks differ".to_owned());
+    }
+
+    let stop_when_done = left.auto_reset_mode() == VectorAutoResetMode::Disabled;
+    let mut rng = StdRng::seed_from_u64(seed);
+    for step_index in 0..PROBE_STEPS {
+        let action = left
+            .batched_action_space()
+            .sample(&mut rng)
+            .map_err(probe_failed("action sample"))?;
+        let right_action = probe_copy_action(&action)?;
+        let left_step = left
+            .step(action)
+            .map_err(probe_failed("first instance step"))?;
+        let right_step = right
+            .step(right_action)
+            .map_err(probe_failed("second instance step"))?;
+        let differ = |field: &str| Err(format!("step {step_index} {field} differ"));
+        if !probe_tensors_equal(&left_step.observations, &right_step.observations)? {
+            return differ("observations");
+        }
+        if left_step.rewards.len() != right_step.rewards.len()
+            || !left_step
+                .rewards
+                .iter()
+                .zip(&right_step.rewards)
+                .all(|(&left, &right)| probe_rewards_equal(left, right))
+        {
+            return differ("rewards");
+        }
+        if left_step.terminations != right_step.terminations {
+            return differ("terminations");
+        }
+        if left_step.truncations != right_step.truncations {
+            return differ("truncations");
+        }
+        if left_step.infos != right_step.infos {
+            return differ("infos");
+        }
+        if left_step.auto_reset_mask != right_step.auto_reset_mask {
+            return differ("auto_reset_mask");
+        }
+        if left_step.final_observation_mask != right_step.final_observation_mask {
+            return differ("final_observation_mask");
+        }
+        if left_step.final_infos != right_step.final_infos {
+            return differ("final_infos");
+        }
+        match (
+            &left_step.final_observations,
+            &right_step.final_observations,
+        ) {
+            (Some(left), Some(right)) if probe_tensors_equal(left, right)? => {}
+            (None, None) => {}
+            _ => return differ("final_observations"),
+        }
+        // Without autoreset a finished worker refuses further steps until it is reset.
+        if stop_when_done
+            && left_step
+                .terminations
+                .iter()
+                .zip(&left_step.truncations)
+                .any(|(terminated, truncated)| *terminated || *truncated)
+        {
+            break;
+        }
+    }
+    Ok(())
+}
+
 fn sample_vector_action<V>(
     env: &V,
     rng: &mut StdRng,
@@ -151,4 +317,334 @@ where
         report,
         check,
     )
+}
+
+#[cfg(all(test, feature = "ndarray"))]
+mod factory_determinism_tests {
+    use super::*;
+    use crate::{
+        Env, EnvConfig, GymnasiumError, Info, RenderOutput, ResetReturn, StepReturn, SyncVectorEnv,
+        VectorAutoResetMode, env::EnvCheckMode,
+    };
+    use ndarray::{Array, IxDyn};
+    use std::{cell::Cell, rc::Rc};
+
+    type ArrayF32 = Array<f32, IxDyn>;
+
+    fn array(value: f32) -> ArrayF32 {
+        Array::from_shape_vec(IxDyn(&[1]), vec![value]).expect("valid test array")
+    }
+
+    #[derive(Clone, Copy)]
+    struct Config;
+
+    impl EnvConfig for Config {}
+
+    #[derive(Clone, Copy, Default)]
+    struct Behavior {
+        divergent: bool,
+        terminate_at: Option<usize>,
+        reject_seed: bool,
+    }
+
+    struct Worker {
+        behavior: Behavior,
+        action_space: crate::space::BoxSpace<f32>,
+        observation_space: crate::space::BoxSpace<f32>,
+        steps: usize,
+        active: bool,
+        closed: bool,
+        closes: Rc<Cell<usize>>,
+    }
+
+    impl Worker {
+        fn new() -> Result<Self> {
+            Self::with_behavior(Behavior::default(), &Rc::new(Cell::new(0)))
+        }
+
+        fn with_behavior(behavior: Behavior, closes: &Rc<Cell<usize>>) -> Result<Self> {
+            Ok(Self {
+                behavior,
+                action_space: crate::space::BoxSpace::new_identical_bounds(vec![1], -1.0, 1.0)?,
+                observation_space: crate::space::BoxSpace::new_identical_bounds(
+                    vec![1],
+                    -10.0,
+                    10.0,
+                )?,
+                steps: 0,
+                active: false,
+                closed: false,
+                closes: Rc::clone(closes),
+            })
+        }
+    }
+
+    impl Env for Worker {
+        type DType = f32;
+        type TensorLike = ArrayF32;
+        type ActionDType = f32;
+        type ActionTensorLike = ArrayF32;
+        type Config = Config;
+        type ActionSpace = crate::space::BoxSpace<f32>;
+        type ObservationSpace = crate::space::BoxSpace<f32>;
+        type RewardType = f32;
+        type InfoType = Info;
+
+        fn action_space(&self) -> &Self::ActionSpace {
+            &self.action_space
+        }
+
+        fn observation_space(&self) -> &Self::ObservationSpace {
+            &self.observation_space
+        }
+
+        fn new(_config: Self::Config) -> Result<Self> {
+            Self::new()
+        }
+
+        fn step(&mut self, _action: Self::ActionTensorLike) -> Result<StepReturn<Self>> {
+            if !self.active || self.closed {
+                return Err(GymnasiumError::EnvLifecycleError(
+                    "vector probe step requires an active episode".into(),
+                ));
+            }
+            self.steps += 1;
+            let terminated = self.behavior.terminate_at == Some(self.steps);
+            if terminated {
+                self.active = false;
+            }
+            Ok(StepReturn {
+                observation: array(self.steps as f32),
+                reward: if self.behavior.divergent && self.steps == 1 {
+                    2.0
+                } else {
+                    1.0
+                },
+                terminated,
+                truncated: false,
+                info: Info::new(),
+            })
+        }
+
+        fn reset(&mut self) -> Result<ResetReturn<Self>> {
+            self.reset_with(crate::ResetOptions::new())
+        }
+
+        fn reset_with(&mut self, options: crate::ResetOptions) -> Result<ResetReturn<Self>> {
+            if self.closed {
+                return Err(GymnasiumError::EnvLifecycleError(
+                    "vector probe reset after close".into(),
+                ));
+            }
+            if self.behavior.reject_seed && options.seed().is_some() {
+                return Err(GymnasiumError::UnsupportedResetOptions {
+                    seed_requested: true,
+                    info_keys: Vec::new(),
+                });
+            }
+            self.steps = 0;
+            self.active = true;
+            Ok(ResetReturn {
+                observation: array(0.0),
+                info: Info::new(),
+            })
+        }
+
+        fn render(&mut self) -> Result<RenderOutput> {
+            if self.closed {
+                return Err(GymnasiumError::EnvLifecycleError(
+                    "vector probe render after close".into(),
+                ));
+            }
+            Ok(RenderOutput::None)
+        }
+
+        fn close(&mut self) -> Result<()> {
+            self.closes.set(self.closes.get() + 1);
+            self.active = false;
+            self.closed = true;
+            Ok(())
+        }
+    }
+
+    fn vector() -> Result<SyncVectorEnv<Worker>> {
+        SyncVectorEnv::from_envs(
+            vec![Worker::new()?, Worker::new()?],
+            VectorAutoResetMode::Disabled,
+        )
+    }
+
+    /// Run the factory checker over two-worker vectors whose first worker uses `behavior(id)` for
+    /// vector `id`, returning the result and the total number of worker closes.
+    fn run_probe(
+        options: CheckOptions,
+        mode: VectorAutoResetMode,
+        behavior: impl Fn(usize) -> Behavior,
+    ) -> (Result<CheckReport>, usize) {
+        let closes = Rc::new(Cell::new(0));
+        let calls = Cell::new(0);
+        let result = check_vector_env_with_factory(
+            || {
+                let id = calls.get();
+                calls.set(id + 1);
+                let first = behavior(id);
+                let second = Behavior {
+                    divergent: false,
+                    ..first
+                };
+                SyncVectorEnv::from_envs(
+                    vec![
+                        Worker::with_behavior(first, &closes)?,
+                        Worker::with_behavior(second, &closes)?,
+                    ],
+                    mode,
+                )
+            },
+            options,
+        );
+        assert_eq!(calls.get(), 3);
+        (result, closes.get())
+    }
+
+    #[test]
+    fn factory_probe_compares_two_fresh_repeatable_vectors() {
+        let calls = Cell::new(0);
+        let report = check_vector_env_with_factory(
+            || {
+                calls.set(calls.get() + 1);
+                vector()
+            },
+            CheckOptions::strict().with_seed(23),
+        )
+        .unwrap();
+        assert!(report.is_ok(), "{report:?}");
+        assert_eq!(calls.get(), 3);
+    }
+
+    #[test]
+    fn factory_probe_closes_every_vector_worker() {
+        let (result, closes) = run_probe(
+            CheckOptions::strict(),
+            VectorAutoResetMode::Disabled,
+            |_| Behavior::default(),
+        );
+        assert!(result.unwrap().is_ok());
+        assert_eq!(closes, 6);
+    }
+
+    #[test]
+    fn factory_probe_reports_a_vector_difference() {
+        let (result, closes) = run_probe(
+            CheckOptions::warning().with_seed(5),
+            VectorAutoResetMode::Disabled,
+            |id| Behavior {
+                divergent: id == 2,
+                ..Behavior::default()
+            },
+        );
+        let report = result.unwrap();
+        assert_eq!(report.issues().len(), 1);
+        assert_eq!(report.issues()[0].check, "determinism");
+        assert_eq!(report.issues()[0].message, "step 0 rewards differ");
+        assert_eq!(closes, 6);
+    }
+
+    #[test]
+    fn factory_probe_stops_after_a_worker_ends_without_autoreset() {
+        for mode in [
+            VectorAutoResetMode::Disabled,
+            VectorAutoResetMode::NextStep,
+            VectorAutoResetMode::SameStep,
+        ] {
+            let (result, closes) = run_probe(CheckOptions::strict(), mode, |_| Behavior {
+                terminate_at: Some(1),
+                ..Behavior::default()
+            });
+            assert!(result.unwrap().is_ok(), "{}", mode.as_str());
+            assert_eq!(closes, 6);
+        }
+    }
+
+    #[test]
+    fn factory_probe_reports_refused_worker_seeds_as_an_issue() {
+        let (result, closes) = run_probe(
+            CheckOptions::warning(),
+            VectorAutoResetMode::Disabled,
+            |_| Behavior {
+                reject_seed: true,
+                ..Behavior::default()
+            },
+        );
+        let report = result.unwrap();
+        assert_eq!(report.issues().len(), 1, "{report:?}");
+        assert_eq!(report.issues()[0].check, "determinism");
+        assert!(
+            report.issues()[0]
+                .message
+                .starts_with("probe first instance reset failed: "),
+            "{report:?}"
+        );
+        assert_eq!(closes, 6);
+
+        let (result, _) = run_probe(
+            CheckOptions::strict(),
+            VectorAutoResetMode::Disabled,
+            |_| Behavior {
+                reject_seed: true,
+                ..Behavior::default()
+            },
+        );
+        assert!(matches!(
+            result.unwrap_err(),
+            GymnasiumError::EnvCheckError(message)
+                if message.starts_with("determinism: probe first instance reset failed")
+        ));
+    }
+
+    #[test]
+    fn factory_probe_reports_an_overflowing_worker_seed_before_constructing_probes() {
+        for mode in [EnvCheckMode::Warn, EnvCheckMode::Strict] {
+            let calls = Cell::new(0);
+            let result = check_vector_env_with_factory(
+                || {
+                    calls.set(calls.get() + 1);
+                    vector()
+                },
+                CheckOptions {
+                    mode,
+                    seed: u64::MAX,
+                },
+            );
+            let message = "checker seed 18446744073709551615 overflows the per-worker probe seeds \
+                           of 2 workers; use a seed of at most 18446744073709551614";
+            match mode {
+                EnvCheckMode::Warn => {
+                    let report = result.unwrap();
+                    assert_eq!(report.issues().len(), 1, "{report:?}");
+                    assert_eq!(report.issues()[0].check, "determinism_seed");
+                    assert_eq!(report.issues()[0].message, message);
+                }
+                EnvCheckMode::Strict => assert_eq!(
+                    result.unwrap_err().to_string(),
+                    format!("Environment check failed: determinism_seed: {message}")
+                ),
+            }
+            assert_eq!(calls.get(), 1);
+        }
+
+        // The largest seed whose last worker seed still fits runs the probe normally.
+        let calls = Cell::new(0);
+        let report = check_vector_env_with_factory(
+            || {
+                calls.set(calls.get() + 1);
+                vector()
+            },
+            CheckOptions::strict().with_seed(u64::MAX - 1),
+        )
+        .unwrap();
+        assert!(report.is_ok(), "{report:?}");
+        assert_eq!(calls.get(), 3);
+        assert_eq!(probe_seed_overflow(u64::MAX, 1), None);
+        assert_eq!(probe_seed_overflow(u64::MAX, 0), None);
+    }
 }

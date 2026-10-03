@@ -8,6 +8,7 @@ use pyo3::prelude::*;
 use pyo3::types::PyTuple;
 
 use super::info::{info_to_py, vector_info_to_py, vector_step_info_to_py};
+use super::numpy::numpy_array_f32_from_slice;
 use crate::{ClassicObservation, gymnasium_error_to_py, numpy_array_bool, numpy_array_f32};
 
 pub(crate) fn reset_to_py(
@@ -78,8 +79,12 @@ pub(super) fn observation_to_py(
 ) -> PyResult<Py<PyAny>> {
     use gymnasium::TensorLike;
 
-    // The shape is already a borrowed slice, so the previous `to_vec()` copied
-    // a value that is only read here.
+    // A standard-layout batch is already C-order memory: copy it once, straight
+    // into the NumPy array's buffer. Any other layout keeps the logical-order
+    // `to_vec()` gather. Both feed the same values, shape, and dtype.
+    if let Some(data) = observation.as_slice() {
+        return numpy_array_f32_from_slice(py, observation.shape(), data);
+    }
     let data = observation.to_vec().map_err(gymnasium_error_to_py)?;
     numpy_array_f32(py, observation.shape(), data)
 }

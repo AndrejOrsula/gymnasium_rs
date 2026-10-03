@@ -38,7 +38,7 @@ impl VectorResetOptions {
     /// requires cached observations before it can return that no-op result.
     pub fn resolve(self, num_envs: usize) -> Result<VectorResetPlan> {
         let reset_mask = normalize_reset_mask(num_envs, self.reset_mask.as_deref())?;
-        let worker_options = match self.worker_options {
+        let mut worker_options = match self.worker_options {
             Some(worker_options) => {
                 if worker_options.len() != num_envs {
                     return Err(GymnasiumError::ValueError(format!(
@@ -66,6 +66,28 @@ impl VectorResetOptions {
                             .to_string(),
                     ),
                 ));
+            }
+        }
+
+        // Broadcast after per-worker validation so mask and option errors take precedence over
+        // seed overflow, which is still checked for every lane, including masked ones.
+        if let Some(base_seed) = self.base_seed {
+            for (worker_index, (should_reset, options)) in reset_mask
+                .iter()
+                .copied()
+                .zip(worker_options.iter_mut())
+                .enumerate()
+            {
+                let seed = base_seed.checked_add(worker_index as u64).ok_or_else(|| {
+                    GymnasiumError::InvalidConfigError(format!(
+                        "Vector worker seed overflows u64 at worker {worker_index}"
+                    ))
+                })?;
+                if should_reset && options.seed().is_none() {
+                    *options = ResetOptions::new()
+                        .with_seed(seed)
+                        .with_info(options.info().clone());
+                }
             }
         }
 
@@ -477,5 +499,92 @@ where
         SpaceCheck::Invalid(issue) => Err(GymnasiumError::ValueError(format!(
             "{label} are invalid for batched_observation_space: {issue}"
         ))),
+    }
+}
+
+#[cfg(test)]
+mod reset_seed_tests {
+    use super::*;
+
+    #[test]
+    fn base_seed_broadcasts_by_worker_index_and_preserves_explicit_options() {
+        let explicit = ResetOptions::new().with_seed(99);
+        let plan = VectorResetOptions::new()
+            .with_base_seed(7)
+            .with_worker_options([ResetOptions::new(), explicit, ResetOptions::new()])
+            .resolve(3)
+            .unwrap();
+        assert_eq!(
+            plan.worker_options()
+                .iter()
+                .map(ResetOptions::seed)
+                .collect::<Vec<_>>(),
+            [Some(7), Some(99), Some(9)]
+        );
+    }
+
+    #[test]
+    fn base_seed_checks_overflow_and_accepts_maximum_exact_value() {
+        let plan = VectorResetOptions::new()
+            .with_base_seed(u64::MAX - 1)
+            .resolve(2)
+            .unwrap();
+        assert_eq!(
+            plan.worker_options()
+                .iter()
+                .map(ResetOptions::seed)
+                .collect::<Vec<_>>(),
+            [Some(u64::MAX - 1), Some(u64::MAX)]
+        );
+        let error = VectorResetOptions::new()
+            .with_base_seed(u64::MAX)
+            .resolve(2)
+            .unwrap_err();
+        assert_eq!(
+            error.to_string(),
+            GymnasiumError::InvalidConfigError(
+                "Vector worker seed overflows u64 at worker 1".to_owned()
+            )
+            .to_string()
+        );
+    }
+
+    #[test]
+    fn base_seed_overflow_does_not_precede_masked_option_errors() {
+        let error = VectorResetOptions::new()
+            .with_reset_mask([true, false])
+            .with_worker_options([ResetOptions::new(), ResetOptions::new().with_seed(3)])
+            .with_base_seed(u64::MAX)
+            .resolve(2)
+            .unwrap_err();
+        let expected = VectorResetOptions::new()
+            .with_reset_mask([true, false])
+            .with_worker_options([ResetOptions::new(), ResetOptions::new().with_seed(3)])
+            .resolve(2)
+            .unwrap_err();
+        assert_eq!(error.to_string(), expected.to_string());
+        assert!(
+            error
+                .to_string()
+                .contains("non-empty reset options were supplied for a worker excluded")
+        );
+    }
+
+    #[test]
+    fn base_seed_does_not_seed_masked_workers_but_checks_the_full_broadcast() {
+        let plan = VectorResetOptions::new()
+            .with_reset_mask([true, false])
+            .with_base_seed(7)
+            .resolve(2)
+            .unwrap();
+        assert_eq!(plan.worker_options()[0].seed(), Some(7));
+        assert_eq!(plan.worker_options()[1].seed(), None);
+        assert!(
+            VectorResetOptions::new()
+                .with_reset_mask([true, false])
+                .with_base_seed(u64::MAX)
+                .resolve(2)
+                .is_err()
+        );
     }
 }
