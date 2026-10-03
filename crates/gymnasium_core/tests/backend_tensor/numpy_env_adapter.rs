@@ -1012,6 +1012,87 @@ env = Env()
 
 #[cfg(feature = "numpy")]
 #[test]
+fn python_numpy_env_accepts_noncontiguous_observations() {
+    // CarRacing returns `np.transpose` views; the adapter copies them into C order instead of
+    // refusing the provider's output.
+    use gymnasium_core::{
+        Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike, space::SpaceSampleUniform,
+    };
+    use pyo3::{
+        ffi::c_str,
+        types::{PyDict, PyDictMethods},
+    };
+
+    pyo3::Python::initialize();
+
+    pyo3::Python::attach(|py| {
+        let locals = PyDict::new(py);
+        py.run(
+            c_str!(
+                r#"
+import numpy as np
+
+Box = type("Box", (), {})
+
+class Env:
+    def __init__(self):
+        self.action_space = Box()
+        self.action_space.shape = (1,)
+        self.action_space.low = np.array([-1.0], dtype=np.float32)
+        self.action_space.high = np.array([1.0], dtype=np.float32)
+        self.observation_space = Box()
+        self.observation_space.shape = (2, 3)
+        self.observation_space.low = np.full((2, 3), -10.0, dtype=np.float32)
+        self.observation_space.high = np.full((2, 3), 10.0, dtype=np.float32)
+
+    def observation(self):
+        frame = np.arange(6, dtype=np.float32).reshape(3, 2).T
+        assert not frame.flags["C_CONTIGUOUS"]
+        return frame
+
+    def reset(self, seed=None):
+        return self.observation(), {}
+
+    def step(self, action):
+        return self.observation(), 0.0, False, False, {}
+
+env = Env()
+"#
+            ),
+            Some(&locals),
+            Some(&locals),
+        )
+        .unwrap();
+
+        let env_object = locals.get_item("env").unwrap().unwrap().unbind();
+        let mut env = PythonEnv::<f32>::from_py_env(
+            PythonEnvConfig {
+                env_id: "noncontiguous-observation".to_string(),
+                seed: Some(3),
+                render_mode: RenderMode::None,
+            },
+            env_object,
+        )
+        .unwrap();
+
+        let reset = env.reset().unwrap();
+        assert!(reset.observation.is_contiguous());
+        assert_eq!(
+            reset.observation.to_vec().unwrap(),
+            vec![0.0, 2.0, 4.0, 1.0, 3.0, 5.0]
+        );
+
+        let action = env.action_space().sample_seeded(5).unwrap();
+        let step = env.step(action).unwrap();
+        assert_eq!(
+            step.observation.to_vec().unwrap(),
+            vec![0.0, 2.0, 4.0, 1.0, 3.0, 5.0]
+        );
+    });
+}
+
+#[cfg(feature = "numpy")]
+#[test]
 fn python_numpy_env_accepts_subclassed_box_spaces() {
     use gymnasium_core::{
         Env, PythonEnv, PythonEnvConfig, RenderMode, TensorLike, space::SpaceSampleUniform,

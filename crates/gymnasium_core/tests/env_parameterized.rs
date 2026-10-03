@@ -111,6 +111,8 @@ enum Fault {
     RefusesReset,
     /// Fails `close`.
     FailsClose,
+    /// Fails every `step` without a disposition.
+    FailsStep,
 }
 
 impl DropEnv {
@@ -155,6 +157,9 @@ impl Env for DropEnv {
     }
 
     fn step(&mut self, _action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
+        if self.fault == Fault::FailsStep {
+            return Err(GymnasiumError::ValueError("step failed".to_string()));
+        }
         self.height -= self.params.gravity * 0.01;
         Ok(StepReturn {
             observation: array(vec![self.height as f32]),
@@ -649,6 +654,38 @@ fn domain_randomization_keeps_unchanged_reset_refusals_and_failed_closes_truthfu
         failing.close().is_err(),
         "a retried failed close must not report success"
     );
+}
+
+/// A provider failure leaves a domain randomization unusable until a reset, as for `WrappedEnv`:
+/// the reset recovers it, and only a close makes the refusal permanent.
+#[test]
+fn domain_randomization_recovers_from_a_provider_failure_with_a_reset() {
+    use gymnasium_core::{
+        DomainRandomization, EnvironmentOperation, MutationDisposition, ParamSampler,
+    };
+
+    let mut env =
+        DomainRandomization::new(DropEnv::with_fault(Fault::FailsStep), ParamSampler::new());
+    env.reset().unwrap();
+    assert!(env.step(array(vec![0.0])).is_err());
+    assert_eq!(env.disposition(), MutationDisposition::ProviderUnknown);
+    match env.render().unwrap_err() {
+        GymnasiumError::EnvironmentOperationError {
+            operation: EnvironmentOperation::Render,
+            disposition: MutationDisposition::ProviderUnknown,
+            ..
+        } => {}
+        other => panic!("expected a refused render, got {other}"),
+    }
+
+    env.preflight_reset_with(&ResetOptions::new())
+        .expect("a reset is the recovery path");
+    env.reset().expect("a reset recovers the wrapper");
+    assert_eq!(env.disposition(), MutationDisposition::Unchanged);
+    env.render().expect("the recovered wrapper renders");
+
+    env.close().unwrap();
+    assert!(env.reset().is_err(), "a closed wrapper refuses reset");
 }
 
 /// A panic while a wrapper stages a parameter map or text is contained: the caller gets a typed

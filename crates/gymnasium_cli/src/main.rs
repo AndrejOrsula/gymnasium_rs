@@ -3,6 +3,23 @@
 use std::{fmt::Display, io::Write, num::NonZeroU32, process::ExitCode};
 
 use clap::{Parser, error::ErrorKind};
+
+/// `print!` for the stdout protocol; see [`formatting::write_stdout`].
+#[allow(unused_macros, reason = "every caller is feature-gated")]
+macro_rules! out {
+    ($($arg:tt)*) => {
+        $crate::formatting::write_stdout(format_args!($($arg)*))
+    };
+}
+
+/// `println!` for the stdout protocol; see [`formatting::write_stdout`].
+#[allow(unused_macros, reason = "every caller is feature-gated")]
+macro_rules! outln {
+    ($($arg:tt)*) => {
+        $crate::formatting::write_stdout(format_args!("{}\n", format_args!($($arg)*)))
+    };
+}
+
 mod args;
 mod availability;
 #[cfg(any(feature = "envs", feature = "python"))]

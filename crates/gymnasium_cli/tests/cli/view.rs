@@ -242,3 +242,23 @@ fn resident_view_refuses_the_vector_flag() {
         stderr(&output)
     );
 }
+
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+fn view_refuses_extents_it_cannot_allocate() {
+    // Each would otherwise reach an allocation sized by the argument: a capacity-overflow panic
+    // for the tile count and an out-of-memory abort for the headless buffer.
+    for (flag, value) in [
+        ("--count", "18446744073709551615"),
+        ("--width", "65535"),
+        ("--height", "65535"),
+    ] {
+        let output = gymnasium(&["view", "rs/classic_control/cart_pole", flag, value]);
+        assert_eq!(output.status.code(), Some(1), "{flag}: {}", stderr(&output));
+        assert!(
+            stderr(&output).contains("at most 1024"),
+            "{flag}: {}",
+            stderr(&output)
+        );
+    }
+}

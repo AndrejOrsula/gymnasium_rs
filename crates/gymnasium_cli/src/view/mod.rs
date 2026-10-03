@@ -43,6 +43,11 @@ use gymnasium::InfoValue;
 
 use crate::{CliError, CliResult, native_env};
 
+/// Upper bound on `--count`, `--width` and `--height`. Each sizes an allocation (one environment
+/// per tile, one cell per headless position), so an unbounded value would abort the process
+/// instead of reporting an error; no terminal shows more.
+const MAX_VIEW_EXTENT: usize = 1024;
+
 #[derive(Clone, Debug, PartialEq)]
 struct ViewState {
     env_id: String,
@@ -66,6 +71,11 @@ impl ViewState {
             return Err(CliError::unsupported(
                 "view --count must be greater than zero",
             ));
+        }
+        if count > MAX_VIEW_EXTENT {
+            return Err(CliError::unsupported(format!(
+                "view --count must be at most {MAX_VIEW_EXTENT}, got {count}"
+            )));
         }
 
         let focus = focus.unwrap_or(0);
@@ -113,6 +123,11 @@ pub(super) fn view(request: crate::ViewRequest<'_>) -> CliResult<()> {
             "view --width and --height must both be greater than zero",
         ));
     }
+    if usize::from(width.max(height)) > MAX_VIEW_EXTENT {
+        return Err(CliError::unsupported(format!(
+            "view --width and --height must each be at most {MAX_VIEW_EXTENT}, got {width}x{height}"
+        )));
+    }
     if vector && !interactive {
         return Err(CliError::unsupported(
             "view --vec requires --interactive; headless vector viewing is not supported",
@@ -147,7 +162,7 @@ pub(super) fn view(request: crate::ViewRequest<'_>) -> CliResult<()> {
         return run_interactive_view(&catalog, &state, vector, fallback_fps);
     }
 
-    print!("{}", render_headless_view(&catalog, &state, width, height)?);
+    out!("{}", render_headless_view(&catalog, &state, width, height)?);
     Ok(())
 }
 
@@ -175,7 +190,7 @@ fn view_resident(
             resident::ResidentLiveApp::new(&state.env_id, state.count, state.seed, fallback_fps)?;
         return dispatch::run_resident_view(&mut app, state.focus);
     }
-    print!(
+    out!(
         "{}",
         resident::render_headless_resident_view(
             &state.env_id,
@@ -222,6 +237,26 @@ mod tests {
 
         assert!(
             ViewState::new("rs/classic_control/cart_pole", 0, None, 7, BTreeMap::new()).is_err()
+        );
+        assert!(
+            ViewState::new(
+                "rs/classic_control/cart_pole",
+                MAX_VIEW_EXTENT,
+                None,
+                7,
+                BTreeMap::new()
+            )
+            .is_ok()
+        );
+        assert!(
+            ViewState::new(
+                "rs/classic_control/cart_pole",
+                MAX_VIEW_EXTENT + 1,
+                None,
+                7,
+                BTreeMap::new()
+            )
+            .is_err()
         );
         assert!(
             ViewState::new(

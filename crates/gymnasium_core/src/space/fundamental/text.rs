@@ -26,7 +26,8 @@ where
     shape: [usize; 1],
 }
 
-/// Gymnasium-style text space over alphanumeric byte/codepoint tensors.
+/// Gymnasium-style text space over ASCII alphanumeric byte tensors (in practice `u8`; the
+/// [`Space`] impl requires `Into<u8>`).
 pub type TextSpace<V> = AlphanumericSpace<V>;
 
 impl<T, V> Space<V, T> for AlphanumericSpace<V>

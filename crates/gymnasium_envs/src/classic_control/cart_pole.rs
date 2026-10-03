@@ -95,10 +95,9 @@ impl CartPoleConfig {
     /// Set the `[low, high)` range every reset draws all four state fields from.
     ///
     /// Validated at construction ([`Env::new`]): the bounds must be finite,
-    /// ordered (`low < high`), and stay within the tightest per-field state
-    /// domain the observation space declares (the pole angle's
-    /// `[-2 * THETA_THRESHOLD, 2 * THETA_THRESHOLD]`), because one range feeds
-    /// every field.
+    /// ordered (`low < high`), and fit inside both failure thresholds
+    /// (`x_threshold` and `theta_threshold_radians`), because one range feeds
+    /// every field and a reset must not start in a terminal state.
     #[must_use]
     pub fn with_reset_bounds(mut self, low: f64, high: f64) -> Self {
         self.params.reset_low = low;

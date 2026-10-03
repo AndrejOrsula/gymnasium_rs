@@ -46,7 +46,7 @@ pub(crate) enum Command {
         ///
         /// Applied before the environment is constructed, which is the only point at which a
         /// `Static` field is writable. Names may be canonical or declared aliases; see
-        /// `gymnasium_cli params <id>`.
+        /// `gymnasium params <id>`.
         #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
         param: Vec<params::ParamAssignment>,
     },
@@ -85,7 +85,7 @@ pub(crate) enum Command {
         ///
         /// Applied before the environment is constructed, which is the only point at which a
         /// `Static` field is writable. Names may be canonical or declared aliases; see
-        /// `gymnasium_cli params <id>`.
+        /// `gymnasium params <id>`.
         #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
         param: Vec<params::ParamAssignment>,
     },
@@ -134,7 +134,7 @@ pub(crate) enum Command {
         ///
         /// Applied before the environment is constructed, which is the only point at which a
         /// `Static` field is writable. Names may be canonical or declared aliases; see
-        /// `gymnasium_cli params <id>`.
+        /// `gymnasium params <id>`.
         #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
         param: Vec<params::ParamAssignment>,
     },
@@ -191,7 +191,7 @@ pub(crate) enum Command {
         ///
         /// Applied before the environment is constructed, which is the only point at which a
         /// `Static` field is writable. Names may be canonical or declared aliases; see
-        /// `gymnasium_cli params <id>`.
+        /// `gymnasium params <id>`.
         #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
         param: Vec<params::ParamAssignment>,
     },

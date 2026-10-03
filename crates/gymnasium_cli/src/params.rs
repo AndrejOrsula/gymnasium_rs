@@ -131,7 +131,7 @@ pub(crate) fn print_schema_dsl(schema: &ParamSchema, searchable_only: bool) {
         if searchable_only && !(field.mutability.is_dynamic() && field.kind == ParamKind::F64) {
             continue;
         }
-        println!("{}", escape_terminal_text(&dsl_line(field)));
+        outln!("{}", escape_terminal_text(&dsl_line(field)));
     }
 }
 

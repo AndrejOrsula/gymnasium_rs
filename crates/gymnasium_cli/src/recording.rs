@@ -126,13 +126,13 @@ pub(super) fn record_rollout(request: RecordRolloutRequest<'_>) -> CliResult<()>
     let continuous = catalog.descriptor(request.env_id)?.action_kind()
         == gymnasium::envs::NativeActionKind::Continuous;
 
-    println!("env_id: {}", escape_terminal_text(&canonical_id));
+    outln!("env_id: {}", escape_terminal_text(&canonical_id));
     if !param_tag.is_empty() {
-        println!("params: {}", escape_terminal_text(&param_tag));
+        outln!("params: {}", escape_terminal_text(&param_tag));
     }
     if request.num_envs > 1 {
-        println!("num_envs: {}", request.num_envs);
-        println!("auto_reset_mode: {}", request.auto_reset_mode.as_str());
+        outln!("num_envs: {}", request.num_envs);
+        outln!("auto_reset_mode: {}", request.auto_reset_mode.as_str());
     }
 
     // The action dtype is part of the writer's type, so the two families take separate branches
@@ -276,7 +276,7 @@ fn print_scalar_step<A>(
 where
     A: gymnasium::DType,
 {
-    println!(
+    outln!(
         "step={} reward={} terminated={} truncated={} observation={}",
         step.step_index(),
         step.reward(),
@@ -285,7 +285,7 @@ where
         summarize_tensor_record(step.observation())
     );
     if !step.render_text().is_empty() {
-        println!(
+        outln!(
             "{}",
             escape_terminal_text_preserving_newlines(step.render_text())
         );
@@ -302,7 +302,7 @@ fn print_vector_step<A>(
 where
     A: gymnasium::DType,
 {
-    println!(
+    outln!(
         "step={} rewards={:?} terminations={:?} truncations={:?} worker_steps={} observations={}",
         step.step_index(),
         step.rewards(),
@@ -313,7 +313,7 @@ where
     );
     for text in step.render_texts() {
         if !text.is_empty() {
-            println!("{}", escape_terminal_text_preserving_newlines(text));
+            outln!("{}", escape_terminal_text_preserving_newlines(text));
         }
     }
     Ok(())
@@ -325,9 +325,9 @@ fn print_scalar_reset(
     reset_observation: &gymnasium::TensorRecord<f32>,
     reset_render_text: &str,
 ) -> gymnasium::GymnasiumResult<()> {
-    println!("reset: {}", summarize_tensor_record(reset_observation));
+    outln!("reset: {}", summarize_tensor_record(reset_observation));
     if !reset_render_text.is_empty() {
-        println!(
+        outln!(
             "{}",
             escape_terminal_text_preserving_newlines(reset_render_text)
         );
@@ -341,10 +341,10 @@ fn print_vector_reset(
     reset_observations: &gymnasium::TensorRecord<f32>,
     reset_render_texts: &[String],
 ) -> gymnasium::GymnasiumResult<()> {
-    println!("reset: {}", summarize_tensor_record(reset_observations));
+    outln!("reset: {}", summarize_tensor_record(reset_observations));
     for text in reset_render_texts {
         if !text.is_empty() {
-            println!("{}", escape_terminal_text_preserving_newlines(text));
+            outln!("{}", escape_terminal_text_preserving_newlines(text));
         }
     }
     Ok(())
@@ -480,13 +480,13 @@ fn summarize_vector_worker_steps(worker_steps: &[gymnasium::VectorWorkerStep]) -
 #[cfg(all(feature = "envs", feature = "dataset"))]
 fn print_published_outputs(record_path: Option<&PathBuf>, arrow_path: Option<&PathBuf>) {
     if let Some(path) = record_path {
-        println!(
+        outln!(
             "recorded: {}",
             escape_terminal_text(&path.display().to_string())
         );
     }
     if let Some(path) = arrow_path {
-        println!(
+        outln!(
             "arrow: {}",
             escape_terminal_text(&path.display().to_string())
         );

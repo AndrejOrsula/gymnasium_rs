@@ -44,7 +44,7 @@ pub(crate) fn extract_obs<T>(
     context: std::fmt::Arguments<'_>,
 ) -> Result<ObsTensor<T>>
 where
-    T: numpy::Element + 'static,
+    T: numpy::Element + crate::DType,
 {
     let value = output.get_item(index)?;
     let value: pyo3::Bound<numpy::PyArray<T, numpy::IxDyn>> = value.cast_into().map_err(|err| {
@@ -53,7 +53,11 @@ where
         ))
     })?;
 
-    Ok(value.unbind())
+    // Gymnasium envs may return strided views (CarRacing transposes its frame); copy those into
+    // C order so the space check, which refuses non-contiguous tensors, sees the same values.
+    let mut observation = value.unbind();
+    observation.ensure_contiguous()?;
+    Ok(observation)
 }
 
 /// Extract the `(low, high)` bound vectors of a Box space.

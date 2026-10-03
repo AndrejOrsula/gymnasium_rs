@@ -34,11 +34,11 @@ where
     let mut pacer = Pacer::new(frame_interval);
 
     let reset = env.reset()?;
-    println!("env_id: {}", escape_terminal_text(env_id));
+    outln!("env_id: {}", escape_terminal_text(env_id));
     if let Some(line) = param_line {
-        println!("params: {}", escape_terminal_text(line));
+        outln!("params: {}", escape_terminal_text(line));
     }
-    println!(
+    outln!(
         "reset: {}",
         summarize_tensor::<E::DType, E::TensorLike>(&reset.observation)
     );
@@ -48,7 +48,7 @@ where
     for step_index in 1..=steps {
         let action = env.action_space().sample(&mut rng)?;
         let step = env.step(action)?;
-        println!(
+        outln!(
             "step={step_index} reward={} terminated={} truncated={} observation={}",
             step.reward,
             step.terminated,

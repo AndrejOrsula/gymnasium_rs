@@ -37,7 +37,15 @@ pub(crate) fn validate_diagnostic_name(name: &str) -> Result<()> {
 /// final repeat of an episode that terminates or truncates mid-repeat is genuinely shorter.
 pub const ELAPSED_STEPS_KEY: &str = "elapsed_steps";
 
-/// Reserved keys shared by every environment, listed in one place so an emitter and a consumer
+/// Deterministic key-value metadata returned by environments.
+///
+/// `Info` is intentionally separate from observations and rewards. It is meant for diagnostics,
+/// episode metadata, wrapper bookkeeping, and backend-agnostic values that registry/vector/dataset
+/// layers can carry without knowing an environment's concrete `InfoType`.
+///
+/// # Reserved keys
+///
+/// These keys are shared by every environment and listed in one place so an emitter and a consumer
 /// cannot disagree about them.
 ///
 /// Two channels carry reserved keys and they are deliberately separate:
@@ -51,7 +59,7 @@ pub const ELAPSED_STEPS_KEY: &str = "elapsed_steps";
 ///   they were before parameters existed. It echoes [`crate::TAG_KEY`] verbatim when one was
 ///   supplied. A step emits [`crate::IS_SUCCESS_KEY`] only on the terminating step of a
 ///   goal-reaching environment that was constructed with success reporting enabled.
-/// - [`ELAPSED_STEPS_KEY`] is documented on its own constant above.
+/// - [`ELAPSED_STEPS_KEY`] is documented on its own constant.
 /// - [`crate::reward::REWARD_BREAKDOWN_KEY`] is emitted only by an explicit reward outcome
 ///   diagnostic request. Its versioned map is documented by [`crate::reward::RewardOutcome`].
 /// - [`crate::metrics::EPISODE_METRICS_KEY`] contains an explicitly requested completed-episode
@@ -59,12 +67,6 @@ pub const ELAPSED_STEPS_KEY: &str = "elapsed_steps";
 ///
 /// Device-resident environments carry no per-step info, so the tag echo and `is_success` are
 /// host-tier only.
-///
-/// Deterministic key-value metadata returned by environments.
-///
-/// `Info` is intentionally separate from observations and rewards. It is meant for diagnostics,
-/// episode metadata, wrapper bookkeeping, and backend-agnostic values that registry/vector/dataset
-/// layers can carry without knowing an environment's concrete `InfoType`.
 #[cfg_attr(feature = "serde", derive(serde::Deserialize, serde::Serialize))]
 #[derive(Clone, Debug, Default, PartialEq)]
 pub struct Info {

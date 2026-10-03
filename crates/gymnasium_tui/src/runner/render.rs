@@ -56,7 +56,7 @@ pub fn render_app<A: TerminalApp>(app: &A, state: &RunnerState, area: Rect, buf:
         );
         Clear.render(help, buf);
         Paragraph::new(
-            "q/Esc quit\nSpace pause/resume\n. paused single-step\n\
+            "q/Esc/Ctrl-C quit\nSpace pause/resume\n. paused single-step\n\
              arrows/hjkl/Tab focus\nEnter zoom\n+/- scalar env count\n\
              [/] speed\n? close help",
         )

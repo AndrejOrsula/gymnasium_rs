@@ -651,6 +651,25 @@ fn point_mass_trace_matches_reference_equations() {
 }
 
 #[test]
+fn point_mass_reads_a_reversed_stride_action_in_logical_order() {
+    // A reversed view is contiguous in memory but its memory order is [ay, ax]; the thrust must
+    // still be read as [ax, ay].
+    let run = |action: ndarray::ArrayD<f32>| {
+        let mut env = PointMassEnv::new(
+            PointMassConfig::default().with_initial_state(PointMassState::new(0.0, 0.0, 0.0, 0.0)),
+        )
+        .unwrap();
+        env.reset().unwrap();
+        env.step(action).unwrap();
+        env.state().unwrap()
+    };
+    let mut reversed = PointMassEnv::action(-0.5, 1.0).unwrap();
+    reversed.invert_axis(ndarray::Axis(0));
+    assert_eq!(reversed.iter().copied().collect::<Vec<_>>(), [1.0, -0.5]);
+    assert_eq!(run(reversed), run(PointMassEnv::action(1.0, -0.5).unwrap()));
+}
+
+#[test]
 fn point_mass_seeded_resets_draw_the_outer_ring_deterministically() {
     // Same seed => identical reset draw and identical trajectory (the seeded StdRng contract
     // every classic-control env shares).

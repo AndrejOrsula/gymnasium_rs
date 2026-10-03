@@ -2,7 +2,7 @@
 //! keymap owns every binding, and applying an action executes at most one
 //! application callback.
 
-use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind};
+use ratatui::crossterm::event::{Event, KeyCode, KeyEvent, KeyEventKind, KeyModifiers};
 
 use super::{ActionEffect, AppCommand, RunnerAction, RunnerState, TerminalApp};
 
@@ -24,11 +24,20 @@ pub fn apply_action<A: TerminalApp>(
     Ok(effect)
 }
 
-/// Maps a pressed key to the default runner keymap.
+/// Maps a pressed key to the default runner keymap. Raw mode delivers Ctrl-C as a key press
+/// rather than SIGINT, so it quits here; any other Control or Alt chord is unbound.
 #[must_use]
 pub fn action_for_key(key: KeyEvent) -> Option<RunnerAction> {
     if key.kind != KeyEventKind::Press {
         return None;
+    }
+    if key
+        .modifiers
+        .intersects(KeyModifiers::CONTROL | KeyModifiers::ALT)
+    {
+        return (key.modifiers.contains(KeyModifiers::CONTROL)
+            && matches!(key.code, KeyCode::Char('c' | 'C')))
+        .then_some(RunnerAction::Quit);
     }
     match key.code {
         KeyCode::Esc | KeyCode::Char('q') => Some(RunnerAction::Quit),
@@ -138,6 +147,38 @@ mod tests {
             None
         );
         assert_eq!(action_for_event(Event::FocusGained), None);
+    }
+
+    #[test]
+    fn ctrl_c_quits_and_modified_letters_are_unbound() {
+        // Raw mode delivers Ctrl-C as a key press rather than SIGINT, so the keymap owns it.
+        assert_eq!(
+            action_for_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::CONTROL)),
+            Some(RunnerAction::Quit)
+        );
+        assert_eq!(
+            action_for_key(KeyEvent::new(KeyCode::Char('c'), KeyModifiers::NONE)),
+            None
+        );
+        // Control or Alt chords are not the plain binding they contain.
+        for modifiers in [KeyModifiers::CONTROL, KeyModifiers::ALT] {
+            for code in [KeyCode::Char('j'), KeyCode::Char('q'), KeyCode::Char(' ')] {
+                assert_eq!(
+                    action_for_key(KeyEvent::new(code, modifiers)),
+                    None,
+                    "{modifiers:?}+{code:?}"
+                );
+            }
+        }
+        // Shift stays transparent: terminals report `+`, `?` and BackTab with it.
+        assert_eq!(
+            action_for_key(KeyEvent::new(KeyCode::Char('?'), KeyModifiers::SHIFT)),
+            Some(RunnerAction::ToggleHelp)
+        );
+        assert_eq!(
+            action_for_key(KeyEvent::new(KeyCode::BackTab, KeyModifiers::SHIFT)),
+            Some(RunnerAction::FocusPrevious)
+        );
     }
 
     #[derive(Default)]

@@ -395,11 +395,13 @@ fn extract_point_mass_action(action: &ContinuousAction) -> GymnasiumResult<[f32;
             action.shape(),
         )));
     }
-    let Some(values) = action.as_slice_memory_order() else {
+    if action.as_slice_memory_order().is_none() {
         return Err(GymnasiumError::ValueError(
             "PointMass action must be contiguous".to_string(),
         ));
-    };
+    }
+    // Read in logical order: a reversed view is contiguous, but its memory order is [ay, ax].
+    let values = [action[[0].as_slice()], action[[1].as_slice()]];
     for (dimension, value) in values.iter().enumerate() {
         if !value.is_finite() {
             return Err(GymnasiumError::ValueError(format!(
@@ -407,7 +409,7 @@ fn extract_point_mass_action(action: &ContinuousAction) -> GymnasiumResult<[f32;
             )));
         }
     }
-    Ok([values[0], values[1]])
+    Ok(values)
 }
 
 /// PointMass's parameters, through the shared contract.

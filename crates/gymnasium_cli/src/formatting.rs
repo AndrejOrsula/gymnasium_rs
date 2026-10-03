@@ -1,6 +1,20 @@
 #[cfg(feature = "arrow")]
 use std::{fmt::Write as _, path::Path};
 
+/// Writes human output to stdout. A reader that has gone away (`gymnasium list | head -1`) is
+/// not a command failure: the command still finishes, so a recording is still published, and
+/// its remaining output is discarded. Any other write error panics, as `print!` does.
+#[allow(dead_code, reason = "every caller is feature-gated")]
+pub(super) fn write_stdout(arguments: std::fmt::Arguments<'_>) {
+    use std::io::Write as _;
+
+    if let Err(error) = std::io::stdout().lock().write_fmt(arguments)
+        && error.kind() != std::io::ErrorKind::BrokenPipe
+    {
+        panic!("failed printing to stdout: {error}");
+    }
+}
+
 /// Escapes terminal control characters in text that crosses a human-output
 /// boundary.
 ///
@@ -116,7 +130,7 @@ pub(super) fn render_text_if_available<E: Env>(env: &mut E) -> GymnasiumResult<(
     if let Some(text) = output.as_text()
         && !text.is_empty()
     {
-        println!("{}", escape_terminal_text_preserving_newlines(text));
+        outln!("{}", escape_terminal_text_preserving_newlines(text));
     }
     Ok(())
 }

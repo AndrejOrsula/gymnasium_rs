@@ -149,6 +149,36 @@ impl CartPolePhysics for DirectPanickingPhysics {
     }
 }
 
+/// Terminates lane 0 at the first step and overflows any lane stepped from beyond the track.
+struct TerminalOverflowPhysics;
+
+impl CartPolePhysics for TerminalOverflowPhysics {
+    fn new() -> Self {
+        Self
+    }
+
+    fn step(
+        &self,
+        in_x: &[f64],
+        _in_x_dot: &[f64],
+        _in_theta: &[f64],
+        _in_theta_dot: &[f64],
+        _in_action: &[u32],
+    ) -> CartPolePhysicsOutput {
+        let beyond = |lane: usize| in_x[lane].abs() > 2.4;
+        (
+            (0..in_x.len())
+                .map(|lane| if lane == 0 { 3.0 } else { 0.25 })
+                .collect(),
+            (0..in_x.len())
+                .map(|lane| if beyond(lane) { 1e39 } else { 0.0 })
+                .collect(),
+            vec![0.0; in_x.len()],
+            vec![0.0; in_x.len()],
+        )
+    }
+}
+
 struct ErrorPhysics;
 
 impl CartPolePhysics for ErrorPhysics {
@@ -731,4 +761,30 @@ fn host_cartpole_post_commit_panics_are_poisoned_at_every_batch_position() {
         assert_eq!(env.disposition(), MutationDisposition::Poisoned);
         env.close().expect("close remains available for cleanup");
     }
+}
+
+/// Under `NextStep`, a lane that terminated last step resets instead of stepping, so the batch
+/// does not step its terminal state: an overflow there would fail every lane for a discarded row.
+#[test]
+fn next_step_does_not_step_a_terminated_lane_from_its_terminal_state() {
+    let cfg = CartPoleConfig {
+        initial_state: Some(CartPoleState::new(0.0, 0.0, 0.0, 0.0)),
+        ..CartPoleConfig::default()
+    };
+    let mut env = CartPoleCubeVectorEnv::<TerminalOverflowPhysics>::new(
+        cfg,
+        2,
+        VectorAutoResetMode::NextStep,
+    )
+    .expect("valid next-step test environment");
+    env.reset(VectorResetOptions::default())
+        .expect("valid next-step test reset");
+
+    let first = env.step(action()).expect("terminating test step");
+    assert_eq!(first.terminations, vec![true, false]);
+    let second = env
+        .step(action())
+        .expect("the terminated lane resets without stepping its terminal state");
+    assert_eq!(second.auto_reset_mask, vec![true, false]);
+    assert_eq!(env.disposition(), MutationDisposition::Unchanged);
 }

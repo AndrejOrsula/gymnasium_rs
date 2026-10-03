@@ -100,8 +100,13 @@ where
         self.disposition
     }
 
+    /// Refuse an operation while the provider state is not known healthy. A reset is the
+    /// recovery path, as for [`WrappedEnv`](super::WrappedEnv) and a vector randomization, so it
+    /// is refused only after close.
     fn ensure_operable(&self, operation: EnvironmentOperation) -> Result<()> {
-        if matches!(self.disposition, MutationDisposition::Unchanged) {
+        let recovers = matches!(operation, EnvironmentOperation::Reset)
+            && !matches!(self.disposition, MutationDisposition::Closed);
+        if recovers || matches!(self.disposition, MutationDisposition::Unchanged) {
             Ok(())
         } else {
             Err(environment_operation_error(

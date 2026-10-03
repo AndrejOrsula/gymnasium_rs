@@ -67,14 +67,14 @@ where
     .with_seed(seed);
     let report = gymnasium::check_env(env, options)?;
 
-    println!("env_id: {}", escape_terminal_text(env_id));
-    println!(
+    outln!("env_id: {}", escape_terminal_text(env_id));
+    outln!(
         "check: {}",
         if report.is_ok() { "ok" } else { "issues-found" }
     );
-    println!("issues: {}", report.issues().len());
+    outln!("issues: {}", report.issues().len());
     for issue in report.issues() {
-        println!("issue: {}", escape_terminal_text(&issue.to_string()));
+        outln!("issue: {}", escape_terminal_text(&issue.to_string()));
     }
     Ok(())
 }

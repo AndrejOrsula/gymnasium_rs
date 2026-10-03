@@ -383,7 +383,9 @@ impl WgpuResidentCartPole {
     /// host — the browser-safe counterpart of [`Self::reset`]. `reset`'s observation readback is a
     /// SYNCHRONOUS GPU→host read that PANICS on wasm ("blocking futures unsupported"); this variant
     /// advances the resident state on-device and returns nothing, so a wasm caller reads the state
-    /// later via [`Self::obs_packed_buffer`] (a device lease, no blocking read).
+    /// later via [`Self::obs_packed_buffer`] (a device lease, no blocking read). Use
+    /// [`Self::try_reset_device`] for a typed provider error; this method records a failure in the
+    /// resident health owner and returns nothing.
     pub fn reset_device(&mut self) {
         let _ = self.try_reset_device();
     }

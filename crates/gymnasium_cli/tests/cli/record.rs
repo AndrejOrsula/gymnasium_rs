@@ -282,3 +282,47 @@ fn every_catalog_environment_records_scalar_and_vector_rollouts() {
         let _ = std::fs::remove_file(&vector_path);
     }
 }
+
+/// Runs the CLI with its stdout already closed by the reader, as `gymnasium ... | head -0`
+/// leaves it.
+#[cfg(all(unix, feature = "envs"))]
+fn gymnasium_into_closed_pipe(args: &[&str]) -> std::process::Output {
+    let (reader, writer) = std::io::pipe().expect("pipe");
+    drop(reader);
+    crate::gymnasium_command()
+        .args(args)
+        .stdout(writer)
+        .output()
+        .expect("failed to run gymnasium CLI")
+}
+
+#[test]
+#[cfg(all(unix, feature = "envs"))]
+fn a_closed_stdout_reader_is_not_a_failure() {
+    let listed = gymnasium_into_closed_pipe(&["list"]);
+    assert!(listed.status.success(), "stderr: {}", stderr(&listed));
+    assert!(
+        !stderr(&listed).contains("panicked"),
+        "stderr: {}",
+        stderr(&listed)
+    );
+}
+
+#[test]
+#[cfg(all(unix, feature = "envs", feature = "dataset"))]
+fn record_publishes_its_dataset_when_the_stdout_reader_is_gone() {
+    let path = temp_path("gymnasium-closed-stdout", "jsonl");
+    let output = gymnasium_into_closed_pipe(&[
+        "record",
+        "rs/classic_control/cart_pole",
+        path.to_str().unwrap(),
+        "--steps",
+        "2",
+        "--seed",
+        "4",
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let contents = std::fs::read_to_string(&path).unwrap();
+    assert!(contents.contains("\"type\":\"episode\""), "{contents}");
+    std::fs::remove_file(&path).unwrap();
+}

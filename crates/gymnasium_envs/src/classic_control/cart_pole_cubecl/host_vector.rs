@@ -38,7 +38,8 @@ fn host_step_postcondition_error(source: GymnasiumError) -> GymnasiumError {
     ))
 }
 
-/// Batched CartPole whose per-step physics runs as a `cubecl-cpu` MLIR kernel.
+/// Batched CartPole whose per-step physics runs as a CubeCL kernel (`cubecl-cpu` MLIR or the
+/// WGPU host provider).
 ///
 /// State is held host-side (one `CartPoleState` per worker); each `step` packs
 /// the live workers into device arrays, launches one kernel over all lanes, and
@@ -343,8 +344,9 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
             self.action_space.shape(),
         )?;
 
-        // Pack live state + action for every lane (done lanes carry their terminal
-        // state; their physics output is ignored in favour of a reset).
+        // Pack live state + action for every lane. A done lane's physics output is ignored in
+        // favour of a reset, so it steps from zeros like a never-reset lane: stepping its
+        // terminal state could overflow and fail the whole batch for a row nobody reads.
         for (worker_index, action) in actions.iter().enumerate() {
             if let Some(issue) = self.action_space.check(action).issue() {
                 return Err(GymnasiumError::SpaceError(issue.to_string()));
@@ -373,7 +375,9 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
             self.in_x_dot[worker_index] = 0.0;
             self.in_theta[worker_index] = 0.0;
             self.in_theta_dot[worker_index] = 0.0;
-            if let Some(state) = self.states[worker_index] {
+            if !self.done[worker_index]
+                && let Some(state) = self.states[worker_index]
+            {
                 self.in_x[worker_index] = state.x;
                 self.in_x_dot[worker_index] = state.x_dot;
                 self.in_theta[worker_index] = state.theta;

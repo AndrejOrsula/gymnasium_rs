@@ -209,7 +209,7 @@ mod tests {
         assert_eq!(buffer[(6, 8)].symbol(), "b");
         assert_eq!(buffer[(7, 8)].symbol(), " ");
         assert_eq!(buffer[(8, 8)].symbol(), " ");
-        println!(
+        outln!(
             "CAPTURE unicode_header\n{}END_CAPTURE",
             buffer_to_string(&buffer)
         );

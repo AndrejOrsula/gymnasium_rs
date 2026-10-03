@@ -20,20 +20,20 @@ pub(super) fn list_envs(aliases: bool, schemas: bool) -> CliResult<()> {
     let catalog = catalog()?;
 
     for id in catalog.ids() {
-        println!("{}", escape_terminal_text(id));
+        outln!("{}", escape_terminal_text(id));
         print_listed_schema(&catalog, id, schemas)?;
     }
 
     // Rows with no host implementation are listed too, marked, so `list` answers "what does this
     // crate ship" without ever implying that an unmarked row might fail to construct.
     for id in catalog.resident_only_ids() {
-        println!("{}", escape_terminal_text(&format!("{id} [resident-only]")));
+        outln!("{}", escape_terminal_text(&format!("{id} [resident-only]")));
         print_listed_schema(&catalog, id, schemas)?;
     }
 
     if aliases {
         for (alias, id) in catalog.aliases() {
-            println!("{}", escape_terminal_text(&format!("{alias} -> {id}")));
+            outln!("{}", escape_terminal_text(&format!("{alias} -> {id}")));
         }
     }
 
@@ -55,7 +55,7 @@ fn print_listed_schema(
     let descriptor = catalog.descriptor(id)?;
     let schema = descriptor.params_schema();
     for field in schema.fields() {
-        println!(
+        outln!(
             "{}",
             escape_terminal_text(&format!("  {}", params::dsl_line(field)))
         );
@@ -119,15 +119,15 @@ pub(super) fn check_env(
         AnyNativeFamilyEnv::Continuous(env) => check_typed_env(env, options)?,
     };
 
-    println!("env_id: {}", escape_terminal_text(descriptor.id()));
+    outln!("env_id: {}", escape_terminal_text(descriptor.id()));
     print_param_line(&descriptor.params_schema(), &param_overrides);
-    println!(
+    outln!(
         "check: {}",
         if report.is_ok() { "ok" } else { "issues-found" }
     );
-    println!("issues: {}", report.issues().len());
+    outln!("issues: {}", report.issues().len());
     for issue in report.issues() {
-        println!("issue: {}", escape_terminal_text(&issue.to_string()));
+        outln!("issue: {}", escape_terminal_text(&issue.to_string()));
     }
     Ok(())
 }
@@ -143,7 +143,7 @@ fn print_param_line(
     if overrides.is_empty() {
         return;
     }
-    println!(
+    outln!(
         "params: {}",
         escape_terminal_text(&params::summarize_overrides(schema, overrides))
     );

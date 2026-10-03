@@ -19,8 +19,8 @@ pub(super) fn watch_arrow_summary(path: &Path, limits: WatchLimits) -> CliResult
             )))
         },
     )?;
-    println!("watch mode: Arrow summary-only");
-    print!(
+    outln!("watch mode: Arrow summary-only");
+    out!(
         "{}",
         crate::formatting::format_arrow_summary(path, &summary)
     );

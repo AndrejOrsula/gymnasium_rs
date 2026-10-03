@@ -364,7 +364,7 @@ episodes and active-episode caps of 4,096 transitions/64 MiB logical bytes.
 The JSONL writer refuses, before writing the batch, any record its
 `with_limits` budget (the reader defaults unless widened) would refuse, so an
 episode within the recording caps but beyond the reader's per-record budget is
-an error at write time, not an unreadable file. `gymnasium_cli record` instead
+an error at write time, not an unreadable file. `gymnasium record` instead
 admits what its recording caps admit (it keeps only the transition and nesting
 depth bounds), so reading a large recording back needs matching `watch` limits.
 Explicit format selection does not disable limits. Materialized completed

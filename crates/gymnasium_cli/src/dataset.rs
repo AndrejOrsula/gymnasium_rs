@@ -10,7 +10,7 @@ pub(super) fn inspect_dataset(path: &Path) -> CliResult<()> {
             path.display()
         )))
     })?;
-    print!(
+    out!(
         "{}",
         crate::formatting::format_arrow_summary(path, &summary)
     );
