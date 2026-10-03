@@ -94,7 +94,7 @@ pub(super) use host::{DeviceRead, read_device_bytes_batch, read_device_values};
 #[cfg(all(test, feature = "cubecl-wgpu"))]
 pub(crate) use simulation::ResidentFailureStage;
 #[cfg(feature = "cubecl-wgpu")]
-pub(super) use simulation::{ResidentCore, check_resident_params, hash_draw};
+pub(super) use simulation::{ResidentCore, autoreset_flag_index, check_resident_params, hash_draw};
 
 #[cfg(feature = "cubecl-wgpu")]
 use cubecl::server::Handle;

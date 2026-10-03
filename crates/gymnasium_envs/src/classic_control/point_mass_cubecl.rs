@@ -52,8 +52,9 @@ impl super::resident::ResidentSceneEnv for WgpuResidentPointMass {
 use super::resident::ResidentFailureStage;
 use super::resident::family::{self, ResidentAction, ResidentFamily};
 use super::resident::{
-    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, catch_provider_panic,
-    check_resident_params, hash_draw, launch_dims, validate_buffer_bytes, validate_launch_elements,
+    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, autoreset_flag_index,
+    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_buffer_bytes,
+    validate_launch_elements,
 };
 
 /// Units per cube (mirrors the resident Pendulum block); bounds the cubecl thread count.
@@ -72,11 +73,12 @@ const _: () = assert!(super::point_mass::POINT_MASS_MAX_EPISODE_STEPS <= u32::MA
 /// (per-dimension thrust clip — `ax` to `[-1, 1]`, `ay` to `[-2, 2]` — drag-damped velocity
 /// clamped per component to `[-5, 5]`, position clamped to the `[-3, 3]²` arena with an
 /// inelastic per-component wall stop) + the dense reward `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step
-/// position and the RAW action; a lane whose `in_done` is set (it hit the 200-step cap last
+/// position and the RAW action; a lane whose autoreset flag is set (it hit the 200-step cap last
 /// step) is RESET instead — fresh `‖p‖` in the lane's reset-radius range (by default
 /// `[1.5, 2.5)`), angle `∈ [-π, π)`, `v = 0` drawn
-/// on-device, `reward = 0`, `first = 1`, per-lane `episode` (counter slot 0) advanced +
-/// `step_count` (slot 1) zeroed.
+/// on-device, `reward = 0`, per-lane `episode` (counter slot 0) advanced + `step_count` (slot 1)
+/// zeroed. The flags follow the counters in `counters` and each step stores the value it writes
+/// to `out_terminated`.
 /// The action buffer is `[N, 2]` lane-major: lane `i`'s thrust dims at `in_action[i*2 + k]` —
 /// the ACT_DIM > 1 indexing this env exists to exercise.
 #[cube(launch)]
@@ -90,14 +92,12 @@ const _: () = assert!(super::point_mass::POINT_MASS_MAX_EPISODE_STEPS <= u32::MA
 fn point_mass_autoreset_step(
     in_state: &Array<f32>,
     in_action: &Array<f32>,
-    in_done: &Array<u32>,
-    seed: &Array<u32>,
+    seed: u32,
     counters: &mut Array<u32>,
     params: &Array<f32>,
     out_state: &mut Array<f32>,
     out_terminated: &mut Array<u32>,
     out_reward: &mut Array<f32>,
-    out_first: &mut Array<u32>,
 ) {
     // `in_state`/`out_state` are packed `[N, 4]` lane-major (lane `i`'s dims at
     // `state[i*4 + d]`, d = 0:x, 1:y, 2:vx, 3:vy). `in_action` is `[N, 2]` lane-major, so the
@@ -110,11 +110,12 @@ fn point_mass_autoreset_step(
         // indices are the ones `point_mass_params` publishes; the host test pins them against
         // the schema.
         let p = idx * POINT_MASS_PARAM_COUNT;
-        if in_done[idx] == 1u32 {
+        let flag = autoreset_flag_index(idx, out_reward.len(), 2);
+        if counters[flag] == 1u32 {
             // RESET PATH: draw a fresh init state on-device — radius in the outer ring, angle in
             // [-π, π), zero velocity.
             let ep = counters[idx * 2];
-            let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
+            let base = seed ^ (lane * 2654435761u32) ^ (ep * 40503u32);
             let radius_low = params[p + param_layout::IDX_RESET_RADIUS_LOW];
             let radius = hash_draw(
                 base ^ 1u32,
@@ -128,7 +129,7 @@ fn point_mass_autoreset_step(
             out_state[idx * 4 + 3] = 0.0f32;
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
-            out_first[idx] = 1u32;
+            counters[flag] = 0u32;
             counters[idx * 2] = ep + 1u32;
             counters[idx * 2 + 1] = 0u32;
         } else {
@@ -201,9 +202,10 @@ fn point_mass_autoreset_step(
             out_state[idx * 4 + 1] = ny;
             out_state[idx * 4 + 2] = nvx;
             out_state[idx * 4 + 3] = nvy;
-            out_terminated[idx] = select(sc >= PM_STEP_CAP, 1u32, 0u32);
+            let ended = select(sc >= PM_STEP_CAP, 1u32, 0u32);
+            out_terminated[idx] = ended;
             out_reward[idx] = reward;
-            out_first[idx] = 0u32;
+            counters[flag] = ended;
             counters[idx * 2 + 1] = sc;
         }
     }
@@ -376,14 +378,12 @@ impl WgpuResidentPointMass {
                     ArrayArg::from_raw_parts(b.in_state.clone(), n * 4),
                     // `[N, 2]` action extent: N·ACT_DIM elements, lane-major.
                     ArrayArg::from_raw_parts(action_h, n * 2),
-                    ArrayArg::from_raw_parts(b.in_done.clone(), n),
-                    ArrayArg::from_raw_parts(b.seed.clone(), 1),
-                    ArrayArg::from_raw_parts(b.counters.clone(), n * 2),
+                    b.seed,
+                    ArrayArg::from_raw_parts(b.counters.clone(), b.counter_len),
                     ArrayArg::from_raw_parts(b.params.clone(), n * POINT_MASS_PARAM_COUNT),
                     ArrayArg::from_raw_parts(b.out_state.clone(), n * 4),
                     ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
                     ArrayArg::from_raw_parts(b.out_reward.clone(), n),
-                    ArrayArg::from_raw_parts(b.out_first.clone(), n),
                 );
             })?;
 

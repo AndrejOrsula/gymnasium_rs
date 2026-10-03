@@ -6,7 +6,7 @@ use cubecl::prelude::*;
 use super::super::cart_pole_params as param_layout;
 use super::super::cart_pole_params::CART_POLE_PARAM_COUNT;
 #[cfg(feature = "cubecl-wgpu")]
-use super::super::resident::hash_draw;
+use super::super::resident::{autoreset_flag_index, hash_draw};
 
 /// Units per cube. cubecl-cpu maps one OS thread per unit, so a fixed block
 /// bounds the thread count regardless of `num_envs`; <=1024 keeps it valid on
@@ -119,11 +119,13 @@ pub(super) fn cartpole_step_kernel_f32(
 }
 
 /// Fully on-device CartPole step WITH NextStep autoreset (the resident collector's core).
-/// Live lanes step physics + termination + reward; a lane whose `in_done` is set (it
+/// Live lanes step physics + termination + reward; a lane whose autoreset flag is set (it
 /// terminated last step) is RESET instead — fresh init drawn on-device via the shared
-/// `resident::hash_draw` keyed on `(seed, lane, episode)`, `reward = 0`, `first = 1`,
-/// per-lane `episode` counter (the single counter slot this kernel declares) advanced. `in_done` is the prior step's `out_terminated` device
-/// handle, so a K-step rollout resets terminated lanes with ZERO host sync. See
+/// `resident::hash_draw` keyed on `(seed, lane, episode)`, `reward = 0`, per-lane `episode`
+/// counter (the single counter slot this kernel declares) advanced. The flags follow the
+/// counters in `counters` (see `resident::autoreset_flag_index`) and each step stores the value
+/// it writes to `out_terminated`, so a K-step rollout resets terminated lanes with ZERO host sync.
+/// The step's `first` signal is the flag buffer it consumed (see `resident::StepBuffers`). See
 /// [`super::WgpuResidentCartPole`].
 #[cfg(feature = "cubecl-wgpu")]
 #[cube(launch)]
@@ -131,14 +133,12 @@ pub(super) fn cartpole_step_kernel_f32(
 pub(super) fn cartpole_autoreset_step(
     in_state: &Array<f32>,
     in_action: &Array<u32>,
-    in_done: &Array<u32>,
-    seed: &Array<u32>,
+    seed: u32,
     counters: &mut Array<u32>,
     params: &Array<f32>,
     out_state: &mut Array<f32>,
     out_terminated: &mut Array<u32>,
     out_reward: &mut Array<f32>,
-    out_first: &mut Array<u32>,
 ) {
     // `in_state`/`out_state` are packed `[N, 4]` lane-major (lane `i`'s dims at
     // `state[i*4 + d]`, d = 0:x, 1:x_dot, 2:theta, 3:theta_dot). `in_action` is `[N]`,
@@ -149,9 +149,10 @@ pub(super) fn cartpole_autoreset_step(
         // Per-lane parameters, one flat row of CART_POLE_PARAM_COUNT slots per lane. The indices
         // are the ones `cart_pole_params` publishes; the host test pins them against the schema.
         let p = idx * CART_POLE_PARAM_COUNT;
-        if in_done[idx] == 1u32 {
+        let flag = autoreset_flag_index(idx, out_reward.len(), 1);
+        if counters[flag] == 1u32 {
             let ep = counters[idx];
-            let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
+            let base = seed ^ (lane * 2654435761u32) ^ (ep * 40503u32);
             let reset_low = params[p + param_layout::IDX_RESET_LOW];
             let reset_span = params[p + param_layout::IDX_RESET_HIGH] - reset_low;
             out_state[idx * 4] = hash_draw(base ^ 1u32, reset_low, reset_span);
@@ -160,7 +161,7 @@ pub(super) fn cartpole_autoreset_step(
             out_state[idx * 4 + 3] = hash_draw(base ^ 4u32, reset_low, reset_span);
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
-            out_first[idx] = 1u32;
+            counters[flag] = 0u32;
             counters[idx] = ep + 1u32;
         } else {
             let gravity = params[p + param_layout::IDX_GRAVITY];
@@ -205,7 +206,7 @@ pub(super) fn cartpole_autoreset_step(
             );
             let terminal_reward = select(terminated == 1u32, 0.0f32 - 1.0f32, 0.0f32);
             out_reward[idx] = select(sutton_barto_reward == 1u32, terminal_reward, 1.0f32);
-            out_first[idx] = 0u32;
+            counters[flag] = terminated;
         }
     }
 }

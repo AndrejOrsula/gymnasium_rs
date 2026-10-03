@@ -1,0 +1,129 @@
+//! Every resident pipeline fits WebGPU's default storage-buffer budget.
+//!
+//! WebGPU guarantees 8 storage buffers per shader stage (`maxStorageBuffersPerShaderStage`);
+//! an adapter may expose more, but a pipeline that needs more cannot be created on one that does
+//! not. CubeCL binds each kernel array as a storage buffer and adds a read-only storage buffer for
+//! its scalars and array metadata, so the count is only visible in the compiled shader. This test
+//! routes CubeCL's compilation log to a file, drives every resident family through construction,
+//! reset, checked steps, observation packing and rendering, and counts the storage bindings of
+//! every compiled kernel.
+#![cfg(feature = "cubecl-wgpu")]
+
+use std::collections::BTreeMap;
+
+use cubecl::config::compilation::CompilationLogLevel;
+use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
+use gymnasium_envs::{
+    ResidentContinuousEnv, ResidentPixelEnv, WgpuResidentCartPole, WgpuResidentFlappy,
+    WgpuResidentMountainCarContinuous, WgpuResidentPendulum, WgpuResidentPointMass,
+};
+
+/// WebGPU's default `maxStorageBuffersPerShaderStage`.
+const WEBGPU_DEFAULT_STORAGE_BUFFERS: usize = 8;
+
+/// Kernels the families below must compile; a missing name means the drive did not reach it, so
+/// its budget went unchecked.
+const EXPECTED_KERNELS: &[&str] = &[
+    "cartpole_autoreset_step",
+    "flappy_autoreset_step",
+    "pendulum_autoreset_step",
+    "mcc_autoreset_step",
+    "point_mass_autoreset_step",
+    "classify_and_pack_mcc",
+    "pack_obs_pendulum",
+    "pack_obs_mcc",
+    "pack_obs_point_mass",
+    "render_pixels",
+    "render_flappy",
+    "validate_u32_action_values",
+    "validate_f32_action_values",
+];
+
+const LANES: usize = 3;
+const STEPS: usize = 4;
+
+fn drive_pixel<E: ResidentPixelEnv>() {
+    let mut env = E::new(LANES, 7);
+    env.reset_env();
+    for _ in 0..STEPS {
+        env.step_host_actions(&[0; LANES])
+            .expect("valid resident step");
+    }
+    env.render_packed_buffer().expect("resident render");
+}
+
+fn drive_continuous<E: ResidentContinuousEnv>() {
+    let mut env = E::new(LANES, 7);
+    env.reset();
+    for _ in 0..STEPS {
+        env.step_host_actions(&vec![0.0; LANES * E::ACT_DIM])
+            .expect("valid resident step");
+    }
+    env.obs_packed_buffer().expect("resident observations");
+}
+
+/// Storage bindings per compiled kernel, keyed by the WGSL entry point's name.
+fn storage_bindings(log: &str) -> BTreeMap<String, usize> {
+    let mut counts = BTreeMap::new();
+    for block in log.split("[START_KERNEL_COMPILATION]").skip(1) {
+        let source = block
+            .split("[END_KERNEL_COMPILATION]")
+            .next()
+            .and_then(|block| block.split_once("\nsource:"))
+            .map(|(_, source)| source)
+            .expect("a logged kernel carries its source");
+        let name = source
+            .split("@compute")
+            .nth(1)
+            .and_then(|entry| entry.split_once("fn "))
+            .and_then(|(_, rest)| rest.split_once('('))
+            .map(|(name, _)| name.trim().to_owned())
+            .expect("the logged source is WGSL with a compute entry point");
+        let bindings = source.matches("var<storage").count();
+        let previous = counts.insert(name.clone(), bindings);
+        assert!(
+            previous.is_none_or(|previous| previous == bindings),
+            "{name} compiled with {previous:?} and {bindings} storage bindings"
+        );
+    }
+    counts
+}
+
+#[test]
+fn every_resident_pipeline_fits_the_default_webgpu_storage_buffer_budget() {
+    let log_path = std::env::temp_dir().join(format!(
+        "gymnasium-resident-bindings-{}.log",
+        std::process::id()
+    ));
+    let mut config = CubeClRuntimeConfig::default();
+    config.compilation.logger.file = Some(log_path.clone());
+    config.compilation.logger.append = false;
+    config.compilation.logger.level = CompilationLogLevel::Full;
+    // The only CubeCL use in this binary follows, so this is the first configuration read.
+    CubeClRuntimeConfig::set(config);
+
+    drive_pixel::<WgpuResidentCartPole>();
+    drive_pixel::<WgpuResidentFlappy>();
+    drive_continuous::<WgpuResidentPendulum>();
+    drive_continuous::<WgpuResidentMountainCarContinuous>();
+    drive_continuous::<WgpuResidentPointMass>();
+
+    let log = std::fs::read_to_string(&log_path).expect("CubeCL compilation log");
+    std::fs::remove_file(&log_path).expect("remove the compilation log");
+    let counts = storage_bindings(&log);
+    for kernel in EXPECTED_KERNELS {
+        assert!(
+            counts.contains_key(*kernel),
+            "{kernel} was never compiled; compiled kernels: {counts:?}"
+        );
+    }
+    let over: Vec<_> = counts
+        .iter()
+        .filter(|(_, bindings)| **bindings > WEBGPU_DEFAULT_STORAGE_BUFFERS)
+        .collect();
+    assert!(
+        over.is_empty(),
+        "kernels over WebGPU's default {WEBGPU_DEFAULT_STORAGE_BUFFERS} storage buffers per \
+         stage: {over:?}"
+    );
+}

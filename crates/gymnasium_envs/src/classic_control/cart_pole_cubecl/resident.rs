@@ -313,8 +313,8 @@ impl WgpuResidentCartPole {
     /// handle comes straight from an on-device policy, never via the host. The shared plumbing
     /// (output-buffer alloc, grid dimensioning, state+done commit, `DeviceStep` assembly) lives in
     /// [`ResidentCore::step`]; only this kernel call stays here. The ONE packed `[N, OBS_DIM]`
-    /// lane-major output buffer keeps the kernel at 10 arrays (11 storage bindings with CubeCL's
-    /// metadata buffer; see `ResidentCore::counters`),
+    /// lane-major output buffer keeps the kernel at 7 arrays (8 storage bindings with CubeCL's
+    /// metadata buffer, WebGPU's default limit; see `StepBuffers`),
     /// and it is tiled across a `CubeCount` grid within the constructor's checked extent/index
     /// limits. The kernel guards `ABSOLUTE_POS < in_action.len()`.
     fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep> {
@@ -328,14 +328,12 @@ impl WgpuResidentCartPole {
                     dim,
                     ArrayArg::from_raw_parts(b.in_state.clone(), n * Self::OBS_DIM),
                     ArrayArg::from_raw_parts(action_h, n),
-                    ArrayArg::from_raw_parts(b.in_done.clone(), n),
-                    ArrayArg::from_raw_parts(b.seed.clone(), 1),
-                    ArrayArg::from_raw_parts(b.counters.clone(), n),
+                    b.seed,
+                    ArrayArg::from_raw_parts(b.counters.clone(), b.counter_len),
                     ArrayArg::from_raw_parts(b.params.clone(), n * CART_POLE_PARAM_COUNT),
                     ArrayArg::from_raw_parts(b.out_state.clone(), n * Self::OBS_DIM),
                     ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
                     ArrayArg::from_raw_parts(b.out_reward.clone(), n),
-                    ArrayArg::from_raw_parts(b.out_first.clone(), n),
                 );
             })?;
         #[cfg(test)]

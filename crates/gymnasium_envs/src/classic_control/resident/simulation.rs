@@ -41,25 +41,34 @@ pub(crate) fn hash_draw(counter: u32, lo: f32, span: f32) -> f32 {
 }
 
 /// The device buffers one on-device autoreset step reads and writes, handed to an env's launch
-/// closure by [`ResidentCore::step`]. The four `in_*` handles are clones of the resident state the
-/// core holds; the four `out_*` handles are the fresh per-step outputs the core allocates and then
-/// commits (`out_state`→state, `out_terminated`→done). An env's closure passes these to its own
-/// `#[cube(launch)]` kernel alongside the env-specific extras it owns (the action handle, the
-/// continuous envs' per-lane `step_count`, Flappy's `pipe_serial`), so ONLY the kernel call and
-/// those extras stay per-env; the buffer alloc / grid dimensioning / state commit / [`DeviceStep`]
-/// assembly are shared.
+/// closure by [`ResidentCore::step`]. The three `in` handles are clones of the resident state the
+/// core holds; the three `out_*` handles are the fresh per-step outputs the core allocates and
+/// then commits (`out_state`→state, `out_terminated`→done). An env's closure passes these to its
+/// own `#[cube(launch)]` kernel alongside the action handle, so ONLY the kernel call stays
+/// per-env; the buffer alloc / grid dimensioning / state commit / [`DeviceStep`] assembly are
+/// shared.
+///
+/// # Binding budget
+///
+/// A step kernel binds the action, these six arrays, and CubeCL's read-only metadata buffer: 8
+/// storage buffers per shader stage, WebGPU's default limit. Three choices keep it there. The
+/// seed is a kernel scalar, which CubeCL carries in the metadata buffer. The autoreset flag a
+/// step reads lives in [`Self::counters`] (see [`autoreset_flag_index()`]) rather than in its own
+/// binding; the kernel writes it in place with the same value it writes to `out_terminated`.
+/// And the step's `first` signal is the previous step's `done` buffer, which holds exactly the
+/// flags the reset branch keys on, so the kernel writes no `first` output.
 pub(crate) struct StepBuffers {
     /// `[N·state_dim]` packed lane-major current state (clone of [`ResidentCore::state`]).
     pub in_state: Handle,
-    /// `[N]` prior-step termination flags driving this step's autoreset (clone of `done`).
-    pub in_done: Handle,
-    /// `[1]` RNG seed (clone of `seed_handle`).
-    pub seed: Handle,
-    /// `[N · counter_slots]` per-lane `u32` counters, lane-major, advanced in place by the
-    /// kernel (clone of [`ResidentCore::counters`]). Slot 0 is always the episode counter; an
-    /// environment that needs a second per-lane counter takes slot 1 and declares
-    /// `counter_slots = 2` at construction.
+    /// RNG seed feeding the in-kernel reset draws (the folded construction seed).
+    pub seed: u32,
+    /// `[N · counter_slots]` per-lane `u32` counters, lane-major, followed by the `[N]` autoreset
+    /// flags, all advanced in place by the kernel (clone of [`ResidentCore::counters`]). Slot 0
+    /// is always the episode counter; an environment that needs a second per-lane counter takes
+    /// slot 1 and declares `counter_slots = 2` at construction.
     pub counters: Handle,
+    /// Element count of [`Self::counters`], `N · (counter_slots + 1)`.
+    pub counter_len: usize,
     /// `[N · param_count]` per-lane `f32` parameters, lane-major (clone of
     /// [`ResidentCore::params`]). Read by kernels as `params[lane * param_count + k]`, with the
     /// `k` indices owned by the environment's params module.
@@ -70,8 +79,26 @@ pub(crate) struct StepBuffers {
     pub out_terminated: Handle,
     /// `[N]` this step's reward.
     pub out_reward: Handle,
-    /// `[N]` this step's episode-start (`first`) flags.
-    pub out_first: Handle,
+}
+
+/// Index of `lane`'s autoreset flag in a counter buffer of `num_envs` lanes with
+/// `counter_slots` counters each: the flags follow every lane's counters, one per lane. A step
+/// kernel resets a lane whose flag is 1 and then stores the lane's new termination flag there.
+#[cube]
+pub(crate) fn autoreset_flag_index(lane: usize, num_envs: usize, counter_slots: usize) -> usize {
+    num_envs * counter_slots + lane
+}
+
+/// A fresh counter buffer for `num_envs` lanes: every counter 0 and every autoreset flag 1, so
+/// the next step starts every lane's first episode.
+fn fresh_counters(
+    client: &ComputeClient<WgpuRuntime>,
+    num_envs: usize,
+    counter_slots: usize,
+) -> Handle {
+    let mut values = vec![0u32; num_envs * counter_slots];
+    values.resize(num_envs * (counter_slots + 1), 1);
+    client.create_from_slice(u32::as_bytes(&values))
 }
 
 /// Failure points used by the resident disposition tests. The hook is deliberately owned by the
@@ -211,18 +238,18 @@ pub(crate) struct ResidentCore {
     /// Packed `[N·state_dim]` lane-major resident state (reassigned to each step's fresh output).
     pub state: Handle,
     /// `[N]` autoreset flags: a set lane resets next step. Starts all-1s so the first step inits.
+    /// The kernels read the same flags from the block [`Self::counters`] ends with; this buffer
+    /// is the next transition's `first` signal and the step's published termination flags.
     pub done: Handle,
     /// Immutable `[N]` all-zero flags used for transition signals an environment cannot emit.
     zero_flags: Handle,
-    /// `[N · counter_slots]` per-lane `u32` counters, lane-major. Slot 0 is the episode counter
-    /// that drives the reset PRNG; slot 1, when present, is the environment's second counter
-    /// (`step_count` for the continuous envs, `pipe_serial` for Flappy).
+    /// `[N · counter_slots]` per-lane `u32` counters, lane-major, then the `[N]` autoreset flags
+    /// (see [`autoreset_flag_index()`]). Slot 0 is the episode counter that drives the reset PRNG;
+    /// slot 1, when present, is the environment's second counter (`step_count` for the
+    /// continuous envs, `pipe_serial` for Flappy).
     ///
-    /// The two counters share one buffer to free the slot the per-lane parameter buffer needs.
-    /// Every resident step kernel binds 10 arrays, and CubeCL adds a read-only metadata (`info`)
-    /// binding, so each step pipeline needs 11 storage buffers per shader stage (counted in the
-    /// compiled WGSL). CubeCL requests the adapter's own limits, so an adapter exposing fewer
-    /// (WebGPU's default is 8) cannot create these pipelines.
+    /// The counters and flags share one buffer to keep every step pipeline within WebGPU's
+    /// default 8 storage buffers per shader stage (see [`StepBuffers`]).
     pub counters: Handle,
     /// Number of `u32` counter slots each lane owns: 1 (episode only) or 2.
     counter_slots: usize,
@@ -235,8 +262,8 @@ pub(crate) struct ResidentCore {
     /// uploading the whole buffer. Keeping the mirror means that upload needs no device read
     /// first, so a per-lane write costs one allocation and no synchronisation.
     host_params: Vec<f32>,
-    /// `[1]` RNG seed feeding the in-kernel murmur3 reset draws.
-    pub seed_handle: Handle,
+    /// RNG seed feeding the in-kernel murmur3 reset draws, passed to each step as a scalar.
+    pub seed: u32,
     /// Per-environment validation scratch and immutable continuous bounds. The checked action
     /// door reuses these handles on every call; it never allocates or uploads validation data in
     /// the hot path.
@@ -302,7 +329,7 @@ impl ResidentCore {
             core::mem::size_of::<f32>(),
             "resident parameters",
         )?;
-        let counter_elements = validate_launch_elements(num_envs, counter_slots, "counters")?;
+        let counter_elements = validate_launch_elements(num_envs, counter_slots + 1, "counters")?;
         validate_buffer_bytes(
             counter_elements,
             core::mem::size_of::<u32>(),
@@ -351,11 +378,11 @@ impl ResidentCore {
                     state: client.create_from_slice(&zeros_state),
                     done: fresh_u32_flag_buffer(&client, num_envs, 1),
                     zero_flags: fresh_u32_flag_buffer(&client, num_envs, 0),
-                    counters: fresh_u32_flag_buffer(&client, counter_elements, 0),
+                    counters: fresh_counters(&client, num_envs, counter_slots),
                     counter_slots,
                     params: client.create_from_slice(f32::as_bytes(&tiled_params)),
                     host_params: tiled_params,
-                    seed_handle: client.create_from_slice(u32::as_bytes(&[fold_seed(seed)])),
+                    seed: fold_seed(seed),
                     action_validation,
                     device,
                     stream,
@@ -562,8 +589,8 @@ impl ResidentCore {
         Ok(step)
     }
 
-    /// Reset the shared autoreset flags for an all-lanes reset: `done` all-1s (so the next launch
-    /// autoresets every lane) and every counter slot all-0s. Flag-buffer replacement is a synchronous
+    /// Reset the shared autoreset flags for an all-lanes reset: `done` and the counter buffer's
+    /// flag block all-1s (so the next launch autoresets every lane) and every counter slot all-0s. Flag-buffer replacement is a synchronous
     /// provider boundary: a provider error or recoverable panic is classified as
     /// `ProviderUnknown` and gates the environment because CubeCL exposes no rollback proof.
     /// The caller then launches one zero-action step (its own kernel) to draw on-device init
@@ -577,7 +604,7 @@ impl ResidentCore {
         let result = catch_provider_panic("resident reset flag allocation", || {
             let client = self.client();
             let done = fresh_u32_flag_buffer(&client, self.num_envs, 1);
-            let counters = fresh_u32_flag_buffer(&client, self.num_envs * self.counter_slots, 0);
+            let counters = fresh_counters(&client, self.num_envs, self.counter_slots);
             #[cfg(test)]
             if matches!(failure, Some(ResidentFailureStage::ResetProvider)) {
                 return Err(injected_failure(ResidentFailureStage::ResetProvider));
@@ -766,18 +793,30 @@ impl ResidentCore {
         self.param_mirror_clones
     }
 
+    /// Put every lane mid-episode for an engineered-state test: `lane_counters` (lane-major,
+    /// `counter_slots` per lane) replace the counters and every autoreset flag is cleared, so the
+    /// next step advances the state the test installed instead of resetting it.
+    #[cfg(test)]
+    pub(crate) fn engineer_mid_episode(&mut self, lane_counters: &[u32]) {
+        assert_eq!(lane_counters.len(), self.num_envs * self.counter_slots);
+        let client = self.client();
+        let mut values = lane_counters.to_vec();
+        values.resize(self.num_envs * (self.counter_slots + 1), 0);
+        self.counters = client.create_from_slice(u32::as_bytes(&values));
+        self.done = fresh_u32_flag_buffer(&client, self.num_envs, 0);
+    }
+
     /// Clone the immutable `[N]` all-zero transition signal.
     pub fn zero_flags(&self) -> Handle {
         self.zero_flags.clone()
     }
 
-    /// Run one on-device autoreset step. Allocates this step's four output buffers (`[N·state_dim]`
-    /// state + `[N]` terminated/reward/first, in that order), computes the tiled launch grid at
+    /// Run one on-device autoreset step. Allocates this step's three output buffers (`[N·state_dim]`
+    /// state + `[N]` terminated/reward, in that order), computes the tiled launch grid at
     /// `block` units per cube, hands the input+output handles to `launch` (which calls the env's own
     /// kernel with its action/step_count extras), then commits the fresh state (`out_state`→`state`,
-    /// `out_terminated`→`done`) and returns this transition's [`DeviceStep`]. The alloc order, grid
-    /// dimensioning and commit are identical to the per-env code they replace, so trajectories stay
-    /// byte-exact.
+    /// `out_terminated`→`done`) and returns this transition's [`DeviceStep`], whose `first` signal
+    /// is the `done` buffer the step consumed (see [`StepBuffers`]).
     pub fn step<F>(&mut self, block: u32, launch: F) -> GymnasiumResult<DeviceStep>
     where
         F: FnOnce(&ComputeClient<WgpuRuntime>, CubeCount, CubeDim, &StepBuffers),
@@ -798,18 +837,16 @@ impl ResidentCore {
             let out_state = client.empty(n * self.state_dim * core::mem::size_of::<f32>());
             let out_terminated = client.empty(n * core::mem::size_of::<u32>());
             let out_reward = client.empty(n * core::mem::size_of::<f32>());
-            let out_first = client.empty(n * core::mem::size_of::<u32>());
             let (cubes, dim) = launch_dims(n as u32, block);
             let buffers = StepBuffers {
                 in_state: self.state.clone(),
-                in_done: self.done.clone(),
-                seed: self.seed_handle.clone(),
+                seed: self.seed,
                 counters: self.counters.clone(),
+                counter_len: n * (self.counter_slots + 1),
                 params: self.params.clone(),
                 out_state: out_state.clone(),
                 out_terminated: out_terminated.clone(),
                 out_reward: out_reward.clone(),
-                out_first: out_first.clone(),
             };
             launch(&client, cubes, dim, &buffers);
             #[cfg(test)]
@@ -820,9 +857,9 @@ impl ResidentCore {
             if matches!(failure, Some(ResidentFailureStage::ProviderPanic)) {
                 panic!("resident provider failure injection");
             }
-            Ok((out_state, out_terminated, out_reward, out_first))
+            Ok((out_state, out_terminated, out_reward))
         });
-        let (out_state, out_terminated, out_reward, out_first) = match outputs {
+        let (out_state, out_terminated, out_reward) = match outputs {
             Ok(outputs) => outputs,
             Err(source) => {
                 return Err(self.provider_failure(EnvironmentOperation::Step, source));
@@ -831,13 +868,15 @@ impl ResidentCore {
         // Resident: the packed output becomes the next step's state; `done` = this step's
         // terminated. A fresh `out_state` is allocated each launch, so a handle returned to a
         // consumer (e.g. `obs_packed_buffer`'s copy source) is never mutated in place afterwards.
+        // The consumed `done` becomes this transition's `first`: the kernel reset exactly the
+        // lanes it flags. No kernel writes a `done` buffer after the step that produced it.
         self.state = out_state;
-        self.done = out_terminated.clone();
+        let first = std::mem::replace(&mut self.done, out_terminated.clone());
         let step = DeviceStep::from_signals(
             out_reward,
             out_terminated,
             self.zero_flags(),
-            out_first,
+            first,
             n,
             self.device.clone(),
         );

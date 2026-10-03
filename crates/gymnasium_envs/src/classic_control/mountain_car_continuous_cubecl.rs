@@ -53,8 +53,9 @@ impl super::resident::ResidentSceneEnv for WgpuResidentMountainCarContinuous {
 use super::resident::ResidentFailureStage;
 use super::resident::family::{self, ResidentAction, ResidentFamily};
 use super::resident::{
-    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, catch_provider_panic,
-    check_resident_params, hash_draw, launch_dims, validate_buffer_bytes, validate_launch_elements,
+    ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, autoreset_flag_index,
+    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_buffer_bytes,
+    validate_launch_elements,
 };
 
 /// Units per cube (mirrors the resident Pendulum block); bounds the cubecl thread count.
@@ -73,24 +74,23 @@ const _: () = assert!(
 /// Fully on-device continuous MountainCar step WITH autoreset. A live lane steps the physics (force
 /// clipped to `[-1, 1]`, velocity clamped to `[-0.07, 0.07]`, position clamped to `[-1.2, 0.6]` with
 /// the left-wall inelastic stop) + the reward (`+100` on a goal terminal, always minus `0.1·a²` on
-/// the RAW action); a lane whose `in_done` is set (it terminated / hit the step cap last step) is
-/// RESET instead — fresh `position` in the lane's `[reset_low, reset_high)` (by default
-/// `[-0.6, -0.4)`), `velocity = 0` drawn on-device, `reward = 0`,
-/// `first = 1`, per-lane `episode` (counter slot 0) advanced + `step_count` (slot 1) zeroed. `in_done` is the prior step's
-/// `out_terminated`, so a K-step rollout resets ended lanes with ZERO host sync.
+/// the RAW action); a lane whose autoreset flag is set (it terminated / hit the step cap last
+/// step) is RESET instead — fresh `position` in the lane's `[reset_low, reset_high)` (by default
+/// `[-0.6, -0.4)`), `velocity = 0` drawn on-device, `reward = 0`, per-lane `episode` (counter
+/// slot 0) advanced + `step_count` (slot 1) zeroed. The flags follow the counters in `counters`
+/// and each step stores the value it writes to `out_terminated`, so a K-step rollout resets ended
+/// lanes with ZERO host sync.
 #[cube(launch)]
 #[allow(clippy::too_many_arguments)]
 fn mcc_autoreset_step(
     in_state: &Array<f32>,
     in_action: &Array<f32>,
-    in_done: &Array<u32>,
-    seed: &Array<u32>,
+    seed: u32,
     counters: &mut Array<u32>,
     params: &Array<f32>,
     out_state: &mut Array<f32>,
     out_terminated: &mut Array<u32>,
     out_reward: &mut Array<f32>,
-    out_first: &mut Array<u32>,
 ) {
     // `in_state`/`out_state` are packed `[N, 2]` lane-major (lane `i`'s dims at
     // `state[i*2 + d]`, d = 0:position, 1:velocity). `in_action` is `[N]`, so its len is N —
@@ -102,11 +102,12 @@ fn mcc_autoreset_step(
         // lane. The indices are the ones `mountain_car_continuous_params` publishes; the host
         // test pins them against the schema.
         let p = idx * MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT;
-        if in_done[idx] == 1u32 {
+        let flag = autoreset_flag_index(idx, out_reward.len(), 2);
+        if counters[flag] == 1u32 {
             // RESET PATH: draw a fresh init state on-device (position in the reset range,
             // velocity 0).
             let ep = counters[idx * 2];
-            let base = seed[0] ^ (lane * 2654435761u32) ^ (ep * 40503u32);
+            let base = seed ^ (lane * 2654435761u32) ^ (ep * 40503u32);
             let reset_low = params[p + param_layout::IDX_RESET_LOW];
             out_state[idx * 2] = hash_draw(
                 base ^ 1u32,
@@ -116,7 +117,7 @@ fn mcc_autoreset_step(
             out_state[idx * 2 + 1] = 0.0f32;
             out_terminated[idx] = 0u32;
             out_reward[idx] = 0.0f32;
-            out_first[idx] = 1u32;
+            counters[flag] = 0u32;
             counters[idx * 2] = ep + 1u32;
             counters[idx * 2 + 1] = 0u32;
         } else {
@@ -178,7 +179,7 @@ fn mcc_autoreset_step(
             out_state[idx * 2 + 1] = newvel;
             out_terminated[idx] = done;
             out_reward[idx] = reward;
-            out_first[idx] = 0u32;
+            counters[flag] = done;
             counters[idx * 2 + 1] = sc;
         }
     }
@@ -202,7 +203,7 @@ fn pack_obs_mcc(state: &Array<f32>, out: &mut Array<f32>) {
 
 /// Split the autoreset kernel's internal `done = goal || cap` signal into Gymnasium's public
 /// terminated/truncated channels, and pack the post-step observation, without adding storage
-/// buffers to that kernel, which already binds 10 arrays plus CubeCL's metadata buffer. The
+/// buffers to that kernel, which already binds 7 arrays plus CubeCL's metadata buffer. The
 /// post-step state identifies a goal and the retained step counter identifies the cap. A goal on
 /// the capped step reports both, matching Gymnasium's TimeLimit, which sets `truncated` at the
 /// budget whatever the inner environment reported.
@@ -394,10 +395,10 @@ impl WgpuResidentMountainCarContinuous {
     fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep> {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
-        // step-cap counter now shares the core's merged `[N, 2]` counter buffer, which with the
-        // ONE packed `[N, 2]` lane-major output buffer keeps the kernel at 10 arrays, including the
-        // per-lane parameter buffer; CubeCL adds its read-only metadata binding, so the pipeline
-        // needs 11 storage buffers per stage (see `ResidentCore::counters`).
+        // step-cap counter shares the core's merged counter buffer, which with the ONE packed
+        // `[N, 2]` lane-major output buffer keeps the kernel at 7 arrays, including the per-lane
+        // parameter buffer; CubeCL adds its read-only metadata binding, so the pipeline needs 8
+        // storage buffers per stage, WebGPU's default limit (see `StepBuffers`).
         let n = self.core.num_envs;
         let step = self
             .core
@@ -408,9 +409,8 @@ impl WgpuResidentMountainCarContinuous {
                     dim,
                     ArrayArg::from_raw_parts(b.in_state.clone(), n * 2),
                     ArrayArg::from_raw_parts(action_h, n),
-                    ArrayArg::from_raw_parts(b.in_done.clone(), n),
-                    ArrayArg::from_raw_parts(b.seed.clone(), 1),
-                    ArrayArg::from_raw_parts(b.counters.clone(), n * 2),
+                    b.seed,
+                    ArrayArg::from_raw_parts(b.counters.clone(), b.counter_len),
                     ArrayArg::from_raw_parts(
                         b.params.clone(),
                         n * MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT,
@@ -418,7 +418,6 @@ impl WgpuResidentMountainCarContinuous {
                     ArrayArg::from_raw_parts(b.out_state.clone(), n * 2),
                     ArrayArg::from_raw_parts(b.out_terminated.clone(), n),
                     ArrayArg::from_raw_parts(b.out_reward.clone(), n),
-                    ArrayArg::from_raw_parts(b.out_first.clone(), n),
                 );
             })?;
         #[cfg(test)]
@@ -442,6 +441,8 @@ impl WgpuResidentMountainCarContinuous {
                         dim,
                         ArrayArg::from_raw_parts(self.core.state.clone(), n * 2),
                         ArrayArg::from_raw_parts(step.terminated.clone(), n),
+                        // The step counters lead the buffer; the autoreset flags after them
+                        // are not read here.
                         ArrayArg::from_raw_parts(self.core.counters.clone(), n * 2),
                         ArrayArg::from_raw_parts(
                             self.core.params.clone(),
