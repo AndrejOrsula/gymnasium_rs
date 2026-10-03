@@ -7,6 +7,9 @@ use std::time::{Duration, Instant};
 /// On-time work advances from the previous target, so scheduler overshoot does
 /// not accumulate. Work that overruns its target reanchors at `now + interval`
 /// instead of scheduling a burst of catch-up frames.
+///
+/// The pacer reads [`Instant::now`], which panics on `wasm32-unknown-unknown`; browser
+/// callers pace with the host's animation clock instead.
 #[derive(Clone, Debug)]
 pub struct Pacer {
     interval: Option<Duration>,

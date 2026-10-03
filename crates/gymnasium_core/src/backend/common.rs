@@ -2,6 +2,10 @@ use super::{DType, TensorLike};
 #[cfg(any(feature = "burn", feature = "python", feature = "cubecl-wgpu"))]
 use crate::{GymnasiumError, Result};
 
+/// Storage backend reported in [`TensorMetadata`].
+///
+/// `Std` and `Other` are reserved for third-party tensor implementations; no bundled backend
+/// reports them.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum BackendKind {
@@ -20,6 +24,10 @@ pub enum BackendKind {
     Other(&'static str),
 }
 
+/// Device reported in [`TensorMetadata`].
+///
+/// `Cuda`, `Metal` and `Other` are reserved for third-party tensor implementations; bundled
+/// backends report `Cpu`, `Provider` or `Unknown`.
 #[derive(Clone, Debug, Eq, PartialEq)]
 #[non_exhaustive]
 pub enum DeviceKind {

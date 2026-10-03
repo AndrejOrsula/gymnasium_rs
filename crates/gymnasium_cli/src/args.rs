@@ -32,7 +32,8 @@ pub(crate) enum Command {
         #[arg(long = "params")]
         params: bool,
     },
-    /// Run the Gymnasium environment checker for a native environment.
+    /// Run the Gymnasium environment checker for a native or (with the `python` feature)
+    /// Python-hosted environment.
     Check {
         /// Environment ID or alias.
         env_id: String,
