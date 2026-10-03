@@ -74,6 +74,7 @@ pub struct EnvSpec {
     render_modes: Vec<RenderMode>,
     aliases: Vec<String>,
     max_episode_steps: Option<u64>,
+    reward_threshold: Option<f64>,
     reward_range: Option<RewardRange>,
     decision_interval: Option<Duration>,
     action_repeat: Option<NonZeroU32>,
@@ -135,6 +136,7 @@ impl EnvSpec {
             render_modes: vec![RenderMode::None],
             aliases: Vec::new(),
             max_episode_steps: None,
+            reward_threshold: None,
             reward_range: None,
             decision_interval: None,
             action_repeat: None,
@@ -172,6 +174,12 @@ impl EnvSpec {
 
     pub fn max_episode_steps(&self) -> Option<u64> {
         self.max_episode_steps
+    }
+
+    /// Episode return at which the task counts as solved, as in Gymnasium's
+    /// `EnvSpec.reward_threshold`. `None` means no threshold is declared.
+    pub fn reward_threshold(&self) -> Option<f64> {
+        self.reward_threshold
     }
 
     pub fn reward_range(&self) -> Option<RewardRange> {
@@ -237,6 +245,19 @@ impl EnvSpec {
             ));
         }
         self.max_episode_steps = Some(max_episode_steps);
+        Ok(self)
+    }
+
+    /// Declare the episode return at which the task counts as solved.
+    ///
+    /// The threshold must be finite: an infinite or NaN return cannot be reached or compared.
+    pub fn with_reward_threshold(mut self, reward_threshold: f64) -> Result<Self> {
+        if !reward_threshold.is_finite() {
+            return Err(GymnasiumError::ValueError(format!(
+                "reward_threshold must be finite, got {reward_threshold}"
+            )));
+        }
+        self.reward_threshold = Some(reward_threshold);
         Ok(self)
     }
 

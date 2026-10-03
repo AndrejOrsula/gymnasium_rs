@@ -4,8 +4,9 @@ use rand::{SeedableRng, rngs::StdRng};
 
 use super::{VectorAutoResetMode, VectorEnv, VectorResetOptions, validation};
 use crate::env::checker::{
-    PROBE_STEPS, finish, probe_copy_action, probe_failed, probe_rewards_equal, probe_tensors_equal,
-    run_determinism_probe, sample_checked_action,
+    PROBE_STEPS, ProbeSnapshot, finish, probe_copy_action, probe_failed, probe_reseed_outcome,
+    probe_rewards_equal, probe_snapshot, probe_tensors_equal, run_determinism_probe,
+    sample_checked_action,
 };
 use crate::env::{CheckOptions, CheckReport};
 use crate::{Result, Space, space::SpaceSampleUniform};
@@ -138,9 +139,9 @@ where
 }
 
 /// Check a fresh vector environment for conformance, then two more for repeatable resets and a
-/// short fixed-action trajectory.
+/// short fixed-action trajectory, and one of those for same-instance reseeding.
 ///
-/// Calling this function opts into the determinism probe, which [`check_vector_env`] never runs.
+/// Calling this function opts into the determinism probes, which [`check_vector_env`] never runs.
 /// The factory is called up to three times. The first instance receives the normal
 /// [`check_vector_env`] conformance check; failure to construct it is returned as an error, as
 /// there is nothing to check, and a strict conformance failure returns before the probe runs. The
@@ -154,17 +155,27 @@ where
 /// [`check_env_with_factory`](crate::env::check_env_with_factory) documents; every other field
 /// compares exactly.
 ///
+/// Only when that cross-instance probe passes, the reseed probe runs the reset sequence of
+/// Gymnasium's `check_reset_seed_determinism` on every worker of the first probe instance: a reset
+/// with [`VectorResetOptions::with_base_seed`] using the checker seed, a full reset without seeds,
+/// the seeded reset again, and another unseeded reset. Each reset return passes the return
+/// validator [`check_vector_env`] applies to its reset (lengths, observations, and contract) and
+/// its observations are copied before the next reset; the two seeded and the two unseeded batched
+/// observations must match within the same tolerance. Infos and reset masks are not compared.
+/// Every reseed-probe finding, including a failed or invalid reset, is one `determinism_reseed`
+/// issue, reported after the cross-instance probe outcome and before close failures.
+///
 /// A checker seed whose per-worker seeds `seed..=seed + num_envs - 1` overflow `u64` for the
 /// conformance instance's worker count cannot seed the probe; it is reported as a
 /// `determinism_seed` issue and no probe instance is constructed.
 ///
 /// Probe construction, reset, step, sampling, and tensor-copy failures are also `determinism`
-/// issues rather than errors, so [`EnvCheckMode::Warn`](crate::env::EnvCheckMode::Warn) still
-/// returns the report; an implementation that rejects per-worker seeds is reported this way.
-/// Close is attempted exactly once on every constructed probe instance, including when the
-/// second construction fails; each close failure is reported as its own `determinism` issue after
-/// the probe outcome, matching how [`check_vector_env`] reports close failures. Provider panics
-/// are not contained.
+/// issues (`determinism_reseed` within the reseed probe) rather than errors, so
+/// [`EnvCheckMode::Warn`](crate::env::EnvCheckMode::Warn) still returns the report; an
+/// implementation that rejects per-worker seeds is reported this way. Close is attempted exactly
+/// once on every constructed probe instance, including when the second construction fails; each
+/// close failure is reported as its own `determinism` issue after the probe outcomes, matching how
+/// [`check_vector_env`] reports close failures. Provider panics are not contained.
 pub fn check_vector_env_with_factory<V, F>(
     mut factory: F,
     options: CheckOptions,
@@ -185,6 +196,7 @@ where
             &mut report,
             factory,
             |left, right| probe_vector_determinism(left, right, options.seed),
+            |first| probe_vector_reseed(first, options.seed),
             V::close,
         );
     }
@@ -300,6 +312,45 @@ where
     Ok(())
 }
 
+fn probe_vector_reseed<V>(env: &mut V, seed: u64) -> std::result::Result<(), String>
+where
+    V: VectorEnv,
+    V::DType: PartialEq,
+{
+    let seeded = || VectorResetOptions::new().with_base_seed(seed);
+    let observations = [
+        probe_vector_reset_snapshot(env, "first seeded reset", seeded())?,
+        probe_vector_reset_snapshot(env, "first unseeded reset", VectorResetOptions::new())?,
+        probe_vector_reset_snapshot(env, "second seeded reset", seeded())?,
+        probe_vector_reset_snapshot(env, "second unseeded reset", VectorResetOptions::new())?,
+    ];
+    probe_reseed_outcome(observations, seed)
+}
+
+/// Reset every worker of `env` with `options`, validate the return with the validator
+/// [`check_vector_env`] applies to its reset, and copy the batched observations.
+fn probe_vector_reset_snapshot<V>(
+    env: &mut V,
+    label: &str,
+    options: VectorResetOptions,
+) -> std::result::Result<ProbeSnapshot<V::DType>, String>
+where
+    V: VectorEnv,
+{
+    let reset = env
+        .reset(options)
+        .map_err(|err| format!("probe {label} failed: {err}"))?;
+    reset
+        .validate_with_diagnostics(env, env.batched_observation_space())
+        .map_err(|error| {
+            format!(
+                "probe {label} returned an invalid reset: {}",
+                error.into_error()
+            )
+        })?;
+    probe_snapshot(&reset.observations)
+}
+
 fn sample_vector_action<V>(
     env: &V,
     rng: &mut StdRng,
@@ -345,6 +396,8 @@ mod factory_determinism_tests {
         divergent: bool,
         terminate_at: Option<usize>,
         reject_seed: bool,
+        /// Ignore reset seeds: the RNG is seeded once at construction.
+        ignore_seed: bool,
     }
 
     struct Worker {
@@ -355,6 +408,16 @@ mod factory_determinism_tests {
         active: bool,
         closed: bool,
         closes: Rc<Cell<usize>>,
+        /// Reset RNG state; every worker is constructed with the same seed.
+        rng: u64,
+    }
+
+    /// Advance a linear congruential `state` and map it into `[0, 1)`.
+    fn draw(state: &mut u64) -> f32 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (*state >> 40) as f32 / 16_777_216.0
     }
 
     impl Worker {
@@ -375,6 +438,7 @@ mod factory_determinism_tests {
                 active: false,
                 closed: false,
                 closes: Rc::clone(closes),
+                rng: 0,
             })
         }
     }
@@ -442,10 +506,15 @@ mod factory_determinism_tests {
                     info_keys: Vec::new(),
                 });
             }
+            if let Some(seed) = options.seed()
+                && !self.behavior.ignore_seed
+            {
+                self.rng = seed;
+            }
             self.steps = 0;
             self.active = true;
             Ok(ResetReturn {
-                observation: array(0.0),
+                observation: array(draw(&mut self.rng)),
                 info: Info::new(),
             })
         }
@@ -646,5 +715,55 @@ mod factory_determinism_tests {
         assert_eq!(calls.get(), 3);
         assert_eq!(probe_seed_overflow(u64::MAX, 1), None);
         assert_eq!(probe_seed_overflow(u64::MAX, 0), None);
+    }
+
+    #[test]
+    fn reseed_probe_reports_vector_workers_that_ignore_reset_seeds() {
+        let ignores_seed = |_: usize| Behavior {
+            ignore_seed: true,
+            ..Behavior::default()
+        };
+        let closes = Rc::new(Cell::new(0));
+        let mut env = SyncVectorEnv::from_envs(
+            vec![
+                Worker::with_behavior(ignores_seed(0), &closes).unwrap(),
+                Worker::with_behavior(ignores_seed(0), &closes).unwrap(),
+            ],
+            VectorAutoResetMode::Disabled,
+        )
+        .unwrap();
+        assert!(
+            check_vector_env(&mut env, CheckOptions::strict())
+                .unwrap()
+                .is_ok()
+        );
+
+        for mode in [
+            VectorAutoResetMode::Disabled,
+            VectorAutoResetMode::NextStep,
+            VectorAutoResetMode::SameStep,
+        ] {
+            let (result, closes) =
+                run_probe(CheckOptions::warning().with_seed(9), mode, ignores_seed);
+            let report = result.unwrap();
+            assert_eq!(report.issues().len(), 1, "{report:?}");
+            assert_eq!(report.issues()[0].check, "determinism_reseed");
+            assert_eq!(
+                report.issues()[0].message,
+                "resetting the same instance twice with seed 9 returned different observations"
+            );
+            assert_eq!(closes, 6);
+        }
+
+        let (result, _) = run_probe(
+            CheckOptions::strict().with_seed(9),
+            VectorAutoResetMode::Disabled,
+            ignores_seed,
+        );
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Environment check failed: determinism_reseed: resetting the same instance twice with \
+             seed 9 returned different observations"
+        );
     }
 }

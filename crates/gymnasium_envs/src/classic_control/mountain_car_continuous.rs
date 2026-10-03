@@ -17,6 +17,13 @@ pub const MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS: u64 = 999;
 
 /// Internal state: the car's position along the track and its velocity. The
 /// observation IS the state (2-dim `[position, velocity]`), unlike Pendulum.
+///
+/// The state stays `f64` between steps. Gymnasium stores it as float32 after every step (and
+/// NumPy 2 then steps in float32) and groups the velocity update as
+/// `v + (force * power - 0.0025 * cos(3p))`, so long episodes drift from Gymnasium in the low
+/// float32 bits: up to 5.4e-5 per observation element across 300 seeded episodes, with no
+/// termination step changed. Matching it would change default trajectories, so the
+/// drift is kept.
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct MountainCarContinuousState {
     pub position: f64,
@@ -160,6 +167,8 @@ impl MountainCarContinuousEnv {
         EnvSpec::new_rs(MOUNTAIN_CAR_CONTINUOUS_ID, std::any::type_name::<Self>())?
             .with_alias("rs/classic_control/mountaincarcontinuous")?
             .with_max_episode_steps(MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS)?
+            // Gymnasium's registered `reward_threshold` for the same task.
+            .with_reward_threshold(90.0)?
             .with_reward_range(
                 Some(Self::reward_lower_bound(
                     &MountainCarContinuousParams::default(),

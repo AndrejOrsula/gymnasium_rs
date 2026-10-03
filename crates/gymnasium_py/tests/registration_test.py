@@ -29,6 +29,14 @@ def _fake_ids_have_no_native_limit(monkeypatch: pytest.MonkeyPatch) -> None:
         "_registered_max_episode_steps",
         lambda native_id: None if native_id.startswith("rs/test/") else real(native_id),
     )
+    real_threshold = gymnasium_rs._registered_reward_threshold
+    monkeypatch.setattr(
+        gymnasium_rs,
+        "_registered_reward_threshold",
+        lambda native_id: (
+            None if native_id.startswith("rs/test/") else real_threshold(native_id)
+        ),
+    )
 
 
 @contextmanager

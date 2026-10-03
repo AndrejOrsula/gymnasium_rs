@@ -216,6 +216,8 @@ impl CartPoleEnv {
         EnvSpec::new_rs(CART_POLE_ID, std::any::type_name::<Self>())?
             .with_alias("rs/classic_control/cartpole")?
             .with_max_episode_steps(CART_POLE_MAX_EPISODE_STEPS)?
+            // Gymnasium's registered `reward_threshold` for the same task.
+            .with_reward_threshold(475.0)?
             .with_decision_interval(Duration::from_millis(20))?
             // The declared range must bound every accepted configuration: the
             // default regime emits 0.0/1.0 while `sutton_barto_reward` emits

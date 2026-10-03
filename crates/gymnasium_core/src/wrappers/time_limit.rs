@@ -41,6 +41,12 @@ impl TimeLimit {
         Ok(limit)
     }
 
+    /// The step budget after which episodes are truncated, Gymnasium's `max_episode_steps`.
+    #[must_use]
+    pub const fn max_steps(&self) -> u64 {
+        self.max_steps
+    }
+
     /// Validate the configured budget without touching the step counter. Every
     /// wrapper operation calls this first, so a zero budget fails before any
     /// counting or truncation instead of silently truncating every step.
@@ -103,6 +109,12 @@ mod tests {
     impl EnvConfig for Config {}
 
     struct ProbeEnv(BoxSpace<f32>);
+
+    #[test]
+    fn max_steps_reports_the_configured_budget() {
+        assert_eq!(TimeLimit::new(500).max_steps(), 500);
+        assert_eq!(TimeLimit::try_new(1).unwrap().max_steps(), 1);
+    }
 
     impl Env for ProbeEnv {
         type DType = f32;

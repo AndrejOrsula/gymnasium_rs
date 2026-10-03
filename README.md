@@ -209,7 +209,9 @@ every worker. Failed or invalid reset/step returns stop normal operations before
 cleanup; successful close permits the intentional post-close rejection probes.
 `check_env_with_factory` and `check_vector_env_with_factory` add Gymnasium's
 seeded determinism probe on two fresh instances (floats within `allclose`
-tolerances) and close every instance they build.
+tolerances), then reseed the first instance (`reset(seed)`, `reset()` twice
+over) like Gymnasium's `check_reset_seed_determinism`, reporting a mismatch as
+`determinism_reseed`, and close every instance they build.
 
 `DynEnv` erases a typed scalar family and retains original provider/conversion
 errors under `ProviderUnknown`. It adds no recovery state or automatic cleanup.
@@ -236,8 +238,9 @@ cargo run --locked -p gymnasium --features envs --example curriculum_inputs
 
 CheckedEnv enforces lifecycle ordering; SyncVectorEnv::reset_checked checks masks
 against previous autoresets; `VectorResetOptions::with_base_seed` seeds worker `i`
-with `seed + i`. Gymnasium-style `RescaleAction`, observation/reward clipping,
-closure transforms and `FrameStackObservation` complement the wrappers below;
+with `seed + i`. Gymnasium-style `RescaleAction`, `ClipAction` (to the action
+box's own bounds), observation/reward clipping, closure transforms and
+`FrameStackObservation` complement the wrappers below;
 discrete spaces offer masked or probability sampling and `space::flat` provides
 `flatdim`/`flatten`/`unflatten`/`flatten_space`. ActionRepeat aggregates rewards and nonzero integer
 elapsed_steps, stopping at termination/truncation. Statistics wrappers preserve

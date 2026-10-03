@@ -75,6 +75,19 @@ mod factory_determinism_tests {
 
     impl EnvConfig for Config {}
 
+    /// How a probe environment's reset uses a requested seed.
+    #[derive(Clone, Copy, Default)]
+    enum Reseed {
+        /// Reseed the RNG that every reset observation is drawn from.
+        #[default]
+        Honored,
+        /// Ignore the seed: the RNG is seeded once at construction.
+        Ignored,
+        /// Derive the seeded observation from the seed without reseeding the RNG that unseeded
+        /// resets continue.
+        FirstObservationOnly,
+    }
+
     #[derive(Clone, Copy, Default)]
     struct Behavior {
         divergent: bool,
@@ -82,6 +95,11 @@ mod factory_determinism_tests {
         noise: f32,
         terminate_at: Option<usize>,
         fail_reset: bool,
+        /// Refuse every reset after this many.
+        fail_reset_after: Option<usize>,
+        /// Return an observation outside the observation space from unseeded resets.
+        unseeded_out_of_space: bool,
+        reseed: Reseed,
         fail_step: bool,
         fail_close: bool,
     }
@@ -94,6 +112,17 @@ mod factory_determinism_tests {
         active: bool,
         closed: bool,
         closes: Option<(usize, Rc<RefCell<Vec<usize>>>)>,
+        /// Reset RNG state; every instance is constructed with the same seed.
+        rng: u64,
+        resets: usize,
+    }
+
+    /// Advance a linear congruential `state` and map it into `[0, 1)`.
+    fn draw(state: &mut u64) -> f32 {
+        *state = state
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (*state >> 40) as f32 / 16_777_216.0
     }
 
     impl ProbeEnv {
@@ -117,6 +146,8 @@ mod factory_determinism_tests {
                 active: false,
                 closed: false,
                 closes: None,
+                rng: 0,
+                resets: 0,
             })
         }
 
@@ -188,21 +219,36 @@ mod factory_determinism_tests {
             self.reset_with(ResetOptions::new())
         }
 
-        fn reset_with(&mut self, _options: ResetOptions) -> Result<ResetReturn<Self>> {
+        fn reset_with(&mut self, options: ResetOptions) -> Result<ResetReturn<Self>> {
             if self.closed {
                 return Err(GymnasiumError::EnvLifecycleError(
                     "probe reset after close".into(),
                 ));
             }
-            if self.behavior.fail_reset {
+            self.resets += 1;
+            if self.behavior.fail_reset
+                || self
+                    .behavior
+                    .fail_reset_after
+                    .is_some_and(|limit| self.resets > limit)
+            {
                 return Err(GymnasiumError::EnvLifecycleError(
                     "probe reset refused".into(),
                 ));
             }
+            let observation = match (options.seed(), self.behavior.reseed) {
+                (Some(seed), Reseed::Honored) => {
+                    self.rng = seed;
+                    draw(&mut self.rng)
+                }
+                (Some(seed), Reseed::FirstObservationOnly) => draw(&mut { seed }),
+                (None, _) if self.behavior.unseeded_out_of_space => 100.0,
+                (Some(_), Reseed::Ignored) | (None, _) => draw(&mut self.rng),
+            };
             self.steps = 0;
             self.active = true;
             Ok(ResetReturn {
-                observation: array(0.0),
+                observation: array(observation),
                 info: crate::env::Info::new(),
             })
         }
@@ -498,6 +544,175 @@ mod factory_determinism_tests {
         );
         assert_eq!(closes, [1, 1, 1]);
     }
+
+    fn reseeding(reseed: Reseed) -> Behavior {
+        Behavior {
+            reseed,
+            ..Behavior::default()
+        }
+    }
+
+    #[test]
+    fn plain_check_never_reseeds_and_a_reseeding_env_passes_the_factory_probe() {
+        for reseed in [Reseed::Ignored, Reseed::FirstObservationOnly] {
+            let mut env = ProbeEnv::with_behavior(reseeding(reseed)).unwrap();
+            assert!(check_env(&mut env, CheckOptions::strict()).unwrap().is_ok());
+        }
+
+        for seed in [0, 17, u64::MAX] {
+            let (result, closes) = run_probe(CheckOptions::strict().with_seed(seed), |_| {
+                Ok(Behavior::default())
+            });
+            assert!(result.unwrap().is_ok());
+            assert_eq!(closes, [1, 1, 1]);
+        }
+    }
+
+    #[test]
+    fn reseed_probe_reports_a_seed_ignored_after_construction() {
+        // Both fresh probe instances draw the same construction stream, so only reseeding one
+        // instance exposes the ignored seed.
+        let (result, closes) = run_probe(CheckOptions::warning().with_seed(17), |_| {
+            Ok(reseeding(Reseed::Ignored))
+        });
+        let report = result.unwrap();
+        assert_eq!(report.issues().len(), 1, "{report:?}");
+        assert_eq!(report.issues()[0].check, "determinism_reseed");
+        assert_eq!(
+            report.issues()[0].message,
+            "resetting the same instance twice with seed 17 returned different observations"
+        );
+        assert_eq!(closes, [1, 1, 1]);
+
+        let (result, closes) = run_probe(CheckOptions::strict().with_seed(17), |_| {
+            Ok(reseeding(Reseed::Ignored))
+        });
+        assert_eq!(
+            result.unwrap_err().to_string(),
+            "Environment check failed: determinism_reseed: resetting the same instance twice with \
+             seed 17 returned different observations"
+        );
+        assert_eq!(closes, [1, 1, 1]);
+    }
+
+    #[test]
+    fn reseed_probe_reports_an_unseeded_stream_the_seed_does_not_restore() {
+        let (result, closes) = run_probe(CheckOptions::warning().with_seed(17), |_| {
+            Ok(reseeding(Reseed::FirstObservationOnly))
+        });
+        let report = result.unwrap();
+        assert_eq!(report.issues().len(), 1, "{report:?}");
+        assert_eq!(report.issues()[0].check, "determinism_reseed");
+        assert_eq!(
+            report.issues()[0].message,
+            "unseeded resets after resetting the same instance with seed 17 returned different \
+             observations"
+        );
+        assert_eq!(closes, [1, 1, 1]);
+    }
+
+    #[test]
+    fn reseed_probe_reset_failures_and_invalid_observations_are_issues() {
+        // The first probe instance's trajectory reset succeeds; its second reseed reset fails.
+        let (result, closes) = run_probe(CheckOptions::warning(), |id| {
+            Ok(Behavior {
+                fail_reset_after: (id == 1).then_some(2),
+                ..Behavior::default()
+            })
+        });
+        let report = result.unwrap();
+        assert_eq!(report.issues().len(), 1, "{report:?}");
+        assert_eq!(report.issues()[0].check, "determinism_reseed");
+        assert_eq!(
+            report.issues()[0].message,
+            "probe first unseeded reset failed: Environment lifecycle error: probe reset refused"
+        );
+        assert_eq!(closes, [1, 1, 1]);
+
+        // Only the first probe instance is reseeded.
+        let (result, closes) = run_probe(CheckOptions::strict(), |id| {
+            Ok(Behavior {
+                fail_reset_after: (id == 2).then_some(1),
+                ..Behavior::default()
+            })
+        });
+        assert!(result.unwrap().is_ok());
+        assert_eq!(closes, [1, 1, 1]);
+
+        let (result, closes) = run_probe(CheckOptions::warning(), |_| {
+            Ok(Behavior {
+                unseeded_out_of_space: true,
+                ..Behavior::default()
+            })
+        });
+        let report = result.unwrap();
+        assert_eq!(report.issues().len(), 1, "{report:?}");
+        assert_eq!(report.issues()[0].check, "determinism_reseed");
+        assert!(
+            report.issues()[0].message.starts_with(
+                "probe first unseeded reset observation rejected by observation_space: "
+            ),
+            "{report:?}"
+        );
+        assert_eq!(closes, [1, 1, 1]);
+    }
+
+    #[test]
+    fn reseed_probe_runs_only_after_the_cross_instance_probe_passes() {
+        let (result, closes) = run_probe(CheckOptions::warning(), |id| {
+            Ok(Behavior {
+                divergent: id == 2,
+                ..reseeding(Reseed::Ignored)
+            })
+        });
+        let report = result.unwrap();
+        assert_eq!(report.issues().len(), 1, "{report:?}");
+        assert_eq!(report.issues()[0].check, "determinism");
+        assert_eq!(report.issues()[0].message, "step 0 rewards differ");
+        assert_eq!(closes, [1, 1, 1]);
+
+        // A second-instance construction failure skips both probes and still closes the first.
+        let (result, closes) = run_probe(CheckOptions::warning(), |id| {
+            if id == 2 {
+                Err(GymnasiumError::ValueError(
+                    "second probe unavailable".into(),
+                ))
+            } else {
+                Ok(reseeding(Reseed::Ignored))
+            }
+        });
+        let report = result.unwrap();
+        assert_eq!(report.issues().len(), 1, "{report:?}");
+        assert_eq!(report.issues()[0].check, "determinism");
+        assert_eq!(closes, [1, 1]);
+    }
+
+    #[test]
+    fn reseed_probe_outcome_precedes_close_failures() {
+        let (result, closes) = run_probe(CheckOptions::warning().with_seed(3), |_| {
+            Ok(Behavior {
+                fail_close: true,
+                ..reseeding(Reseed::Ignored)
+            })
+        });
+        let report = result.unwrap();
+        let checks = report
+            .issues()
+            .iter()
+            .map(|issue| issue.check)
+            .collect::<Vec<_>>();
+        assert_eq!(
+            checks,
+            ["determinism_reseed", "determinism", "determinism"],
+            "{report:?}"
+        );
+        assert!(
+            report.issues()[1]
+                .message
+                .starts_with("probe close failed for the first instance: ")
+        );
+        assert_eq!(closes, [1, 1, 1]);
+    }
 }
 
 /// One issue found by [`check_env`] or [`check_vector_env`](super::check_vector_env).
@@ -663,9 +878,9 @@ where
 }
 
 /// Check a fresh scalar environment for conformance, then two more for repeatable resets and a
-/// short fixed-action trajectory.
+/// short fixed-action trajectory, and one of those for same-instance reseeding.
 ///
-/// Calling this function opts into the determinism probe, which [`check_env`] never runs. The
+/// Calling this function opts into the determinism probes, which [`check_env`] never runs. The
 /// factory is called up to three times. The first instance receives the normal [`check_env`]
 /// conformance check; failure to construct it is returned as an error, as there is nothing to
 /// check, and a strict conformance failure returns before the probe runs. The probe resets the
@@ -674,6 +889,16 @@ where
 /// after the episode terminates or truncates. It reports the first differing field as a
 /// `determinism` issue.
 ///
+/// Only when that cross-instance probe passes, the reseed probe follows Gymnasium's
+/// `check_reset_seed_determinism` on the first probe instance: it resets with the checker seed
+/// (where Gymnasium uses 123), then without a seed, then with the checker seed again, then without
+/// a seed, checks each reset observation against the observation space and copies it before the
+/// next reset, and requires the two seeded observations and the two unseeded observations to match.
+/// Infos are not compared, as in Gymnasium. Gymnasium's RNG-state comparisons and its second-seed
+/// reset are not ported because an [`Env`] does not expose its RNG. Every reseed-probe finding,
+/// including a failed reset, is one `determinism_reseed` issue, reported after the cross-instance
+/// probe outcome and before close failures.
+///
 /// Observations and rewards are compared like Gymnasium's `data_equivalence`: `f32` and `f64`
 /// values with `np.allclose`'s rule `|left - right| <= 1e-5 + 1e-5 * |right|`, equal infinities
 /// matching and NaN never matching anything (`equal_nan=False`); observation shapes and every
@@ -681,11 +906,11 @@ where
 /// exactly.
 ///
 /// Probe construction, reset, step, sampling, and tensor-copy failures are also `determinism`
-/// issues rather than errors, so [`EnvCheckMode::Warn`] still returns the report. Close is
-/// attempted exactly once on every constructed probe instance, including when the second
-/// construction fails; each close failure is reported as its own `determinism` issue after the
-/// probe outcome, matching how [`check_env`] reports close failures. Provider panics are not
-/// contained.
+/// issues (`determinism_reseed` within the reseed probe) rather than errors, so
+/// [`EnvCheckMode::Warn`] still returns the report. Close is attempted exactly once on every
+/// constructed probe instance, including when the second construction fails; each close failure is
+/// reported as its own `determinism` issue after the probe outcomes, matching how [`check_env`]
+/// reports close failures. Provider panics are not contained.
 pub fn check_env_with_factory<E, F>(mut factory: F, options: CheckOptions) -> Result<CheckReport>
 where
     E: Env,
@@ -700,25 +925,34 @@ where
         &mut report,
         factory,
         |left, right| probe_env_determinism(left, right, options.seed),
+        |first| probe_env_reseed(first, options.seed),
         E::close,
     );
     finish(report, options)
 }
 
-/// The issue category shared by every scalar and vector determinism-probe finding.
+/// The issue category shared by every scalar and vector cross-instance determinism-probe finding
+/// and probe construction or close failure.
 pub(super) const DETERMINISM_CHECK: &str = "determinism";
 
-/// Construct two probe instances, run `probe` on them, and attempt `close` exactly once on every
-/// instance that was constructed. A construction failure or the probe outcome is reported first,
-/// then each close failure, all as [`DETERMINISM_CHECK`] issues; nothing is returned as an error.
-pub(super) fn run_determinism_probe<T, F, P, C>(
+/// The issue category of every scalar and vector same-instance reseed-probe finding.
+pub(super) const DETERMINISM_RESEED_CHECK: &str = "determinism_reseed";
+
+/// Construct two probe instances, run `probe` on them, run `reseed` on the first instance only if
+/// `probe` passed, and attempt `close` exactly once on every instance that was constructed. A
+/// construction failure or the probe outcome is reported first as a [`DETERMINISM_CHECK`] issue,
+/// then a reseed failure as a [`DETERMINISM_RESEED_CHECK`] issue, then each close failure as a
+/// [`DETERMINISM_CHECK`] issue; nothing is returned as an error.
+pub(super) fn run_determinism_probe<T, F, P, R, C>(
     report: &mut CheckReport,
     mut factory: F,
     probe: P,
+    reseed: R,
     mut close: C,
 ) where
     F: FnMut() -> Result<T>,
     P: FnOnce(&mut T, &mut T) -> std::result::Result<(), String>,
+    R: FnOnce(&mut T) -> std::result::Result<(), String>,
     C: FnMut(&mut T) -> Result<()>,
 {
     let mut first = match factory() {
@@ -733,8 +967,15 @@ pub(super) fn run_determinism_probe<T, F, P, C>(
     };
     match factory() {
         Ok(mut second) => {
-            if let Err(message) = probe(&mut first, &mut second) {
-                report.push(DETERMINISM_CHECK, message);
+            match probe(&mut first, &mut second) {
+                // A cross-instance failure already marks the environment nondeterministic; the
+                // reseed probe would mostly repeat it (for example a refused seeded reset).
+                Ok(()) => {
+                    if let Err(message) = reseed(&mut first) {
+                        report.push(DETERMINISM_RESEED_CHECK, message);
+                    }
+                }
+                Err(message) => report.push(DETERMINISM_CHECK, message),
             }
             close_probe_instance(report, &mut close, &mut first, "first");
             close_probe_instance(report, &mut close, &mut second, "second");
@@ -836,6 +1077,63 @@ where
             .all(|(left, right)| probe_elements_equal(left, right)))
 }
 
+/// A tensor's shape and contents, copied so a later call cannot change them through a reused
+/// buffer.
+pub(super) struct ProbeSnapshot<D> {
+    shape: Vec<usize>,
+    data: Vec<D>,
+}
+
+/// Copy `tensor` into a [`ProbeSnapshot`], reporting a copy failure as a probe message.
+pub(super) fn probe_snapshot<D, T>(tensor: &T) -> std::result::Result<ProbeSnapshot<D>, String>
+where
+    D: crate::backend::DType,
+    T: TensorLike<D>,
+{
+    Ok(ProbeSnapshot {
+        shape: tensor.shape().into_owned(),
+        data: tensor.to_vec().map_err(probe_failed("tensor copy"))?,
+    })
+}
+
+/// Compare two snapshots by shape and contents with the rule of [`probe_tensors_equal`].
+pub(super) fn probe_snapshots_equal<D>(left: &ProbeSnapshot<D>, right: &ProbeSnapshot<D>) -> bool
+where
+    D: crate::backend::DType + PartialEq,
+{
+    left.shape == right.shape
+        && left.data.len() == right.data.len()
+        && left
+            .data
+            .iter()
+            .zip(&right.data)
+            .all(|(left, right)| probe_elements_equal(left, right))
+}
+
+/// Compare the observations of Gymnasium's `check_reset_seed_determinism` reset sequence on one
+/// instance: `seeded` and `reseeded` come from resets with `seed`, and `unseeded` and `continued`
+/// from the unseeded reset after each of them.
+pub(super) fn probe_reseed_outcome<D>(
+    [seeded, unseeded, reseeded, continued]: [ProbeSnapshot<D>; 4],
+    seed: u64,
+) -> std::result::Result<(), String>
+where
+    D: crate::backend::DType + PartialEq,
+{
+    if !probe_snapshots_equal(&seeded, &reseeded) {
+        return Err(format!(
+            "resetting the same instance twice with seed {seed} returned different observations"
+        ));
+    }
+    if !probe_snapshots_equal(&unseeded, &continued) {
+        return Err(format!(
+            "unseeded resets after resetting the same instance with seed {seed} returned \
+             different observations"
+        ));
+    }
+    Ok(())
+}
+
 /// Copy one sampled action so both probe instances receive identical, independently owned
 /// inputs.
 pub(super) fn probe_copy_action<D, T>(action: &T) -> std::result::Result<T, String>
@@ -910,6 +1208,43 @@ where
         }
     }
     Ok(())
+}
+
+fn probe_env_reseed<E>(env: &mut E, seed: u64) -> std::result::Result<(), String>
+where
+    E: Env,
+    E::DType: PartialEq,
+{
+    let observations = [
+        probe_env_reset_snapshot(env, "first seeded reset", Some(seed))?,
+        probe_env_reset_snapshot(env, "first unseeded reset", None)?,
+        probe_env_reset_snapshot(env, "second seeded reset", Some(seed))?,
+        probe_env_reset_snapshot(env, "second unseeded reset", None)?,
+    ];
+    probe_reseed_outcome(observations, seed)
+}
+
+/// Reset `env` with `seed` (or plainly, continuing its RNG, without one), check the observation
+/// against the observation space, and copy it.
+fn probe_env_reset_snapshot<E>(
+    env: &mut E,
+    label: &str,
+    seed: Option<u64>,
+) -> std::result::Result<ProbeSnapshot<E::DType>, String>
+where
+    E: Env,
+{
+    let reset = match seed {
+        Some(seed) => env.reset_with(ResetOptions::new().with_seed(seed)),
+        None => env.reset(),
+    }
+    .map_err(|err| format!("probe {label} failed: {err}"))?;
+    if let Some(issue) = env.observation_space().check(&reset.observation).issue() {
+        return Err(format!(
+            "probe {label} observation rejected by observation_space: {issue}"
+        ));
+    }
+    probe_snapshot(&reset.observation)
 }
 
 fn sample_action<E>(

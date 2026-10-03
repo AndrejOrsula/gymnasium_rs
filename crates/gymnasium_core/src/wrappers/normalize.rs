@@ -37,6 +37,10 @@ const SITE: ErrorSite = ErrorSite::flat("NormalizeObservation");
 /// [`Env::reset`] and [`Env::step`], unless updates are frozen via
 /// [`NormalizeObservation::set_update_running_mean`] (transform-only, statistics untouched).
 ///
+/// Observations keep the inner dtype and the statistics are kept in `f64`; Gymnasium instead
+/// publishes a float32 box and returns float32 observations, with statistics that start in
+/// float32 and follow NumPy's promotion of the observations.
+///
 /// Statistics accumulate across episodes (never reset), matching Gymnasium. Running vectors are
 /// sized lazily on the first observation. Values are normalized in place through
 /// [`TensorLike::with_host_write`] when the backend offers a borrowed host view, and otherwise

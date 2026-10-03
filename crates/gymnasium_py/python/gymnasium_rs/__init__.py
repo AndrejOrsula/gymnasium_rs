@@ -488,6 +488,10 @@ def _registered_max_episode_steps(native_id: str) -> int | None:
     return _sys._max_episode_steps(native_id)
 
 
+def _registered_reward_threshold(native_id: str) -> float | None:
+    return _sys._reward_threshold(native_id)
+
+
 def _is_owned_spec(spec: object, native_id: str, public_id: str) -> bool:
     with _REGISTRATION_LOCK:
         record = _REGISTRATION_LEDGER.get(public_id)
@@ -541,6 +545,7 @@ def _register_public_env_ids() -> None:
     with _REGISTRATION_LOCK:
         pairs: list[tuple[str, str]] = []
         max_steps: dict[str, int | None] = {}
+        reward_thresholds: dict[str, float | None] = {}
         native_for_public: dict[str, str] = {}
         for native_id in available_env_ids():
             public_id = _native_id_to_public_id(native_id)
@@ -553,6 +558,7 @@ def _register_public_env_ids() -> None:
             native_for_public[public_id] = native_id
             pairs.append((native_id, public_id))
             max_steps[public_id] = _registered_max_episode_steps(native_id)
+            reward_thresholds[public_id] = _registered_reward_threshold(native_id)
 
         # Complete collision preflight before changing the process-global
         # registry.  Owned entries are accepted only when the private ledger
@@ -580,6 +586,7 @@ def _register_public_env_ids() -> None:
                         id=public_id,
                         entry_point=entry_point,
                         max_episode_steps=max_steps[public_id],
+                        reward_threshold=reward_thresholds[public_id],
                     )
                 except BaseException:
                     # A custom/monkeypatched register may insert a spec and

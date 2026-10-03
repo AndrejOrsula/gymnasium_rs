@@ -327,8 +327,16 @@ pub struct VectorStepReturn<V: VectorEnv> {
     pub truncations: Vec<bool>,
     pub infos: VectorInfo,
     pub auto_reset_mask: Vec<bool>,
+    /// Workers whose episode ended (terminated or truncated) on this step.
     pub final_observation_mask: Vec<bool>,
+    /// Present exactly when any [`Self::final_observation_mask`] entry is true. Masked rows hold
+    /// the terminal observations. [`SyncVectorEnv`] fills them in every autoreset mode: under
+    /// `SameStep` they differ from the reset rows in [`Self::observations`], while under
+    /// `NextStep` and `Disabled` they copy the terminal rows already there. Unmasked rows copy
+    /// [`Self::observations`]. Gymnasium returns final observations only under `SameStep`.
     pub final_observations: Option<V::BatchedTensorLike>,
+    /// Terminal-step infos of the masked workers; under `NextStep` and `Disabled`
+    /// [`SyncVectorEnv`] also returns them in [`Self::infos`].
     pub final_infos: VectorInfo,
 }
 

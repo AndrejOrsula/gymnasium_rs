@@ -6,6 +6,7 @@ use crate::{
 };
 
 pub mod action_repeat;
+pub mod clip_action;
 pub mod clipping;
 pub mod domain_randomization;
 pub mod frame_stack;
@@ -23,6 +24,7 @@ pub mod vector_domain_randomization;
 pub mod vector_normalize;
 pub mod vector_normalize_reward;
 pub mod vector_record_episode_statistics;
+pub use clip_action::ClipAction;
 pub use clipping::{ClipObservation, ClipReward, VectorClipObservation, VectorClipReward};
 pub use frame_stack::{FrameStackObservation, FrameStackPadding};
 pub use rescale_action::{RescaleAction, RescaleActionBound};

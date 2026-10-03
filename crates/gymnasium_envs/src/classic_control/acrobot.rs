@@ -144,6 +144,8 @@ impl AcrobotEnv {
     pub fn spec() -> GymnasiumResult<EnvSpec> {
         EnvSpec::new_rs(ACROBOT_ID, std::any::type_name::<Self>())?
             .with_max_episode_steps(ACROBOT_MAX_EPISODE_STEPS)?
+            // Gymnasium's registered `reward_threshold` for the same task.
+            .with_reward_threshold(-100.0)?
             .with_decision_interval(Duration::from_millis(200))?
             .with_reward_range(Some(-1.0), Some(0.0))
             .map(finish_spec)
@@ -153,6 +155,9 @@ impl AcrobotEnv {
         spec.with_decision_interval(Duration::from_secs_f64(self.cfg.params.dt))
     }
 
+    /// Draws in `f64` and keeps it; Gymnasium casts its draw to float32 before the first
+    /// observation, so reset states agree only to float32 precision (matching it would change
+    /// default trajectories).
     fn sample_initial_state(&mut self) -> AcrobotState {
         let bound = self.cfg.params.reset_bound;
         // A singleton distribution needs no draw and rand rejects an empty range.

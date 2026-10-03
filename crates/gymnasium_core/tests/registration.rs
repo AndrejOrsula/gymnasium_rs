@@ -423,3 +423,24 @@ fn owned_and_global_registries_are_isolated() {
     let reset = global_env.reset().unwrap();
     assert_eq!(reset.observation.as_slice_memory_order().unwrap(), &[0.0]);
 }
+
+#[test]
+fn reward_threshold_is_optional_finite_metadata() {
+    let spec = rust_spec("rs/registration/threshold");
+    assert_eq!(spec.reward_threshold(), None);
+
+    let spec = spec.with_reward_threshold(-110.0).unwrap();
+    assert_eq!(spec.reward_threshold(), Some(-110.0));
+
+    for invalid in [f64::NAN, f64::INFINITY, f64::NEG_INFINITY] {
+        let error = rust_spec("rs/registration/threshold")
+            .with_reward_threshold(invalid)
+            .unwrap_err();
+        assert!(
+            error
+                .to_string()
+                .contains("reward_threshold must be finite"),
+            "{error}"
+        );
+    }
+}

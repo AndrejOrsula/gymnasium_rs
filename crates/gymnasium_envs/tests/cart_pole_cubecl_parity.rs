@@ -350,13 +350,20 @@ fn cube_cart_pole_termination_worker_step_kinds() {
     }
 }
 
-/// An all-false reset mask is a contract error (matches SyncVectorEnv).
+/// A mask that keeps a lane which was never reset is refused, as in SyncVectorEnv: here an
+/// all-false mask before the first reset. After a reset, an all-false mask is a valid no-op.
 #[test]
-fn cube_cart_pole_rejects_all_false_reset_mask() {
+fn cube_cart_pole_rejects_keeping_a_lane_that_was_never_reset() {
     let cfg = CartPoleConfig::default().with_seed(1);
     let mut env = CubeCartPoleVectorEnv::new(cfg, 2, VectorAutoResetMode::NextStep).unwrap();
     let result = env.reset(VectorResetOptions::new().with_reset_mask(vec![false, false]));
-    assert!(result.is_err(), "all-false reset mask must be rejected");
+    let error = result
+        .err()
+        .expect("keeping a never-reset lane must be rejected");
+    assert!(
+        error.to_string().contains("has no cached observation"),
+        "{error}"
+    );
 }
 
 #[test]

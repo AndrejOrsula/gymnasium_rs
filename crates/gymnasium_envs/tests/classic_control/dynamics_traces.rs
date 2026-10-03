@@ -5,13 +5,15 @@
 use gymnasium_core::Env;
 use gymnasium_envs::{
     AcrobotConfig, AcrobotEnv, AcrobotState, CartPoleConfig, CartPoleEnv, CartPoleState,
-    MountainCarConfig, MountainCarContinuousConfig, MountainCarContinuousEnv,
-    MountainCarContinuousState, MountainCarEnv, MountainCarState, PendulumConfig, PendulumEnv,
-    PendulumState, PointMassConfig, PointMassEnv, PointMassState,
+    MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS, MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig,
+    MountainCarContinuousConfig, MountainCarContinuousEnv, MountainCarContinuousState,
+    MountainCarEnv, MountainCarState, PendulumConfig, PendulumEnv, PendulumState, PointMassConfig,
+    PointMassEnv, PointMassState,
 };
 
 use crate::support::{
-    TraceActions, assert_close, assert_observation_close, python_gymnasium_trace,
+    PythonGymnasiumStep, PythonGymnasiumTrace, TraceActions, TraceKwarg, assert_close,
+    assert_observation_close, python_gymnasium_trace, python_gymnasium_trace_with_kwargs,
 };
 
 #[test]
@@ -431,7 +433,8 @@ fn mountaincarcontinuous_trace_matches_gymnasium_equations() {
     // Golden f64 values from the reference dynamics (minted independently, cross-
     // checked against Gymnasium 1.3.0's MountainCarContinuous-v0 at f32 tolerance
     // by the parity test below). The env carries f64 state like the discrete
-    // MountainCar; the observation is the f32 cast.
+    // MountainCar, where Gymnasium stores float32 state for this env (see
+    // `MountainCarContinuousState`); the observation is the f32 cast.
 
     // Trace A: out-of-bounds forces. The dynamics see the CLIPPED force (+-1),
     // but the reward penalty `-0.1 * a^2` uses the RAW action — so a=2.0 gives the
@@ -686,4 +689,396 @@ fn point_mass_seeded_resets_draw_the_outer_ring_deterministically() {
         seen_negative_x && seen_negative_y,
         "64 ring draws must cover more than one quadrant"
     );
+}
+
+/// Exact parity for one step against Python Gymnasium: observation within the suite's 1e-6, the
+/// f32 reward bit-equal to Python's float64 reward narrowed to f32, and both flags equal.
+fn assert_step_matches_python(
+    step_number: usize,
+    observation: &ndarray::Array<f32, ndarray::IxDyn>,
+    reward: f32,
+    terminated: bool,
+    truncated: bool,
+    expected: &PythonGymnasiumStep,
+) {
+    assert_observation_close(observation, expected.observation());
+    assert_eq!(
+        reward,
+        expected.reward() as f32,
+        "reward at step {step_number}"
+    );
+    assert_eq!(
+        terminated,
+        expected.terminated(),
+        "terminated at step {step_number}"
+    );
+    assert_eq!(
+        truncated,
+        expected.truncated(),
+        "truncated at step {step_number}"
+    );
+}
+
+/// 1-based index of the first terminating step in a Python trace.
+fn first_python_termination(trace: &PythonGymnasiumTrace) -> Option<usize> {
+    trace
+        .steps()
+        .iter()
+        .position(PythonGymnasiumStep::terminated)
+        .map(|index| index + 1)
+}
+
+/// CartPole driven past its angle limit and stepped twice more, in both reward regimes. Python
+/// keeps integrating after termination (it only warns), keeps reporting `terminated`, and pays
+/// 1.0 on the terminating step then 0.0 (default) or -1.0 from the terminating step on
+/// (`sutton_barto_reward=True`).
+#[test]
+fn cart_pole_termination_and_post_termination_steps_match_python_gymnasium() {
+    // Pushing the cart right swings the pole left, past -12 degrees on step 11.
+    const TERMINATION_STEP: usize = 11;
+    let actions = [1_usize; TERMINATION_STEP + 2];
+    for sutton_barto_reward in [false, true] {
+        let Some(trace) = python_gymnasium_trace_with_kwargs(
+            "CartPole-v1",
+            &[("sutton_barto_reward", TraceKwarg::Bool(sutton_barto_reward))],
+            &[0.0, 0.0, 0.05, 0.0],
+            &TraceActions::Discrete(&actions),
+        )
+        .unwrap() else {
+            return;
+        };
+        assert_eq!(first_python_termination(&trace), Some(TERMINATION_STEP));
+
+        let mut env = CartPoleEnv::new(
+            CartPoleConfig::default()
+                .with_sutton_barto_reward(sutton_barto_reward)
+                .with_initial_state(CartPoleState::new(0.0, 0.0, 0.05, 0.0)),
+        )
+        .unwrap();
+        let reset = env.reset().unwrap();
+        assert_observation_close(&reset.observation, trace.reset_observation());
+
+        for (index, (action, expected)) in actions.into_iter().zip(trace.steps()).enumerate() {
+            let step_number = index + 1;
+            let step = env.step(CartPoleEnv::action(action).unwrap()).unwrap();
+            assert_step_matches_python(
+                step_number,
+                &step.observation,
+                step.reward,
+                step.terminated,
+                step.truncated,
+                expected,
+            );
+            // Pin the regime itself so a kwarg dropped on BOTH sides cannot pass.
+            let expected_reward = match (sutton_barto_reward, step_number.cmp(&TERMINATION_STEP)) {
+                (false, std::cmp::Ordering::Less | std::cmp::Ordering::Equal) => 1.0,
+                (false, std::cmp::Ordering::Greater) => 0.0,
+                (true, std::cmp::Ordering::Less) => 0.0,
+                (true, _) => -1.0,
+            };
+            assert_eq!(
+                step.reward, expected_reward,
+                "sutton_barto_reward={sutton_barto_reward} reward at step {step_number}"
+            );
+            assert_eq!(step.terminated, step_number >= TERMINATION_STEP);
+        }
+    }
+}
+
+/// MountainCar with `goal_velocity=0.055`, energy-pumped from rest. The car reaches the goal
+/// position at step 124 moving slower than 0.055 (where the default goal velocity would have
+/// terminated), pins against the right wall, and terminates only once its velocity reaches the
+/// configured goal on step 129.
+#[test]
+fn mountain_car_goal_velocity_trace_matches_python_gymnasium() {
+    const GOAL_VELOCITY: f64 = 0.055;
+    const TERMINATION_STEP: usize = 129;
+    let mut env = MountainCarEnv::new(
+        MountainCarConfig::default()
+            .with_goal_velocity(GOAL_VELOCITY)
+            .with_initial_state(MountainCarState::new(-0.5, 0.0)),
+    )
+    .unwrap();
+    let reset = env.reset().unwrap();
+
+    let mut actions = Vec::new();
+    let mut steps = Vec::new();
+    let mut passed_default_goal = false;
+    while actions.len() < MOUNTAIN_CAR_MAX_EPISODE_STEPS as usize {
+        let before = env.state().unwrap();
+        let action = if before.velocity >= 0.0 { 2 } else { 0 };
+        let step = env.step(MountainCarEnv::action(action).unwrap()).unwrap();
+        let after = env.state().unwrap();
+        passed_default_goal |= !step.terminated && after.position >= 0.5 && after.velocity >= 0.0;
+        actions.push(action);
+        let terminated = step.terminated;
+        steps.push(step);
+        if terminated {
+            break;
+        }
+    }
+    assert_eq!(actions.len(), TERMINATION_STEP);
+    assert!(steps.last().unwrap().terminated);
+    assert!(
+        passed_default_goal,
+        "the trace must pass a state the default goal velocity would have terminated on"
+    );
+
+    let Some(trace) = python_gymnasium_trace_with_kwargs(
+        "MountainCar-v0",
+        &[("goal_velocity", TraceKwarg::Float(GOAL_VELOCITY))],
+        &[-0.5, 0.0],
+        &TraceActions::Discrete(&actions),
+    )
+    .unwrap() else {
+        return;
+    };
+    assert_eq!(first_python_termination(&trace), Some(TERMINATION_STEP));
+    assert_observation_close(&reset.observation, trace.reset_observation());
+    for (index, (step, expected)) in steps.iter().zip(trace.steps()).enumerate() {
+        assert_step_matches_python(
+            index + 1,
+            &step.observation,
+            step.reward,
+            step.terminated,
+            step.truncated,
+            expected,
+        );
+    }
+}
+
+/// MountainCarContinuous with `goal_velocity=0.053` and out-of-bounds forces. The dynamics see
+/// the force clipped into [-1, 1] while the `-0.1 * a^2` penalty uses the raw action; the car
+/// passes the goal position at step 3 below the configured goal velocity (the default would
+/// have terminated there) and terminates on step 6, paying `100 - 0.1 * 2.5^2`.
+#[test]
+fn mountaincarcontinuous_goal_velocity_and_out_of_bounds_actions_match_python_gymnasium() {
+    const GOAL_VELOCITY: f64 = 0.053;
+    const TERMINATION_STEP: usize = 6;
+    let actions = [1.5, -3.0, 1.5, 1.5, 1.5, 2.5];
+    let Some(trace) = python_gymnasium_trace_with_kwargs(
+        "MountainCarContinuous-v0",
+        &[("goal_velocity", TraceKwarg::Float(GOAL_VELOCITY))],
+        &[0.35, 0.05],
+        &TraceActions::Continuous(&actions),
+    )
+    .unwrap() else {
+        return;
+    };
+    assert_eq!(first_python_termination(&trace), Some(TERMINATION_STEP));
+
+    let mut env = MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default()
+            .with_goal_velocity(GOAL_VELOCITY)
+            .with_initial_state(MountainCarContinuousState::new(0.35, 0.05)),
+    )
+    .unwrap();
+    let reset = env.reset().unwrap();
+    assert_observation_close(&reset.observation, trace.reset_observation());
+
+    let mut passed_default_goal = false;
+    for (index, (action, expected)) in actions.into_iter().zip(trace.steps()).enumerate() {
+        let step_number = index + 1;
+        let raw = action as f32;
+        let step = env
+            .step(MountainCarContinuousEnv::action(raw).unwrap())
+            .unwrap();
+        assert_step_matches_python(
+            step_number,
+            &step.observation,
+            step.reward,
+            step.terminated,
+            step.truncated,
+            expected,
+        );
+        // The penalty is on the RAW action, not the clipped force.
+        let bonus = if step.terminated { 100.0 } else { 0.0 };
+        assert_eq!(
+            step.reward,
+            (bonus - f64::from(raw) * f64::from(raw) * 0.1) as f32
+        );
+        let state = env.state().unwrap();
+        passed_default_goal |= !step.terminated && state.position >= 0.45 && state.velocity >= 0.0;
+    }
+    assert!(
+        passed_default_goal,
+        "the trace must pass a state the default goal velocity would have terminated on"
+    );
+
+    // The dynamics see only the clipped force: replaying the clipped actions reproduces every
+    // observation and flag bit-for-bit.
+    let mut clipped = MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default()
+            .with_goal_velocity(GOAL_VELOCITY)
+            .with_initial_state(MountainCarContinuousState::new(0.35, 0.05)),
+    )
+    .unwrap();
+    clipped.reset().unwrap();
+    let mut env = MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default()
+            .with_goal_velocity(GOAL_VELOCITY)
+            .with_initial_state(MountainCarContinuousState::new(0.35, 0.05)),
+    )
+    .unwrap();
+    env.reset().unwrap();
+    for action in actions {
+        let raw = env
+            .step(MountainCarContinuousEnv::action(action as f32).unwrap())
+            .unwrap();
+        let clip = clipped
+            .step(MountainCarContinuousEnv::action(action.clamp(-1.0, 1.0) as f32).unwrap())
+            .unwrap();
+        assert_eq!(raw.observation, clip.observation);
+        assert_eq!(raw.terminated, clip.terminated);
+    }
+}
+
+/// Pendulum with `g=5.0` and out-of-bounds torques. Gymnasium clips the torque into [-2, 2] for
+/// both the dynamics and the cost, so the out-of-bounds steps match a clipped replay exactly.
+#[test]
+fn pendulum_gravity_and_out_of_bounds_torques_match_python_gymnasium() {
+    const GRAVITY: f64 = 5.0;
+    let actions = [3.5, -2.5, 1.0, -0.7, 2.0];
+    let Some(trace) = python_gymnasium_trace_with_kwargs(
+        "Pendulum-v1",
+        &[("g", TraceKwarg::Float(GRAVITY))],
+        &[2.0, -1.0],
+        &TraceActions::Continuous(&actions),
+    )
+    .unwrap() else {
+        return;
+    };
+
+    let config = PendulumConfig::default()
+        .with_gravity(GRAVITY)
+        .with_initial_state(PendulumState::new(2.0, -1.0));
+    let mut env = PendulumEnv::new(config.clone()).unwrap();
+    let mut clipped = PendulumEnv::new(config).unwrap();
+    let reset = env.reset().unwrap();
+    clipped.reset().unwrap();
+    assert_observation_close(&reset.observation, trace.reset_observation());
+
+    for (index, (action, expected)) in actions.into_iter().zip(trace.steps()).enumerate() {
+        let step = env
+            .step(PendulumEnv::action(action as f32).unwrap())
+            .unwrap();
+        assert_step_matches_python(
+            index + 1,
+            &step.observation,
+            step.reward,
+            step.terminated,
+            step.truncated,
+            expected,
+        );
+        let clip = clipped
+            .step(PendulumEnv::action(action.clamp(-2.0, 2.0) as f32).unwrap())
+            .unwrap();
+        assert_eq!(step.observation, clip.observation);
+        assert_eq!(step.reward, clip.reward);
+    }
+
+    // The configured gravity must matter on this trace: default gravity diverges from Python.
+    let mut default_gravity = PendulumEnv::new(
+        PendulumConfig::default().with_initial_state(PendulumState::new(2.0, -1.0)),
+    )
+    .unwrap();
+    default_gravity.reset().unwrap();
+    let step = default_gravity
+        .step(PendulumEnv::action(actions[0] as f32).unwrap())
+        .unwrap();
+    let diverged = step
+        .observation
+        .iter()
+        .zip(trace.steps()[0].observation())
+        .any(|(actual, expected)| (f64::from(*actual) - expected).abs() > 1.0e-3);
+    assert!(
+        diverged,
+        "g=5.0 must change the first step against default gravity"
+    );
+}
+
+/// Long MountainCarContinuous run: a weak energy-pumping policy (`force = +-0.2` by the sign of
+/// the velocity) from rest at -0.5 terminates on step 371, well inside the 999-step limit.
+///
+/// This trace does NOT hold the suite's 1e-6 observation tolerance, and that is not a tolerance
+/// bug: Rust keeps MountainCarContinuous state in f64, while Gymnasium stores `np.float32` state
+/// after every step (and under NumPy 2 steps in float32) and groups the velocity update as
+/// `v + (force * power - 0.0025 * cos(3p))`. This is the documented f32-state difference. The
+/// drift is bounded at 1e-4 (observed maximum on this trace: 2.6e-6; survey over 300 episodes:
+/// 5.4e-5), while termination must happen on the same step with identical flags on every step.
+/// If a change makes the termination step or a flag differ, report it rather than loosening this
+/// test.
+#[test]
+fn mountaincarcontinuous_long_energy_pumping_run_matches_python_gymnasium_within_f32_state_drift() {
+    const TERMINATION_STEP: usize = 371;
+    const F32_STATE_DRIFT_BOUND: f64 = 1.0e-4;
+    let mut env = MountainCarContinuousEnv::new(
+        MountainCarContinuousConfig::default()
+            .with_initial_state(MountainCarContinuousState::new(-0.5, 0.0)),
+    )
+    .unwrap();
+    let reset = env.reset().unwrap();
+
+    let mut actions = Vec::new();
+    let mut steps = Vec::new();
+    while actions.len() < MOUNTAIN_CAR_CONTINUOUS_MAX_EPISODE_STEPS as usize {
+        let force: f64 = if env.state().unwrap().velocity >= 0.0 {
+            0.2
+        } else {
+            -0.2
+        };
+        let step = env
+            .step(MountainCarContinuousEnv::action(force as f32).unwrap())
+            .unwrap();
+        actions.push(force);
+        let terminated = step.terminated;
+        steps.push(step);
+        if terminated {
+            break;
+        }
+    }
+    assert_eq!(actions.len(), TERMINATION_STEP);
+    assert!(steps.last().unwrap().terminated);
+
+    let Some(trace) = python_gymnasium_trace(
+        "MountainCarContinuous-v0",
+        &[-0.5, 0.0],
+        &TraceActions::Continuous(&actions),
+    )
+    .unwrap() else {
+        return;
+    };
+    assert_eq!(first_python_termination(&trace), Some(TERMINATION_STEP));
+    assert_observation_close(&reset.observation, trace.reset_observation());
+
+    let mut max_drift = 0.0_f64;
+    for (index, (step, expected)) in steps.iter().zip(trace.steps()).enumerate() {
+        let step_number = index + 1;
+        assert_eq!(
+            step.terminated,
+            expected.terminated(),
+            "terminated at step {step_number}"
+        );
+        assert_eq!(
+            step.truncated,
+            expected.truncated(),
+            "truncated at step {step_number}"
+        );
+        let observation = step.observation.as_slice_memory_order().unwrap();
+        assert_eq!(observation.len(), expected.observation().len());
+        for (actual, expected) in observation.iter().zip(expected.observation()) {
+            let drift = (f64::from(*actual) - expected).abs();
+            assert!(
+                drift <= F32_STATE_DRIFT_BOUND,
+                "observation drift {drift} at step {step_number} exceeds the f32-state bound"
+            );
+            max_drift = max_drift.max(drift);
+        }
+        let reward_difference = (f64::from(step.reward) - expected.reward()).abs();
+        assert!(
+            reward_difference <= F32_STATE_DRIFT_BOUND,
+            "reward difference {reward_difference} at step {step_number}"
+        );
+    }
+    eprintln!("MountainCarContinuous long-run max observation drift: {max_drift:e}");
 }

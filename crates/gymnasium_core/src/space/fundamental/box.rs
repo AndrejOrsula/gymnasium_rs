@@ -110,7 +110,9 @@ where
     fn matches_semantics(&self, other: &SpaceSemantics<V>) -> bool {
         match other {
             SpaceSemantics::Shape { .. } => true,
-            SpaceSemantics::Box { shape, bounds } => self.shape == *shape && self.bounds == *bounds,
+            SpaceSemantics::Box { shape, bounds } => {
+                self.shape == *shape && self.bounds.accepts_same_values(bounds, self.num_elements)
+            }
             _ => false,
         }
     }
@@ -400,6 +402,24 @@ pub enum BoxBounds<V> {
 }
 
 impl<V> BoxBounds<V> {
+    /// Whether both bound sets admit the same values over `num_elements` elements, whichever
+    /// representation each uses: `Identical(p)` equals `Independent` bounds that repeat `p` for
+    /// every element, as Gymnasium compares bound arrays rather than how they were written.
+    /// Bounds themselves are still compared exactly.
+    fn accepts_same_values(&self, other: &Self, num_elements: usize) -> bool
+    where
+        V: PartialEq,
+    {
+        match (self, other) {
+            (Self::Identical(left), Self::Identical(right)) => left == right,
+            (Self::Independent(left), Self::Independent(right)) => left == right,
+            (Self::Identical(pair), Self::Independent(bounds))
+            | (Self::Independent(bounds), Self::Identical(pair)) => {
+                bounds.len() == num_elements && bounds.iter().all(|bound| bound == pair)
+            }
+        }
+    }
+
     fn validate(&self) -> Result<()>
     where
         V: DType + std::fmt::Debug + PartialOrd,
@@ -487,6 +507,36 @@ mod tests {
 
     type F32Tensor = ndarray::Array<f32, ndarray::IxDyn>;
     type UsizeTensor = ndarray::Array<usize, ndarray::IxDyn>;
+
+    #[test]
+    fn compatibility_compares_bound_values_not_their_representation() {
+        let compatible = |left: &BoxSpace<f32>, right: &BoxSpace<f32>| {
+            matches!(
+                Space::<f32, F32Tensor>::compatibility(left, right),
+                crate::space::SpaceCompatibility::Compatible
+            ) && matches!(
+                Space::<f32, F32Tensor>::compatibility(right, left),
+                crate::space::SpaceCompatibility::Compatible
+            )
+        };
+        let identical = BoxSpace::<f32>::new_identical_bounds(vec![2], -1.0, 1.0).unwrap();
+        let repeated =
+            BoxSpace::<f32>::new_independent_bounds(vec![2], vec![(-1.0, 1.0); 2]).unwrap();
+        assert!(compatible(&identical, &repeated));
+
+        let differing =
+            BoxSpace::<f32>::new_independent_bounds(vec![2], vec![(-1.0, 1.0), (-1.0, 2.0)])
+                .unwrap();
+        assert!(!compatible(&identical, &differing));
+        let wider = BoxSpace::<f32>::new_identical_bounds(vec![2], -1.0, 2.0).unwrap();
+        assert!(!compatible(&identical, &wider));
+        let other_shape = BoxSpace::<f32>::new_identical_bounds(vec![1, 2], -1.0, 1.0).unwrap();
+        assert!(!compatible(&identical, &other_shape));
+
+        let empty_identical = BoxSpace::<f32>::new_identical_bounds(vec![0], -1.0, 1.0).unwrap();
+        let empty_independent = BoxSpace::<f32>::new_independent_bounds(vec![0], vec![]).unwrap();
+        assert!(compatible(&empty_identical, &empty_independent));
+    }
 
     #[test]
     fn unbounded_like_relaxes_float_bounds_but_keeps_the_shape() {

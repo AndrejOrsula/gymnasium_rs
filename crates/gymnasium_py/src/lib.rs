@@ -87,6 +87,25 @@ fn _max_episode_steps(env_id: &str) -> PyResult<Option<u64>> {
     }
 }
 
+/// The registered `reward_threshold` of a native environment, which the Gymnasium registration
+/// publishes as its spec's threshold.
+#[pyfunction]
+#[cfg_attr(not(feature = "envs"), allow(clippy::unnecessary_wraps))]
+fn _reward_threshold(env_id: &str) -> PyResult<Option<f64>> {
+    #[cfg(feature = "envs")]
+    {
+        let catalog = gymnasium::envs::NativeEnvCatalog::new().map_err(gymnasium_error_to_py)?;
+        let spec = catalog.spec(env_id).map_err(gymnasium_error_to_py)?;
+        Ok(spec.reward_threshold())
+    }
+
+    #[cfg(not(feature = "envs"))]
+    {
+        let _ = env_id;
+        Ok(None)
+    }
+}
+
 #[pyfunction]
 fn has_envs() -> bool {
     cfg!(feature = "envs")
@@ -99,6 +118,7 @@ fn gymnasium_rs(_py: Python<'_>, module: &Bound<'_, PyModule>) -> PyResult<()> {
     module.add_function(wrap_pyfunction!(available_env_ids, module)?)?;
     module.add_function(wrap_pyfunction!(has_envs, module)?)?;
     module.add_function(wrap_pyfunction!(_max_episode_steps, module)?)?;
+    module.add_function(wrap_pyfunction!(_reward_threshold, module)?)?;
     module.add("HAS_ENVS", cfg!(feature = "envs"))?;
     module.add(
         "PYTHON_CONVERSION_MAX_ELEMENTS",

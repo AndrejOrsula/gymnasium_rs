@@ -160,11 +160,68 @@ impl TraceActions<'_> {
 /// unavailable; every parity assertion below is inert while it is set.
 const SKIP_PYTHON_PARITY_VAR: &str = "GYMNASIUM_RS_SKIP_PYTHON_PARITY";
 
+/// One constructor keyword argument for a Python parity trace, forwarded to
+/// `gym.make(env_id, **kwargs)` (for example `sutton_barto_reward`, `goal_velocity` or `g`).
+#[derive(Clone, Copy, Debug)]
+pub(crate) enum TraceKwarg {
+    Bool(bool),
+    Float(f64),
+}
+
+/// Encodes constructor keyword arguments as the JSON object the trace script decodes.
+///
+/// Keys must be plain Python identifiers (so no JSON escaping is needed) and unique; floats must
+/// be finite (JSON has no NaN or infinity) and use Rust's shortest round-trip form, which keeps a
+/// float a float on the Python side (`5.0`, not `5`).
+fn encode_trace_kwargs(kwargs: &[(&str, TraceKwarg)]) -> Result<String, String> {
+    let mut fields = Vec::with_capacity(kwargs.len());
+    for (index, (key, value)) in kwargs.iter().enumerate() {
+        let identifier = key
+            .chars()
+            .next()
+            .is_some_and(|first| first.is_ascii_alphabetic() || first == '_')
+            && key.chars().all(|c| c.is_ascii_alphanumeric() || c == '_');
+        if !identifier {
+            return Err(format!(
+                "Python trace kwarg '{key}' is not a plain Python identifier"
+            ));
+        }
+        if kwargs[..index].iter().any(|(earlier, _)| earlier == key) {
+            return Err(format!("Python trace kwarg '{key}' is repeated"));
+        }
+        let value = match value {
+            TraceKwarg::Bool(value) => value.to_string(),
+            TraceKwarg::Float(value) if value.is_finite() => format!("{value:?}"),
+            TraceKwarg::Float(value) => {
+                return Err(format!(
+                    "Python trace kwarg '{key}' must be finite, got {value}"
+                ));
+            }
+        };
+        fields.push(format!("\"{key}\": {value}"));
+    }
+    Ok(format!("{{{}}}", fields.join(", ")))
+}
+
+/// [`python_gymnasium_trace_with_kwargs`] with the env's default constructor arguments.
 pub(crate) fn python_gymnasium_trace(
     env_id: &str,
     initial_state: &[f64],
     actions: &TraceActions<'_>,
 ) -> Result<Option<PythonGymnasiumTrace>, String> {
+    python_gymnasium_trace_with_kwargs(env_id, &[], initial_state, actions)
+}
+
+/// Runs `gym.make(env_id, **kwargs)` in Python Gymnasium, pins its state to `initial_state`,
+/// steps `actions` and returns the reset observation and every step's observation, reward and
+/// flags. Steps past termination are forwarded as-is (Gymnasium only warns).
+pub(crate) fn python_gymnasium_trace_with_kwargs(
+    env_id: &str,
+    kwargs: &[(&str, TraceKwarg)],
+    initial_state: &[f64],
+    actions: &TraceActions<'_>,
+) -> Result<Option<PythonGymnasiumTrace>, String> {
+    let kwargs = encode_trace_kwargs(kwargs)?;
     let initial_state = initial_state
         .iter()
         .map(f64::to_string)
@@ -177,6 +234,7 @@ pub(crate) fn python_gymnasium_trace(
         .arg(&initial_state)
         .arg(actions.encode())
         .arg(actions.kind())
+        .arg(&kwargs)
         .output()
     {
         Ok(output) => output,
@@ -292,6 +350,7 @@ fn parse_python_bool_flag(field: &str) -> Result<bool, String> {
 }
 
 const PYTHON_GYMNASIUM_TRACE_SCRIPT: &str = r#"
+import json
 import sys
 
 import gymnasium as gym
@@ -309,7 +368,12 @@ if sys.argv[4] == "continuous":
 else:
     actions = [int(value) for value in sys.argv[3].split(",") if value]
 
-env = gym.make(env_id)
+# Constructor keyword arguments, e.g. {"sutton_barto_reward": true}; absent means defaults.
+kwargs = json.loads(sys.argv[5]) if len(sys.argv) > 5 else {}
+if not isinstance(kwargs, dict):
+    raise SystemExit(f"constructor kwargs must be a JSON object, got {kwargs!r}")
+
+env = gym.make(env_id, **kwargs)
 try:
     env.reset(seed=0)
     u = env.unwrapped
@@ -349,7 +413,28 @@ finally:
 
 #[cfg(test)]
 mod tests {
-    use super::parse_python_gymnasium_trace;
+    use super::{TraceKwarg, encode_trace_kwargs, parse_python_gymnasium_trace};
+
+    #[test]
+    fn python_trace_kwargs_encode_as_a_json_object() {
+        assert_eq!(encode_trace_kwargs(&[]).unwrap(), "{}");
+        assert_eq!(
+            encode_trace_kwargs(&[
+                ("sutton_barto_reward", TraceKwarg::Bool(true)),
+                ("g", TraceKwarg::Float(5.0)),
+                ("goal_velocity", TraceKwarg::Float(0.055)),
+            ])
+            .unwrap(),
+            r#"{"sutton_barto_reward": true, "g": 5.0, "goal_velocity": 0.055}"#,
+        );
+        assert!(encode_trace_kwargs(&[("g", TraceKwarg::Float(f64::NAN))]).is_err());
+        assert!(encode_trace_kwargs(&[("bad\"key", TraceKwarg::Bool(true))]).is_err());
+        assert!(encode_trace_kwargs(&[("1g", TraceKwarg::Bool(true))]).is_err());
+        assert!(
+            encode_trace_kwargs(&[("g", TraceKwarg::Float(1.0)), ("g", TraceKwarg::Float(2.0))])
+                .is_err()
+        );
+    }
 
     #[test]
     fn python_trace_parser_requires_exact_requested_step_count() {

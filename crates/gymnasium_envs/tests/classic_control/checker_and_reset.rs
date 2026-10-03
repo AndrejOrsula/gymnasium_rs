@@ -3,7 +3,10 @@
 //! erased, and CheckedEnv surfaces agree), and one-shot reset seeds reproduce
 //! construction-time seeding.
 
-use gymnasium_core::{CheckOptions, Env, EnvExt, ResetOptions, check_env};
+use gymnasium_core::{
+    CheckOptions, Env, EnvExt, ResetOptions, SyncVectorEnv, VectorAutoResetMode, check_env,
+    check_env_with_factory, check_vector_env_with_factory,
+};
 use gymnasium_envs::{
     ACROBOT_ID, AcrobotConfig, AcrobotEnv, CART_POLE_ID, CartPoleConfig, CartPoleEnv,
     MOUNTAIN_CAR_CONTINUOUS_ID, MOUNTAIN_CAR_ID, MountainCarConfig, MountainCarContinuousConfig,
@@ -259,4 +262,69 @@ fn checked_env_reset_with_forwards_options_to_inner_env() {
         baseline_state,
         "CheckedEnv::reset_with must forward options to the inner env instead of dropping them"
     );
+}
+
+/// The opt-in factory checkers (two-instance determinism plus the same-instance reseed probe of
+/// Gymnasium's `check_reset_seed_determinism`) pass every bundled classic-control env, scalar and
+/// in a `SyncVectorEnv` under each autoreset mode.
+#[test]
+fn bundled_envs_pass_the_factory_determinism_and_reseed_probes() {
+    fn strict(seed: u64) -> CheckOptions {
+        CheckOptions::strict().with_seed(seed)
+    }
+    for seed in [0, 123] {
+        for report in [
+            check_env_with_factory(
+                || CartPoleEnv::new(CartPoleConfig::default().with_seed(7)).map(EnvExt::checked),
+                strict(seed),
+            ),
+            check_env_with_factory(
+                || {
+                    MountainCarEnv::new(MountainCarConfig::default().with_seed(7))
+                        .map(EnvExt::checked)
+                },
+                strict(seed),
+            ),
+            check_env_with_factory(
+                || AcrobotEnv::new(AcrobotConfig::default().with_seed(7)).map(EnvExt::checked),
+                strict(seed),
+            ),
+            check_env_with_factory(
+                || PendulumEnv::new(PendulumConfig::default().with_seed(7)).map(EnvExt::checked),
+                strict(seed),
+            ),
+            check_env_with_factory(
+                || {
+                    MountainCarContinuousEnv::new(
+                        MountainCarContinuousConfig::default().with_seed(7),
+                    )
+                    .map(EnvExt::checked)
+                },
+                strict(seed),
+            ),
+            check_env_with_factory(
+                || PointMassEnv::new(PointMassConfig::default().with_seed(7)).map(EnvExt::checked),
+                strict(seed),
+            ),
+        ] {
+            assert!(report.unwrap().is_ok());
+        }
+
+        for mode in [
+            VectorAutoResetMode::NextStep,
+            VectorAutoResetMode::SameStep,
+            VectorAutoResetMode::Disabled,
+        ] {
+            let report = check_vector_env_with_factory(
+                || {
+                    let envs = (0..3)
+                        .map(|index| CartPoleEnv::new(CartPoleConfig::default().with_seed(index)))
+                        .collect::<Result<Vec<_>, _>>()?;
+                    SyncVectorEnv::from_envs(envs, mode)
+                },
+                strict(seed),
+            );
+            assert!(report.unwrap().is_ok(), "{mode:?}");
+        }
+    }
 }

@@ -694,6 +694,11 @@ pub trait ResidentContinuousEnv {
     /// validated before the environment kernel launch, so an action-validation `Err` leaves
     /// resident state unchanged. Value validation uses a provider-side kernel; only its validity
     /// flags cross to the host. Browser callers must use [`Self::step_device_async`].
+    ///
+    /// A value outside the action bounds is refused like a non-finite one, whereas the host
+    /// environments (and Gymnasium) clip it into the bounds: MountainCarContinuous and PointMass
+    /// still charge their action penalty on the raw value, while Pendulum's cost uses the clipped
+    /// torque. A caller whose policy output is unbounded must clip it on the device first.
     fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep>;
 
     /// One checked step with asynchronous action-value readback.

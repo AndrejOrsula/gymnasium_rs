@@ -69,9 +69,9 @@ pub use env::{
     RenderOutput, ResetOptions, ResetReturn, Scale, Scene, SplitLevel, StepReturn, SyncVectorEnv,
     TAG_KEY, VectorAutoResetMode, VectorEnv, VectorInfo, VectorResetOptions, VectorResetPlan,
     VectorResetReturn, VectorStepInfoSource, VectorStepObservationSource, VectorStepReturn,
-    VectorWorkerStep, VectorWorkerStepKind, batch_tensors, check_env, check_parameterized_env,
-    check_parameterized_env_with_probes, check_params_reset_stability, check_vector_env,
-    split_batched_tensor,
+    VectorWorkerStep, VectorWorkerStepKind, batch_tensors, check_env, check_env_with_factory,
+    check_parameterized_env, check_parameterized_env_with_probes, check_params_reset_stability,
+    check_vector_env, check_vector_env_with_factory, split_batched_tensor,
 };
 pub use pacing::Pacer;
 pub use registration::{
@@ -94,6 +94,7 @@ pub use utils::{
 pub use wrappers::{
     WrappedEnv, Wrapper,
     action_repeat::ActionRepeat,
+    clip_action::ClipAction,
     clipping::{
         ActionClipping, ClipObservation, ClipReward, VectorClipObservation, VectorClipReward,
     },

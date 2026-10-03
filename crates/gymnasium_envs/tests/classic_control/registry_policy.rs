@@ -448,3 +448,27 @@ fn registry_specs_register_aliases_and_time_limits() {
         assert_eq!(step.truncated, step_index == PENDULUM_MAX_EPISODE_STEPS);
     }
 }
+
+#[test]
+fn specs_declare_gymnasium_reward_thresholds() {
+    // Gymnasium registers these for CartPole-v1, MountainCar-v0,
+    // MountainCarContinuous-v0 and Acrobot-v1; Pendulum-v1 has none.
+    assert_eq!(CartPoleEnv::spec().unwrap().reward_threshold(), Some(475.0));
+    assert_eq!(
+        MountainCarEnv::spec().unwrap().reward_threshold(),
+        Some(-110.0)
+    );
+    assert_eq!(
+        MountainCarContinuousEnv::spec().unwrap().reward_threshold(),
+        Some(90.0)
+    );
+    assert_eq!(AcrobotEnv::spec().unwrap().reward_threshold(), Some(-100.0));
+    assert_eq!(PendulumEnv::spec().unwrap().reward_threshold(), None);
+    assert_eq!(PointMassEnv::spec().unwrap().reward_threshold(), None);
+
+    let catalog = NativeEnvCatalog::new().unwrap();
+    assert_eq!(
+        catalog.spec(CART_POLE_ID).unwrap().reward_threshold(),
+        Some(475.0)
+    );
+}

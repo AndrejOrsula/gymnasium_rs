@@ -896,3 +896,20 @@ def test_human_rendering_follows_the_gymnasium_checker_contract(capsys):
     finally:
         envs.close()
     assert capsys.readouterr().out.count("CartPole") == 2
+
+
+def test_registered_specs_carry_gymnasium_reward_thresholds():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    # Gymnasium registers these thresholds for the same tasks; environments
+    # without one (Pendulum, PointMass, Flappy) keep ``None`` like Pendulum-v1.
+    expected = {
+        "rs/ClassicControlCartPole-v0": 475.0,
+        "rs/ClassicControlMountainCar-v0": -110.0,
+        "rs/ClassicControlMountainCarContinuous-v0": 90.0,
+        "rs/ClassicControlAcrobot-v0": -100.0,
+        "rs/ClassicControlPendulum-v0": None,
+    }
+    for public_id, threshold in expected.items():
+        assert gym.spec(public_id).reward_threshold == threshold, public_id

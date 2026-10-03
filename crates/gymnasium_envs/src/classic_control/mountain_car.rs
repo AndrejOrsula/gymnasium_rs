@@ -155,6 +155,8 @@ impl MountainCarEnv {
         EnvSpec::new_rs(MOUNTAIN_CAR_ID, std::any::type_name::<Self>())?
             .with_alias("rs/classic_control/mountaincar")?
             .with_max_episode_steps(MOUNTAIN_CAR_MAX_EPISODE_STEPS)?
+            // Gymnasium's registered `reward_threshold` for the same task.
+            .with_reward_threshold(-110.0)?
             .with_reward_range(Some(-1.0), Some(-1.0))
             .map(finish_spec)
     }
