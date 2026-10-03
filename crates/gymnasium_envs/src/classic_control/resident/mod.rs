@@ -376,7 +376,7 @@ pub trait ResidentPixelEnv {
     /// `try_reset_device` result, including the terminal gate after an earlier unknown provider
     /// failure. The provided default exists so implementors written before this method keep
     /// compiling; it calls [`Self::reset_env`] and returns `Ok(())`, so it CANNOT observe a
-    /// failure that `reset_env` swallows. An implementor that can fail should override it.
+    /// failure that `reset_env` swallows. An implementer that can fail should override it.
     fn try_reset_env(&mut self) -> GymnasiumResult<()> {
         self.reset_env();
         Ok(())
@@ -623,7 +623,7 @@ pub trait ResidentContinuousEnv {
     /// `try_reset_device` result, including the terminal gate after an earlier unknown provider
     /// failure. The provided default exists so implementors written before this method keep
     /// compiling; it calls [`Self::reset`] and returns `Ok(())`, so it CANNOT observe a failure
-    /// that `reset` swallows. An implementor that can fail should override it.
+    /// that `reset` swallows. An implementer that can fail should override it.
     fn try_reset(&mut self) -> GymnasiumResult<()> {
         self.reset();
         Ok(())

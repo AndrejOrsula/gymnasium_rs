@@ -666,7 +666,7 @@ where
 /// short fixed-action trajectory.
 ///
 /// Calling this function opts into the determinism probe, which [`check_env`] never runs. The
-/// factory is called three times. The first instance receives the normal [`check_env`]
+/// factory is called up to three times. The first instance receives the normal [`check_env`]
 /// conformance check; failure to construct it is returned as an error, as there is nothing to
 /// check, and a strict conformance failure returns before the probe runs. The probe resets the
 /// other two instances with the checker seed and compares reset observations and infos, then steps

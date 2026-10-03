@@ -9,3 +9,8 @@ updates:
     directory: "/"
     schedule:
       interval: "weekly"
+    # Arrow crates release in lockstep; one PR instead of one per crate.
+    groups:
+      arrow:
+        patterns:
+          - "arrow*"

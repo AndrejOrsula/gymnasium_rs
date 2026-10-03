@@ -751,7 +751,7 @@ mod trait_doors {
         assert_eq!(env.disposition(), MutationDisposition::ProviderUnknown);
     }
 
-    /// A third-party implementor written against the pre-existing required methods only. Needs
+    /// A third-party implementer written against the pre-existing required methods only. Needs
     /// no adapter: it never touches a provider.
     #[derive(Default)]
     struct LegacyDouble {

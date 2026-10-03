@@ -26,6 +26,10 @@ docker-compose.yml
 ## Pre-commit
 .pre-commit-config.yaml
 
+## The separate web demo workspace is not an image input; excluding it keeps
+## `COPY .` cached across site-only commits.
+web/
+
 ### Inherited from gitignore ###
 ## Rust & Cargo
 target/
