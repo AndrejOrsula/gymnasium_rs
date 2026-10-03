@@ -83,8 +83,8 @@ independent bounds, and Flappy observes one `[1, 16, 16]` pixel frame. Upstream 
 | dataset | Scalar/vector trajectory recording and JSONL |
 | arrow | Experimental Arrow interchange and summaries; implies dataset |
 | burn | Tensor conversion, not a complete training backend |
-| cubecl-wgpu | Facade native resident WGPU paths; crate wiring differs |
-| cubecl-cpu | gymnasium_envs experimental CubeCL/MLIR CPU path; not release-supported |
+| cubecl-wgpu | Facade native resident environments on WGPU; crate wiring differs |
+| cubecl-cpu | Facade native resident environments on CubeCL CPU (MLIR/LLVM JIT, host threads) |
 | serde | Serialize/Deserialize for Info, parameter schemas and wrapper statistics snapshots (dataset enables it in core) |
 | python (CLI) | Run Python-hosted Gymnasium IDs from the `gymnasium` executable |
 
@@ -328,6 +328,15 @@ portable frames/scenes with host readback for display. Host live RGB/opaque
 rendering remains unsupported. WgpuHostCartPoleVectorEnv keeps host state and
 transfers physics columns each step; it is distinct from resident environments.
 
+Every resident environment is generic over its CubeCL runtime. `cubecl-wgpu`
+runs the lanes on a GPU (`WgpuResident*` aliases); `cubecl-cpu` JIT-compiles the
+same kernels through MLIR/LLVM and runs them on one worker thread per host core
+(`CpuResident*` aliases, native only; the LLVM bundle is fetched at build time).
+Both runtimes run the same resident suites, and `resident_cross_runtime` checks
+that their trajectories agree: end flags exactly, state and rewards within a
+1e-4 relative tolerance. A test binary linked by mold 1.0.3 crashes in the CPU
+JIT with SIGSEGV; link CubeCL CPU builds with the default linker.
+
 Default resident host helpers reject empty or overflowing layouts before provider
 work. Observation and pixel readbacks require the exact documented shape, f32
 dtype and environment device selector; equal element counts are insufficient.
@@ -336,7 +345,8 @@ Resident Pendulum normalizes reset angles outside \[-pi, pi\] before storing the
 wide reset ranges produce costs consistent with the observed angle. In-range
 reset draws and default trajectories retain their behavior.
 
-CubeClWgpuBuffer leases retain device-selector, shape and dtype metadata. Checked
+CubeClBuffer leases (CubeClWgpuBuffer, CubeClCpuBuffer) retain device-selector,
+shape and dtype metadata. Checked
 `step_device` validates synchronously; `step_device_async(actions).await` awaits
 the same validation before stepping. Both checked doors step on the validator's
 private copy of the values it accepted, so a later write to the caller's buffer
@@ -441,7 +451,7 @@ For a new long option it does not recognize, use `--option=value` or
 `--switch=true`; unknown bare/short options are rejected before credential setup.
 
 Container startup/PointMass/provider-boundary smoke is not positive physical-GPU
-proof. CubeCL CPU needs an equipped MLIR runner; ignored parity tests are not passes.
+proof. CubeCL CPU results are host-CPU evidence, never GPU evidence.
 
 The configured wheel matrix is manylinux_2_28_x86_64, Windows x86_64, macOS x86_64
 and macOS arm64. CI selects self-hosted OS/architecture runner labels;

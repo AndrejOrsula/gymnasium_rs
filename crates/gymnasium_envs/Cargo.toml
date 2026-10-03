@@ -29,9 +29,10 @@ wasm-bindgen-test = "=0.3.71"
 default = ["ndarray"]
 ndarray = ["dep:ndarray", "gymnasium_core/ndarray"]
 dataset = ["gymnasium_core/dataset", "ndarray"]
-# Experimental/runtime-dependent CubeCL CPU/MLIR JIT path; not release-supported
-# (parity requires an equipped runner). Implies ndarray (observation helpers).
-cubecl-cpu = ["dep:cubecl", "cubecl/cpu", "ndarray"]
+# CubeCL CPU: the resident kernels JIT-compiled through MLIR/LLVM for host threads, beside the
+# CartPole host-state physics. Native targets only; `tracel-llvm` fetches its LLVM bundle at build
+# time. Implies ndarray (observation helpers).
+cubecl-cpu = ["dep:cubecl", "cubecl/cpu", "gymnasium_core/cubecl-cpu", "ndarray"]
 # Opt-in CubeCL wgpu (GPU) perf-tier — the f32 on-device env path (GPU-resident).
 cubecl-wgpu = ["dep:cubecl", "cubecl/wgpu", "gymnasium_core/cubecl-wgpu", "ndarray"]
 
@@ -41,7 +42,6 @@ required-features = ["ndarray"]
 
 [[example]]
 name = "resident_collection_scaling"
-required-features = ["cubecl-wgpu"]
 
 [[example]]
 name = "pixel_render_scaling"
@@ -58,14 +58,6 @@ required-features = ["cubecl-wgpu"]
 [[test]]
 name = "cart_pole_wgpu_env_parity"
 required-features = ["cubecl-wgpu"]
-
-[[test]]
-name = "cart_pole_wgpu_resident"
-required-features = ["cubecl-wgpu"]
-
-[[test]]
-name = "resident_rendering"
-required-features = ["cubecl-wgpu", "ndarray"]
 
 [[bench]]
 name = "classic_control"

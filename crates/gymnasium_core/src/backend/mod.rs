@@ -2,8 +2,8 @@ use crate::Result;
 use ::std::borrow::Cow;
 
 pub mod common;
-#[cfg(feature = "cubecl-wgpu")]
-mod cubecl_wgpu;
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+mod cubecl_lease;
 
 #[cfg(feature = "burn")]
 pub mod burn;
@@ -15,8 +15,12 @@ pub mod numpy;
 pub mod python;
 
 pub use common::{BackendKind, DeviceKind, TensorMetadata};
+#[cfg(feature = "cubecl-cpu")]
+pub use cubecl_lease::CubeClCpuBuffer;
 #[cfg(feature = "cubecl-wgpu")]
-pub use cubecl_wgpu::{CubeClWgpuBuffer, DeviceDType};
+pub use cubecl_lease::CubeClWgpuBuffer;
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub use cubecl_lease::{CubeClBackend, CubeClBuffer, DeviceDType};
 
 pub trait TensorLike<T>
 where

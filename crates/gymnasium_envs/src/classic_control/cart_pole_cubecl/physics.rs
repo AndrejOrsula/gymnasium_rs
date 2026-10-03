@@ -9,9 +9,9 @@ use cubecl::wgpu::WgpuRuntime;
 use gymnasium_core::{EnvParams, GymnasiumError, GymnasiumResult};
 
 use super::super::cart_pole_params::{CART_POLE_PARAM_COUNT, CartPoleParams};
-#[cfg(feature = "cubecl-wgpu")]
-use super::super::resident::runtime_client;
-use super::super::resident::{catch_provider_panic, launch_dims, validate_launch_elements};
+use super::super::resident::{
+    catch_provider_panic, launch_dims, runtime_client, validate_launch_elements,
+};
 use super::kernels::CARTPOLE_CUBE_BLOCK;
 #[cfg(feature = "cubecl-cpu")]
 use super::kernels::cartpole_step_kernel;
@@ -193,10 +193,10 @@ pub(super) fn validate_physics_output(
     Ok((x, x_dot, theta, theta_dot))
 }
 
-/// f64 CartPole physics on the experimental cubecl-cpu (MLIR) runtime.
+/// f64 CartPole physics on the CubeCL CPU (MLIR/LLVM JIT) runtime.
 ///
-/// This provider is not release-supported. It requires an explicitly equipped
-/// CubeCL/MLIR runner; ordinary or skipped tests are not parity evidence.
+/// The `cart_pole_cubecl_parity` suite proves it against the scalar environment in an isolated
+/// child process, so a host whose JIT cannot initialize fails that suite instead of passing it.
 #[cfg(feature = "cubecl-cpu")]
 #[derive(Debug, Default, Clone, Copy)]
 pub struct CpuPhysics;
@@ -270,9 +270,8 @@ impl CpuPhysics {
             return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         }
         let tiled_params = tile_lane_params(&params.to_values(), n);
-        // The cubecl-cpu MLIR backend's single runtime-acquisition point (the WGPU paths route
-        // through the resident area's private `runtime_client`; this is its cpu counterpart).
-        let client = CpuRuntime::client(&Default::default());
+        // Acquired through the resident area's one private runtime-acquisition point.
+        let client = runtime_client::<CpuRuntime>(&Default::default());
         let h_params = client.create_from_slice(f64::as_bytes(&tiled_params));
 
         let h_x = client.create_from_slice(f64::as_bytes(in_x));
@@ -287,7 +286,7 @@ impl CpuPhysics {
         let o_theta = client.empty(bytes);
         let o_theta_dot = client.empty(bytes);
 
-        let (cubes, dim) = launch_dims(launch_lanes, CARTPOLE_CUBE_BLOCK);
+        let (cubes, dim) = launch_dims(&client, launch_lanes, CARTPOLE_CUBE_BLOCK);
         unsafe {
             cartpole_step_kernel::launch::<CpuRuntime>(
                 &client,
@@ -408,8 +407,8 @@ impl WgpuPhysics {
             return (Vec::new(), Vec::new(), Vec::new(), Vec::new());
         }
         let tiled_params = tile_lane_params(&params.to_f32_values(), n);
-        // Acquired through the resident area's one private WGPU acquisition point.
-        let client = runtime_client(&Default::default());
+        // Acquired through the resident area's one private runtime-acquisition point.
+        let client = runtime_client::<WgpuRuntime>(&Default::default());
         let h_params = client.create_from_slice(f32::as_bytes(&tiled_params));
 
         let narrow = |v: &[f64]| -> Vec<f32> { v.iter().map(|&x| x as f32).collect() };
@@ -430,7 +429,7 @@ impl WgpuPhysics {
         let o_theta = client.empty(bytes);
         let o_theta_dot = client.empty(bytes);
 
-        let (cubes, dim) = launch_dims(launch_lanes, CARTPOLE_CUBE_BLOCK);
+        let (cubes, dim) = launch_dims(&client, launch_lanes, CARTPOLE_CUBE_BLOCK);
         unsafe {
             cartpole_step_kernel_f32::launch::<WgpuRuntime>(
                 &client,

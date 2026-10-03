@@ -78,12 +78,17 @@ pub struct CartPoleCubeVectorEnv<P: CartPolePhysics> {
     closed: bool,
 }
 
-/// Experimental f64 physics on the cubecl-cpu MLIR runtime.
+/// Host-state CartPole vector env whose per-step physics runs as an f64 kernel on the CubeCL CPU
+/// runtime (MLIR/LLVM JIT on host threads), bit-identical to the scalar [`crate::CartPoleEnv`].
 ///
-/// This alias is not release-supported. Use it only on an explicitly equipped
-/// CubeCL/MLIR runner whose strict parity tests pass.
+/// State remains in Rust-owned host vectors, as for [`WgpuHostCartPoleVectorEnv`]. Use
+/// [`super::CpuResidentCartPole`] for the separate device-state API.
 #[cfg(feature = "cubecl-cpu")]
-pub type CubeCartPoleVectorEnv = CartPoleCubeVectorEnv<CpuPhysics>;
+pub type CpuHostCartPoleVectorEnv = CartPoleCubeVectorEnv<CpuPhysics>;
+
+/// The original name of [`CpuHostCartPoleVectorEnv`], kept for compatibility.
+#[cfg(feature = "cubecl-cpu")]
+pub type CubeCartPoleVectorEnv = CpuHostCartPoleVectorEnv;
 
 /// Host-state CartPole vector env whose per-step physics runs on the WGPU runtime.
 ///

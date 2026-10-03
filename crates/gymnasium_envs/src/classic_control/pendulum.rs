@@ -26,7 +26,7 @@ pub const PENDULUM_MAX_EPISODE_STEPS: u64 = 200;
 /// The observation trig-encodes the angle, so the state (2-dim) differs from
 /// the observation (3-dim `[cos theta, sin theta, thetadot]`).
 ///
-/// The GPU-resident sibling (`pendulum_cubecl`, feature `cubecl-wgpu`) stores
+/// The device-resident sibling (`pendulum_cubecl`, features `cubecl-wgpu`/`cubecl-cpu`) stores
 /// the SAME angle wrapped into `[-pi, pi]` instead; both representations are
 /// equivalent because observation, dynamics, and reward only consume the angle
 /// through 2π-periodic or normalized forms. That crossing contract is pinned by

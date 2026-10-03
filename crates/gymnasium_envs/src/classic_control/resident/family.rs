@@ -14,7 +14,7 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use gymnasium_core::{
-    CubeClWgpuBuffer, DeviceDType, EnvParams, EnvironmentOperation, GymnasiumError,
+    CubeClBackend, CubeClBuffer, DeviceDType, EnvParams, EnvironmentOperation, GymnasiumError,
     GymnasiumResult, Scene,
 };
 
@@ -36,10 +36,12 @@ pub(in crate::classic_control) enum ResidentAction {
 
 /// What one resident family supplies to the shared door bodies.
 ///
-/// Implemented by the five concrete WGPU resident types next to their kernels. The constants
+/// Implemented by the five resident families next to their kernels, once per CubeCL runtime. The constants
 /// carry the family's provider-boundary labels verbatim, because they are part of the published
 /// error text.
 pub(in crate::classic_control) trait ResidentFamily {
+    /// The CubeCL runtime the family's kernels run on.
+    type Runtime: CubeClBackend;
     /// The parameter set the family's kernels read, one row per lane.
     type Params: EnvParams;
     /// The action lease layout the checked doors validate and the reset launch zero-fills.
@@ -53,14 +55,14 @@ pub(in crate::classic_control) trait ResidentFamily {
     const UNCHECKED_STEP_LABEL: &'static str;
 
     /// The shared resident plumbing this family embeds.
-    fn core(&self) -> &ResidentCore;
+    fn core(&self) -> &ResidentCore<Self::Runtime>;
 
     /// Mutable access to the shared resident plumbing.
-    fn core_mut(&mut self) -> &mut ResidentCore;
+    fn core_mut(&mut self) -> &mut ResidentCore<Self::Runtime>;
 
     /// Launch one on-device autoreset step from an already-on-device action handle, commit the
     /// resident state, and return the transition signals.
-    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep>;
+    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep<Self::Runtime>>;
 
     /// A fresh `[N, OBSERVATION_ROW..]` `f32` observation buffer, allocated from
     /// `self.core().client()`.
@@ -71,7 +73,10 @@ pub(in crate::classic_control) trait ResidentFamily {
     /// A failure here is post-commit, so it poisons the environment. A family whose launch
     /// already attaches the observation (MountainCarContinuous packs it alongside its boundary
     /// classification) overrides this to return the step unchanged.
-    fn attach_observation(&mut self, step: DeviceStep) -> GymnasiumResult<DeviceStep> {
+    fn attach_observation(
+        &mut self,
+        step: DeviceStep<Self::Runtime>,
+    ) -> GymnasiumResult<DeviceStep<Self::Runtime>> {
         let observation = self.observation_handle().map_err(|source| {
             self.core_mut()
                 .poisoned_failure(EnvironmentOperation::Step, source)
@@ -159,14 +164,15 @@ pub(in crate::classic_control) fn try_reset_device<F: ResidentFamily>(
 ///
 /// `produce` must return a handle allocated from `core.client()`, whose selector is
 /// `core.device()`: that is the device the lease records (see `resident_lease`).
-pub(in crate::classic_control) unsafe fn fresh_output_lease(
-    core: &ResidentCore,
+pub(in crate::classic_control) unsafe fn fresh_output_lease<R: CubeClBackend>(
+    core: &ResidentCore<R>,
     shape: Vec<usize>,
     produce: impl FnOnce() -> GymnasiumResult<Handle>,
-) -> GymnasiumResult<CubeClWgpuBuffer> {
+) -> GymnasiumResult<CubeClBuffer<R>> {
     core.ensure_ready(EnvironmentOperation::Render)?;
-    let handle = produce()
-        .map_err(|source| ResidentCore::unchanged_failure(EnvironmentOperation::Render, source))?;
+    let handle = produce().map_err(|source| {
+        ResidentCore::<R>::unchanged_failure(EnvironmentOperation::Render, source)
+    })?;
     // SAFETY: forwarded to this function's caller contract on `produce`.
     unsafe { resident_lease(handle, shape, DeviceDType::F32, core.device()) }
 }
@@ -175,8 +181,8 @@ pub(in crate::classic_control) unsafe fn fresh_output_lease(
 /// with a synchronous flag readback, then run the unchecked step on the validator's fresh copy.
 pub(in crate::classic_control) fn step_device<F: ResidentFamily>(
     env: &mut F,
-    action: CubeClWgpuBuffer,
-) -> GymnasiumResult<DeviceStep> {
+    action: CubeClBuffer<F::Runtime>,
+) -> GymnasiumResult<DeviceStep<F::Runtime>> {
     let core = env.core();
     core.ensure_ready(EnvironmentOperation::Step)?;
     let validated = match F::ACTION {
@@ -202,8 +208,8 @@ pub(in crate::classic_control) fn step_device<F: ResidentFamily>(
 /// [`step_device`] with the validation readback awaited instead of blocking.
 pub(in crate::classic_control) async fn step_device_async<F: ResidentFamily>(
     env: &mut F,
-    action: CubeClWgpuBuffer,
-) -> GymnasiumResult<DeviceStep> {
+    action: CubeClBuffer<F::Runtime>,
+) -> GymnasiumResult<DeviceStep<F::Runtime>> {
     let core = env.core();
     core.ensure_ready(EnvironmentOperation::Step)?;
     let validated = match F::ACTION {
@@ -243,8 +249,8 @@ pub(in crate::classic_control) async fn step_device_async<F: ResidentFamily>(
 /// and stays alive and unmodified until the launch has run.
 pub(in crate::classic_control) unsafe fn step_device_unchecked<F: ResidentFamily>(
     env: &mut F,
-    action: CubeClWgpuBuffer,
-) -> GymnasiumResult<DeviceStep> {
+    action: CubeClBuffer<F::Runtime>,
+) -> GymnasiumResult<DeviceStep<F::Runtime>> {
     let result = catch_provider_panic(F::UNCHECKED_STEP_LABEL, || {
         let step = env.launch_step_handle(action.into_handle())?;
         env.attach_observation(step)
@@ -258,13 +264,13 @@ pub(in crate::classic_control) unsafe fn step_device_unchecked<F: ResidentFamily
 }
 
 /// Read the packed `[N, width]` resident state back for a host view, gated as a render.
-pub(in crate::classic_control) fn state_values(
-    core: &ResidentCore,
+pub(in crate::classic_control) fn state_values<R: CubeClBackend>(
+    core: &ResidentCore<R>,
     width: usize,
     label: &str,
 ) -> GymnasiumResult<Vec<f32>> {
     core.ensure_ready(EnvironmentOperation::Render)?;
-    read_device_values::<f32>(
+    read_device_values::<_, f32>(
         &core.client(),
         core.state.clone(),
         core.num_envs * width,
@@ -277,8 +283,8 @@ pub(in crate::classic_control) fn state_values(
 /// a retargeted lane is drawn as the world it simulates.
 ///
 /// The rows are split at the decoder's width, so the decode error is a guard, not a path.
-pub(in crate::classic_control) fn lane_scenes<'a, P: EnvParams, S>(
-    core: &ResidentCore,
+pub(in crate::classic_control) fn lane_scenes<'a, R: CubeClBackend, P: EnvParams, S>(
+    core: &ResidentCore<R>,
     label: &str,
     width: usize,
     rows: impl IntoIterator<Item = &'a [f32]>,

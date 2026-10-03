@@ -1,48 +1,48 @@
-//! `WgpuResidentFlappy` end-to-end (feature `cubecl-wgpu`): the resident *image* env steps and
+//! `ResidentFlappy` end-to-end on every enabled CubeCL runtime: the resident *image* env steps and
 //! renders fully on-device (gravity/flap physics, collision termination, dense survival reward,
 //! on-device NextStep autoreset via an in-kernel PRNG) through the [`ResidentPixelEnv`] trait. It
-//! renders a SINGLE honest frame per step (RENDER_C = 1) — no baked velocity. Only under
-//! `--features cubecl-wgpu`.
-#![cfg(feature = "cubecl-wgpu")]
+//! renders a SINGLE honest frame per step (RENDER_C = 1) — no baked velocity.
 
+use super::Rt;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
-use cubecl::wgpu::WgpuRuntime;
-use gymnasium_core::{CubeClWgpuBuffer, DeviceDType, GymnasiumResult};
-use gymnasium_envs::{ResidentPixelEnv, WgpuResidentFlappy};
+use gymnasium_core::{CubeClBuffer, DeviceDType, GymnasiumResult};
+use gymnasium_envs::{ResidentFlappy, ResidentPixelEnv};
 
-const C: usize = <WgpuResidentFlappy as ResidentPixelEnv>::RENDER_C;
-const H: usize = <WgpuResidentFlappy as ResidentPixelEnv>::RENDER_H;
-const W: usize = <WgpuResidentFlappy as ResidentPixelEnv>::RENDER_W;
+type Dev = <Rt as Runtime>::Device;
+type Lease = CubeClBuffer<Rt>;
+type Flappy = ResidentFlappy<Rt>;
+
+const C: usize = <Flappy as ResidentPixelEnv<Rt>>::RENDER_C;
+const H: usize = <Flappy as ResidentPixelEnv<Rt>>::RENDER_H;
+const W: usize = <Flappy as ResidentPixelEnv<Rt>>::RENDER_W;
 
 /// The `[N, C, H, W]` render as a raw handle to read back, taken through the typed lease that is
 /// now the only door onto it.
-fn render_handle(env: &WgpuResidentFlappy) -> Handle {
+fn render_handle(env: &Flappy) -> Handle {
     env.render_packed_buffer()
         .expect("resident render lease metadata must match its allocation")
         .into_handle()
 }
 
 /// A typed `[N]` `u32` action lease over freshly uploaded host values.
-fn action(client: &ComputeClient<WgpuRuntime>, values: &[u32]) -> CubeClWgpuBuffer {
-    use cubecl::wgpu::WgpuDevice;
-
-    // SAFETY: the handle is allocated here by the default WGPU client, whose selector is
-    // `WgpuDevice::default()`.
+fn action(client: &ComputeClient<Rt>, values: &[u32]) -> Lease {
+    // SAFETY: the handle is allocated here by the default client, whose selector is
+    // `Dev::default()`.
     unsafe {
-        CubeClWgpuBuffer::try_from_handle(
+        Lease::try_from_handle(
             client.create_from_slice(u32::as_bytes(values)),
             vec![values.len()],
             DeviceDType::U32,
-            WgpuDevice::default(),
+            Dev::default(),
         )
     }
     .expect("typed pixel action")
 }
 
 /// Read a typed device lease back to the host as raw bytes.
-fn lease_bytes(lease: GymnasiumResult<CubeClWgpuBuffer>) -> Vec<u8> {
-    let client = WgpuRuntime::client(&Default::default());
+fn lease_bytes(lease: GymnasiumResult<Lease>) -> Vec<u8> {
+    let client = Rt::client(&Default::default());
     client
         .read_one_unchecked(
             lease
@@ -53,12 +53,12 @@ fn lease_bytes(lease: GymnasiumResult<CubeClWgpuBuffer>) -> Vec<u8> {
 }
 
 #[test]
-fn wgpu_resident_flappy_steps_terminates_autoresets() {
+fn resident_flappy_steps_terminates_autoresets() {
     let n = 16usize;
-    let mut env = WgpuResidentFlappy::new(n, 42);
+    let mut env = Flappy::new(n, 42);
     assert_eq!(env.num_envs(), n);
     env.reset_env();
-    let client = WgpuRuntime::client(&Default::default());
+    let client = Rt::client(&Default::default());
 
     // No-flap: gravity pulls the bird into the floor within a few steps → crash → autoreset.
     let k = 120usize;
@@ -112,17 +112,15 @@ fn wgpu_resident_flappy_steps_terminates_autoresets() {
         any_reset,
         "a crashed lane must autoreset on-device (first=1)"
     );
-    println!(
-        "WgpuResidentFlappy: {k}x{n} on-device steps, terminations + on-device autoresets observed"
-    );
+    println!("Flappy: {k}x{n} on-device steps, terminations + on-device autoresets observed");
 }
 
 #[test]
-fn wgpu_resident_flappy_render_shape_and_motion() {
+fn resident_flappy_render_shape_and_motion() {
     let n = 4usize;
-    let mut env = WgpuResidentFlappy::new(n, 1);
+    let mut env = Flappy::new(n, 1);
     env.reset_env();
-    let client = WgpuRuntime::client(&Default::default());
+    let client = Rt::client(&Default::default());
     let read = |handle| f32::from_bytes(&client.read_one_unchecked(handle)).to_vec();
 
     let img0 = read(render_handle(&env));
@@ -147,19 +145,17 @@ fn wgpu_resident_flappy_render_shape_and_motion() {
         img0 != img1,
         "render must change as the bird falls / pipe scrolls"
     );
-    println!(
-        "WgpuResidentFlappy render: {n}x{C}x{H}x{W} single honest frame; changes under motion"
-    );
+    println!("Flappy render: {n}x{C}x{H}x{W} single honest frame; changes under motion");
 }
 
 /// The resident kernels tile across a `CubeCount` grid, so `num_envs` may exceed one workgroup.
 /// N = 2048 forces tiling: every lane — including the last — must init, render and step.
 #[test]
-fn wgpu_resident_flappy_tiles_beyond_one_workgroup() {
+fn resident_flappy_tiles_beyond_one_workgroup() {
     let n = 2048usize;
-    let mut env = WgpuResidentFlappy::new(n, 5);
+    let mut env = Flappy::new(n, 5);
     env.reset_env();
-    let client = WgpuRuntime::client(&Default::default());
+    let client = Rt::client(&Default::default());
 
     let img = f32::from_bytes(&client.read_one_unchecked(render_handle(&env))).to_vec();
     assert_eq!(img.len(), n * C * H * W);
@@ -178,7 +174,5 @@ fn wgpu_resident_flappy_tiles_beyond_one_workgroup() {
         reward.iter().all(|&r| r == 1.0),
         "all {n} tiled lanes must step live on step 0"
     );
-    println!(
-        "WgpuResidentFlappy tiled: {n} lanes (> 1 workgroup) rendered + stepped across a CubeCount grid"
-    );
+    println!("Flappy tiled: {n} lanes (> 1 workgroup) rendered + stepped across a CubeCount grid");
 }

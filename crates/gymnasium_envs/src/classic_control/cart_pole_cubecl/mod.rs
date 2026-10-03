@@ -32,12 +32,12 @@
 mod host_vector;
 mod kernels;
 mod physics;
-#[cfg(feature = "cubecl-wgpu")]
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 mod resident;
 
 pub use host_vector::CartPoleCubeVectorEnv;
 #[cfg(feature = "cubecl-cpu")]
-pub use host_vector::CubeCartPoleVectorEnv;
+pub use host_vector::{CpuHostCartPoleVectorEnv, CubeCartPoleVectorEnv};
 #[cfg(feature = "cubecl-wgpu")]
 #[allow(deprecated)]
 pub use host_vector::{WgpuCartPoleVectorEnv, WgpuHostCartPoleVectorEnv};
@@ -46,12 +46,14 @@ pub use physics::CpuPhysics;
 #[cfg(feature = "cubecl-wgpu")]
 pub use physics::WgpuPhysics;
 pub use physics::{CartPolePhysics, CartPolePhysicsOutput};
+#[cfg(feature = "cubecl-cpu")]
+pub use resident::CpuResidentCartPole;
 #[cfg(feature = "cubecl-wgpu")]
-pub use resident::{ResidentRollout, WgpuResidentCartPole};
+pub use resident::WgpuResidentCartPole;
+pub use resident::{ResidentCartPole, ResidentRollout};
 
 /// The per-transition device signals from the resident CartPole's
 /// [`ResidentPixelEnv::step_device`](super::resident::ResidentPixelEnv::step_device) — moved to
 /// [`super::resident`] as the env-agnostic transition type; re-exported here so the
 /// `cart_pole_cubecl::DeviceStep` path (and its `lib.rs` re-export) keep resolving.
-#[cfg(feature = "cubecl-wgpu")]
 pub use super::resident::DeviceStep;

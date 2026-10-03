@@ -58,6 +58,9 @@ arrow = ["dataset", "dep:arrow-array", "dep:arrow-ipc", "dep:arrow-schema"]
 burn = ["dep:burn"]
 # Opt-in CubeCL wgpu (GPU) runtime — the f32 on-device env path.
 cubecl-wgpu = ["dep:cubecl", "cubecl/wgpu", "dep:cubecl-common", "dep:serde_json"]
+# Opt-in CubeCL CPU runtime: the same on-device kernels JIT-compiled through MLIR/LLVM for host
+# threads. Native targets only; `tracel-llvm` fetches its LLVM bundle at build time.
+cubecl-cpu = ["dep:cubecl", "cubecl/cpu"]
 serde = ["dep:serde"]
 
 [package.metadata.docs.rs]

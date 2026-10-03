@@ -1,35 +1,27 @@
-//! PRIVATE runtime-acquisition owner for the resident area: the one WGPU client-acquisition
-//! point, synchronous provider-panic containment, launch-grid dimensioning, and the
+//! PRIVATE runtime-acquisition owner for the resident area: the one client-acquisition point,
+//! synchronous provider-panic containment, launch-grid dimensioning, and the
 //! launch-extent/allocation preflight validators that must run BEFORE any provider runtime is
 //! acquired or provider memory is allocated.
 //!
-//! `cube_grid`/`launch_dims`/`validate_launch_elements` also serve `cart_pole_cubecl`'s
-//! `cubecl-cpu` MLIR physics backend, so they compile under either CubeCL feature; everything
-//! else is `cubecl-wgpu`-only.
+//! Everything here is generic over the CubeCL runtime: the resident environments run on WGPU
+//! (`cubecl-wgpu`) and CubeCL CPU (`cubecl-cpu`), and `cart_pole_cubecl`'s host-state physics
+//! uses the same launch helpers.
 
 use cubecl::prelude::*;
-#[cfg(feature = "cubecl-wgpu")]
 use cubecl::server::Handle;
-#[cfg(feature = "cubecl-wgpu")]
 use cubecl::stream_id::StreamId;
-#[cfg(feature = "cubecl-wgpu")]
-use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
-#[cfg(feature = "cubecl-wgpu")]
-use gymnasium_core::DeviceDType;
-use gymnasium_core::{GymnasiumError, GymnasiumResult};
-#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+use gymnasium_core::{CubeClBackend, DeviceDType, GymnasiumError, GymnasiumResult};
 use std::panic::{AssertUnwindSafe, catch_unwind};
 
-/// Acquire the WGPU compute client for a device selector — the ONE provider runtime-acquisition
-/// point in the resident area. Every resident owner (state core, lease validation kernels,
-/// host-state physics) routes here, so provider/runtime policy has a single private seam without
-/// publishing a runtime-service trait (only this one provider exists).
+/// Acquire the compute client of runtime `R` for a device selector — the ONE provider
+/// runtime-acquisition point in the resident area. Every resident owner (state core, lease
+/// validation kernels, host-state physics) routes here, so provider/runtime policy has a single
+/// private seam.
 ///
 /// CubeCL's `client` is synchronous and infallible by signature but may panic; callers that need
 /// a typed error wrap the acquisition in [`catch_provider_panic`], exactly as before.
-#[cfg(feature = "cubecl-wgpu")]
-pub(crate) fn runtime_client(device: &WgpuDevice) -> ComputeClient<WgpuRuntime> {
-    WgpuRuntime::client(device)
+pub(crate) fn runtime_client<R: CubeClBackend>(device: &R::Device) -> ComputeClient<R> {
+    R::client(device)
 }
 
 /// The runtime client for `device`, queuing all of its work on `stream`.
@@ -40,13 +32,16 @@ pub(crate) fn runtime_client(device: &WgpuDevice) -> ComputeClient<WgpuRuntime> 
 /// moved to another thread (an async door resuming elsewhere, a worker pool) could free a buffer
 /// its still-unsubmitted step reads, and work on the buffer's home stream could reuse and rewrite
 /// that memory first. On one stream every free is ordered after the work queued before it.
-#[cfg(feature = "cubecl-wgpu")]
-pub(crate) fn stream_client(device: &WgpuDevice, stream: StreamId) -> ComputeClient<WgpuRuntime> {
-    let mut client = runtime_client(device);
+pub(crate) fn stream_client<R: CubeClBackend>(
+    device: &R::Device,
+    stream: StreamId,
+) -> ComputeClient<R> {
+    let mut client = runtime_client::<R>(device);
     // SAFETY: CubeCL 0.10 reads the pinned id only where it would otherwise read
     // `StreamId::current()` to choose the stream a client call queues on (`client.rs:85`); every
     // server call takes that id explicitly. The device channel also forwards the calling thread's
-    // id to its device thread, but no server code reads it there. The one client call that reads
+    // id to its device thread, but no server code reads it there: neither the WGPU nor the CPU
+    // server, nor the shared multi-stream scheduler, calls `StreamId::current()`. The one client call that reads
     // the current stream itself is `memory_persistent_allocation`, which this crate never calls.
     // Pinning is therefore the same as making every call from the thread `stream` belongs to, as
     // the safe `StreamId::executes` also allows.
@@ -62,7 +57,6 @@ pub(crate) fn stream_client(device: &WgpuDevice, stream: StreamId) -> ComputeCli
 /// wrapper contains Rust panics from those calls on either supported CubeCL backend; a process
 /// abort/SIGSEGV, a panic in foreign code, or an asynchronous device failure remains
 /// provider-owned and cannot be made fallible here.
-#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub(crate) fn catch_provider_panic<T>(
     operation: &str,
     operation_fn: impl FnOnce() -> GymnasiumResult<T>,
@@ -76,7 +70,6 @@ pub(crate) fn catch_provider_panic<T>(
 }
 
 /// Check an allocation's byte extent before the provider runtime is acquired.
-#[cfg(feature = "cubecl-wgpu")]
 pub(crate) fn validate_buffer_bytes(
     elements: usize,
     bytes_per_element: usize,
@@ -92,7 +85,6 @@ pub(crate) fn validate_buffer_bytes(
 /// Admit a nonempty host-helper layout before calling a producer or acquiring a client.
 /// Unlike kernel launch admission, this checks host element/byte arithmetic without imposing
 /// a provider-specific index limit on third-party trait implementations.
-#[cfg(feature = "cubecl-wgpu")]
 pub(crate) fn validate_host_shape(
     shape: &[usize],
     dtype: DeviceDType,
@@ -141,8 +133,8 @@ pub(crate) fn validate_launch_elements(
 /// cubes-per-dimension — a 1D grid overflows for the large element counts the pixel render
 /// produces (`N·C·H·W / block`). `ABSOLUTE_POS` linearizes across the whole grid, so the
 /// kernels' `ABSOLUTE_POS < len` guard still covers the rounded-up excess. Shared by every
-/// resident env's kernel launches, plus [`super::super::cart_pole_cubecl`]'s `cubecl-cpu` physics
-/// backend (hence the `cubecl-cpu` arm of this module's cfg).
+/// resident env's GPU kernel launches and by [`super::super::cart_pole_cubecl`]'s host-vector
+/// physics providers; CubeCL CPU launches take [`cpu_launch_dims`] instead.
 pub(crate) fn cube_grid(num_cubes: u32) -> CubeCount {
     const MAX: u32 = 65_535;
     if num_cubes <= MAX {
@@ -160,25 +152,53 @@ pub(crate) fn cube_grid(num_cubes: u32) -> CubeCount {
     }
 }
 
-/// Split `count` cubes into a `(CubeCount, CubeDim)` for a tiled 1D launch: the block is `count`
-/// clamped to `[1, block]` (so `num_envs < block` still launches one right-sized cube) and the
-/// grid is `⌈count / block⌉` cubes via [`cube_grid`] (2D past 65535). The ONE dimensioning shared
-/// by every resident-env kernel launch (autoreset step, obs/pixel pack, render) AND — since the
-/// isolation — by [`super::super::cart_pole_cubecl`]'s `cubecl-cpu`/wgpu host-state
-/// `CartPolePhysics` backends, which previously inlined this same `clamp`/`div_ceil` pair.
-/// `count` is `num_envs` for a per-lane launch, or the element count (`N·OBS_DIM`, `N·C·H·W`) for
-/// a per-element pack/render launch.
-pub(crate) fn launch_dims(count: u32, block: u32) -> (CubeCount, CubeDim) {
+/// Split `count` cubes into a `(CubeCount, CubeDim)` for a tiled 1D launch on `client`'s runtime:
+/// the block is `count` clamped to `[1, block]` (so `num_envs < block` still launches one
+/// right-sized cube) and the grid is `⌈count / block⌉` cubes via [`cube_grid`] (2D past 65535).
+///
+/// `block` is the GPU block. The ONE dimensioning shared by every resident-env kernel launch
+/// (autoreset step, obs/pixel pack, render) AND — since the isolation — by
+/// [`super::super::cart_pole_cubecl`]'s `cubecl-cpu`/wgpu host-state `CartPolePhysics` backends,
+/// which previously inlined this same `clamp`/`div_ceil` pair. `count` is `num_envs` for a
+/// per-lane launch, or the element count (`N·OBS_DIM`, `N·C·H·W`) for a per-element pack/render
+/// launch.
+///
+/// A runtime that reports host CPU cores (CubeCL CPU) gets a different shape; see
+/// [`cpu_launch_dims`]. Only the launch shape differs: every kernel guards
+/// `ABSOLUTE_POS < len` and computes each element independently.
+pub(crate) fn launch_dims<R: Runtime>(
+    client: &ComputeClient<R>,
+    count: u32,
+    block: u32,
+) -> (CubeCount, CubeDim) {
+    if let Some(cores) = client.properties().hardware.num_cpu_cores {
+        return cpu_launch_dims(count, cores);
+    }
     let block = count.clamp(1, block);
     let num_cubes = count.div_ceil(block);
     (cube_grid(num_cubes), CubeDim::new_1d(block))
+}
+
+/// The CubeCL CPU launch shape: one contiguous chunk of `count` per core.
+///
+/// CubeCL CPU runs each unit of a cube on its own worker thread, and each worker loops over every
+/// cube. It linearizes `ABSOLUTE_POS` as `absolute_y · (cube_count_x · cube_dim_x) + absolute_x`,
+/// so the 1D GPU shape would hand worker `u` the elements `u, u + block, u + 2·block, …`: every
+/// cache line of every output is then written by many threads at once. A cube of `1 × units`
+/// over `chunk × 1` cubes instead gives worker `y` the elements `[y·chunk, (y + 1)·chunk)`, so
+/// each thread streams through its own memory. `units` is one per core, so none is
+/// oversubscribed; `units · chunk ≥ count`, and the kernels' `ABSOLUTE_POS < len` guard covers
+/// the rounded-up excess in the last chunk.
+fn cpu_launch_dims(count: u32, cores: u32) -> (CubeCount, CubeDim) {
+    let units = count.clamp(1, cores.max(1));
+    let chunk = count.div_ceil(units).max(1);
+    (CubeCount::Static(chunk, 1, 1), CubeDim::new_2d(1, units))
 }
 
 /// Fold a public `u64` seed into the resident kernels' `u32` seed word.
 ///
 /// Seeds in the original `u32` range remain byte-for-byte compatible. Higher bits are mixed
 /// instead of silently discarded, so `seed` and `seed + 2^32` no longer alias by construction.
-#[cfg(feature = "cubecl-wgpu")]
 pub(crate) const fn fold_seed(seed: u64) -> u32 {
     let low = seed as u32;
     let high = (seed >> 32) as u32;
@@ -189,12 +209,9 @@ pub(crate) const fn fold_seed(seed: u64) -> u32 {
 /// behind every resident env's `done`/`episode`/`step_count`/`pipe_serial` flag buffers: `done`
 /// starts all-1s (`value = 1`, so the very first step is an all-lanes autoreset),
 /// `episode`/`step_count`/`pipe_serial` start all-0s (`value = 0`). Used by every resident env's
-/// `new()`, `reset()` / `reset_device()` (and Flappy's `reset_env()`). Written against the
-/// concrete wgpu client (all five resident envs are wgpu-only today; no second backend to justify
-/// a generic `Runtime` bound).
-#[cfg(feature = "cubecl-wgpu")]
-pub(crate) fn fresh_u32_flag_buffer(
-    client: &ComputeClient<WgpuRuntime>,
+/// `new()`, `reset()` / `reset_device()` (and Flappy's `reset_env()`).
+pub(crate) fn fresh_u32_flag_buffer<R: Runtime>(
+    client: &ComputeClient<R>,
     num_envs: usize,
     value: u32,
 ) -> Handle {
@@ -202,9 +219,9 @@ pub(crate) fn fresh_u32_flag_buffer(
     client.create_from_slice(u32::as_bytes(&flags))
 }
 
-#[cfg(all(test, feature = "cubecl-wgpu"))]
+#[cfg(test)]
 mod tests {
-    use super::{cube_grid, fold_seed};
+    use super::{cpu_launch_dims, cube_grid, fold_seed};
     use cubecl::prelude::CubeCount;
 
     #[test]
@@ -213,6 +230,27 @@ mod tests {
         assert_eq!(fold_seed(u64::from(u32::MAX)), u32::MAX);
         assert_ne!(fold_seed(7), fold_seed((1u64 << 32) | 7));
         assert_ne!(fold_seed(7), fold_seed((2u64 << 32) | 7));
+    }
+
+    #[test]
+    fn cpu_launch_dims_give_each_core_one_contiguous_chunk() {
+        for (count, cores) in [
+            (1, 32),
+            (31, 32),
+            (32, 32),
+            (33, 32),
+            (16_384, 32),
+            (u32::MAX, 32),
+        ] {
+            let (CubeCount::Static(chunk, 1, 1), dim) = cpu_launch_dims(count, cores) else {
+                panic!("CPU launches use a static 1D cube count");
+            };
+            assert_eq!((dim.x, dim.z), (1, 1));
+            assert!(dim.y >= 1 && dim.y <= cores && dim.y <= count);
+            // Every element is covered, and dropping one unit or one chunk step would not be.
+            assert!(u64::from(chunk) * u64::from(dim.y) >= u64::from(count));
+            assert!(u64::from(chunk - 1) * u64::from(dim.y) < u64::from(count));
+        }
     }
 
     #[test]

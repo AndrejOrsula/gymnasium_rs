@@ -41,11 +41,15 @@ pub mod telemetry;
 pub mod utils;
 pub mod wrappers;
 
+#[cfg(feature = "cubecl-cpu")]
+pub use backend::CubeClCpuBuffer;
+#[cfg(feature = "cubecl-wgpu")]
+pub use backend::CubeClWgpuBuffer;
 #[cfg(feature = "burn")]
 pub use backend::burn::{BurnTensor, burn_tensor_from_shape_vec_on};
 pub use backend::{BackendKind, DType, DeviceKind, TensorLike, TensorMetadata};
-#[cfg(feature = "cubecl-wgpu")]
-pub use backend::{CubeClWgpuBuffer, DeviceDType};
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub use backend::{CubeClBackend, CubeClBuffer, DeviceDType};
 #[cfg(feature = "dataset")]
 pub use dataset::{
     ActiveEpisodeLimit, AutoResetMode, DATASET_SCHEMA_VERSION, DatasetLimits, DatasetMetadata,

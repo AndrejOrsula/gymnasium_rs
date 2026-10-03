@@ -30,6 +30,9 @@ envs = ["dep:gymnasium_envs", "gymnasium_envs/ndarray"]
 # On-device (GPU-resident) env kernels via wgpu — opt-in; forwards to gymnasium_envs so facade
 # consumers reach the resident environments (e.g. `gymnasium::envs::WgpuResidentCartPole`).
 cubecl-wgpu = ["envs", "gymnasium_envs/cubecl-wgpu"]
+# The same resident env kernels JIT-compiled for host threads by CubeCL CPU (MLIR/LLVM); native
+# targets only (e.g. `gymnasium::envs::CpuResidentCartPole`).
+cubecl-cpu = ["envs", "gymnasium_envs/cubecl-cpu"]
 serde = ["gymnasium_core/serde"]
 
 [[example]]

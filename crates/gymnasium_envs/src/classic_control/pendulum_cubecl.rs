@@ -1,9 +1,9 @@
-//! A fully GPU-resident continuous Pendulum (feature `cubecl-wgpu`) — the CONTINUOUS resident env
+//! A fully device-resident continuous Pendulum — the CONTINUOUS resident env
 //! for on-device actor-critic collection (the continuous sibling of the resident CartPole). State
 //! (`theta`, `theta_dot`) + a per-lane step counter live as device handles held across steps;
-//! [`WgpuResidentPendulum::step_device`] takes a CONTINUOUS `f32` torque action handle (straight
+//! [`ResidentPendulum::step_device`] takes a CONTINUOUS `f32` torque action handle (straight
 //! from an on-device policy) and runs physics + reward + step-cap autoreset on-device. Its checked
-//! door synchronously reads reusable validation flags; [`WgpuResidentPendulum::step_device_unchecked`]
+//! door synchronously reads reusable validation flags; [`ResidentPendulum::step_device_unchecked`]
 //! omits that readback when the caller proves the action contract. [`ResidentContinuousEnv::obs_packed_buffer`]
 //! emits `[N, 3] = [cos θ, sin θ, θ̇]`.
 //!
@@ -32,17 +32,16 @@
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
-use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
-use gymnasium_core::{CubeClWgpuBuffer, EnvParams, GymnasiumResult};
+use gymnasium_core::{CubeClBackend, CubeClBuffer, EnvParams, GymnasiumResult};
 
 use super::pendulum_params as param_layout;
 use super::pendulum_params::{PENDULUM_PARAM_COUNT, PendulumParams};
 
 /// Pendulum's per-lane scene: the rod length comes from the lane's own parameters, so a lane
 /// retargeted to a longer rod is drawn with one.
-impl super::resident::ResidentSceneEnv for WgpuResidentPendulum {
+impl<R: CubeClBackend> super::resident::ResidentSceneEnv for ResidentPendulum<R> {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
-        let observations = <Self as ResidentContinuousEnv>::lane_observations(self)?;
+        let observations = <Self as ResidentContinuousEnv<R>>::lane_observations(self)?;
         family::lane_scenes(
             &self.core,
             "Pendulum",
@@ -199,7 +198,7 @@ fn pack_obs_pendulum(state: &Array<f32>, out: &mut Array<f32>) {
     }
 }
 
-/// A fully GPU-RESIDENT batched continuous Pendulum on the wgpu runtime — the continuous resident
+/// A device-resident batched continuous Pendulum on CubeCL runtime `R` — the continuous resident
 /// collector env. State (`theta`, `theta_dot`, and the per-lane counters) lives as device handles held across
 /// steps; [`Self::step_device`] runs one on-device step (physics + dense reward + step-cap
 /// autoreset) driven by a CONTINUOUS `f32` action lease, and
@@ -210,7 +209,7 @@ fn pack_obs_pendulum(state: &Array<f32>, out: &mut Array<f32>) {
 ///
 /// f32/wgpu → seed-stable + within-tolerance, not bit-exact. Lane counts must pass the
 /// constructor's checked extents and the u32 kernel-index limit; provider memory limits apply.
-pub struct WgpuResidentPendulum {
+pub struct ResidentPendulum<R: CubeClBackend> {
     /// Shared resident plumbing: the packed `[N, 2]` lane-major state (lane `i`'s dims at
     /// `state[i*2 + d]`, d = 0:theta, 1:theta_dot), the `done`/`episode` autoreset flags and the RNG
     /// seed. Packing the two per-dim arrays into one buffer drops the autoreset kernel's
@@ -218,11 +217,20 @@ pub struct WgpuResidentPendulum {
     /// native Vulkan allowed the 12-buffer per-dim form).
     /// The per-lane step counter that drives the 200-step-cap autoreset lives in this core's
     /// merged counter buffer, in slot 1.
-    core: ResidentCore,
+    core: ResidentCore<R>,
 }
 
-impl WgpuResidentPendulum {
-    /// Build on the default WGPU device selector, retaining the original panic-on-invalid-config
+/// [`ResidentPendulum`] on CubeCL's WGPU runtime (feature `cubecl-wgpu`).
+#[cfg(feature = "cubecl-wgpu")]
+pub type WgpuResidentPendulum = ResidentPendulum<cubecl::wgpu::WgpuRuntime>;
+
+/// [`ResidentPendulum`] on CubeCL's CPU runtime (feature `cubecl-cpu`): the same kernels JIT-compiled
+/// through MLIR/LLVM and run on host threads.
+#[cfg(feature = "cubecl-cpu")]
+pub type CpuResidentPendulum = ResidentPendulum<cubecl::cpu::CpuRuntime>;
+
+impl<R: CubeClBackend> ResidentPendulum<R> {
+    /// Build on the default device selector, retaining the original panic-on-invalid-config
     /// constructor for compatibility.
     ///
     /// # Panics
@@ -234,13 +242,13 @@ impl WgpuResidentPendulum {
             .unwrap_or_else(|error| panic!("invalid resident Pendulum configuration: {error}"))
     }
 
-    /// Fallible constructor using the default WGPU device selector.
+    /// Fallible constructor using the runtime's default device selector.
     pub fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self> {
-        Self::try_new_on(num_envs, seed, WgpuDevice::default())
+        Self::try_new_on(num_envs, seed, R::Device::default())
     }
 
-    /// Fallible constructor with an explicit WGPU device selector.
-    pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+    /// Fallible constructor with an explicit device selector.
+    pub fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self> {
         Self::try_new_with_params_on(num_envs, seed, PendulumParams::defaults(), device)
     }
 
@@ -252,7 +260,7 @@ impl WgpuResidentPendulum {
         num_envs: usize,
         seed: u64,
         params: PendulumParams,
-        device: WgpuDevice,
+        device: R::Device,
     ) -> GymnasiumResult<Self> {
         check_resident_params(&params)?;
         let obs_elements =
@@ -262,7 +270,7 @@ impl WgpuResidentPendulum {
             core::mem::size_of::<f32>(),
             "Pendulum observation",
         )?;
-        let (low, high) = <Self as ResidentContinuousEnv>::action_bounds()?;
+        let (low, high) = <Self as ResidentContinuousEnv<R>>::action_bounds()?;
         let core = ResidentCore::try_new_on(
             num_envs,
             2,
@@ -275,8 +283,8 @@ impl WgpuResidentPendulum {
         Ok(Self { core })
     }
 
-    /// WGPU device selector used by this environment.
-    pub const fn device(&self) -> &WgpuDevice {
+    /// device selector used by this environment.
+    pub const fn device(&self) -> &R::Device {
         self.core.device()
     }
 
@@ -321,7 +329,7 @@ impl WgpuResidentPendulum {
     /// Launch one on-device autoreset step from an already-on-device `f32` action handle (`[N]`
     /// f32 bytes), advance the resident state + `done` in place, and return this transition's
     /// reward/terminated/truncated/first device signals.
-    fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep> {
+    fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep<R>> {
         // The shared plumbing (output-buffer alloc, grid dimensioning, state+done commit,
         // `DeviceStep` assembly) lives in [`ResidentCore::step`]; only this kernel call — with the
         // The ONE packed `[N, 2]` lane-major output buffer and the merged counter buffer
@@ -332,7 +340,7 @@ impl WgpuResidentPendulum {
         let step = self
             .core
             .step(PENDULUM_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
-                pendulum_autoreset_step::launch::<WgpuRuntime>(
+                pendulum_autoreset_step::launch::<R>(
                     client,
                     cubes,
                     dim,
@@ -367,11 +375,11 @@ impl WgpuResidentPendulum {
         catch_provider_panic("Pendulum observation allocation and pack", || {
             let client = self.core.client();
             let n = self.core.num_envs;
-            let obs_dim = <Self as ResidentContinuousEnv>::OBS_DIM;
+            let obs_dim = <Self as ResidentContinuousEnv<R>>::OBS_DIM;
             let out = client.empty(n * obs_dim * core::mem::size_of::<f32>());
-            let (cubes, dim) = launch_dims(n as u32, PENDULUM_CUBE_BLOCK);
+            let (cubes, dim) = launch_dims(&client, n as u32, PENDULUM_CUBE_BLOCK);
             unsafe {
-                pack_obs_pendulum::launch::<WgpuRuntime>(
+                pack_obs_pendulum::launch::<R>(
                     &client,
                     cubes,
                     dim,
@@ -400,7 +408,7 @@ impl WgpuResidentPendulum {
     }
 }
 
-impl ResidentContinuousEnv for WgpuResidentPendulum {
+impl<R: CubeClBackend> ResidentContinuousEnv<R> for ResidentPendulum<R> {
     /// Pendulum observation dimensionality (`[cos θ, sin θ, θ̇]`).
     const OBS_DIM: usize = 3;
     /// Continuous action dimensionality (a single torque).
@@ -418,8 +426,8 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
 
     /// Build a resident Pendulum for `num_envs` lanes with RNG `seed`. All lanes start "done", so
     /// the first [`Self::reset`] draws a fresh on-device init state per lane.
-    fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
-        WgpuResidentPendulum::try_new_on(num_envs, seed, device)
+    fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self> {
+        ResidentPendulum::<R>::try_new_on(num_envs, seed, device)
     }
 
     /// Number of parallel lanes.
@@ -427,7 +435,7 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
         self.core.num_envs
     }
 
-    fn device(&self) -> &WgpuDevice {
+    fn device(&self) -> &R::Device {
         self.core.device()
     }
 
@@ -441,7 +449,7 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
         self.try_reset_device()
     }
 
-    fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+    fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         // SAFETY (`resident_lease`): `obs_packed_handle` allocates its output from THIS env's own
         // `self.core.client()`, whose selector is `self.core.device()` — the device recorded.
         unsafe {
@@ -456,34 +464,38 @@ impl ResidentContinuousEnv for WgpuResidentPendulum {
     /// cross to the host before physics launches. An invalid action therefore leaves resident
     /// state unchanged; a valid call still pays that validation readback. The transition signals
     /// and packed observation remain device leases.
-    fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+    fn step_device(&mut self, action: CubeClBuffer<R>) -> GymnasiumResult<DeviceStep<R>> {
         family::step_device(self, action)
     }
 
-    async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+    async fn step_device_async(
+        &mut self,
+        action: CubeClBuffer<R>,
+    ) -> GymnasiumResult<DeviceStep<R>> {
         family::step_device_async(self, action).await
     }
 }
 
-impl ResidentFamily for WgpuResidentPendulum {
+impl<R: CubeClBackend> ResidentFamily for ResidentPendulum<R> {
+    type Runtime = R;
     type Params = PendulumParams;
     const ACTION: ResidentAction = ResidentAction::Continuous {
-        act_dim: <Self as ResidentContinuousEnv>::ACT_DIM,
+        act_dim: <Self as ResidentContinuousEnv<R>>::ACT_DIM,
     };
-    const OBSERVATION_ROW: &'static [usize] = &[<Self as ResidentContinuousEnv>::OBS_DIM];
+    const OBSERVATION_ROW: &'static [usize] = &[<Self as ResidentContinuousEnv<R>>::OBS_DIM];
     const RESET_LABEL: &'static str = "Pendulum reset allocation and launch";
     const UNCHECKED_STEP_LABEL: &'static str = "Pendulum unchecked resident step launch";
 
-    fn core(&self) -> &ResidentCore {
+    fn core(&self) -> &ResidentCore<R> {
         &self.core
     }
 
-    fn core_mut(&mut self) -> &mut ResidentCore {
+    fn core_mut(&mut self) -> &mut ResidentCore<R> {
         &mut self.core
     }
 
-    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep> {
-        WgpuResidentPendulum::launch_step_handle(self, action)
+    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep<R>> {
+        ResidentPendulum::<R>::launch_step_handle(self, action)
     }
 
     fn observation_handle(&self) -> GymnasiumResult<Handle> {
@@ -491,19 +503,18 @@ impl ResidentFamily for WgpuResidentPendulum {
     }
 }
 
-#[cfg(feature = "cubecl-wgpu")]
-impl WgpuResidentPendulum {
+impl<R: CubeClBackend> ResidentPendulum<R> {
     /// Run one resident step without validation or flag readback.
     ///
     /// This is the genuinely resident/deferred-validation door. Physics, termination, reward,
-    /// autoreset, and packed observation stay on the selected WGPU device; this method performs
+    /// autoreset, and packed observation stay on the selected device; this method performs
     /// no host validation or device-to-host readback. Transition outputs remain fresh so existing
     /// [`DeviceStep`] leases stay valid after later steps.
     ///
     /// # Safety
     ///
     /// The caller must prove that `action`'s raw handle came from the same
-    /// `WgpuRuntime::client(self.device())` (CubeCL exposes no raw-handle origin/device identity),
+    /// `R::client(self.device())` (CubeCL exposes no raw-handle origin/device identity),
     /// has the actual contiguous `[self.num_envs(), Self::ACT_DIM]` `f32` extent and dtype
     /// described by its typed lease, contains only finite values in each inclusive per-dimension
     /// action interval, does not alias any environment-owned state or scratch allocation, and
@@ -520,8 +531,8 @@ impl WgpuResidentPendulum {
     /// launch wrote and nothing else retains.
     pub unsafe fn step_device_unchecked(
         &mut self,
-        action: CubeClWgpuBuffer,
-    ) -> GymnasiumResult<DeviceStep> {
+        action: CubeClBuffer<R>,
+    ) -> GymnasiumResult<DeviceStep<R>> {
         // SAFETY: forwarded to this method's caller contract above.
         unsafe { family::step_device_unchecked(self, action) }
     }
@@ -533,12 +544,17 @@ mod tests {
     use crate::classic_control::pendulum::{PendulumConfig, PendulumEnv, PendulumState};
     use gymnasium_core::{DeviceDType, Env};
     use std::f64::consts::{PI, TAU};
+    // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
+    // runs both.
+    #[cfg(feature = "cubecl-wgpu")]
+    type Rt = cubecl::wgpu::WgpuRuntime;
+    #[cfg(not(feature = "cubecl-wgpu"))]
+    type Rt = cubecl::cpu::CpuRuntime;
+    type Lease = gymnasium_core::CubeClBuffer<Rt>;
+    type TestEnv = ResidentPendulum<Rt>;
 
     /// Read a `[len]`/`[N, D]` f32 device lease back to the host.
-    fn read_f32(
-        client: &ComputeClient<WgpuRuntime>,
-        lease: GymnasiumResult<CubeClWgpuBuffer>,
-    ) -> Vec<f32> {
+    fn read_f32(client: &ComputeClient<Rt>, lease: GymnasiumResult<Lease>) -> Vec<f32> {
         f32::from_bytes(
             &client.read_one_unchecked(lease.expect("typed resident lease").into_handle()),
         )
@@ -546,15 +562,15 @@ mod tests {
     }
 
     /// One resident step through the public typed door, from a host torque.
-    fn gpu_step(env: &mut WgpuResidentPendulum, torque: f32) -> DeviceStep {
+    fn gpu_step(env: &mut TestEnv, torque: f32) -> DeviceStep<Rt> {
         let client = env.core.client();
         let handle = client.create_from_slice(f32::as_bytes(&[torque]));
         // SAFETY: the handle was just allocated by this env's own client, whose selector is
         // `env.core.device()`.
         let action = unsafe {
-            CubeClWgpuBuffer::try_from_handle(
+            Lease::try_from_handle(
                 handle,
-                vec![1, WgpuResidentPendulum::ACT_DIM],
+                vec![1, TestEnv::ACT_DIM],
                 DeviceDType::F32,
                 env.core.device().clone(),
             )
@@ -574,7 +590,7 @@ mod tests {
     /// - CPU ([`PendulumEnv`], f64): `theta` is UNWRAPPED — it accumulates across steps exactly
     ///   like the Python Gymnasium reference; only the reward normalizes it into `[-π, π)` via
     ///   `angle_normalize`.
-    /// - GPU ([`WgpuResidentPendulum`], f32): `theta` is kept WRAPPED in `[-π, π]` by a single
+    /// - GPU ([`ResidentPendulum`], f32): `theta` is kept WRAPPED in `[-π, π]` by a single
     ///   conditional ±2π wrap each step (valid because `|θ̇·dt| ≤ 0.4 < π`), and the reward uses
     ///   the stored (already-normalized) angle directly.
     ///
@@ -596,7 +612,7 @@ mod tests {
         for (theta0, thetadot0) in [(3.1f32, 1.0f32), (-3.1f32, -1.0f32)] {
             // GPU lane engineered mid-episode at the chosen state (done = 0 skips the on-device
             // init draw; step_count is fresh-all-0 from construction).
-            let mut gpu = WgpuResidentPendulum::new(1, 9);
+            let mut gpu = TestEnv::new(1, 9);
             let client = gpu.core.client();
             gpu.core.state = client.create_from_slice(f32::as_bytes(&[theta0, thetadot0]));
             gpu.core.engineer_mid_episode(&[0u32, 0u32]);

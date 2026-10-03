@@ -1,65 +1,73 @@
-//! Unit witnesses for the resident health owner.
+//! Unit witnesses for the resident health owner, compiled once per enabled CubeCL runtime:
+//! `mod.rs` mounts this file under a per-runtime parent module that names the runtime under test as `Rt`.
 //!
-//! The five concrete WGPU families all route through [`super::ResidentCore`]. These tests inject
-//! synthetic and panic failures at each shared commit boundary and then exercise the public
-//! checked door, proving that the concrete wrappers do not invent family-specific recovery
+//! The five concrete families all route through [`super::super::ResidentCore`]. These
+//! tests inject synthetic and panic failures at each shared commit boundary and then exercise the
+//! public checked door, proving that the concrete wrappers do not invent family-specific recovery
 //! semantics.
 
-use super::ResidentFailureStage;
+use super::Rt;
 use crate::classic_control::resident::{
-    DeviceStep, ResidentContinuousEnv, ResidentPixelEnv, ResidentSceneEnv,
+    DeviceStep, ResidentContinuousEnv, ResidentFailureStage, ResidentPixelEnv, ResidentSceneEnv,
 };
 use crate::classic_control::{
-    cart_pole_cubecl::WgpuResidentCartPole, flappy_cubecl::WgpuResidentFlappy,
-    mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous,
-    pendulum_cubecl::WgpuResidentPendulum, point_mass_cubecl::WgpuResidentPointMass,
+    cart_pole_cubecl::ResidentCartPole, flappy_cubecl::ResidentFlappy,
+    mountain_car_continuous_cubecl::ResidentMountainCarContinuous,
+    pendulum_cubecl::ResidentPendulum, point_mass_cubecl::ResidentPointMass,
 };
 use cubecl::future::block_on;
 use cubecl::prelude::*;
-use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{
-    CubeClWgpuBuffer, DeviceDType, EnvironmentOperation, GymnasiumError, GymnasiumResult,
+    CubeClBuffer, DeviceDType, EnvironmentOperation, GymnasiumError, GymnasiumResult,
     MutationDisposition,
 };
 
-fn action_u32(values: &[u32], shape: Vec<usize>) -> CubeClWgpuBuffer {
-    let client = WgpuRuntime::client(&WgpuDevice::default());
-    // SAFETY: the handle is allocated by the default WGPU client and the supplied metadata
+type Dev = <Rt as Runtime>::Device;
+type Lease = CubeClBuffer<Rt>;
+type CartPole = ResidentCartPole<Rt>;
+type Flappy = ResidentFlappy<Rt>;
+type Pendulum = ResidentPendulum<Rt>;
+type MountainCar = ResidentMountainCarContinuous<Rt>;
+type PointMass = ResidentPointMass<Rt>;
+
+fn action_u32(values: &[u32], shape: Vec<usize>) -> Lease {
+    let client = Rt::client(&Dev::default());
+    // SAFETY: the handle is allocated by the default client of the runtime under test and the supplied metadata
     // describes its contiguous bytes exactly.
     unsafe {
-        CubeClWgpuBuffer::try_from_handle(
+        Lease::try_from_handle(
             client.create_from_slice(u32::as_bytes(values)),
             shape,
             DeviceDType::U32,
-            WgpuDevice::default(),
+            Dev::default(),
         )
     }
     .expect("test action lease")
 }
 
-fn action_f32(values: &[f32], shape: Vec<usize>) -> CubeClWgpuBuffer {
-    let client = WgpuRuntime::client(&WgpuDevice::default());
-    // SAFETY: the handle is allocated by the default WGPU client and the supplied metadata
+fn action_f32(values: &[f32], shape: Vec<usize>) -> Lease {
+    let client = Rt::client(&Dev::default());
+    // SAFETY: the handle is allocated by the default client of the runtime under test and the supplied metadata
     // describes its contiguous bytes exactly.
     unsafe {
-        CubeClWgpuBuffer::try_from_handle(
+        Lease::try_from_handle(
             client.create_from_slice(f32::as_bytes(values)),
             shape,
             DeviceDType::F32,
-            WgpuDevice::default(),
+            Dev::default(),
         )
     }
     .expect("test action lease")
 }
 
-fn read_f32(result: GymnasiumResult<CubeClWgpuBuffer>) -> Vec<f32> {
+fn read_f32(result: GymnasiumResult<Lease>) -> Vec<f32> {
     let lease = result.expect("resident observation lease");
-    let client = WgpuRuntime::client(&WgpuDevice::default());
+    let client = Rt::client(&Dev::default());
     f32::from_bytes(&client.read_one_unchecked(lease.into_handle())).to_vec()
 }
 
 fn assert_error(
-    result: GymnasiumResult<DeviceStep>,
+    result: GymnasiumResult<DeviceStep<Rt>>,
     operation: EnvironmentOperation,
     disposition: MutationDisposition,
 ) {
@@ -78,7 +86,7 @@ fn assert_error(
 }
 
 fn assert_caught_panic(
-    result: GymnasiumResult<DeviceStep>,
+    result: GymnasiumResult<DeviceStep<Rt>>,
     operation: EnvironmentOperation,
     disposition: MutationDisposition,
 ) {
@@ -148,7 +156,7 @@ fn assert_caught_reset_panic(result: GymnasiumResult<()>, disposition: MutationD
     );
 }
 
-fn assert_validation_provider_error(result: GymnasiumResult<DeviceStep>, panic: bool) {
+fn assert_validation_provider_error(result: GymnasiumResult<DeviceStep<Rt>>, panic: bool) {
     let error = result.expect_err("validation provider failure must return an error");
     match &error {
         GymnasiumError::EnvironmentOperationError {
@@ -381,27 +389,21 @@ macro_rules! validation_provider_failure_matrix {
     }};
 }
 
-fn cart_action() -> CubeClWgpuBuffer {
+fn cart_action() -> Lease {
     action_u32(&[0, 1], vec![2])
 }
 
-fn cart_obs(env: &WgpuResidentCartPole) -> Vec<f32> {
+fn cart_obs(env: &CartPole) -> Vec<f32> {
     read_f32(env.obs_packed_buffer())
 }
 
-fn cart_obs_lease(env: &WgpuResidentCartPole) -> GymnasiumResult<CubeClWgpuBuffer> {
+fn cart_obs_lease(env: &CartPole) -> GymnasiumResult<Lease> {
     env.obs_packed_buffer()
 }
 
 #[test]
 fn cart_pole_resident_failure_disposition_matrix() {
-    resident_failure_matrix!(
-        WgpuResidentCartPole,
-        501,
-        reset_device,
-        cart_action,
-        cart_obs
-    );
+    resident_failure_matrix!(CartPole, 501, reset_device, cart_action, cart_obs);
 }
 
 #[test]
@@ -412,7 +414,7 @@ fn cart_pole_reset_provider_failures_are_contained_and_terminal() {
         ResidentFailureStage::ResetProvider,
         ResidentFailureStage::ResetProviderPanic,
     ] {
-        let mut env = WgpuResidentCartPole::new(2, 507);
+        let mut env = CartPole::new(2, 507);
         env.reset_device();
         env.inject_failure(stage);
         let result = env.try_reset_device();
@@ -436,70 +438,56 @@ fn cart_pole_reset_provider_failures_are_contained_and_terminal() {
     }
 }
 
-fn flappy_action() -> CubeClWgpuBuffer {
+fn flappy_action() -> Lease {
     action_u32(&[0, 1], vec![2])
 }
 
-fn flappy_obs(env: &WgpuResidentFlappy) -> Vec<f32> {
+fn flappy_obs(env: &Flappy) -> Vec<f32> {
     read_f32(env.render_packed_buffer())
 }
 
-fn flappy_obs_lease(env: &WgpuResidentFlappy) -> GymnasiumResult<CubeClWgpuBuffer> {
+fn flappy_obs_lease(env: &Flappy) -> GymnasiumResult<Lease> {
     env.render_packed_buffer()
 }
 
 #[test]
 fn flappy_resident_failure_disposition_matrix() {
-    resident_failure_matrix!(
-        WgpuResidentFlappy,
-        502,
-        reset_device,
-        flappy_action,
-        flappy_obs
-    );
+    resident_failure_matrix!(Flappy, 502, reset_device, flappy_action, flappy_obs);
 }
 
-fn pendulum_action() -> CubeClWgpuBuffer {
+fn pendulum_action() -> Lease {
     action_f32(&[0.5, -0.5], vec![2, 1])
 }
 
-fn pendulum_obs(env: &WgpuResidentPendulum) -> Vec<f32> {
+fn pendulum_obs(env: &Pendulum) -> Vec<f32> {
     read_f32(env.obs_packed_buffer())
 }
 
-fn pendulum_obs_lease(env: &WgpuResidentPendulum) -> GymnasiumResult<CubeClWgpuBuffer> {
+fn pendulum_obs_lease(env: &Pendulum) -> GymnasiumResult<Lease> {
     env.obs_packed_buffer()
 }
 
 #[test]
 fn pendulum_resident_failure_disposition_matrix() {
-    resident_failure_matrix!(
-        WgpuResidentPendulum,
-        503,
-        reset_device,
-        pendulum_action,
-        pendulum_obs
-    );
+    resident_failure_matrix!(Pendulum, 503, reset_device, pendulum_action, pendulum_obs);
 }
 
-fn mountain_car_action() -> CubeClWgpuBuffer {
+fn mountain_car_action() -> Lease {
     action_f32(&[0.5, -0.5], vec![2, 1])
 }
 
-fn mountain_car_obs(env: &WgpuResidentMountainCarContinuous) -> Vec<f32> {
+fn mountain_car_obs(env: &MountainCar) -> Vec<f32> {
     read_f32(env.obs_packed_buffer())
 }
 
-fn mountain_car_obs_lease(
-    env: &WgpuResidentMountainCarContinuous,
-) -> GymnasiumResult<CubeClWgpuBuffer> {
+fn mountain_car_obs_lease(env: &MountainCar) -> GymnasiumResult<Lease> {
     env.obs_packed_buffer()
 }
 
 #[test]
 fn mountain_car_resident_failure_disposition_matrix() {
     resident_failure_matrix!(
-        WgpuResidentMountainCarContinuous,
+        MountainCar,
         504,
         reset_device,
         mountain_car_action,
@@ -509,7 +497,7 @@ fn mountain_car_resident_failure_disposition_matrix() {
 
 #[test]
 fn mountain_car_classification_panic_is_caught_after_state_commit() {
-    let mut env = WgpuResidentMountainCarContinuous::new(2, 506);
+    let mut env = MountainCar::new(2, 506);
     env.reset_device();
     env.inject_failure(ResidentFailureStage::ClassificationPanic);
     assert_caught_panic(
@@ -527,22 +515,22 @@ fn mountain_car_classification_panic_is_caught_after_state_commit() {
     assert_scene_error(&env, MutationDisposition::Poisoned);
 }
 
-fn point_mass_action() -> CubeClWgpuBuffer {
+fn point_mass_action() -> Lease {
     action_f32(&[0.5, -1.5, -0.5, 1.5], vec![2, 2])
 }
 
-fn point_mass_obs(env: &WgpuResidentPointMass) -> Vec<f32> {
+fn point_mass_obs(env: &PointMass) -> Vec<f32> {
     read_f32(env.obs_packed_buffer())
 }
 
-fn point_mass_obs_lease(env: &WgpuResidentPointMass) -> GymnasiumResult<CubeClWgpuBuffer> {
+fn point_mass_obs_lease(env: &PointMass) -> GymnasiumResult<Lease> {
     env.obs_packed_buffer()
 }
 
 #[test]
 fn point_mass_resident_failure_disposition_matrix() {
     resident_failure_matrix!(
-        WgpuResidentPointMass,
+        PointMass,
         505,
         reset_device,
         point_mass_action,
@@ -552,30 +540,18 @@ fn point_mass_resident_failure_disposition_matrix() {
 
 #[test]
 fn cart_pole_validation_provider_failure_is_terminal_sync_and_async() {
-    validation_provider_failure_matrix!(
-        WgpuResidentCartPole,
-        601,
-        reset_device,
-        cart_action,
-        cart_obs_lease
-    );
+    validation_provider_failure_matrix!(CartPole, 601, reset_device, cart_action, cart_obs_lease);
 }
 
 #[test]
 fn flappy_validation_provider_failure_is_terminal_sync_and_async() {
-    validation_provider_failure_matrix!(
-        WgpuResidentFlappy,
-        602,
-        reset_device,
-        flappy_action,
-        flappy_obs_lease
-    );
+    validation_provider_failure_matrix!(Flappy, 602, reset_device, flappy_action, flappy_obs_lease);
 }
 
 #[test]
 fn pendulum_validation_provider_failure_is_terminal_sync_and_async() {
     validation_provider_failure_matrix!(
-        WgpuResidentPendulum,
+        Pendulum,
         603,
         reset_device,
         pendulum_action,
@@ -586,7 +562,7 @@ fn pendulum_validation_provider_failure_is_terminal_sync_and_async() {
 #[test]
 fn mountain_car_validation_provider_failure_is_terminal_sync_and_async() {
     validation_provider_failure_matrix!(
-        WgpuResidentMountainCarContinuous,
+        MountainCar,
         604,
         reset_device,
         mountain_car_action,
@@ -597,7 +573,7 @@ fn mountain_car_validation_provider_failure_is_terminal_sync_and_async() {
 #[test]
 fn point_mass_validation_provider_failure_is_terminal_sync_and_async() {
     validation_provider_failure_matrix!(
-        WgpuResidentPointMass,
+        PointMass,
         605,
         reset_device,
         point_mass_action,
@@ -611,26 +587,22 @@ fn point_mass_validation_provider_failure_is_terminal_sync_and_async() {
 /// resident CartPole's method-call `step_device` ambiguous, and the matrices above call it that
 /// way. Every call here names its trait.
 mod trait_doors {
-    use super::{action_u32, assert_reset_error, read_f32};
-    use crate::classic_control::cart_pole_cubecl::WgpuResidentCartPole;
-    use crate::classic_control::flappy_cubecl::WgpuResidentFlappy;
-    use crate::classic_control::mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous;
-    use crate::classic_control::pendulum_cubecl::WgpuResidentPendulum;
-    use crate::classic_control::point_mass_cubecl::WgpuResidentPointMass;
+    use super::{
+        CartPole, Dev, Flappy, Lease, MountainCar, Pendulum, PointMass, Rt, action_u32,
+        assert_reset_error, read_f32,
+    };
     use crate::classic_control::resident::{
         DeviceStep, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFailureStage,
         ResidentPixelEnv,
     };
     use cubecl::future::block_on;
-    use cubecl::wgpu::WgpuDevice;
     use gymnasium_core::{
-        CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult, MutationDisposition,
-        VectorAutoResetMode,
+        DeviceDType, GymnasiumError, GymnasiumResult, MutationDisposition, VectorAutoResetMode,
     };
 
     /// Healthy trait reset succeeds; after an injected reset-provider failure the trait reset
     /// returns it, the infallible door still swallows it, and the gate stays terminal.
-    fn assert_pixel_try_reset_reports<E: ResidentPixelEnv>(
+    fn assert_pixel_try_reset_reports<E: ResidentPixelEnv<Rt>>(
         mut env: E,
         inject: impl FnOnce(&mut E),
     ) {
@@ -641,7 +613,7 @@ mod trait_doors {
         assert_reset_error(env.try_reset_env(), MutationDisposition::ProviderUnknown);
     }
 
-    fn assert_continuous_try_reset_reports<E: ResidentContinuousEnv>(
+    fn assert_continuous_try_reset_reports<E: ResidentContinuousEnv<Rt>>(
         mut env: E,
         inject: impl FnOnce(&mut E),
     ) {
@@ -654,35 +626,32 @@ mod trait_doors {
 
     #[test]
     fn pixel_trait_try_reset_env_returns_the_provider_failure() {
-        assert_pixel_try_reset_reports(
-            <WgpuResidentCartPole as ResidentPixelEnv>::new(2, 701),
-            |env| env.inject_failure(ResidentFailureStage::ResetProvider),
-        );
-        assert_pixel_try_reset_reports(
-            <WgpuResidentFlappy as ResidentPixelEnv>::new(2, 702),
-            |env| env.inject_failure(ResidentFailureStage::ResetProvider),
-        );
+        assert_pixel_try_reset_reports(<CartPole as ResidentPixelEnv<Rt>>::new(2, 701), |env| {
+            env.inject_failure(ResidentFailureStage::ResetProvider);
+        });
+        assert_pixel_try_reset_reports(<Flappy as ResidentPixelEnv<Rt>>::new(2, 702), |env| {
+            env.inject_failure(ResidentFailureStage::ResetProvider);
+        });
     }
 
     #[test]
     fn continuous_trait_try_reset_returns_the_provider_failure() {
-        assert_continuous_try_reset_reports(WgpuResidentPendulum::new(2, 703), |env| {
+        assert_continuous_try_reset_reports(Pendulum::new(2, 703), |env| {
             env.inject_failure(ResidentFailureStage::ResetProvider);
         });
-        assert_continuous_try_reset_reports(
-            WgpuResidentMountainCarContinuous::new(2, 704),
-            |env| env.inject_failure(ResidentFailureStage::ResetProvider),
-        );
-        assert_continuous_try_reset_reports(WgpuResidentPointMass::new(2, 705), |env| {
+        assert_continuous_try_reset_reports(MountainCar::new(2, 704), |env| {
+            env.inject_failure(ResidentFailureStage::ResetProvider);
+        });
+        assert_continuous_try_reset_reports(PointMass::new(2, 705), |env| {
             env.inject_failure(ResidentFailureStage::ResetProvider);
         });
     }
 
     /// Generic state-space driver: everything a discrete trainer touches, through the trait only.
-    fn drive_discrete<E: ResidentDiscreteEnv>(seed: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
-        let mut env = E::try_new_on(3, seed, WgpuDevice::default()).expect("discrete build");
+    fn drive_discrete<E: ResidentDiscreteEnv<Rt>>(seed: u64) -> (Vec<f32>, Vec<f32>, Vec<f32>) {
+        let mut env = E::try_new_on(3, seed, Dev::default()).expect("discrete build");
         assert_eq!(env.num_envs(), 3);
-        assert_eq!(env.device(), &WgpuDevice::default());
+        assert_eq!(env.device(), &Dev::default());
         assert_eq!(E::AUTO_RESET_MODE, VectorAutoResetMode::NextStep);
         env.try_reset_device().expect("discrete reset");
         let lease = env.obs_packed_buffer().expect("discrete obs lease");
@@ -714,24 +683,21 @@ mod trait_doors {
 
     #[test]
     fn cart_pole_discrete_trait_matches_the_inherent_and_pixel_doors() {
-        let through_trait = drive_discrete::<WgpuResidentCartPole>(711);
+        let through_trait = drive_discrete::<CartPole>(711);
 
-        let mut control =
-            WgpuResidentCartPole::try_new_on(3, 711, WgpuDevice::default()).expect("control build");
+        let mut control = CartPole::try_new_on(3, 711, Dev::default()).expect("control build");
         control.try_reset_device().expect("control reset");
         let reset_obs = read_f32(control.obs_packed_buffer());
-        <WgpuResidentCartPole as ResidentPixelEnv>::step_device(
+        <CartPole as ResidentPixelEnv<Rt>>::step_device(
             &mut control,
             action_u32(&[0, 1, 1], vec![3]),
         )
         .expect("control step");
         let stepped_obs = read_f32(control.obs_packed_buffer());
-        block_on(
-            <WgpuResidentCartPole as ResidentPixelEnv>::step_device_async(
-                &mut control,
-                action_u32(&[1, 0, 1], vec![3]),
-            ),
-        )
+        block_on(<CartPole as ResidentPixelEnv<Rt>>::step_device_async(
+            &mut control,
+            action_u32(&[1, 0, 1], vec![3]),
+        ))
         .expect("control async step");
         let async_obs = read_f32(control.obs_packed_buffer());
 
@@ -740,12 +706,12 @@ mod trait_doors {
 
     #[test]
     fn cart_pole_discrete_trait_reset_returns_the_provider_failure() {
-        let mut env = <WgpuResidentCartPole as ResidentDiscreteEnv>::new(2, 712);
-        <WgpuResidentCartPole as ResidentDiscreteEnv>::try_reset_device(&mut env)
+        let mut env = <CartPole as ResidentDiscreteEnv<Rt>>::new(2, 712);
+        <CartPole as ResidentDiscreteEnv<Rt>>::try_reset_device(&mut env)
             .expect("healthy discrete reset");
         env.inject_failure(ResidentFailureStage::ResetProvider);
         assert_reset_error(
-            <WgpuResidentCartPole as ResidentDiscreteEnv>::try_reset_device(&mut env),
+            <CartPole as ResidentDiscreteEnv<Rt>>::try_reset_device(&mut env),
             MutationDisposition::ProviderUnknown,
         );
         assert_eq!(env.disposition(), MutationDisposition::ProviderUnknown);
@@ -755,7 +721,7 @@ mod trait_doors {
     /// no adapter: it never touches a provider.
     #[derive(Default)]
     struct LegacyDouble {
-        device: WgpuDevice,
+        device: Dev,
         resets: usize,
     }
 
@@ -763,33 +729,33 @@ mod trait_doors {
         Err(GymnasiumError::ValueError("test double".to_string()))
     }
 
-    impl ResidentPixelEnv for LegacyDouble {
+    impl ResidentPixelEnv<Rt> for LegacyDouble {
         const N_ACTIONS: usize = 2;
         const RENDER_C: usize = 1;
         const RENDER_H: usize = 1;
         const RENDER_W: usize = 1;
 
-        fn try_new_on(_: usize, _: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        fn try_new_on(_: usize, _: u64, device: Dev) -> GymnasiumResult<Self> {
             Ok(Self { device, resets: 0 })
         }
         fn num_envs(&self) -> usize {
             1
         }
-        fn device(&self) -> &WgpuDevice {
+        fn device(&self) -> &Dev {
             &self.device
         }
         fn reset_env(&mut self) {
             self.resets += 1;
         }
-        fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+        fn render_packed_buffer(&self) -> GymnasiumResult<Lease> {
             unsupported()
         }
-        fn step_device(&mut self, _: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        fn step_device(&mut self, _: Lease) -> GymnasiumResult<DeviceStep<Rt>> {
             unsupported()
         }
     }
 
-    impl ResidentContinuousEnv for LegacyDouble {
+    impl ResidentContinuousEnv<Rt> for LegacyDouble {
         const OBS_DIM: usize = 1;
         const ACT_DIM: usize = 1;
         const ACTION_LOW: f32 = -1.0;
@@ -798,47 +764,47 @@ mod trait_doors {
         const ACTION_HIGH_PER_DIM: &'static [f32] = &[1.0];
         const MAX_EPISODE_STEPS: usize = 1;
 
-        fn try_new_on(_: usize, _: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        fn try_new_on(_: usize, _: u64, device: Dev) -> GymnasiumResult<Self> {
             Ok(Self { device, resets: 0 })
         }
         fn num_envs(&self) -> usize {
             1
         }
-        fn device(&self) -> &WgpuDevice {
+        fn device(&self) -> &Dev {
             &self.device
         }
         fn reset(&mut self) {
             self.resets += 10;
         }
-        fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+        fn obs_packed_buffer(&self) -> GymnasiumResult<Lease> {
             unsupported()
         }
-        fn step_device(&mut self, _: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        fn step_device(&mut self, _: Lease) -> GymnasiumResult<DeviceStep<Rt>> {
             unsupported()
         }
     }
 
-    impl ResidentDiscreteEnv for LegacyDouble {
+    impl ResidentDiscreteEnv<Rt> for LegacyDouble {
         const OBS_DIM: usize = 1;
         const N_ACTIONS: usize = 2;
 
-        fn try_new_on(_: usize, _: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+        fn try_new_on(_: usize, _: u64, device: Dev) -> GymnasiumResult<Self> {
             Ok(Self { device, resets: 0 })
         }
         fn num_envs(&self) -> usize {
             1
         }
-        fn device(&self) -> &WgpuDevice {
+        fn device(&self) -> &Dev {
             &self.device
         }
         fn try_reset_device(&mut self) -> GymnasiumResult<()> {
             self.resets += 100;
             Ok(())
         }
-        fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+        fn obs_packed_buffer(&self) -> GymnasiumResult<Lease> {
             unsupported()
         }
-        fn step_device(&mut self, _: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+        fn step_device(&mut self, _: Lease) -> GymnasiumResult<DeviceStep<Rt>> {
             unsupported()
         }
     }
@@ -846,13 +812,13 @@ mod trait_doors {
     #[test]
     fn provided_trait_resets_forward_to_the_infallible_reset() {
         let mut env = LegacyDouble::default();
-        <LegacyDouble as ResidentPixelEnv>::try_reset_env(&mut env)
+        <LegacyDouble as ResidentPixelEnv<Rt>>::try_reset_env(&mut env)
             .expect("default pixel try_reset_env forwards to reset_env");
         assert_eq!(env.resets, 1);
-        <LegacyDouble as ResidentContinuousEnv>::try_reset(&mut env)
+        <LegacyDouble as ResidentContinuousEnv<Rt>>::try_reset(&mut env)
             .expect("default continuous try_reset forwards to reset");
         assert_eq!(env.resets, 11);
-        <LegacyDouble as ResidentDiscreteEnv>::try_reset_device(&mut env)
+        <LegacyDouble as ResidentDiscreteEnv<Rt>>::try_reset_device(&mut env)
             .expect("required discrete reset");
         assert_eq!(env.resets, 111);
     }
@@ -860,10 +826,12 @@ mod trait_doors {
     #[test]
     fn discrete_default_async_step_is_a_typed_unsupported_capability() {
         let mut env = LegacyDouble::default();
-        match block_on(<LegacyDouble as ResidentDiscreteEnv>::step_device_async(
-            &mut env,
-            action_u32(&[0], vec![1]),
-        )) {
+        match block_on(
+            <LegacyDouble as ResidentDiscreteEnv<Rt>>::step_device_async(
+                &mut env,
+                action_u32(&[0], vec![1]),
+            ),
+        ) {
             Err(GymnasiumError::UnsupportedEnvironmentCapability { capability, .. }) => {
                 assert_eq!(capability, "asynchronous resident stepping");
             }

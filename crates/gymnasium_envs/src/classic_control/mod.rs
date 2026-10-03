@@ -12,53 +12,64 @@ pub mod cart_pole_cubecl;
 pub mod cart_pole_params;
 mod contract;
 pub mod flappy;
-#[cfg(feature = "cubecl-wgpu")]
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod flappy_cubecl;
 pub mod flappy_params;
 pub(crate) mod lanes;
 pub mod mountain_car;
 pub mod mountain_car_continuous;
-#[cfg(feature = "cubecl-wgpu")]
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod mountain_car_continuous_cubecl;
 pub mod mountain_car_continuous_params;
 pub mod mountain_car_params;
 pub mod pendulum;
-#[cfg(feature = "cubecl-wgpu")]
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod pendulum_cubecl;
 pub mod pendulum_params;
 /// Host-side conversion of a resident `[N, C, H, W]` pixel lease into per-lane RGB frames.
 pub mod pixels;
 pub mod point_mass;
-#[cfg(feature = "cubecl-wgpu")]
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod point_mass_cubecl;
 pub mod point_mass_params;
-/// Shared surface for the GPU-resident wedge envs: the [`resident::ResidentPixelEnv`],
+/// Shared surface for the device-resident wedge envs: the [`resident::ResidentPixelEnv`],
 /// [`resident::ResidentContinuousEnv`] and [`resident::ResidentDiscreteEnv`] traits plus
 /// [`resident::DeviceStep`], with the resident area's cross-cutting concerns (runtime acquisition,
 /// device-lease validation, simulation policy, host summaries) isolated as PRIVATE per-concern
 /// submodules shared by `cart_pole_cubecl`/`pendulum_cubecl`/`mountain_car_continuous_cubecl`/
-/// `point_mass_cubecl`/`flappy_cubecl` (see the seam map in `resident`'s module doc). `pub` under
-/// `cubecl-wgpu` (unchanged public surface);
-/// under `cubecl-cpu` alone it is a private module that exists only so `cart_pole_cubecl`'s
-/// `cubecl-cpu` physics backend can reach the shared `launch_dims`/`validate_launch_elements`
-/// grid/extent owners.
-#[cfg(feature = "cubecl-wgpu")]
+/// `point_mass_cubecl`/`flappy_cubecl` (see the seam map in `resident`'s module doc). Generic over
+/// the CubeCL runtime: WGPU under `cubecl-wgpu`, CubeCL CPU under `cubecl-cpu`.
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod resident;
-#[cfg(all(feature = "cubecl-cpu", not(feature = "cubecl-wgpu")))]
-mod resident;
 /// UI-agnostic drawable [`gymnasium_core::Scene`]s built from a live observation vector.
 mod scene;
 pub(crate) mod visual;
 
+#[cfg(feature = "cubecl-cpu")]
+pub use flappy_cubecl::CpuResidentFlappy;
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub use flappy_cubecl::ResidentFlappy;
 #[cfg(feature = "cubecl-wgpu")]
 pub use flappy_cubecl::WgpuResidentFlappy;
+#[cfg(feature = "cubecl-cpu")]
+pub use mountain_car_continuous_cubecl::CpuResidentMountainCarContinuous;
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub use mountain_car_continuous_cubecl::ResidentMountainCarContinuous;
 #[cfg(feature = "cubecl-wgpu")]
 pub use mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous;
+#[cfg(feature = "cubecl-cpu")]
+pub use pendulum_cubecl::CpuResidentPendulum;
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub use pendulum_cubecl::ResidentPendulum;
 #[cfg(feature = "cubecl-wgpu")]
 pub use pendulum_cubecl::WgpuResidentPendulum;
+#[cfg(feature = "cubecl-cpu")]
+pub use point_mass_cubecl::CpuResidentPointMass;
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub use point_mass_cubecl::ResidentPointMass;
 #[cfg(feature = "cubecl-wgpu")]
 pub use point_mass_cubecl::WgpuResidentPointMass;
-#[cfg(feature = "cubecl-wgpu")]
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub use resident::{
     DeviceStep, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentPixelEnv, ResidentSceneEnv,
 };

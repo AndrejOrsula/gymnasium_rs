@@ -1,4 +1,5 @@
-//! Shared surface for the GPU-resident "wedge" environments (feature `cubecl-wgpu`): the
+//! Shared surface for the device-resident "wedge" environments (features `cubecl-wgpu` and
+//! `cubecl-cpu`): the
 //! `ResidentPixelEnv`, `ResidentContinuousEnv` and `ResidentDiscreteEnv` traits the on-device envs
 //! implement, the env-agnostic `DeviceStep` transition signals, and the private per-concern owners
 //! the resident environments' kernels and constructors share.
@@ -21,22 +22,28 @@
 //! discrete-action state-observation envs over `ResidentDiscreteEnv`
 //! (`crate::classic_control::cart_pole_cubecl::WgpuResidentCartPole`).
 //!
-//! The unchecked doors are inherent methods on these five concrete WGPU types on purpose: their
+//! Every resident family is generic over its CubeCL runtime `R` (a sealed
+//! [`gymnasium_core::CubeClBackend`]): the same kernels run on WGPU (`Wgpu*` aliases, feature
+//! `cubecl-wgpu`) and on CubeCL CPU (`Cpu*` aliases, feature `cubecl-cpu`), which JIT-compiles
+//! them through MLIR/LLVM for host threads. The traits and [`DeviceStep`] take the runtime as a
+//! parameter that defaults to WGPU when `cubecl-wgpu` is enabled; a build without it names the
+//! runtime, so code written there keeps compiling when another crate enables `cubecl-wgpu`.
+//!
+//! The unchecked doors are inherent methods on the five resident families on purpose: their
 //! exact action domain, shape, and raw-handle provenance preconditions differ by environment.
 //! The generic traits remain checked, so generic resident consumers cannot silently skip the
 //! validation readback and no unsafe precondition is hidden behind trait dispatch.
 //!
 //! # Private seam map
 //!
-//! The resident area's cross-cutting concerns each have ONE private owner, deliberately NOT
-//! published behind a runtime-service trait (only one provider — CubeCL/WGPU — exists; a public
-//! trait would be an interface without a second adapter):
+//! The resident area's cross-cutting concerns each have ONE private owner, generic over the CubeCL
+//! runtime rather than published behind a runtime-service trait:
 //!
-//! - `runtime` — provider runtime acquisition (`runtime::runtime_client` is the one WGPU
+//! - `runtime` — provider runtime acquisition (`runtime::runtime_client` is the one
 //!   client-acquisition point; `runtime::stream_client` pins it to the stream an environment was
 //!   built on), synchronous-panic containment, launch dimensioning, and launch-extent/allocation
-//!   preflight validation.
-//! - `lease` — typed device-lease minting (`runtime`-allocated handles → `CubeClWgpuBuffer`)
+//!   preflight validation, and the per-runtime launch shape.
+//! - `lease` — typed device-lease minting (`runtime`-allocated handles → `CubeClBuffer<R>`)
 //!   and host/device action validation, so invalid actions fail before resident mutation.
 //! - `simulation` — the shared simulation policy: the resident state/autoreset buffer lifecycle
 //!   (`ResidentCore`), the per-step buffer protocol (`StepBuffers`), and the in-kernel `hash_draw`
@@ -54,31 +61,42 @@
 //!   `ResidentPixelEnv::render_packed_buffer` lease door; there is no shared render owner
 //!   because no two environments share a drawing policy.
 //!
-//! `runtime`'s grid/extent helpers are also used by `cart_pole_cubecl`'s `cubecl-cpu` physics
-//! backend, so this module compiles under EITHER `cubecl-cpu` or `cubecl-wgpu` (see its two-armed
-//! `pub mod resident` declaration in `mod.rs`) — but everything else here (the traits,
-//! `DeviceStep`, `lease`, `simulation`, `host`, `family`) is `cubecl-wgpu`-only, matching the
-//! pre-refactor reachability exactly (no dead-code surface added to a `cubecl-cpu`-only build).
+//! `runtime`'s grid/extent helpers also serve `cart_pole_cubecl`'s host-state physics backends.
 
+/// The failure-disposition witnesses, compiled once per enabled CubeCL runtime.
+#[cfg(all(test, feature = "cubecl-cpu"))]
+#[path = "."]
+mod failure_disposition_cpu {
+    type Rt = cubecl::cpu::CpuRuntime;
+    #[path = "failure_disposition.rs"]
+    #[allow(
+        clippy::duplicate_mod,
+        reason = "one witness set per enabled CubeCL runtime"
+    )]
+    mod witnesses;
+}
 #[cfg(all(test, feature = "cubecl-wgpu"))]
-mod failure_disposition;
-#[cfg(feature = "cubecl-wgpu")]
+#[path = "."]
+mod failure_disposition_wgpu {
+    type Rt = cubecl::wgpu::WgpuRuntime;
+    #[path = "failure_disposition.rs"]
+    #[allow(
+        clippy::duplicate_mod,
+        reason = "one witness set per enabled CubeCL runtime"
+    )]
+    mod witnesses;
+}
 pub(super) mod family;
-#[cfg(feature = "cubecl-wgpu")]
 mod host;
-#[cfg(feature = "cubecl-wgpu")]
 mod lease;
 mod runtime;
-#[cfg(feature = "cubecl-wgpu")]
 mod simulation;
 
-#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
-pub(super) use runtime::catch_provider_panic;
-pub(super) use runtime::{launch_dims, validate_launch_elements};
-#[cfg(feature = "cubecl-wgpu")]
-pub(super) use runtime::{runtime_client, validate_buffer_bytes};
+pub(super) use runtime::{
+    catch_provider_panic, launch_dims, runtime_client, validate_buffer_bytes,
+    validate_launch_elements,
+};
 
-#[cfg(feature = "cubecl-wgpu")]
 pub(super) use lease::{
     ActionValidationSpec, resident_lease, validate_device_continuous_action_buffer,
     validate_device_continuous_action_buffer_async, validate_device_discrete_action_buffer,
@@ -86,26 +104,44 @@ pub(super) use lease::{
     validate_host_discrete_action_rows,
 };
 
-#[cfg(feature = "cubecl-wgpu")]
 use host::read_lease_f32;
-#[cfg(feature = "cubecl-wgpu")]
 pub(super) use host::{DeviceRead, read_device_bytes_batch, read_device_values};
 
-#[cfg(all(test, feature = "cubecl-wgpu"))]
+#[cfg(test)]
 pub(crate) use simulation::ResidentFailureStage;
-#[cfg(feature = "cubecl-wgpu")]
 pub(super) use simulation::{ResidentCore, autoreset_flag_index, check_resident_params, hash_draw};
 
-#[cfg(feature = "cubecl-wgpu")]
 use cubecl::server::Handle;
-#[cfg(feature = "cubecl-wgpu")]
-use cubecl::wgpu::WgpuDevice;
-#[cfg(feature = "cubecl-wgpu")]
 use gymnasium_core::{
-    CubeClWgpuBuffer, DeviceDType, GymnasiumError, GymnasiumResult, RenderFrame, Scene,
+    CubeClBackend, CubeClBuffer, DeviceDType, GymnasiumError, GymnasiumResult, RenderFrame, Scene,
     VectorAutoResetMode, VectorInfo,
 };
 
+/// Declares a public resident trait or struct generic over its CubeCL runtime `R`. With
+/// `cubecl-wgpu` enabled, `R` defaults to WGPU (the only resident runtime before CubeCL CPU), so
+/// the existing spellings `ResidentPixelEnv`, `DeviceStep` and so on keep their meaning. A build
+/// without `cubecl-wgpu` has no default: code written there names its runtime and therefore keeps
+/// compiling when another crate in the graph enables `cubecl-wgpu`.
+macro_rules! runtime_generic {
+    ($(#[$meta:meta])* pub trait $name:ident $body:tt) => {
+        #[cfg(feature = "cubecl-wgpu")]
+        $(#[$meta])*
+        pub trait $name<R: CubeClBackend = cubecl::wgpu::WgpuRuntime> $body
+        #[cfg(not(feature = "cubecl-wgpu"))]
+        $(#[$meta])*
+        pub trait $name<R: CubeClBackend> $body
+    };
+    ($(#[$meta:meta])* pub struct $name:ident $body:tt) => {
+        #[cfg(feature = "cubecl-wgpu")]
+        $(#[$meta])*
+        pub struct $name<R: CubeClBackend = cubecl::wgpu::WgpuRuntime> $body
+        #[cfg(not(feature = "cubecl-wgpu"))]
+        $(#[$meta])*
+        pub struct $name<R: CubeClBackend> $body
+    };
+}
+
+runtime_generic! {
 /// The per-transition device signals from a resident env's [`ResidentPixelEnv::step_device`]:
 /// observation plus reward, terminated, truncated, and episode-start (`first`) signals. Buffers
 /// remain on-device; host `infos` and `final_infos` use the ordinary empty [`VectorInfo`] contract
@@ -120,7 +156,6 @@ use gymnasium_core::{
 /// built the environment, and CubeCL does not keep a queued launch's inputs reserved. Work that
 /// reads one from another thread must be submitted before the lease is dropped: a read or flush on
 /// that thread does it, and so does a step whose action that thread allocated.
-#[cfg(feature = "cubecl-wgpu")]
 #[derive(Debug, Clone)]
 pub struct DeviceStep {
     /// `[N]` reward (env-defined; e.g. 1.0 on a live step, 0.0 on a reset step).
@@ -135,11 +170,11 @@ pub struct DeviceStep {
     infos: VectorInfo,
     final_infos: VectorInfo,
     num_envs: usize,
-    device: WgpuDevice,
+    device: R::Device,
+}
 }
 
-#[cfg(feature = "cubecl-wgpu")]
-impl DeviceStep {
+impl<R: CubeClBackend> DeviceStep<R> {
     /// Assemble one transition's signal set from the buffers a [`simulation::ResidentCore`] step
     /// just committed. Private to the resident tree: only the shared simulation owner mints
     /// transitions.
@@ -149,7 +184,7 @@ impl DeviceStep {
         truncated: Handle,
         first: Handle,
         num_envs: usize,
-        device: WgpuDevice,
+        device: R::Device,
     ) -> Self {
         Self {
             reward,
@@ -172,18 +207,18 @@ impl DeviceStep {
     /// `DeviceStep` is alive (the allocation reads as shared — `can_mut()` false — so the
     /// provider pool cannot recycle it and copy-on-write consumers copy). The extra
     /// reference is bounded by this transition's lifetime and values are unaffected;
-    /// `wgpu_resident_signal_lease_shares_the_step_handle_until_the_step_drops` pins both
+    /// `resident_signal_lease_shares_the_step_handle_until_the_step_drops` pins both
     /// halves. A consuming accessor would trade the repeatability contract for exclusivity
     /// and is deliberately not offered.
     fn signal_buffer(
         &self,
         handle: &Handle,
         dtype: DeviceDType,
-    ) -> GymnasiumResult<CubeClWgpuBuffer> {
-        // SAFETY: every DeviceStep signal is allocated by ResidentCore's default WGPU client,
-        // whose device is retained in this DeviceStep.
+    ) -> GymnasiumResult<CubeClBuffer<R>> {
+        // SAFETY: every DeviceStep signal is allocated by ResidentCore's runtime client, whose
+        // device is retained in this DeviceStep.
         unsafe {
-            CubeClWgpuBuffer::try_from_handle(
+            CubeClBuffer::<R>::try_from_handle(
                 handle.clone(),
                 vec![self.num_envs],
                 dtype,
@@ -193,22 +228,22 @@ impl DeviceStep {
     }
 
     /// Typed `[N]` `f32` reward lease.
-    pub fn reward_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+    pub fn reward_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.signal_buffer(&self.reward, DeviceDType::F32)
     }
 
     /// Typed `[N]` `u32` termination lease.
-    pub fn terminated_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+    pub fn terminated_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.signal_buffer(&self.terminated, DeviceDType::U32)
     }
 
     /// Typed `[N]` `u32` TimeLimit-truncation lease.
-    pub fn truncated_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+    pub fn truncated_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.signal_buffer(&self.truncated, DeviceDType::U32)
     }
 
     /// Typed `[N]` `u32` episode-start lease.
-    pub fn first_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+    pub fn first_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.signal_buffer(&self.first, DeviceDType::U32)
     }
 
@@ -218,16 +253,16 @@ impl DeviceStep {
     /// `[N, OBS_DIM]`. Under the explicit NextStep autoreset contract this is also the final
     /// observation for lanes whose `terminated` or `truncated` signal is set. It remains valid
     /// after the environment advances because every producer attaches a fresh allocation.
-    pub fn observation_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+    pub fn observation_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         let (handle, shape, dtype) = self.observation.as_ref().ok_or_else(|| {
             GymnasiumError::EnvLifecycleError(
                 "resident transition is missing its observation attachment".to_string(),
             )
         })?;
         // SAFETY: resident implementations attach only fresh handles allocated by the same
-        // retained WGPU device client as this transition.
+        // retained device client as this transition.
         unsafe {
-            CubeClWgpuBuffer::try_from_handle(
+            CubeClBuffer::<R>::try_from_handle(
                 handle.clone(),
                 shape.clone(),
                 *dtype,
@@ -241,7 +276,7 @@ impl DeviceStep {
     /// Resident environments use NextStep autoreset, so the ordinary transition observation is
     /// the final observation wherever `terminated` or `truncated` is set. Callers keep those
     /// device masks and select ended lanes without a host synchronization.
-    pub fn final_observation_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+    pub fn final_observation_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         self.observation_buffer()
     }
 
@@ -269,9 +304,9 @@ impl DeviceStep {
         self.num_envs
     }
 
-    /// WGPU device selector used to allocate every signal in this transition.
+    /// Device selector used to allocate every signal in this transition.
     #[must_use]
-    pub const fn device(&self) -> &WgpuDevice {
+    pub const fn device(&self) -> &R::Device {
         &self.device
     }
 
@@ -294,11 +329,11 @@ impl DeviceStep {
     }
 }
 
-/// A GPU-resident environment whose observation is an on-device pixel render, drivable by a
+runtime_generic! {
+/// A device-resident environment whose observation is an on-device pixel render, drivable by a
 /// device action lease. Implemented by each wedge env so a single generic trainer (see oniro's pixel DQN)
 /// can be monomorphized over any of them. Associated consts describe the fixed render + action
 /// shapes so the consumer can size its replay buffer and conv net without a host round-trip.
-#[cfg(feature = "cubecl-wgpu")]
 pub trait ResidentPixelEnv {
     /// Resident environments reset completed lanes on the next [`Self::step_device`] call.
     ///
@@ -338,24 +373,24 @@ pub trait ResidentPixelEnv {
             .unwrap_or_else(|error| panic!("invalid resident environment configuration: {error}"))
     }
 
-    /// Fallible constructor using the default WGPU device selector.
+    /// Fallible constructor using the runtime's default device selector.
     fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self>
     where
         Self: Sized,
     {
-        Self::try_new_on(num_envs, seed, WgpuDevice::default())
+        Self::try_new_on(num_envs, seed, R::Device::default())
     }
 
-    /// Fallible constructor with an explicit WGPU device selector.
-    fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self>
+    /// Fallible constructor with an explicit device selector.
+    fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self>
     where
         Self: Sized;
 
     /// Number of parallel lanes.
     fn num_envs(&self) -> usize;
 
-    /// WGPU device selector used by this environment.
-    fn device(&self) -> &WgpuDevice;
+    /// Device selector used by this environment.
+    fn device(&self) -> &R::Device;
 
     /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step). No
     /// host read — the next render/step sees the fresh states.
@@ -364,7 +399,7 @@ pub trait ResidentPixelEnv {
     /// every reset replays the construction's first-episode starts; later autoresets continue
     /// the stream from there. Construct the environment with another seed for different starts.
     ///
-    /// Infallible by signature: a provider failure is not reported here. The bundled WGPU
+    /// Infallible by signature: a provider failure is not reported here. The bundled
     /// implementations record it in their resident health owner so later operations fail; use
     /// [`Self::try_reset_env`] to see it at the reset itself.
     fn reset_env(&mut self);
@@ -372,7 +407,7 @@ pub trait ResidentPixelEnv {
     /// Fallible [`Self::reset_env`]: the same on-device all-lanes reset, returning the provider
     /// result so a generic caller can stop at the failed reset instead of at its next operation.
     ///
-    /// The bundled WGPU implementations override this to return their inherent
+    /// The bundled implementations override this to return their inherent
     /// `try_reset_device` result, including the terminal gate after an earlier unknown provider
     /// failure. The provided default exists so implementors written before this method keep
     /// compiling; it calls [`Self::reset_env`] and returns `Ok(())`, so it CANNOT observe a
@@ -388,7 +423,7 @@ pub trait ResidentPixelEnv {
     ///
     /// The lease carries the shape, dtype and device selector a raw CubeCL handle does not, so a
     /// consumer can check it against its own device before binding it to a kernel.
-    fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer>;
+    fn render_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>>;
 
     /// Read this environment's pixel lease back and convert it into one host
     /// [`RenderFrame::RgbArray`] per lane, in lane order.
@@ -439,7 +474,7 @@ pub trait ResidentPixelEnv {
     ///
     /// The step behind it is the blocking [`Self::step_device`], so this door is native-only; a
     /// browser caller uploads its row and awaits [`Self::step_device_async`] instead.
-    fn step_host_actions(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep>
+    fn step_host_actions(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep<R>>
     where
         Self: Sized,
     {
@@ -466,11 +501,11 @@ pub trait ResidentPixelEnv {
     /// before the environment kernel launch, so an action-validation `Err` leaves resident state
     /// unchanged. Value validation uses a provider-side kernel; only its validity flags
     /// cross to the host. Browser callers must use [`Self::step_device_async`].
-    fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep>;
+    fn step_device(&mut self, action: CubeClBuffer<R>) -> GymnasiumResult<DeviceStep<R>>;
 
     /// One checked step with asynchronous action-value readback.
     ///
-    /// The bundled WGPU implementations validate the same metadata and values as
+    /// The bundled implementations validate the same metadata and values as
     /// [`Self::step_device`] before advancing state. The owned action lease is retained
     /// throughout validation. Dropping the future before admission leaves simulation
     /// state and RNG unchanged; already-submitted validation readbacks retain their
@@ -486,13 +521,14 @@ pub trait ResidentPixelEnv {
     /// this API does not claim to contain those upstream aborts.
     fn step_device_async(
         &mut self,
-        _action: CubeClWgpuBuffer,
-    ) -> impl core::future::Future<Output = GymnasiumResult<DeviceStep>> + '_ {
+        _action: CubeClBuffer<R>,
+    ) -> impl core::future::Future<Output = GymnasiumResult<DeviceStep<R>>> + '_ {
         core::future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
             environment_id: std::any::type_name::<Self>().to_string(),
             capability: "asynchronous resident stepping",
         }))
     }
+}
 }
 
 /// A resident environment that can draw one UI-agnostic [`Scene`] per lane on the host.
@@ -502,19 +538,18 @@ pub trait ResidentPixelEnv {
 /// action. A viewer wants scenes; a trainer never asks for one. Implementations read their own
 /// lease, decode each lane's state, and pass that lane's OWN parameters to the shared visual
 /// owner, so a retargeted lane is drawn as the world it simulates.
-#[cfg(feature = "cubecl-wgpu")]
 pub trait ResidentSceneEnv {
     /// One scene per lane, in lane order.
     fn lane_scenes(&self) -> GymnasiumResult<Vec<Scene>>;
 }
 
-/// A GPU-resident CONTINUOUS-action environment whose observation is an on-device packed state
+runtime_generic! {
+/// A device-resident CONTINUOUS-action environment whose observation is an on-device packed state
 /// vector, drivable by a device action lease. The continuous sibling of [`ResidentPixelEnv`]: implemented by
 /// each resident continuous-control env so a single generic actor-critic trainer (see oniro's
 /// resident SAC/PPO/TD-MPC2) is monomorphized over any of them. Associated consts describe the
 /// fixed observation width and the (symmetric) action bounds so the consumer can size its policy /
 /// critic nets and scale a squashed action without a host round-trip.
-#[cfg(feature = "cubecl-wgpu")]
 pub trait ResidentContinuousEnv {
     /// Resident environments reset completed lanes on the next [`Self::step_device`] call.
     ///
@@ -585,24 +620,24 @@ pub trait ResidentContinuousEnv {
             .unwrap_or_else(|error| panic!("invalid resident environment configuration: {error}"))
     }
 
-    /// Fallible constructor using the default WGPU device selector.
+    /// Fallible constructor using the runtime's default device selector.
     fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self>
     where
         Self: Sized,
     {
-        Self::try_new_on(num_envs, seed, WgpuDevice::default())
+        Self::try_new_on(num_envs, seed, R::Device::default())
     }
 
-    /// Fallible constructor with an explicit WGPU device selector.
-    fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self>
+    /// Fallible constructor with an explicit device selector.
+    fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self>
     where
         Self: Sized;
 
     /// Number of parallel lanes.
     fn num_envs(&self) -> usize;
 
-    /// WGPU device selector used by this environment.
-    fn device(&self) -> &WgpuDevice;
+    /// Device selector used by this environment.
+    fn device(&self) -> &R::Device;
 
     /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step). No
     /// host read — the next `obs_packed_buffer`/`step_device` sees the fresh states.
@@ -611,7 +646,7 @@ pub trait ResidentContinuousEnv {
     /// every reset replays the construction's first-episode starts; later autoresets continue
     /// the stream from there. Construct the environment with another seed for different starts.
     ///
-    /// Infallible by signature: a provider failure is not reported here. The bundled WGPU
+    /// Infallible by signature: a provider failure is not reported here. The bundled
     /// implementations record it in their resident health owner so later operations fail; use
     /// [`Self::try_reset`] to see it at the reset itself.
     fn reset(&mut self);
@@ -619,7 +654,7 @@ pub trait ResidentContinuousEnv {
     /// Fallible [`Self::reset`]: the same on-device all-lanes reset, returning the provider
     /// result so a generic caller can stop at the failed reset instead of at its next operation.
     ///
-    /// The bundled WGPU implementations override this to return their inherent
+    /// The bundled implementations override this to return their inherent
     /// `try_reset_device` result, including the terminal gate after an earlier unknown provider
     /// failure. The provided default exists so implementors written before this method keep
     /// compiling; it calls [`Self::reset`] and returns `Ok(())`, so it CANNOT observe a failure
@@ -635,7 +670,7 @@ pub trait ResidentContinuousEnv {
     ///
     /// The lease carries the shape, dtype and device selector a raw CubeCL handle does not, so a
     /// consumer can check it against its own device before binding it to a kernel.
-    fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer>;
+    fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>>;
 
     /// Read the packed `[N, OBS_DIM]` observation lease back and split it per lane.
     ///
@@ -667,7 +702,7 @@ pub trait ResidentContinuousEnv {
     ///
     /// The step behind it is the blocking [`Self::step_device`], so this door is native-only; a
     /// browser caller uploads its row and awaits [`Self::step_device_async`] instead.
-    fn step_host_actions(&mut self, actions: &[f32]) -> GymnasiumResult<DeviceStep>
+    fn step_host_actions(&mut self, actions: &[f32]) -> GymnasiumResult<DeviceStep<R>>
     where
         Self: Sized,
     {
@@ -699,11 +734,11 @@ pub trait ResidentContinuousEnv {
     /// environments (and Gymnasium) clip it into the bounds: MountainCarContinuous and PointMass
     /// still charge their action penalty on the raw value, while Pendulum's cost uses the clipped
     /// torque. A caller whose policy output is unbounded must clip it on the device first.
-    fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep>;
+    fn step_device(&mut self, action: CubeClBuffer<R>) -> GymnasiumResult<DeviceStep<R>>;
 
     /// One checked step with asynchronous action-value readback.
     ///
-    /// The bundled WGPU implementations validate the same metadata and values as
+    /// The bundled implementations validate the same metadata and values as
     /// [`Self::step_device`] before advancing state. The owned action lease is retained
     /// throughout validation. Dropping the future before admission leaves simulation
     /// state and RNG unchanged; already-submitted validation readbacks retain their
@@ -719,16 +754,18 @@ pub trait ResidentContinuousEnv {
     /// this API does not claim to contain those upstream aborts.
     fn step_device_async(
         &mut self,
-        _action: CubeClWgpuBuffer,
-    ) -> impl core::future::Future<Output = GymnasiumResult<DeviceStep>> + '_ {
+        _action: CubeClBuffer<R>,
+    ) -> impl core::future::Future<Output = GymnasiumResult<DeviceStep<R>>> + '_ {
         core::future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
             environment_id: std::any::type_name::<Self>().to_string(),
             capability: "asynchronous resident stepping",
         }))
     }
 }
+}
 
-/// A GPU-resident DISCRETE-action environment whose observation is an on-device packed state
+runtime_generic! {
+/// A device-resident DISCRETE-action environment whose observation is an on-device packed state
 /// vector, drivable by a device action lease: the state-observation sibling of
 /// [`ResidentPixelEnv`] and the discrete sibling of [`ResidentContinuousEnv`], so one generic
 /// state-space trainer (see oniro's resident REINFORCE/PPO) is monomorphized over any such env.
@@ -739,14 +776,13 @@ pub trait ResidentContinuousEnv {
 /// shared supertrait: a supertrait would move those methods, and a call site on a concrete type
 /// that imports only one of the traits would stop resolving them.
 ///
-/// Construction takes an explicit WGPU device selector, like the siblings' required
+/// Construction takes an explicit device selector, like the siblings' required
 /// constructor: choosing the process-wide device is the consumer's backend policy, not the
 /// environment's. The reset is fallible so a generic caller sees a provider failure at the reset.
 ///
 /// A type implementing this and [`ResidentPixelEnv`] (resident CartPole) shares one simulation:
 /// both traits' steps advance the same lanes, and a call through either names the trait when
 /// both are in scope.
-#[cfg(feature = "cubecl-wgpu")]
 pub trait ResidentDiscreteEnv {
     /// Resident environments reset completed lanes on the next [`Self::step_device`] call.
     ///
@@ -776,24 +812,24 @@ pub trait ResidentDiscreteEnv {
             .unwrap_or_else(|error| panic!("invalid resident environment configuration: {error}"))
     }
 
-    /// Fallible constructor using the default WGPU device selector.
+    /// Fallible constructor using the runtime's default device selector.
     fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self>
     where
         Self: Sized,
     {
-        Self::try_new_on(num_envs, seed, WgpuDevice::default())
+        Self::try_new_on(num_envs, seed, R::Device::default())
     }
 
-    /// Fallible constructor with an explicit WGPU device selector.
-    fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self>
+    /// Fallible constructor with an explicit device selector.
+    fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self>
     where
         Self: Sized;
 
     /// Number of parallel lanes.
     fn num_envs(&self) -> usize;
 
-    /// WGPU device selector used by this environment.
-    fn device(&self) -> &WgpuDevice;
+    /// Device selector used by this environment.
+    fn device(&self) -> &R::Device;
 
     /// Reset every lane to a fresh on-device init state (one all-lanes-done autoreset step)
     /// WITHOUT a host read, so it is browser-safe; the next `obs_packed_buffer`/`step_device`
@@ -811,7 +847,7 @@ pub trait ResidentDiscreteEnv {
     ///
     /// The lease carries the shape, dtype and device selector a raw CubeCL handle does not, so a
     /// consumer can check it against its own device before binding it to a kernel.
-    fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer>;
+    fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>>;
 
     /// One checked resident step driven by a DEVICE action lease (`[N]` `u32`, straight from an
     /// on-device policy), with the validation contract of [`ResidentPixelEnv::step_device`]: the
@@ -822,7 +858,7 @@ pub trait ResidentDiscreteEnv {
     /// The transition's observation attachment is the implementation's own step observation
     /// (resident CartPole attaches its pixel render); the state observation after the step is
     /// [`Self::obs_packed_buffer`].
-    fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep>;
+    fn step_device(&mut self, action: CubeClBuffer<R>) -> GymnasiumResult<DeviceStep<R>>;
 
     /// One checked step with asynchronous action-value readback, with the contract of
     /// [`ResidentPixelEnv::step_device_async`].
@@ -831,26 +867,26 @@ pub trait ResidentDiscreteEnv {
     /// There is no synchronous fallback and no `Send` guarantee on the future.
     fn step_device_async(
         &mut self,
-        _action: CubeClWgpuBuffer,
-    ) -> impl core::future::Future<Output = GymnasiumResult<DeviceStep>> + '_ {
+        _action: CubeClBuffer<R>,
+    ) -> impl core::future::Future<Output = GymnasiumResult<DeviceStep<R>>> + '_ {
         core::future::ready(Err(GymnasiumError::UnsupportedEnvironmentCapability {
             environment_id: std::any::type_name::<Self>().to_string(),
             capability: "asynchronous resident stepping",
         }))
     }
 }
+}
 
 /// Upload a host `[N]` discrete action row as a typed device lease on `device`.
-#[cfg(feature = "cubecl-wgpu")]
-fn upload_action_lease_u32(
+fn upload_action_lease_u32<R: CubeClBackend>(
     actions: &[u32],
-    device: &WgpuDevice,
-) -> GymnasiumResult<CubeClWgpuBuffer> {
+    device: &R::Device,
+) -> GymnasiumResult<CubeClBuffer<R>> {
     use cubecl::prelude::CubeElement;
 
     let shape = vec![actions.len()];
     let handle = runtime::catch_provider_panic("resident host action upload", || {
-        let client = runtime::runtime_client(device);
+        let client = runtime::runtime_client::<R>(device);
         Ok(client.create_from_slice(u32::as_bytes(actions)))
     })?;
     // SAFETY (`resident_lease`): the handle was just allocated from the runtime client for
@@ -859,16 +895,15 @@ fn upload_action_lease_u32(
 }
 
 /// Upload a host `[N, ACT_DIM]` continuous action row as a typed device lease on `device`.
-#[cfg(feature = "cubecl-wgpu")]
-fn upload_action_lease_f32(
+fn upload_action_lease_f32<R: CubeClBackend>(
     actions: &[f32],
     shape: Vec<usize>,
-    device: &WgpuDevice,
-) -> GymnasiumResult<CubeClWgpuBuffer> {
+    device: &R::Device,
+) -> GymnasiumResult<CubeClBuffer<R>> {
     use cubecl::prelude::CubeElement;
 
     let handle = runtime::catch_provider_panic("resident host action upload", || {
-        let client = runtime::runtime_client(device);
+        let client = runtime::runtime_client::<R>(device);
         Ok(client.create_from_slice(f32::as_bytes(actions)))
     })?;
     // SAFETY (`resident_lease`): as above.

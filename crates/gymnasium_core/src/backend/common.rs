@@ -1,5 +1,10 @@
 use super::{DType, TensorLike};
-#[cfg(any(feature = "burn", feature = "python", feature = "cubecl-wgpu"))]
+#[cfg(any(
+    feature = "burn",
+    feature = "python",
+    feature = "cubecl-cpu",
+    feature = "cubecl-wgpu"
+))]
 use crate::{GymnasiumError, Result};
 
 /// Storage backend reported in [`TensorMetadata`].
@@ -20,6 +25,8 @@ pub enum BackendKind {
     /// Device-resident CubeCL/WGPU transport lease (see `CubeClWgpuBuffer`, feature
     /// `cubecl-wgpu`).
     CubeClWgpu,
+    /// CubeCL CPU runtime transport lease (see `CubeClCpuBuffer`, feature `cubecl-cpu`).
+    CubeClCpu,
     Unknown,
     Other(&'static str),
 }
@@ -73,7 +80,12 @@ impl TensorMetadata {
 }
 
 /// Computes the element count implied by `shape`, erroring on `usize` overflow.
-#[cfg(any(feature = "burn", feature = "python", feature = "cubecl-wgpu"))]
+#[cfg(any(
+    feature = "burn",
+    feature = "python",
+    feature = "cubecl-cpu",
+    feature = "cubecl-wgpu"
+))]
 pub(crate) fn num_elements(shape: &[usize]) -> Result<usize> {
     crate::space::checked_element_count(shape).ok_or_else(|| {
         GymnasiumError::ValueError(format!("shape {shape:?} overflows usize element count"))

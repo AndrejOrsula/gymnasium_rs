@@ -21,12 +21,15 @@ pub use catalog::{
     NativeVectorEnvConfig,
 };
 #[cfg(feature = "cubecl-cpu")]
-pub use classic_control::cart_pole_cubecl::CubeCartPoleVectorEnv;
+pub use classic_control::cart_pole_cubecl::{
+    CpuHostCartPoleVectorEnv, CpuResidentCartPole, CubeCartPoleVectorEnv,
+};
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub use classic_control::cart_pole_cubecl::{DeviceStep, ResidentCartPole, ResidentRollout};
 #[cfg(feature = "cubecl-wgpu")]
 #[allow(deprecated)]
 pub use classic_control::cart_pole_cubecl::{
-    DeviceStep, ResidentRollout, WgpuCartPoleVectorEnv, WgpuHostCartPoleVectorEnv,
-    WgpuResidentCartPole,
+    WgpuCartPoleVectorEnv, WgpuHostCartPoleVectorEnv, WgpuResidentCartPole,
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::{
@@ -52,9 +55,17 @@ pub use classic_control::{
     },
     scene_from_obs,
 };
+#[cfg(feature = "cubecl-cpu")]
+pub use classic_control::{
+    CpuResidentFlappy, CpuResidentMountainCarContinuous, CpuResidentPendulum, CpuResidentPointMass,
+};
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub use classic_control::{
+    ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFlappy, ResidentMountainCarContinuous,
+    ResidentPendulum, ResidentPixelEnv, ResidentPointMass, ResidentSceneEnv,
+};
 #[cfg(feature = "cubecl-wgpu")]
 pub use classic_control::{
-    ResidentContinuousEnv, ResidentDiscreteEnv, ResidentPixelEnv, ResidentSceneEnv,
     WgpuResidentFlappy, WgpuResidentMountainCarContinuous, WgpuResidentPendulum,
     WgpuResidentPointMass,
 };

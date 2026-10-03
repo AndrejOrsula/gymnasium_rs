@@ -5,12 +5,12 @@ use cubecl::prelude::*;
 
 use super::super::cart_pole_params as param_layout;
 use super::super::cart_pole_params::CART_POLE_PARAM_COUNT;
-#[cfg(feature = "cubecl-wgpu")]
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 use super::super::resident::{autoreset_flag_index, hash_draw};
 
-/// Units per cube. cubecl-cpu maps one OS thread per unit, so a fixed block
-/// bounds the thread count regardless of `num_envs`; <=1024 keeps it valid on
-/// capped-block GPU backends. Lanes are tiled across a `CubeCount` grid.
+/// Units per cube on a GPU; <=1024 keeps it valid on capped-block backends. Lanes are tiled
+/// across a `CubeCount` grid. CubeCL CPU replaces the block with one unit per core (see
+/// `resident::launch_dims`).
 pub(super) const CARTPOLE_CUBE_BLOCK: u32 = 64;
 
 /// Pure f64 CartPole physics step, one unit per environment.
@@ -126,8 +126,8 @@ pub(super) fn cartpole_step_kernel_f32(
 /// counters in `counters` (see `resident::autoreset_flag_index`) and each step stores the value
 /// it writes to `out_terminated`, so a K-step rollout resets terminated lanes with ZERO host sync.
 /// The step's `first` signal is the flag buffer it consumed (see `resident::StepBuffers`). See
-/// [`super::WgpuResidentCartPole`].
-#[cfg(feature = "cubecl-wgpu")]
+/// [`super::ResidentCartPole`].
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 #[cube(launch)]
 #[allow(clippy::too_many_arguments)]
 pub(super) fn cartpole_autoreset_step(
@@ -217,7 +217,7 @@ pub(super) fn cartpole_autoreset_step(
 /// only to hand the consumer (e.g. a Burn policy net via the cubecl↔Burn bridge) an INDEPENDENT
 /// obs `Handle` with no host round-trip. `in_state`/`out` are both length `N·OBS_DIM`; the
 /// launch grids over those elements, so the guard is on `in_state.len()`.
-#[cfg(feature = "cubecl-wgpu")]
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 #[cube(launch)]
 pub(super) fn pack_obs(in_state: &Array<f32>, out: &mut Array<f32>) {
     if ABSOLUTE_POS < in_state.len() {
@@ -230,10 +230,10 @@ pub(super) fn pack_obs(in_state: &Array<f32>, out: &mut Array<f32>) {
 /// one `[N, C, H, W]` row-major buffer. Channel 0 = the current state; channel 1 = a short step
 /// ahead (`x + x_dot·dt`, `θ + θ_dot·dt`) — the two frames let a conv net read velocity. The
 /// cart is a bright bar whose column tracks `x`; the pole is a bright line above the pivot whose
-/// slant tracks `θ`. Baked 16×16×2 (must match `WgpuResidentCartPole::RENDER_{H,W,C}`). Lets the
+/// slant tracks `θ`. Baked 16×16×2 (must match `ResidentCartPole::RENDER_{H,W,C}`). Lets the
 /// resident env hand a PIXEL obs `Handle` to a Burn conv policy — the wedge for the pixel
 /// regime, with no host render.
-#[cfg(feature = "cubecl-wgpu")]
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 #[cube(launch)]
 pub(super) fn render_pixels(in_state: &Array<f32>, params: &Array<f32>, out: &mut Array<f32>) {
     if ABSOLUTE_POS < out.len() {

@@ -8,8 +8,9 @@
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use cubecl::stream_id::StreamId;
-use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
-use gymnasium_core::{EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition};
+use gymnasium_core::{
+    CubeClBackend, EnvironmentOperation, GymnasiumError, GymnasiumResult, MutationDisposition,
+};
 use std::collections::HashSet;
 
 use super::DeviceStep;
@@ -91,8 +92,8 @@ pub(crate) fn autoreset_flag_index(lane: usize, num_envs: usize, counter_slots: 
 
 /// A fresh counter buffer for `num_envs` lanes: every counter 0 and every autoreset flag 1, so
 /// the next step starts every lane's first episode.
-fn fresh_counters(
-    client: &ComputeClient<WgpuRuntime>,
+fn fresh_counters<R: CubeClBackend>(
+    client: &ComputeClient<R>,
     num_envs: usize,
     counter_slots: usize,
 ) -> Handle {
@@ -139,7 +140,7 @@ pub(crate) enum ResidentFailureStage {
 /// Single owner of resident provider health and recovery policy.
 ///
 /// `Unchanged` means that validation/preflight errors have left resident state untouched.
-/// `ProviderUnknown` means CubeCL/WGPU failed at a boundary where launch progress cannot be
+/// `ProviderUnknown` means the CubeCL provider failed at a boundary where launch progress cannot be
 /// proven from its infallible API. `Poisoned` means the shared state handles were committed and a
 /// later synchronous operation failed. Both states are terminal: CubeCL does not expose enough
 /// completion/abort information to prove that a full reset is safe, so callers must reconstruct
@@ -218,7 +219,7 @@ pub(crate) fn check_resident_params<P: gymnasium_core::EnvParams>(
     Ok(())
 }
 
-/// The host-side plumbing every GPU-resident wedge env shares: the packed `[N·state_dim]` device
+/// The host-side plumbing every device-resident wedge env shares: the packed `[N·state_dim]` device
 /// state, the `done`/`episode` autoreset flag buffers, a reusable all-zero signal buffer, and the
 /// RNG `seed` handle — plus the
 /// buffer-management around one on-device autoreset step. Each resident env embeds a `ResidentCore`
@@ -229,7 +230,7 @@ pub(crate) fn check_resident_params<P: gymnasium_core::EnvParams>(
 /// Determinism: the outputs an env reads back (obs / reward / terminated / truncated / first)
 /// depend only on the buffer CONTENTS and the kernel logic. `ResidentCore` only owns the common
 /// alloc/commit sequence and the immutable zero signal used by environments without truncation.
-pub(crate) struct ResidentCore {
+pub(crate) struct ResidentCore<R: CubeClBackend> {
     /// Number of parallel lanes.
     pub num_envs: usize,
     /// Per-lane packed-state width (`OBS_DIM` for the pixel envs, `2` for the continuous envs):
@@ -268,8 +269,8 @@ pub(crate) struct ResidentCore {
     /// door reuses these handles on every call; it never allocates or uploads validation data in
     /// the hot path.
     action_validation: ActionValidationCache,
-    /// WGPU device selector used for every allocation and launch owned by this environment.
-    device: WgpuDevice,
+    /// Device selector used for every allocation and launch owned by this environment.
+    device: R::Device,
     /// The CubeCL stream this environment was built on, which queues all of its work (see
     /// [`stream_client`]).
     stream: StreamId,
@@ -288,7 +289,7 @@ pub(crate) struct ResidentCore {
     param_mirror_clones: usize,
 }
 
-impl ResidentCore {
+impl<R: CubeClBackend> ResidentCore<R> {
     /// Build the shared resident state for `num_envs` lanes with per-lane width `state_dim` and RNG
     /// `seed`. State starts all-zeros; `done` starts all-1s (so the first launch autoresets every
     /// lane, drawing a fresh on-device init state) and `episode` all-0s. The continuous envs create
@@ -299,7 +300,7 @@ impl ResidentCore {
         counter_slots: usize,
         lane_params: &[f32],
         seed: u64,
-        device: WgpuDevice,
+        device: R::Device,
         action_validation: ActionValidationSpec,
     ) -> GymnasiumResult<Self> {
         if num_envs == 0 {
@@ -357,7 +358,7 @@ impl ResidentCore {
             "resident runtime acquisition and initial allocation",
             || {
                 let stream = StreamId::current();
-                let client = stream_client(&device, stream);
+                let client = stream_client::<R>(&device, stream);
                 let zeros_state = vec![0u8; state_bytes];
                 // One lane's parameters, tiled across every lane. A per-lane write is a later
                 // step's door; construction gives every lane the same level.
@@ -400,14 +401,14 @@ impl ResidentCore {
         )
     }
 
-    /// WGPU client for this environment's selected device, queuing on this environment's own
+    /// Runtime client for this environment's selected device, queuing on this environment's own
     /// stream from any thread (see [`stream_client`]).
-    pub fn client(&self) -> ComputeClient<WgpuRuntime> {
-        stream_client(&self.device, self.stream)
+    pub fn client(&self) -> ComputeClient<R> {
+        stream_client::<R>(&self.device, self.stream)
     }
 
-    /// WGPU device selector used by this environment.
-    pub const fn device(&self) -> &WgpuDevice {
+    /// Device selector used by this environment.
+    pub const fn device(&self) -> &R::Device {
         &self.device
     }
 
@@ -572,9 +573,9 @@ impl ResidentCore {
     #[cfg(test)]
     pub fn finish_family_step(
         &mut self,
-        step: DeviceStep,
+        step: DeviceStep<R>,
         operation: &'static str,
-    ) -> GymnasiumResult<DeviceStep> {
+    ) -> GymnasiumResult<DeviceStep<R>> {
         #[cfg(test)]
         if self.take_failure_if(ResidentFailureStage::FamilyPostCommitPanic) {
             let caught: GymnasiumResult<()> = catch_provider_panic(operation, || {
@@ -817,9 +818,9 @@ impl ResidentCore {
     /// kernel with its action/step_count extras), then commits the fresh state (`out_state`→`state`,
     /// `out_terminated`→`done`) and returns this transition's [`DeviceStep`], whose `first` signal
     /// is the `done` buffer the step consumed (see [`StepBuffers`]).
-    pub fn step<F>(&mut self, block: u32, launch: F) -> GymnasiumResult<DeviceStep>
+    pub fn step<F>(&mut self, block: u32, launch: F) -> GymnasiumResult<DeviceStep<R>>
     where
-        F: FnOnce(&ComputeClient<WgpuRuntime>, CubeCount, CubeDim, &StepBuffers),
+        F: FnOnce(&ComputeClient<R>, CubeCount, CubeDim, &StepBuffers),
     {
         self.ensure_ready(EnvironmentOperation::Step)?;
         #[cfg(test)]
@@ -837,7 +838,7 @@ impl ResidentCore {
             let out_state = client.empty(n * self.state_dim * core::mem::size_of::<f32>());
             let out_terminated = client.empty(n * core::mem::size_of::<u32>());
             let out_reward = client.empty(n * core::mem::size_of::<f32>());
-            let (cubes, dim) = launch_dims(n as u32, block);
+            let (cubes, dim) = launch_dims(&client, n as u32, block);
             let buffers = StepBuffers {
                 in_state: self.state.clone(),
                 seed: self.seed,
@@ -907,23 +908,29 @@ mod tests {
     use super::{ActionValidationSpec, ResidentCore};
     use cubecl::prelude::*;
     use cubecl::server::Handle;
-    use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
+    // One runtime per feature profile: WGPU when enabled, else CubeCL CPU; the feature matrix
+    // runs both.
+    #[cfg(feature = "cubecl-wgpu")]
+    type Rt = cubecl::wgpu::WgpuRuntime;
+    #[cfg(not(feature = "cubecl-wgpu"))]
+    type Rt = cubecl::cpu::CpuRuntime;
+    type Dev = <Rt as cubecl::Runtime>::Device;
 
-    fn core() -> ResidentCore {
+    fn core() -> ResidentCore<Rt> {
         ResidentCore::try_new_on(
             4,
             2,
             1,
             &[1.0, 2.0],
             17,
-            WgpuDevice::default(),
+            Dev::default(),
             ActionValidationSpec::Discrete { n_actions: 2 },
         )
         .expect("resident test core")
     }
 
     fn read_params(handle: Handle) -> Vec<f32> {
-        let client = WgpuRuntime::client(&WgpuDevice::default());
+        let client = Rt::client(&Dev::default());
         f32::from_bytes(&client.read_one_unchecked(handle)).to_vec()
     }
 
@@ -946,7 +953,7 @@ mod tests {
             scope
                 .spawn(|| {
                     core.step(64, |client, _, _, buffers| unsafe {
-                        copy_state::launch::<WgpuRuntime>(
+                        copy_state::launch::<Rt>(
                             client,
                             CubeCount::Static(1, 1, 1),
                             CubeDim::new_1d(elements as u32),
@@ -959,7 +966,7 @@ mod tests {
                 .join()
                 .expect("the stepping thread");
         });
-        let client = WgpuRuntime::client(&WgpuDevice::default());
+        let client = Rt::client(&Dev::default());
         for _ in 0..4 {
             let reused = client.create_from_slice(f32::as_bytes(&vec![9.0; elements]));
             let _ = client.read_one_unchecked(reused);

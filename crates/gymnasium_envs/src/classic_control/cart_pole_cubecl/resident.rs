@@ -1,11 +1,10 @@
-//! The fully GPU-resident [`WgpuResidentCartPole`]: device-held state, the multi-step
-//! [`WgpuResidentCartPole::step_k`] wedge API, and the [`ResidentPixelEnv`] door.
+//! The fully device-resident [`ResidentCartPole`]: device-held state, the multi-step
+//! [`ResidentCartPole::step_k`] wedge API, and the [`ResidentPixelEnv`] door.
 
 use cubecl::prelude::*;
 use cubecl::server::Handle;
-use cubecl::wgpu::{WgpuDevice, WgpuRuntime};
 use gymnasium_core::{
-    CubeClWgpuBuffer, EnvParams, EnvironmentOperation, GymnasiumError, GymnasiumResult,
+    CubeClBackend, CubeClBuffer, EnvParams, EnvironmentOperation, GymnasiumError, GymnasiumResult,
 };
 
 use super::super::cart_pole_params::{CART_POLE_PARAM_COUNT, CartPoleParams};
@@ -25,7 +24,7 @@ use super::kernels::{CARTPOLE_CUBE_BLOCK, cartpole_autoreset_step, pack_obs, ren
 ///
 /// The lane's own parameters set the drawing ranges, so a lane retargeted to a longer pole or a
 /// wider track is drawn with one, exactly as the host environment's `render()` is.
-impl ResidentSceneEnv for WgpuResidentCartPole {
+impl<R: CubeClBackend> ResidentSceneEnv for ResidentCartPole<R> {
     fn lane_scenes(&self) -> GymnasiumResult<Vec<gymnasium_core::Scene>> {
         let values = family::state_values(&self.core, Self::OBS_DIM, "CartPole scene state")?;
         family::lane_scenes(
@@ -39,7 +38,7 @@ impl ResidentSceneEnv for WgpuResidentCartPole {
     }
 }
 
-/// A fully GPU-RESIDENT batched CartPole on the wgpu runtime — the multi-step wedge API.
+/// A device-resident batched CartPole on CubeCL runtime `R` — the multi-step wedge API.
 /// State (`x, x_dot, theta, theta_dot`) lives as device tensors held across steps;
 /// [`Self::step_k`] runs K steps via `cartpole_autoreset_step` with no host read between
 /// launches (physics + termination + reward + on-device NextStep autoreset via an in-kernel
@@ -54,20 +53,29 @@ impl ResidentSceneEnv for WgpuResidentCartPole {
 /// `CARTPOLE_CUBE_BLOCK`). Constructors check element/byte extents and the u32 index limit;
 /// provider memory limits still apply. Kernels length-guard every lane, like
 /// [`CartPolePhysics::step`](super::CartPolePhysics::step). Large N is exactly where a
-/// GPU-resident collector can beat CPU collection (which steps N envs serially). `step_k`
+/// device-resident collector can beat scalar collection (which steps N envs serially). `step_k`
 /// retains each step's state and transition buffers until the end-of-rollout readback, so device
 /// memory scales with K (fine for bounded rollouts; chunk very long ones). Each retained buffer is
 /// read separately during that phase; this is not one packed provider synchronization.
-pub struct WgpuResidentCartPole {
+pub struct ResidentCartPole<R: CubeClBackend> {
     /// Shared resident plumbing: the packed `[N, OBS_DIM]` lane-major state (lane `i`'s dims at
     /// `state[i*OBS_DIM + d]`, d = 0:x, 1:x_dot, 2:theta, 3:theta_dot), the `done`/`episode`
     /// autoreset flags and the RNG seed. Packing the four per-dim arrays into one buffer halves the
     /// autoreset kernel's storage-buffer count toward the adapter's per-stage limit (see
     /// `ResidentCore::counters`; native Vulkan allowed the 16-buffer per-dim form).
-    core: ResidentCore,
+    core: ResidentCore<R>,
 }
 
-/// One K-step GPU-resident rollout from [`WgpuResidentCartPole::step_k`]: per-step,
+/// [`ResidentCartPole`] on CubeCL's WGPU runtime (feature `cubecl-wgpu`).
+#[cfg(feature = "cubecl-wgpu")]
+pub type WgpuResidentCartPole = ResidentCartPole<cubecl::wgpu::WgpuRuntime>;
+
+/// [`ResidentCartPole`] on CubeCL's CPU runtime (feature `cubecl-cpu`): the same kernels JIT-compiled
+/// through MLIR/LLVM and run on host threads.
+#[cfg(feature = "cubecl-cpu")]
+pub type CpuResidentCartPole = ResidentCartPole<cubecl::cpu::CpuRuntime>;
+
+/// One K-step device-resident rollout from [`ResidentCartPole::step_k`]: per-step,
 /// per-lane sequences, read during the end-of-rollout phase.
 #[derive(Debug, Clone)]
 pub struct ResidentRollout {
@@ -84,7 +92,7 @@ pub struct ResidentRollout {
     pub first: Vec<Vec<bool>>,
 }
 
-impl WgpuResidentCartPole {
+impl<R: CubeClBackend> ResidentCartPole<R> {
     /// CartPole observation dimensionality.
     pub const OBS_DIM: usize = 4;
     /// CartPole discrete action count.
@@ -108,13 +116,13 @@ impl WgpuResidentCartPole {
             .unwrap_or_else(|error| panic!("invalid resident CartPole configuration: {error}"))
     }
 
-    /// Fallible constructor using the default WGPU device selector.
+    /// Fallible constructor using the runtime's default device selector.
     pub fn try_new(num_envs: usize, seed: u64) -> GymnasiumResult<Self> {
-        Self::try_new_on(num_envs, seed, WgpuDevice::default())
+        Self::try_new_on(num_envs, seed, R::Device::default())
     }
 
-    /// Fallible constructor with an explicit WGPU device selector.
-    pub fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
+    /// Fallible constructor with an explicit device selector.
+    pub fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self> {
         Self::try_new_with_params_on(num_envs, seed, CartPoleParams::defaults(), device)
     }
 
@@ -126,7 +134,7 @@ impl WgpuResidentCartPole {
         num_envs: usize,
         seed: u64,
         params: CartPoleParams,
-        device: WgpuDevice,
+        device: R::Device,
     ) -> GymnasiumResult<Self> {
         check_resident_params(&params)?;
         let render_elements = validate_launch_elements(
@@ -158,8 +166,8 @@ impl WgpuResidentCartPole {
         })
     }
 
-    /// WGPU device selector used by this environment.
-    pub const fn device(&self) -> &WgpuDevice {
+    /// device selector used by this environment.
+    pub const fn device(&self) -> &R::Device {
         self.core.device()
     }
 
@@ -225,9 +233,9 @@ impl WgpuResidentCartPole {
             // choice: it can never alias the resident state a later step reuses (and `pack_obs`
             // costs one trivial copy launch). Grid over the N·OBS_DIM elements; the kernel guards
             // `ABSOLUTE_POS < in_state.len()`.
-            let (cubes, dim) = launch_dims(elems as u32, CARTPOLE_CUBE_BLOCK);
+            let (cubes, dim) = launch_dims(&client, elems as u32, CARTPOLE_CUBE_BLOCK);
             unsafe {
-                pack_obs::launch::<WgpuRuntime>(
+                pack_obs::launch::<R>(
                     &client,
                     cubes,
                     dim,
@@ -248,7 +256,7 @@ impl WgpuResidentCartPole {
     /// a conv policy train on the same environment. Continuous resident envs expose the same
     /// channel through
     /// [`ResidentContinuousEnv::obs_packed_buffer`](crate::classic_control::ResidentContinuousEnv::obs_packed_buffer).
-    pub fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+    pub fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         // SAFETY (`resident_lease`): `obs_packed_handle` allocates its output from THIS env's own
         // `self.core.client()`, whose selector is `self.device()` — the device recorded.
         unsafe {
@@ -273,9 +281,9 @@ impl WgpuResidentCartPole {
             let n = self.core.num_envs;
             let elems = n * Self::RENDER_C * Self::RENDER_H * Self::RENDER_W;
             let out = client.empty(elems * core::mem::size_of::<f32>());
-            let (cubes, dim) = launch_dims(elems as u32, CARTPOLE_CUBE_BLOCK);
+            let (cubes, dim) = launch_dims(&client, elems as u32, CARTPOLE_CUBE_BLOCK);
             unsafe {
-                render_pixels::launch::<WgpuRuntime>(
+                render_pixels::launch::<R>(
                     &client,
                     cubes,
                     dim,
@@ -292,7 +300,7 @@ impl WgpuResidentCartPole {
     /// resident state + `done` in place, and return this step's transition signals. The fresh
     /// packed `[N, OBS_DIM]` state is committed into `self.core.state` (read it back there when the
     /// host needs the observation, e.g. [`Self::reset`] / [`Self::step_k`]).
-    fn launch_step(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep> {
+    fn launch_step(&mut self, actions: &[u32]) -> GymnasiumResult<DeviceStep<R>> {
         validate_host_discrete_action_row(
             actions,
             self.core.num_envs,
@@ -317,12 +325,12 @@ impl WgpuResidentCartPole {
     /// metadata buffer, WebGPU's default limit; see `StepBuffers`),
     /// and it is tiled across a `CubeCount` grid within the constructor's checked extent/index
     /// limits. The kernel guards `ABSOLUTE_POS < in_action.len()`.
-    fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep> {
+    fn launch_step_handle(&mut self, action_h: Handle) -> GymnasiumResult<DeviceStep<R>> {
         let n = self.core.num_envs;
         let step = self
             .core
             .step(CARTPOLE_CUBE_BLOCK, move |client, cubes, dim, b| unsafe {
-                cartpole_autoreset_step::launch::<WgpuRuntime>(
+                cartpole_autoreset_step::launch::<R>(
                     client,
                     cubes,
                     dim,
@@ -354,7 +362,7 @@ impl WgpuResidentCartPole {
         self.try_reset_device()?;
         let s = catch_provider_panic("CartPole reset observation readback", || {
             let client = self.core.client();
-            read_device_values::<f32>(
+            read_device_values::<_, f32>(
                 &client,
                 self.core.state.clone(),
                 self.core.num_envs * Self::OBS_DIM,
@@ -388,7 +396,7 @@ impl WgpuResidentCartPole {
         let _ = self.try_reset_device();
     }
 
-    /// Run `actions.len()` GPU-resident steps (one `[N]` action row each). Every row's shape and
+    /// Run `actions.len()` device-resident steps (one `[N]` action row each). Every row's shape and
     /// action domain is checked before the first launch, so an invalid rollout leaves resident
     /// state unchanged. Terminations reset on-device mid-rollout (NextStep) with no host read
     /// between launches; summary buffers remain device-resident until the final readback phase.
@@ -407,7 +415,7 @@ impl WgpuResidentCartPole {
         // readback phase below, so device memory scales with K. The phase reads every retained
         // observation/signal buffer in ONE checked provider read (one host synchronization per
         // rollout), which stages all 4·K buffers at once.
-        let mut handles: Vec<(Handle, DeviceStep)> = Vec::with_capacity(k);
+        let mut handles: Vec<(Handle, DeviceStep<R>)> = Vec::with_capacity(k);
         for row in actions {
             let step = self.launch_step(row)?;
             // The launch committed this step's fresh packed state into `self.core.state`; retain a
@@ -494,33 +502,33 @@ impl WgpuResidentCartPole {
 /// oniro's generic conv-DQN collector drive CartPole and Flappy through one code path. Methods
 /// forward to the inherent impls (fully-qualified to disambiguate from these same-named trait
 /// methods).
-impl ResidentPixelEnv for WgpuResidentCartPole {
+impl<R: CubeClBackend> ResidentPixelEnv<R> for ResidentCartPole<R> {
     const N_ACTIONS: usize = 2;
     const RENDER_C: usize = 2;
     const RENDER_H: usize = 16;
     const RENDER_W: usize = 16;
 
-    fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
-        WgpuResidentCartPole::try_new_on(num_envs, seed, device)
+    fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self> {
+        ResidentCartPole::<R>::try_new_on(num_envs, seed, device)
     }
 
     fn num_envs(&self) -> usize {
         self.core.num_envs
     }
 
-    fn device(&self) -> &WgpuDevice {
+    fn device(&self) -> &R::Device {
         self.core.device()
     }
 
     fn reset_env(&mut self) {
-        WgpuResidentCartPole::reset_device(self);
+        ResidentCartPole::<R>::reset_device(self);
     }
 
     fn try_reset_env(&mut self) -> GymnasiumResult<()> {
-        WgpuResidentCartPole::try_reset_device(self)
+        ResidentCartPole::<R>::try_reset_device(self)
     }
 
-    fn render_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
+    fn render_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
         // SAFETY (`resident_lease`): `render_packed_handle` allocates its output from THIS env's
         // own `self.core.client()`, whose selector is `self.device()` — the device recorded.
         unsafe {
@@ -528,9 +536,9 @@ impl ResidentPixelEnv for WgpuResidentCartPole {
                 &self.core,
                 vec![
                     self.core.num_envs,
-                    <Self as ResidentPixelEnv>::RENDER_C,
-                    <Self as ResidentPixelEnv>::RENDER_H,
-                    <Self as ResidentPixelEnv>::RENDER_W,
+                    <Self as ResidentPixelEnv<R>>::RENDER_C,
+                    <Self as ResidentPixelEnv<R>>::RENDER_H,
+                    <Self as ResidentPixelEnv<R>>::RENDER_W,
                 ],
                 || self.render_packed_handle(),
             )
@@ -542,12 +550,15 @@ impl ResidentPixelEnv for WgpuResidentCartPole {
     /// validity flags and those flags cross to the host before physics launches. Thus an invalid
     /// action returns `Err` without mutating resident state, while a valid call incurs that
     /// validation readback. The transition carries the pixel render as its observation, and
-    /// [`WgpuResidentCartPole::obs_packed_buffer`] gives the state-vector view of the same step.
-    fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+    /// [`ResidentCartPole::obs_packed_buffer`] gives the state-vector view of the same step.
+    fn step_device(&mut self, action: CubeClBuffer<R>) -> GymnasiumResult<DeviceStep<R>> {
         family::step_device(self, action)
     }
 
-    async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
+    async fn step_device_async(
+        &mut self,
+        action: CubeClBuffer<R>,
+    ) -> GymnasiumResult<DeviceStep<R>> {
         family::step_device_async(self, action).await
     }
 }
@@ -556,60 +567,64 @@ impl ResidentPixelEnv for WgpuResidentCartPole {
 /// simulation the pixel impl drives, for a state-space policy. Every method forwards to the
 /// inherent impl, and the step doors to the pixel trait's, so both traits advance the same lanes
 /// through one validation and kernel path.
-impl ResidentDiscreteEnv for WgpuResidentCartPole {
-    const OBS_DIM: usize = WgpuResidentCartPole::OBS_DIM;
-    const N_ACTIONS: usize = WgpuResidentCartPole::N_ACTIONS;
+impl<R: CubeClBackend> ResidentDiscreteEnv<R> for ResidentCartPole<R> {
+    const OBS_DIM: usize = ResidentCartPole::<R>::OBS_DIM;
+    const N_ACTIONS: usize = ResidentCartPole::<R>::N_ACTIONS;
 
-    fn try_new_on(num_envs: usize, seed: u64, device: WgpuDevice) -> GymnasiumResult<Self> {
-        WgpuResidentCartPole::try_new_on(num_envs, seed, device)
+    fn try_new_on(num_envs: usize, seed: u64, device: R::Device) -> GymnasiumResult<Self> {
+        ResidentCartPole::<R>::try_new_on(num_envs, seed, device)
     }
 
     fn num_envs(&self) -> usize {
-        WgpuResidentCartPole::num_envs(self)
+        ResidentCartPole::<R>::num_envs(self)
     }
 
-    fn device(&self) -> &WgpuDevice {
-        WgpuResidentCartPole::device(self)
+    fn device(&self) -> &R::Device {
+        ResidentCartPole::<R>::device(self)
     }
 
     fn try_reset_device(&mut self) -> GymnasiumResult<()> {
-        WgpuResidentCartPole::try_reset_device(self)
+        ResidentCartPole::<R>::try_reset_device(self)
     }
 
-    fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClWgpuBuffer> {
-        WgpuResidentCartPole::obs_packed_buffer(self)
+    fn obs_packed_buffer(&self) -> GymnasiumResult<CubeClBuffer<R>> {
+        ResidentCartPole::<R>::obs_packed_buffer(self)
     }
 
-    fn step_device(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        <Self as ResidentPixelEnv>::step_device(self, action)
+    fn step_device(&mut self, action: CubeClBuffer<R>) -> GymnasiumResult<DeviceStep<R>> {
+        <Self as ResidentPixelEnv<R>>::step_device(self, action)
     }
 
-    async fn step_device_async(&mut self, action: CubeClWgpuBuffer) -> GymnasiumResult<DeviceStep> {
-        <Self as ResidentPixelEnv>::step_device_async(self, action).await
+    async fn step_device_async(
+        &mut self,
+        action: CubeClBuffer<R>,
+    ) -> GymnasiumResult<DeviceStep<R>> {
+        <Self as ResidentPixelEnv<R>>::step_device_async(self, action).await
     }
 }
 
-impl ResidentFamily for WgpuResidentCartPole {
+impl<R: CubeClBackend> ResidentFamily for ResidentCartPole<R> {
+    type Runtime = R;
     type Params = CartPoleParams;
     const ACTION: ResidentAction = ResidentAction::Discrete;
     const OBSERVATION_ROW: &'static [usize] = &[
-        <Self as ResidentPixelEnv>::RENDER_C,
-        <Self as ResidentPixelEnv>::RENDER_H,
-        <Self as ResidentPixelEnv>::RENDER_W,
+        <Self as ResidentPixelEnv<R>>::RENDER_C,
+        <Self as ResidentPixelEnv<R>>::RENDER_H,
+        <Self as ResidentPixelEnv<R>>::RENDER_W,
     ];
     const RESET_LABEL: &'static str = "CartPole reset action upload and launch";
     const UNCHECKED_STEP_LABEL: &'static str = "CartPole unchecked resident step launch";
 
-    fn core(&self) -> &ResidentCore {
+    fn core(&self) -> &ResidentCore<R> {
         &self.core
     }
 
-    fn core_mut(&mut self) -> &mut ResidentCore {
+    fn core_mut(&mut self) -> &mut ResidentCore<R> {
         &mut self.core
     }
 
-    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep> {
-        WgpuResidentCartPole::launch_step_handle(self, action)
+    fn launch_step_handle(&mut self, action: Handle) -> GymnasiumResult<DeviceStep<R>> {
+        ResidentCartPole::<R>::launch_step_handle(self, action)
     }
 
     fn observation_handle(&self) -> GymnasiumResult<Handle> {
@@ -617,11 +632,11 @@ impl ResidentFamily for WgpuResidentCartPole {
     }
 }
 
-impl WgpuResidentCartPole {
+impl<R: CubeClBackend> ResidentCartPole<R> {
     /// Run one resident step without validation or flag readback.
     ///
     /// This is the genuinely resident/deferred-validation door. The action payload, physics,
-    /// termination, reward, and pixel observation remain on the selected WGPU device; this method
+    /// termination, reward, and pixel observation remain on the selected device; this method
     /// performs no host validation or device-to-host readback. Provider output buffers are still
     /// allocated as fresh transition-owned handles so outstanding [`DeviceStep`] leases remain
     /// valid after the next step.
@@ -630,7 +645,7 @@ impl WgpuResidentCartPole {
     ///
     /// The caller must prove all of the following for `action` at the launch boundary:
     ///
-    /// - its raw handle was allocated by the same `WgpuRuntime::client(self.device())`; CubeCL
+    /// - its raw handle was allocated by the same `R::client(self.device())`; CubeCL
     ///   does not expose raw-handle origin or device identity for this method to verify;
     /// - its metadata and contiguous byte extent are exactly shape `[self.num_envs()]` in `u32`
     ///   elements (the public typed lease may be forged through its unsafe constructor, so this
@@ -652,8 +667,8 @@ impl WgpuResidentCartPole {
     /// launch wrote and nothing else retains.
     pub unsafe fn step_device_unchecked(
         &mut self,
-        action: CubeClWgpuBuffer,
-    ) -> GymnasiumResult<DeviceStep> {
+        action: CubeClBuffer<R>,
+    ) -> GymnasiumResult<DeviceStep<R>> {
         // SAFETY: forwarded to this method's caller contract above.
         unsafe { family::step_device_unchecked(self, action) }
     }
