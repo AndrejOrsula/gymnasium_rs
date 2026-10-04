@@ -368,7 +368,8 @@ impl NativeEnvCatalog {
         let requested = self.descriptor(cfg.env_id())?.id().to_string();
         if requested != crate::classic_control::FLAPPY_ID {
             return Err(GymnasiumError::InvalidConfigError(format!(
-                "Environment '{requested}' is not '{}'; this door builds only the resident Flappy                  environment",
+                "Environment '{requested}' is not '{}'; this door builds only the resident Flappy \
+                 environment",
                 crate::classic_control::FLAPPY_ID
             )));
         }

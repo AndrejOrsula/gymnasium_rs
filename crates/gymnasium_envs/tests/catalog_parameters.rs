@@ -343,6 +343,12 @@ fn a_resident_row_constructs_from_the_catalog_with_an_override_map() {
         error.to_string().contains("rs/classic_control/flappy"),
         "{error}"
     );
+    assert!(
+        error
+            .to_string()
+            .contains("builds only the resident Flappy environment"),
+        "{error}"
+    );
 
     let Err(unknown) = catalog.make_resident_flappy(
         &NativeResidentEnvConfig::new("rs/classic_control/flappy", 2, 5).with_param("nope", 1.0),
