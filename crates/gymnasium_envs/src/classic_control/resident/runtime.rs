@@ -82,6 +82,18 @@ pub(crate) fn validate_buffer_bytes(
     })
 }
 
+/// Admit an `[num_envs, elements_per_env]` f32 output buffer: the element count must fit the u32
+/// kernel index and its byte size must fit `usize`.
+pub(crate) fn validate_f32_buffer(
+    num_envs: usize,
+    elements_per_env: usize,
+    label: &str,
+) -> GymnasiumResult<()> {
+    let elements = validate_launch_elements(num_envs, elements_per_env, label)?;
+    validate_buffer_bytes(elements, core::mem::size_of::<f32>(), label)?;
+    Ok(())
+}
+
 /// Admit a nonempty host-helper layout before calling a producer or acquiring a client.
 /// Unlike kernel launch admission, this checks host element/byte arithmetic without imposing
 /// a provider-specific index limit on third-party trait implementations.
@@ -157,7 +169,7 @@ pub(crate) fn cube_grid(num_cubes: u32) -> CubeCount {
 /// right-sized cube) and the grid is `⌈count / block⌉` cubes via [`cube_grid`] (2D past 65535).
 ///
 /// `block` is the GPU block. The ONE dimensioning shared by every resident-env kernel launch
-/// (autoreset step, obs/pixel pack, render) AND — since the isolation — by
+/// (autoreset step, obs/pixel pack, render) AND by
 /// [`super::super::cart_pole_cubecl`]'s `cubecl-cpu`/wgpu host-state `CartPolePhysics` backends,
 /// which previously inlined this same `clamp`/`div_ceil` pair. `count` is `num_envs` for a
 /// per-lane launch, or the element count (`N·OBS_DIM`, `N·C·H·W`) for a per-element pack/render

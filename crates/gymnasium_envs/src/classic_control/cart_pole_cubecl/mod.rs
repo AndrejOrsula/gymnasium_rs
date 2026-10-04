@@ -16,15 +16,17 @@
 //! inverted pendulum: any ULP-level trig difference compounds exponentially, so
 //! kernel and scalar trajectories may diverge over long (hundreds-of-step)
 //! horizons. That is expected dynamical sensitivity, not an integrator bug. Trig
-//! is kept in-kernel deliberately so the SAME kernel runs on a GPU backend later
-//! (single source); the parity test validates the within-tolerance regime.
+//! is kept in-kernel deliberately so the WGPU backend's f32 variant
+//! (`cartpole_step_kernel_f32`; WGSL has no f64) mirrors it operation for operation;
+//! the parity test validates the within-tolerance regime.
 //!
 //! Like the bare scalar env, `step` never truncates: the CartPole-v1 500-step
 //! cap lives in the `EnvSpec`/TimeLimit wrapper, not here, so a balanced episode
 //! runs until a physical termination.
 //!
-//! First real `cubecl-cpu` use in the workspace; gated behind the `cubecl-cpu`
-//! feature so the default build never compiles or links cubecl. The launch tiles
+//! The module also holds the runtime-generic device-state `ResidentCartPole`.
+//! Gated behind `cubecl-cpu` or `cubecl-wgpu` so the default build never
+//! compiles or links cubecl. The launch tiles
 //! a fixed `CubeDim` block across a `CubeCount` grid (indexed by `ABSOLUTE_POS`
 //! with a length guard) so the cubecl-cpu thread count stays bounded regardless
 //! of `num_envs` and the kernel stays valid on capped-block GPU backends.

@@ -81,7 +81,7 @@ pub struct CartPoleCubeVectorEnv<P: CartPolePhysics> {
 /// Host-state CartPole vector env whose per-step physics runs as an f64 kernel on the CubeCL CPU
 /// runtime (MLIR/LLVM JIT on host threads), bit-identical to the scalar [`crate::CartPoleEnv`].
 ///
-/// State remains in Rust-owned host vectors, as for [`WgpuHostCartPoleVectorEnv`]. Use
+/// State remains in Rust-owned host vectors, as for `WgpuHostCartPoleVectorEnv`. Use
 /// [`super::CpuResidentCartPole`] for the separate device-state API.
 #[cfg(feature = "cubecl-cpu")]
 pub type CpuHostCartPoleVectorEnv = CartPoleCubeVectorEnv<CpuPhysics>;
@@ -115,9 +115,9 @@ impl<P: CartPolePhysics> CartPoleCubeVectorEnv<P> {
                 "CubeCartPoleVectorEnv requires num_envs >= 1".to_string(),
             ));
         }
-        // The one launch-size-narrowing owner: rejecting oversized lane counts here, before any
-        // state exists, keeps every later `CartPolePhysics::step` u32 narrowing an invariant
-        // instead of an inline unchecked conversion.
+        // The one launch-size-narrowing owner: rejecting oversized lane counts here, before
+        // any state exists, keeps every later `CartPolePhysics::step` u32 narrowing an
+        // invariant instead of an inline unchecked conversion.
         validate_launch_elements(num_envs, 1, "CartPole cube physics lanes")?;
         validate_cart_pole_config(&cfg)?;
 

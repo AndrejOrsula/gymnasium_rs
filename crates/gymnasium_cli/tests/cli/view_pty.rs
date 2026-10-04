@@ -916,3 +916,70 @@ fn watch_replays_a_host_flappy_recording_under_pty() {
     );
     assert_terminal_sequences(&output, true);
 }
+
+/// `watch` shares `view`'s picture switches: an RGB replay in truecolor emits 24-bit colour
+/// sequences, and the same replay in monochrome emits none.
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui", feature = "dataset"))]
+fn watch_replay_honours_render_pixel_and_colour_switches_under_pty() {
+    let path = crate::temp_path("gymnasium-watch-picture-pty", "jsonl");
+    let record = crate::gymnasium(&[
+        "record",
+        "rs/classic_control/cart_pole",
+        path.to_str().unwrap(),
+        "--steps",
+        "8",
+        "--seed",
+        "3",
+    ]);
+    assert!(
+        record.status.success(),
+        "stderr: {}",
+        crate::stderr(&record)
+    );
+
+    let replay = |color: &str| {
+        let mut harness = PtyHarness::spawn(
+            &[
+                "watch",
+                path.to_str().unwrap(),
+                "--render",
+                "rgb",
+                "--pixels",
+                "half-block",
+                "--color",
+                color,
+            ],
+            None,
+        );
+        let capture = Arc::clone(&harness.capture);
+        capture.wait_from(0, ALT_ENTER, WAIT_TIMEOUT);
+        capture.wait_from(0, b"env_id=rs/classic_control/cart_pole", WAIT_TIMEOUT);
+        capture.wait_quiet(QUIET_PERIOD, WAIT_TIMEOUT);
+        harness.send(b"q");
+        let status = harness.finish();
+        let output = capture.snapshot();
+        assert!(status.success(), "watch PTY child status: {status}");
+        assert_terminal_sequences(&output, true);
+        output
+    };
+
+    let truecolor = replay("truecolor");
+    assert!(
+        contains_bytes(&truecolor, b"38;2;") || contains_bytes(&truecolor, b"48;2;"),
+        "truecolor replay emitted no 24-bit colour: {}",
+        escape_bytes(&truecolor)
+    );
+    let mono = replay("mono");
+    // Only the picture uses 24-bit colour; crossterm writes the chrome's named colours as
+    // `38;5;N`, so indexed sequences are not a monochrome failure.
+    for sequence in [&b"38;2;"[..], b"48;2;"] {
+        assert!(
+            !contains_bytes(&mono, sequence),
+            "monochrome replay emitted {}: {}",
+            escape_bytes(sequence),
+            escape_bytes(&mono)
+        );
+    }
+    std::fs::remove_file(&path).unwrap();
+}

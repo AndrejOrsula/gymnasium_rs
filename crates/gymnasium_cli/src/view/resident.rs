@@ -6,8 +6,9 @@
 //! holds an observation. It holds the environment, and each redraw asks the
 //! environment for one view per lane: a [`Scene`](gymnasium::Scene) for the
 //! state-space rows and an RGB [`RenderFrame`](gymnasium::RenderFrame) for the
-//! pixel row, displayed by the portable frame widget. This app does not opt
-//! into terminal graphics protocols. Actions come from one seeded host RNG per
+//! pixel row, drawn by the portable image widget in the selected `--pixels`/`--color` mode;
+//! `--render` swaps scenes and rasterized frames. The same views feed the headless grid
+//! (`render_headless_resident_view`). This app does not opt into terminal graphics protocols. Actions come from one seeded host RNG per
 //! lane, uploaded through the environment's own checked host-action door, so
 //! the viewer needs no device vocabulary of its own.
 
@@ -29,11 +30,15 @@ use gymnasium_tui::{
 };
 use rand::{RngExt, SeedableRng, rngs::StdRng};
 
-use crate::{CliError, CliResult, formatting::escape_terminal_text};
+use crate::{
+    CliError, CliResult,
+    formatting::escape_terminal_text,
+    picture::{color_mode, pixel_mode, rasterize_scene},
+};
 
 use super::{
     ViewOptions,
-    support::{color_mode, pixel_mode, render_interval, tile_seed},
+    support::{render_interval, tile_seed},
 };
 
 /// Frames per second a resident view falls back to.
@@ -175,22 +180,11 @@ impl<R: CubeClBackend> ResidentEnv<R> {
                 .collect(),
         };
         if render == Some(ViewRender::Rgb) {
-            // Scenes are rasterized 400 pixels high, the classic-control frame height.
             return views
                 .into_iter()
                 .map(|view| match view {
                     TileVisual::Scene(scene) => {
-                        let aspect = if scene.aspect_ratio.is_finite() && scene.aspect_ratio > 0.0 {
-                            f64::from(scene.aspect_ratio)
-                        } else {
-                            1.0
-                        };
-                        let width = (aspect * 400.0).round().max(1.0) as usize;
-                        Ok(TileVisual::Frame(Box::new(scene.rasterize(
-                            width,
-                            400,
-                            [0, 0, 0],
-                        )?)))
+                        Ok(TileVisual::Frame(Box::new(rasterize_scene(&scene)?)))
                     }
                     view => Ok(view),
                 })

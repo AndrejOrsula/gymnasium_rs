@@ -51,8 +51,15 @@ required-features = ["envs", "dataset"]
 name = "curriculum_inputs"
 required-features = ["envs"]
 
+# docs.rs builds without network access, and `cubecl-cpu` fetches its LLVM bundle at build
+# time, so every other feature is listed instead of `all-features`.
 [package.metadata.docs.rs]
-all-features = true
+features = ["ndarray", "python", "numpy", "arrow", "burn", "dataset", "envs", "cubecl-wgpu", "serde"]
+
+# Feature-matrix combinations (.github/scripts/check_feature_matrix.py): native recording
+# with and without Arrow, and native plus Python-hosted environments.
+[package.metadata.feature-matrix]
+combinations = [["envs", "dataset"], ["envs", "arrow"], ["envs", "python"]]
 
 [lints]
 workspace = true

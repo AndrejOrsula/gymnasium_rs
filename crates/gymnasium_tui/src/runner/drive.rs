@@ -1048,8 +1048,8 @@ mod tests {
     /// Captured span list: one `(span name, fields)` entry per created span.
     type CapturedSpans = Vec<(String, BTreeMap<String, String>)>;
 
-    /// Telemetry schema test: minimal capturing subscriber recording every
-    /// span's name and fields exactly as emitted.
+    /// Telemetry schema test: minimal capturing subscriber recording
+    /// every span's name and fields exactly as emitted.
     #[derive(Clone, Default)]
     struct SpanRecorder {
         state: Arc<Mutex<CapturedSpans>>,

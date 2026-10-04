@@ -1,4 +1,4 @@
-//! `WgpuResidentMountainCarContinuous` end-to-end (feature `cubecl-wgpu`): the SECOND continuous, on every enabled CubeCL runtime.
+//! `ResidentMountainCarContinuous` end-to-end: the second continuous resident env, on every enabled CubeCL runtime.
 //!
 //! The runtime-generic suite lives in `resident/mountain_car_continuous.rs`; this target mounts it once per
 //! enabled runtime, as `cpu::suite` (`cubecl-cpu`) and `wgpu::suite` (`cubecl-wgpu`).

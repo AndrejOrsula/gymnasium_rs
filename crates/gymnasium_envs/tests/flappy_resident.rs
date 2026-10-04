@@ -1,4 +1,4 @@
-//! `WgpuResidentFlappy` end-to-end (feature `cubecl-wgpu`): the resident *image* env steps and, on every enabled CubeCL runtime.
+//! `ResidentFlappy` end-to-end: the resident *image* env, on every enabled CubeCL runtime.
 //!
 //! The runtime-generic suite lives in `resident/flappy.rs`; this target mounts it once per
 //! enabled runtime, as `cpu::suite` (`cubecl-cpu`) and `wgpu::suite` (`cubecl-wgpu`).

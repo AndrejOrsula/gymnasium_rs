@@ -44,5 +44,10 @@ name = "gymnasium"
 path = "src/main.rs"
 doc = false
 
+# Feature-matrix combinations (.github/scripts/check_feature_matrix.py): `watch` without
+# Arrow (cfg(all(dataset, ratatui)) beside cfg(not(arrow))), and native plus Python IDs.
+[package.metadata.feature-matrix]
+combinations = [["dataset", "ratatui"], ["envs", "python"]]
+
 [lints]
 workspace = true

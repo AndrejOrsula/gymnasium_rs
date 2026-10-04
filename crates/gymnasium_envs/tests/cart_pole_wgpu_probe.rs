@@ -2,10 +2,10 @@
 //! (`WgpuRuntime`) and matches an f64 scalar Euler reference within f32 tolerance.
 //!
 //! This probes the low-level on-device (GPU-resident) kernel path, not the host-state
-//! `WgpuHostCartPoleVectorEnv`. The cubecl-cpu (CPU-MLIR) path segfaults on tested hosts
-//! (upstream alpha, cubecl #1019), and wgpu/WGSL has no f64, so a mature GPU env must be
-//! f32 with tolerance-based parity (per the tiered-per- backend determinism contract:
-//! GPU is seed-stable + within-tolerance, not bit-exact). Gated behind the `cubecl-wgpu` feature.
+//! `WgpuHostCartPoleVectorEnv`. wgpu/WGSL has no f64,
+//! so a mature GPU env must be f32 with tolerance-based parity (per the tiered-per-
+//! backend determinism contract: GPU is seed-stable + within-tolerance, not bit-exact).
+//! Gated behind the `cubecl-wgpu` feature.
 
 use cubecl::prelude::*;
 use cubecl::wgpu::WgpuRuntime;

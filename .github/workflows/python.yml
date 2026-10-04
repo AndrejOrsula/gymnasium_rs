@@ -110,6 +110,9 @@ jobs:
           "${PYTEST_PYTHON}" -m pip install --no-cache-dir --no-deps
           --force-reinstall dist/*.whl
       - name: pytest
+        env:
+          # pyproject builds the wheel with `envs`; feature-gated tests skip without it.
+          GYMNASIUM_RS_EXPECT_ENVS: "1"
         run: >-
           "${PYTEST_PYTHON}" -m pytest
       - name: Remove job-owned pytest virtual environment

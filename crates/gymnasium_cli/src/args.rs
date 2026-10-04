@@ -43,13 +43,8 @@ pub(crate) enum Command {
         /// Exit nonzero if the checker reports any issue.
         #[arg(long)]
         strict: bool,
-        /// Environment parameter override, repeatable: `--param NAME=VALUE`.
-        ///
-        /// Applied before the environment is constructed, which is the only point at which a
-        /// `Static` field is writable. Names may be canonical or declared aliases; see
-        /// `gymnasium params <id>`.
-        #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
-        param: Vec<params::ParamAssignment>,
+        #[command(flatten)]
+        param: ParamArgs,
     },
     /// Run a short random-action rollout. Recorded and unrecorded rollouts support both action families.
     Rollout {
@@ -82,13 +77,8 @@ pub(crate) enum Command {
         /// Maximum deterministic logical bytes retained by one active episode while recording. [default: 67108864] when recording.
         #[arg(long = "max-active-episode-bytes", alias = "max-episode-bytes")]
         max_active_episode_bytes: Option<usize>,
-        /// Environment parameter override, repeatable: `--param NAME=VALUE`.
-        ///
-        /// Applied before the environment is constructed, which is the only point at which a
-        /// `Static` field is writable. Names may be canonical or declared aliases; see
-        /// `gymnasium params <id>`.
-        #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
-        param: Vec<params::ParamAssignment>,
+        #[command(flatten)]
+        param: ParamArgs,
     },
     /// Record a short random-action rollout for a native environment (both action families).
     Record {
@@ -131,13 +121,8 @@ pub(crate) enum Command {
             default_value_t = 64 * 1024 * 1024
         )]
         max_active_episode_bytes: usize,
-        /// Environment parameter override, repeatable: `--param NAME=VALUE`.
-        ///
-        /// Applied before the environment is constructed, which is the only point at which a
-        /// `Static` field is writable. Names may be canonical or declared aliases; see
-        /// `gymnasium params <id>`.
-        #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
-        param: Vec<params::ParamAssignment>,
+        #[command(flatten)]
+        param: ParamArgs,
     },
     /// Inspect recorded trajectory datasets.
     Dataset {
@@ -151,6 +136,11 @@ pub(crate) enum Command {
         /// Override deterministic file-format detection.
         #[arg(long, value_enum)]
         format: Option<WatchFormat>,
+        /// Replay trajectory frames as vector scenes or rasterized RGB frames; scene when unset.
+        #[arg(long, value_enum)]
+        render: Option<ViewRender>,
+        #[command(flatten)]
+        picture: PictureArgs,
         #[command(flatten)]
         limits: WatchLimitArgs,
     },
@@ -196,22 +186,13 @@ pub(crate) enum Command {
         /// pictures.
         #[arg(long, value_enum)]
         render: Option<ViewRender>,
-        /// Pixel encoding for RGB frames and rasterized scenes; auto when unset.
-        #[arg(long, value_enum)]
-        pixels: Option<ViewPixels>,
-        /// Terminal color representation for rendered views; auto when unset.
-        #[arg(long, value_enum)]
-        color: Option<ViewColor>,
+        #[command(flatten)]
+        picture: PictureArgs,
         /// Resident execution runtime; auto prefers WGPU when compiled, else CPU.
         #[arg(long, value_enum, default_value_t = ViewRuntime::Auto)]
         runtime: ViewRuntime,
-        /// Environment parameter override, repeatable: `--param NAME=VALUE`.
-        ///
-        /// Applied before the environment is constructed, which is the only point at which a
-        /// `Static` field is writable. Names may be canonical or declared aliases; see
-        /// `gymnasium params <id>`.
-        #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
-        param: Vec<params::ParamAssignment>,
+        #[command(flatten)]
+        param: ParamArgs,
     },
     /// Print an environment's parameter schema as optimiser-DSL `name=spec` lines.
     Params {
@@ -225,6 +206,30 @@ pub(crate) enum Command {
         #[arg(long)]
         all: bool,
     },
+}
+
+// Shared by every command that constructs a native environment.
+#[derive(Clone, Debug, Default, ClapArgs)]
+pub(crate) struct ParamArgs {
+    /// Environment parameter override, repeatable: `--param NAME=VALUE`.
+    ///
+    /// Applied before the environment is constructed, which is the only point at which a
+    /// `Static` field is writable. Names may be canonical or declared aliases; see
+    /// `gymnasium params <id>`.
+    #[arg(long = "param", value_name = "NAME=VALUE", value_parser = params::parse_param_assignment)]
+    pub(crate) param: Vec<params::ParamAssignment>,
+}
+
+// Terminal picture switches shared by `view` and `watch`; `crate::picture` maps them onto the
+// TUI's pixel and colour modes.
+#[derive(Clone, Copy, Debug, Default, ClapArgs)]
+pub(crate) struct PictureArgs {
+    /// Pixel encoding for RGB frames and rasterized scenes; auto when unset.
+    #[arg(long, value_enum)]
+    pub(crate) pixels: Option<ViewPixels>,
+    /// Terminal color representation for rendered views; auto when unset.
+    #[arg(long, value_enum)]
+    pub(crate) color: Option<ViewColor>,
 }
 
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]

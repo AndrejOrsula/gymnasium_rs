@@ -1,4 +1,5 @@
-//! Bordered environment tiles for text, vector-scene, and RGB-frame content.
+//! Bordered environment tiles for text, vector-scene, RGB-frame and RGB8/Gray8 image content,
+//! with optional graphics-protocol images that fall back to the portable image widget.
 
 use core::fmt;
 
@@ -14,8 +15,7 @@ use ratatui_widgets::{block::Block, borders::Borders, paragraph::Paragraph};
 #[cfg(feature = "graphics")]
 use crate::GraphicsFrameState;
 use crate::{
-    ColorMode, FrameWidget, ImageView, ImageWidget, PixelMode, SceneMarker, SceneOptions,
-    SceneWidget, rendering::clear_area,
+    ColorMode, FrameWidget, ImageView, ImageWidget, PixelMode, SceneWidget, rendering::clear_area,
 };
 
 /// Borrowed content rendered inside an [`EnvTile`].
@@ -267,7 +267,10 @@ impl<'a> EnvTile<'a> {
 
         match self.content {
             TileContent::Text(text) => Paragraph::new(text).render(content_area, buf),
-            TileContent::Scene(scene) => render_scene(scene, content_area, buf, pixel_mode, colors),
+            TileContent::Scene(scene) => SceneWidget::new(scene)
+                .pixel_mode(pixel_mode)
+                .color_mode(colors)
+                .render(content_area, buf),
             // Frames keep FrameWidget's stretch-to-fit sampling; the grid
             // already sizes tiles by aspect ratio.
             TileContent::Frame(frame) => {
@@ -303,45 +306,6 @@ impl<'a> EnvTile<'a> {
                 .render(status_area, buf);
         }
     }
-}
-
-fn render_scene(
-    scene: &Scene,
-    area: Rect,
-    buf: &mut Buffer,
-    pixel_mode: PixelMode,
-    colors: ColorMode,
-) {
-    let marker = match pixel_mode {
-        PixelMode::HalfBlock => SceneMarker::HalfBlock,
-        PixelMode::Ascii => {
-            // A terminal cell is about twice as tall as it is wide, so two
-            // raster rows per cell keep the scene's aspect ratio square.
-            let options = SceneOptions::default();
-            let raster = scene.rasterize(
-                usize::from(area.width),
-                usize::from(area.height).saturating_mul(2),
-                options.background,
-            );
-            if let Some(image) = raster
-                .as_ref()
-                .ok()
-                .and_then(|frame| ImageView::try_from_render_frame(frame).ok())
-            {
-                ImageWidget::new(image)
-                    .pixel_mode(PixelMode::Ascii)
-                    .color_mode(colors)
-                    .preserve_aspect(false)
-                    .render(area, buf);
-            }
-            return;
-        }
-        _ => SceneMarker::Braille,
-    };
-    SceneWidget::new(scene)
-        .marker(marker)
-        .color_mode(colors)
-        .render(area, buf);
 }
 
 pub(crate) fn tile_content_area(area: Rect, has_status: bool) -> Rect {

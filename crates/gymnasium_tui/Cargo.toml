@@ -52,5 +52,10 @@ path = "tests/dashboard_pty.rs"
 harness = false
 required-features = ["envs", "runner"]
 
+# Feature-matrix combinations (.github/scripts/check_feature_matrix.py): the native
+# dashboard (`envs` and `runner`) with and without graphics protocols.
+[package.metadata.feature-matrix]
+combinations = [["envs", "runner"], ["envs", "graphics"]]
+
 [lints]
 workspace = true

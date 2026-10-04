@@ -1,4 +1,4 @@
-//! `WgpuResidentPointMass` end-to-end (feature `cubecl-wgpu`): the FIRST resident continuous env, on every enabled CubeCL runtime.
+//! `ResidentPointMass` end-to-end: the first continuous resident env, on every enabled CubeCL runtime.
 //!
 //! The runtime-generic suite lives in `resident/point_mass.rs`; this target mounts it once per
 //! enabled runtime, as `cpu::suite` (`cubecl-cpu`) and `wgpu::suite` (`cubecl-wgpu`).

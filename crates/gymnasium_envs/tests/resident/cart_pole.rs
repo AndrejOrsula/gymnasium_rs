@@ -513,15 +513,16 @@ fn resident_render_2d_grid_covers_all_lanes() {
     println!("CartPole render: {n} lanes rendered across a 2D cube grid (tail lane ok)");
 }
 
-/// The "action-signal extra refcount" — exact cause pinned. Since the raw-handle surface was
-/// deleted (A4), `DeviceStep`'s typed signal accessors CLONE the transition's retained handle
-/// instead of moving it out: the accessors take `&self` so one transition can be read
-/// repeatedly, which costs +1 handle reference per minted lease while the `DeviceStep` is
-/// alive. Consequences pinned here: (1) a minted signal lease shares its allocation with the
-/// retained copy (`can_mut()` false — CubeCL's pool cannot recycle it and a copy-on-write
-/// consumer such as the Burn bridge must copy instead of mutating in place); (2) the extra
-/// reference is BOUNDED by the transition's lifetime — dropping the `DeviceStep` leaves the
-/// lease as sole owner (`can_mut()` true), so nothing leaks and values are unaffected either way.
+/// The action-signal extra refcount — exact cause pinned. Since the raw-handle
+/// surface was deleted, `DeviceStep`'s typed signal accessors CLONE the transition's
+/// retained handle instead of moving it out: the accessors take `&self` so one transition
+/// can be read repeatedly, which costs +1 handle reference per minted lease while the
+/// `DeviceStep` is alive. Consequences pinned here: (1) a minted signal lease shares its
+/// allocation with the retained copy (`can_mut()` false — CubeCL's pool cannot recycle it
+/// and a copy-on-write consumer such as the Burn bridge must copy instead of mutating in
+/// place); (2) the extra reference is BOUNDED by the transition's lifetime — dropping the
+/// `DeviceStep` leaves the lease as sole owner (`can_mut()` true), so nothing leaks and
+/// values are unaffected either way.
 #[test]
 fn resident_signal_lease_shares_the_step_handle_until_the_step_drops() {
     use cubecl::prelude::*;

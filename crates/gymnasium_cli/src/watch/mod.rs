@@ -37,10 +37,17 @@ use gymnasium_tui::{
 };
 
 use self::{
-    arrow::watch_arrow_summary, format::resolve_format_with_limits, limits::WatchLimits,
-    metrics::MetricsWatch, trajectory::TrajectoryWatch,
+    arrow::watch_arrow_summary,
+    format::resolve_format_with_limits,
+    limits::WatchLimits,
+    metrics::MetricsWatch,
+    trajectory::{ReplayPicture, TrajectoryWatch},
 };
-use crate::{CliError, CliResult, WatchFormat, WatchRequest, formatting::escape_terminal_text};
+use crate::{
+    CliError, CliResult, ViewRender, WatchFormat, WatchRequest,
+    formatting::escape_terminal_text,
+    picture::{color_mode, pixel_mode},
+};
 
 const REPLAY_INTERVAL: Duration = Duration::from_millis(250);
 const METRIC_REDRAW_INTERVAL: Duration = Duration::from_secs(1);
@@ -123,7 +130,8 @@ pub(super) fn watch(request: WatchRequest<'_>) -> CliResult<()> {
     let reader = BufReader::new(file);
     let mut app = match format {
         WatchFormat::Trajectory => WatchApp::Trajectory(Box::new(
-            TrajectoryWatch::from_reader_with_limits(reader, limits)?,
+            TrajectoryWatch::from_reader_with_limits(reader, limits)?
+                .with_picture(replay_picture(&request)),
         )),
         WatchFormat::Metrics => WatchApp::Metrics(MetricsWatch::from_reader_with_limits(
             reader,
@@ -135,6 +143,16 @@ pub(super) fn watch(request: WatchRequest<'_>) -> CliResult<()> {
     validate_stdout_terminal().map_err(|error| CliError::unsupported(error.to_string()))?;
     run_stdout(&mut app, RunnerConfig::default())
         .map_err(|error| CliError::unsupported(error.to_string()))
+}
+
+/// `watch` always runs in a terminal, so unset or `auto` colour is detected, as in interactive
+/// `view`.
+fn replay_picture(request: &WatchRequest<'_>) -> ReplayPicture {
+    ReplayPicture {
+        rgb: request.render == Some(ViewRender::Rgb),
+        pixels: pixel_mode(request.picture.pixels),
+        color: color_mode(request.picture.color, true),
+    }
 }
 
 // Buffer drawing primitives shared by the trajectory and metrics views. Clearing is the

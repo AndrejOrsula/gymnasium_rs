@@ -231,3 +231,50 @@ fn python_project_metadata_matches_release_target() {
         "pyproject.toml classifiers should use the PyPI-required `Topic ::` prefix"
     );
 }
+
+/// Returns the lines of one `[section]` of a manifest, up to the next section header.
+fn manifest_section<'a>(manifest: &'a str, header: &str) -> Vec<&'a str> {
+    manifest
+        .lines()
+        .skip_while(|line| line.trim() != header)
+        .skip(1)
+        .take_while(|line| !line.starts_with('['))
+        .collect()
+}
+
+#[test]
+fn docs_rs_builds_every_feature_except_the_network_fetching_cubecl_cpu() {
+    let root = workspace_root();
+    for package in ["gymnasium", "gymnasium_core", "gymnasium_envs"] {
+        let manifest =
+            std::fs::read_to_string(root.join("crates").join(package).join("Cargo.toml")).unwrap();
+        let mut declared: Vec<&str> = manifest_section(&manifest, "[features]")
+            .into_iter()
+            .filter_map(|line| line.split_once(" = [").map(|(name, _)| name.trim()))
+            .filter(|name| !name.starts_with('#') && *name != "default" && *name != "cubecl-cpu")
+            .collect();
+        let docs_rs = manifest_section(&manifest, "[package.metadata.docs.rs]");
+        assert!(
+            !docs_rs
+                .iter()
+                .any(|line| line.trim() == "all-features = true"),
+            "{package}: docs.rs builds offline, so all-features would fetch the cubecl-cpu LLVM bundle"
+        );
+        let features = docs_rs
+            .iter()
+            .find_map(|line| line.strip_prefix("features = "))
+            .unwrap_or_else(|| panic!("{package}: docs.rs metadata should list its features"));
+        let mut listed: Vec<&str> = features
+            .trim_matches(|c| c == '[' || c == ']')
+            .split(',')
+            .map(|name| name.trim().trim_matches('"'))
+            .filter(|name| !name.is_empty())
+            .collect();
+        declared.sort_unstable();
+        listed.sort_unstable();
+        assert_eq!(
+            listed, declared,
+            "{package}: docs.rs should document every feature except cubecl-cpu"
+        );
+    }
+}

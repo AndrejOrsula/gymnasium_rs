@@ -1,4 +1,4 @@
-//! `WgpuResidentPendulum` end-to-end (feature `cubecl-wgpu`): the CONTINUOUS resident env steps, on every enabled CubeCL runtime.
+//! `ResidentPendulum` end-to-end: the continuous resident env, on every enabled CubeCL runtime.
 //!
 //! The runtime-generic suite lives in `resident/pendulum.rs`; this target mounts it once per
 //! enabled runtime, as `cpu::suite` (`cubecl-cpu`) and `wgpu::suite` (`cubecl-wgpu`).

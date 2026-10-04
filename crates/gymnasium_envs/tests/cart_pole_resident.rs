@@ -1,4 +1,4 @@
-//! The `WgpuResidentCartPole` multi-step wedge API end-to-end: `reset` + `step_k` run a, on every enabled CubeCL runtime.
+//! The `ResidentCartPole` multi-step wedge API end-to-end (`reset` + `step_k`), on every enabled CubeCL runtime.
 //!
 //! The runtime-generic suite lives in `resident/cart_pole.rs`; this target mounts it once per
 //! enabled runtime, as `cpu::suite` (`cubecl-cpu`) and `wgpu::suite` (`cubecl-wgpu`).

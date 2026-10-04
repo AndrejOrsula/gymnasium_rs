@@ -122,6 +122,15 @@ jobs:
       - name: stable | Workspace feature matrix
         if: ${{ matrix.toolchain == 'stable' }}
         run: python3 -B .github/scripts/check_feature_matrix.py --mode check --keep-going
+      # Per-profile rustdoc with warnings denied: an intra-doc link to an item that exists only
+      # under another feature breaks just the profiles that lack it, which the workspace
+      # all-features doc steps below cannot see.
+      - name: stable | Workspace feature matrix rustdoc (public)
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: python3 -B .github/scripts/check_feature_matrix.py --mode doc --keep-going
+      - name: stable | Workspace feature matrix rustdoc (private items)
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: python3 -B .github/scripts/check_feature_matrix.py --mode doc --document-private-items --keep-going
 
       ## cargo check
       - name: cargo check

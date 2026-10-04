@@ -14,9 +14,8 @@ use super::super::resident::family::{self, ResidentAction, ResidentFamily};
 use super::super::resident::{
     ActionValidationSpec, DeviceRead, DeviceStep, ResidentCore, ResidentDiscreteEnv,
     ResidentPixelEnv, ResidentSceneEnv, catch_provider_panic, check_resident_params, launch_dims,
-    read_device_bytes_batch, read_device_values, validate_buffer_bytes,
+    read_device_bytes_batch, read_device_values, validate_f32_buffer,
     validate_host_discrete_action_row, validate_host_discrete_action_rows,
-    validate_launch_elements,
 };
 use super::kernels::{CARTPOLE_CUBE_BLOCK, cartpole_autoreset_step, pack_obs, render_pixels};
 
@@ -137,14 +136,9 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
         device: R::Device,
     ) -> GymnasiumResult<Self> {
         check_resident_params(&params)?;
-        let render_elements = validate_launch_elements(
+        validate_f32_buffer(
             num_envs,
             Self::RENDER_C * Self::RENDER_H * Self::RENDER_W,
-            "CartPole render",
-        )?;
-        validate_buffer_bytes(
-            render_elements,
-            core::mem::size_of::<f32>(),
             "CartPole render",
         )?;
         Ok(Self {
@@ -509,7 +503,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
 }
 
 /// The resident CartPole as a generic [`ResidentPixelEnv`] (its pixel render bakes a lookahead
-/// frame; contrast the honest single-frame [`super::super::flappy_cubecl::WgpuResidentFlappy`]). Lets
+/// frame; contrast the honest single-frame [`super::super::flappy_cubecl::ResidentFlappy`]). Lets
 /// oniro's generic conv-DQN collector drive CartPole and Flappy through one code path. Methods
 /// forward to the inherent impls (fully-qualified to disambiguate from these same-named trait
 /// methods).

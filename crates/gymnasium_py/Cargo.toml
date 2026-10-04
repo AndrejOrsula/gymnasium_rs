@@ -42,5 +42,10 @@ path = "src/lib.rs"
 crate-type = ["cdylib"]
 doc = false
 
+# Feature-matrix combinations (.github/scripts/check_feature_matrix.py): native
+# environments with the Rust NumPy tensor backend.
+[package.metadata.feature-matrix]
+combinations = [["envs", "numpy"]]
+
 [lints]
 workspace = true

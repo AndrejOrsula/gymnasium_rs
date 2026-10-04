@@ -1,5 +1,5 @@
 //! Host Flappy: the CPU twin of the device-resident environment in `flappy_cubecl` (built with
-//! the `cubecl-wgpu` feature).
+//! the `cubecl-wgpu` or `cubecl-cpu` feature).
 //!
 //! The dynamics, collision test, reward, and `[1, 16, 16]` single-frame observation are the
 //! resident kernels' (`flappy_autoreset_step`, `render_flappy`), evaluated in `f64` on the host

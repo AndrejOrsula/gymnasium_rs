@@ -1,3 +1,4 @@
+import os
 import re
 import warnings
 
@@ -15,6 +16,19 @@ def test_import_exports_python_wrapper():
     assert hasattr(gymnasium_rs, "RustVectorEnv")
     assert callable(gymnasium_rs.make)
     assert callable(gymnasium_rs.make_vec)
+
+
+def test_built_profile_matches_the_expected_envs_feature():
+    # Feature-gated tests skip when `envs` is absent, so a build that silently
+    # dropped the feature would otherwise pass; CI and the Cargo harness pin it.
+    expected = os.environ.get("GYMNASIUM_RS_EXPECT_ENVS")
+    if expected is None:
+        pytest.skip("GYMNASIUM_RS_EXPECT_ENVS is not set")
+    assert expected in (
+        "0",
+        "1",
+    ), f"GYMNASIUM_RS_EXPECT_ENVS must be 0 or 1, got {expected!r}"
+    assert gymnasium_rs.HAS_ENVS is (expected == "1")
 
 
 def test_envs_feature_diagnostic_when_unavailable():

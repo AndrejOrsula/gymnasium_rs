@@ -63,8 +63,10 @@ name = "classic_control"
 harness = false
 required-features = ["ndarray"]
 
+# docs.rs builds without network access, and `cubecl-cpu` fetches its LLVM bundle at build
+# time, so every other feature is listed instead of `all-features`.
 [package.metadata.docs.rs]
-all-features = true
+features = ["ndarray", "dataset", "cubecl-wgpu"]
 
 [lints]
 workspace = true

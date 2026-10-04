@@ -21,7 +21,7 @@
 //! `-0.05·‖a‖²` reward penalty uses the RAW action; drag-damped integration
 //! `v' = v + a·dt - 0.1·v·dt` clamped per component to `±5`; position clamped to the `[-3, 3]²`
 //! arena with an inelastic per-component wall stop; reward `-(‖p'‖ + 0.05·‖a‖²)` on the POST-step
-//! position. f32/wgpu → seed-stable + within-tolerance of an f32 scalar oracle, not bit-exact;
+//! position. f32 on every runtime → seed-stable + within-tolerance of an f32 scalar oracle, not bit-exact;
 //! constructors check element/byte extents and the u32 index limit. Kernels tile across a
 //! `CubeCount` grid and length-guard each lane; provider memory limits still apply.
 
@@ -52,8 +52,7 @@ use super::resident::ResidentFailureStage;
 use super::resident::family::{self, ResidentAction, ResidentFamily};
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, autoreset_flag_index,
-    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_buffer_bytes,
-    validate_launch_elements,
+    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_f32_buffer,
 };
 
 /// Units per cube (mirrors the resident Pendulum block); bounds the cubecl thread count.
@@ -237,7 +236,7 @@ fn pack_obs_point_mass(state: &Array<f32>, out: &mut Array<f32>) {
 /// per-dimension-DIFFERING bounds, so a generic actor-critic trainer must consume
 /// `ACTION_LOW_PER_DIM`/`ACTION_HIGH_PER_DIM` (the scalar consts cannot express this env).
 ///
-/// f32/wgpu → seed-stable + within-tolerance, not bit-exact. Constructors check lane extents
+/// f32 on every runtime → seed-stable + within-tolerance, not bit-exact. Constructors check lane extents
 /// and the u32 index limit; provider memory limits still apply.
 pub struct ResidentPointMass<R: CubeClBackend> {
     /// Shared resident plumbing: the packed `[N, 4]` lane-major state (lane `i`'s dims at
@@ -292,21 +291,10 @@ impl<R: CubeClBackend> ResidentPointMass<R> {
     ) -> GymnasiumResult<Self> {
         check_resident_params(&params)?;
         let (low, high) = <Self as ResidentContinuousEnv<R>>::action_bounds()?;
-        let obs_elements =
-            validate_launch_elements(num_envs, Self::OBS_DIM, "PointMass observation")?;
-        validate_buffer_bytes(
-            obs_elements,
-            core::mem::size_of::<f32>(),
-            "PointMass observation",
-        )?;
-        let action_elements = validate_launch_elements(
+        validate_f32_buffer(num_envs, Self::OBS_DIM, "PointMass observation")?;
+        validate_f32_buffer(
             num_envs,
             <Self as ResidentContinuousEnv<R>>::ACT_DIM,
-            "PointMass action",
-        )?;
-        validate_buffer_bytes(
-            action_elements,
-            core::mem::size_of::<f32>(),
             "PointMass action",
         )?;
         let core = ResidentCore::try_new_on(

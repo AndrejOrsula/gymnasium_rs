@@ -16,8 +16,9 @@ use gymnasium_tui::{
 
 use super::ViewState;
 use super::scalar::ScalarLiveApp;
-use super::support::{Presentation, color_mode, pixel_mode};
+use super::support::Presentation;
 use super::vector::VectorLiveApp;
+use crate::picture::{color_mode, pixel_mode};
 use crate::{
     CliError, CliResult,
     formatting::{escape_terminal_text, escape_terminal_text_preserving_newlines},

@@ -20,6 +20,22 @@ fn watch_help_lists_deterministic_format_overrides() {
 }
 
 #[test]
+fn watch_help_lists_the_view_picture_switches() {
+    let output = gymnasium(&["watch", "--help"]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let help = stdout(&output);
+    for option in ["--render <RENDER>", "--pixels <PIXELS>", "--color <COLOR>"] {
+        assert!(help.contains(option), "missing {option} in stdout: {help}");
+    }
+    assert!(
+        help.contains("half-block, braille, ascii"),
+        "stdout: {help}"
+    );
+    assert!(help.contains("ansi16, mono"), "stdout: {help}");
+}
+
+#[test]
 fn watch_help_lists_finite_admission_limits_and_defaults() {
     let output = gymnasium(&["watch", "--help"]);
 

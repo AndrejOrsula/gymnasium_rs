@@ -7,7 +7,8 @@ use gymnasium::{
     Episode, JsonlRecordLocation, JsonlTrajectoryReader, JsonlTrajectoryRecord, Scene, TensorRecord,
 };
 use gymnasium_tui::{
-    PushOutcome, ScalarSeries, SceneWidget, SeriesKey, TrendChart,
+    ColorMode, ImageView, ImageWidget, PixelMode, PushOutcome, ScalarSeries, SceneWidget,
+    SeriesKey, TrendChart,
     rendering::{Buffer, Rect, Widget},
     runner::{RunnerAction, RunnerState},
 };
@@ -21,7 +22,7 @@ use super::{
     },
     write_line,
 };
-use crate::{CliError, CliResult, formatting::escape_terminal_text};
+use crate::{CliError, CliResult, formatting::escape_terminal_text, picture::rasterize_scene};
 
 /// Index entry for one episode record: physical location plus the summary
 /// scalars needed for cursor math and charts. No tensor payloads are retained.
@@ -142,6 +143,16 @@ struct DecodedEpisode {
     returns: Vec<f64>,
 }
 
+/// How replayed frames become terminal pictures (`watch --render`, `--pixels`, `--color`).
+/// The default draws scenes with automatic pixels in truecolor.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub(super) struct ReplayPicture {
+    /// Rasterize each scene and draw the RGB frame through the image widget.
+    pub(super) rgb: bool,
+    pub(super) pixels: PixelMode,
+    pub(super) color: ColorMode,
+}
+
 /// Lazily-indexed trajectory replay.
 ///
 /// Construction streams the input once through the record-level JSONL reader:
@@ -163,6 +174,7 @@ pub(super) struct TrajectoryWatch<S> {
     /// Deterministic memory proxy: number of on-demand episode decodes.
     episode_loads: usize,
     current: Option<CurrentFrame>,
+    picture: ReplayPicture,
 }
 
 impl<S> TrajectoryWatch<S>
@@ -318,9 +330,15 @@ where
             decoded: None,
             episode_loads: 0,
             current: None,
+            picture: ReplayPicture::default(),
         };
         watch.prepare_current()?;
         Ok(watch)
+    }
+
+    pub(super) const fn with_picture(mut self, picture: ReplayPicture) -> Self {
+        self.picture = picture;
+        self
     }
 
     /// Maps a frame index to its episode slot and transition offset.
@@ -550,7 +568,7 @@ where
             content.height
         };
         let scene_area = Rect::new(content.x, content.y, content.width, scene_height);
-        SceneWidget::new(&frame.scene).render(scene_area, buffer);
+        self.render_picture(&frame.scene, scene_area, buffer);
 
         let chart_area = Rect::new(
             content.x,
@@ -560,6 +578,27 @@ where
         );
         if !chart_area.is_empty() {
             TrendChart::new([&self.episode_returns]).render(chart_area, buffer);
+        }
+    }
+
+    /// Draws one replayed scene through the shared terminal picture path. A scene that cannot
+    /// be rasterized (a zero-sized or unallocatable frame) leaves the area blank.
+    fn render_picture(&self, scene: &Scene, area: Rect, buffer: &mut Buffer) {
+        let picture = self.picture;
+        if !picture.rgb {
+            SceneWidget::new(scene)
+                .pixel_mode(picture.pixels)
+                .color_mode(picture.color)
+                .render(area, buffer);
+            return;
+        }
+        if let Ok(frame) = rasterize_scene(scene)
+            && let Ok(image) = ImageView::try_from_render_frame(&frame)
+        {
+            ImageWidget::new(image)
+                .pixel_mode(picture.pixels)
+                .color_mode(picture.color)
+                .render(area, buffer);
         }
     }
 }
@@ -639,6 +678,60 @@ mod tests {
         include_str!("../../tests/fixtures/watch_wrong_observation_shape.jsonl");
     const NON_NUMERIC_OBSERVATION_FIXTURE: &str =
         include_str!("../../tests/fixtures/watch_non_numeric_observation.jsonl");
+
+    #[test]
+    fn watch_replay_picture_switches_scene_pixels_colour_and_rgb() {
+        let trajectory = TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE)).unwrap();
+        let scene = trajectory.current.as_ref().unwrap().scene.clone();
+        let area = Rect::new(0, 0, 40, 12);
+        let draw = |picture: ReplayPicture| {
+            let trajectory = TrajectoryWatch::from_reader(Cursor::new(TRAJECTORY_FIXTURE))
+                .unwrap()
+                .with_picture(picture);
+            let mut buffer = Buffer::empty(area);
+            trajectory.render_picture(&scene, area, &mut buffer);
+            buffer
+        };
+        let symbols = |buffer: &Buffer| -> String {
+            buffer.content().iter().map(|cell| cell.symbol()).collect()
+        };
+
+        // The default matches the scene widget's own defaults.
+        let default = draw(ReplayPicture::default());
+        let mut expected = Buffer::empty(area);
+        SceneWidget::new(&scene).render(area, &mut expected);
+        assert_eq!(default, expected);
+
+        let ascii = draw(ReplayPicture {
+            pixels: PixelMode::Ascii,
+            color: ColorMode::Monochrome,
+            ..ReplayPicture::default()
+        });
+        assert!(symbols(&ascii).is_ascii());
+        assert_ne!(symbols(&ascii), symbols(&default));
+
+        let half_block = draw(ReplayPicture {
+            pixels: PixelMode::HalfBlock,
+            ..ReplayPicture::default()
+        });
+        assert!(
+            symbols(&half_block)
+                .chars()
+                .any(|c| matches!(c, '▀' | '▄' | '█'))
+        );
+
+        // RGB rasterizes the scene and draws it through the image widget.
+        let rgb = draw(ReplayPicture {
+            rgb: true,
+            ..ReplayPicture::default()
+        });
+        let frame = rasterize_scene(&scene).unwrap();
+        let mut expected = Buffer::empty(area);
+        ImageWidget::new(ImageView::try_from_render_frame(&frame).unwrap())
+            .render(area, &mut expected);
+        assert_eq!(rgb, expected);
+        assert_ne!(rgb, default);
+    }
 
     #[test]
     fn watch_trajectory_fixture_browses_appended_scenes_and_replays_frames() {

@@ -519,6 +519,7 @@ fn python_pytest_uses_one_owned_venv_for_candidate_wheel_testing() {
         "\"${PYTEST_PYTHON}\" -m pip install --no-cache-dir --no-deps",
         "--force-reinstall dist/*.whl",
         "\"${PYTEST_PYTHON}\" -m pytest",
+        "GYMNASIUM_RS_EXPECT_ENVS: \"1\"",
         "      - name: Remove job-owned pytest virtual environment",
         "if: ${{ always() }}",
         "\"${RUNNER_TEMP}\"/gymnasium-rs-pytest-venv.*)",

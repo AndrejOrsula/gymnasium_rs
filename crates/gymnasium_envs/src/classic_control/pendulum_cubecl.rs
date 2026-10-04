@@ -58,8 +58,7 @@ use super::resident::ResidentFailureStage;
 use super::resident::family::{self, ResidentAction, ResidentFamily};
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, autoreset_flag_index,
-    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_buffer_bytes,
-    validate_launch_elements,
+    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_f32_buffer,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count.
@@ -205,7 +204,7 @@ fn pack_obs_pendulum(state: &Array<f32>, out: &mut Array<f32>) {
 /// [`ResidentContinuousEnv::obs_packed_buffer`] emits the
 /// `[N, 3]` cos/sin/θ̇ observation without an observation host round-trip. The checked action door
 /// still reads validation flags; the continuous analogue of
-/// [`super::cart_pole_cubecl::WgpuResidentCartPole`] (whose action is a discrete `u32`).
+/// [`super::cart_pole_cubecl::ResidentCartPole`] (whose action is a discrete `u32`).
 ///
 /// f32/wgpu → seed-stable + within-tolerance, not bit-exact. Lane counts must pass the
 /// constructor's checked extents and the u32 kernel-index limit; provider memory limits apply.
@@ -263,13 +262,7 @@ impl<R: CubeClBackend> ResidentPendulum<R> {
         device: R::Device,
     ) -> GymnasiumResult<Self> {
         check_resident_params(&params)?;
-        let obs_elements =
-            validate_launch_elements(num_envs, Self::OBS_DIM, "Pendulum observation")?;
-        validate_buffer_bytes(
-            obs_elements,
-            core::mem::size_of::<f32>(),
-            "Pendulum observation",
-        )?;
+        validate_f32_buffer(num_envs, Self::OBS_DIM, "Pendulum observation")?;
         let (low, high) = <Self as ResidentContinuousEnv<R>>::action_bounds()?;
         let core = ResidentCore::try_new_on(
             num_envs,

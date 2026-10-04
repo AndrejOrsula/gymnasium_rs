@@ -20,7 +20,7 @@
 //! Physics mirrors the CPU [`super::mountain_car_continuous::MountainCarContinuousEnv`] exactly,
 //! but in f32 (WGSL has no f64): the force is clipped to `[-1, 1]` before the dynamics while the
 //! `-0.1·a²` reward penalty uses the RAW action, and the left-wall inelastic stop zeroes a
-//! still-negative velocity at `position == -1.2`. f32/wgpu → seed-stable + within-tolerance of an
+//! still-negative velocity at `position == -1.2`. f32 on every runtime → seed-stable + within-tolerance of an
 //! f32 scalar oracle, not bit-exact. Constructors check element/byte extents and the u32 index
 //! limit; kernels tile across a `CubeCount` grid, and provider memory limits still apply.
 
@@ -53,8 +53,7 @@ use super::resident::ResidentFailureStage;
 use super::resident::family::{self, ResidentAction, ResidentFamily};
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentContinuousEnv, ResidentCore, autoreset_flag_index,
-    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_buffer_bytes,
-    validate_launch_elements,
+    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_f32_buffer,
 };
 
 /// Units per cube (mirrors the resident Pendulum block); bounds the cubecl thread count.
@@ -262,9 +261,9 @@ fn classify_and_pack_mcc(
 /// `[N, 2]` `[position, velocity]` observation without an observation host round-trip. The checked
 /// action door still reads reusable validation flags. Implements
 /// [`ResidentContinuousEnv`], so oniro's resident SAC/PPO/TD-MPC2 trainers are monomorphised over it
-/// exactly as over [`super::pendulum_cubecl::WgpuResidentPendulum`].
+/// exactly as over [`super::pendulum_cubecl::ResidentPendulum`].
 ///
-/// f32/wgpu → seed-stable + within-tolerance, not bit-exact. Constructors check lane extents
+/// f32 on every runtime → seed-stable + within-tolerance, not bit-exact. Constructors check lane extents
 /// and the u32 index limit; provider memory limits still apply.
 pub struct ResidentMountainCarContinuous<R: CubeClBackend> {
     /// Shared resident plumbing: the packed `[N, 2]` lane-major state (lane `i`'s dims at
@@ -327,13 +326,7 @@ impl<R: CubeClBackend> ResidentMountainCarContinuous<R> {
         device: R::Device,
     ) -> GymnasiumResult<Self> {
         check_resident_params(&params)?;
-        let obs_elements =
-            validate_launch_elements(num_envs, Self::OBS_DIM, "MountainCarContinuous observation")?;
-        validate_buffer_bytes(
-            obs_elements,
-            core::mem::size_of::<f32>(),
-            "MountainCarContinuous observation",
-        )?;
+        validate_f32_buffer(num_envs, Self::OBS_DIM, "MountainCarContinuous observation")?;
         let (low, high) = <Self as ResidentContinuousEnv<R>>::action_bounds()?;
         let core = ResidentCore::try_new_on(
             num_envs,

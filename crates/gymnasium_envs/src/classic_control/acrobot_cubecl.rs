@@ -37,7 +37,7 @@ use super::resident::family::{self, ResidentAction, ResidentFamily};
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentCore, ResidentDiscreteEnv, ResidentSceneEnv,
     autoreset_flag_index, catch_provider_panic, check_resident_params, hash_draw, launch_dims,
-    read_device_values, validate_buffer_bytes, validate_launch_elements,
+    read_device_values, validate_f32_buffer,
 };
 
 /// Units per cube (mirrors the other resident blocks); bounds the CubeCL thread count.
@@ -392,12 +392,7 @@ impl<R: CubeClBackend> ResidentAcrobot<R> {
         device: R::Device,
     ) -> GymnasiumResult<Self> {
         check_resident_params(&params)?;
-        let obs_elements = validate_launch_elements(num_envs, 6, "Acrobot observation")?;
-        validate_buffer_bytes(
-            obs_elements,
-            core::mem::size_of::<f32>(),
-            "Acrobot observation",
-        )?;
+        validate_f32_buffer(num_envs, 6, "Acrobot observation")?;
         let core = ResidentCore::try_new_on(
             num_envs,
             4,

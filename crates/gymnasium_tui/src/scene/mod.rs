@@ -15,8 +15,8 @@
 //!   painter pseudo-pixel space (`RasterSpace`) every draw clips against, and the
 //!   line/circle/rect/polygon scan conversion (`polygon_scanline_spans`, `integer_fill_range`).
 //! - `color` — terminal color policy: straight-alpha compositing over the configured
-//!   background (`scene_color`) and truecolor-versus-fixed-xterm-palette emission
-//!   (`terminal_color`, `nearest_xterm`).
+//!   background (`scene_color`) and truecolor, xterm-256, ANSI-16 or monochrome emission
+//!   (`terminal_color`, `nearest_xterm`, `nearest_ansi16`).
 //!
 //! `tests` stays in this module so the committed insta snapshots keep their
 //! `gymnasium_tui__scene__tests__*` file names.
@@ -32,7 +32,7 @@ use raster::RasterTransform;
 use ratatui_core::{buffer::Buffer, layout::Rect, style::Style, symbols::Marker, widgets::Widget};
 use ratatui_widgets::canvas::Canvas;
 
-use crate::rendering::clear_area;
+use crate::{ImageView, ImageWidget, PixelMode, rendering::clear_area};
 
 #[cfg(test)]
 use color::nearest_xterm;
@@ -189,6 +189,7 @@ impl Default for SceneOptions {
 pub struct SceneWidget<'a> {
     scene: &'a Scene,
     options: SceneOptions,
+    pixel_mode: PixelMode,
 }
 
 impl<'a> SceneWidget<'a> {
@@ -202,6 +203,7 @@ impl<'a> SceneWidget<'a> {
                 color_mode: ColorMode::TrueColor,
                 background: [0, 0, 0],
             },
+            pixel_mode: PixelMode::Auto,
         }
     }
 
@@ -232,6 +234,46 @@ impl<'a> SceneWidget<'a> {
         self.options.background = background;
         self
     }
+
+    /// Selects how the scene becomes terminal pixels, as [`ImageWidget`] does for images.
+    ///
+    /// `HalfBlock` and `Braille` choose the marker; `Ascii` rasterizes the scene with
+    /// [`Scene::rasterize`] (two raster rows per cell, so the aspect ratio stays square) and
+    /// draws it with [`ImageWidget`]'s ASCII ramp; `Auto`, the default, keeps the configured
+    /// [`SceneMarker`].
+    #[must_use]
+    pub const fn pixel_mode(mut self, mode: PixelMode) -> Self {
+        self.pixel_mode = mode;
+        self
+    }
+
+    fn render_ascii(&self, area: Rect, buf: &mut Buffer) {
+        // The raster covers the whole requested area so a partial overlap keeps the full
+        // letterbox; nothing is rasterized when no cell is visible.
+        let visible = area.intersection(*buf.area());
+        if visible.is_empty() {
+            return;
+        }
+        let raster = self.scene.rasterize(
+            usize::from(area.width),
+            usize::from(area.height).saturating_mul(2),
+            self.options.background,
+        );
+        if let Some(image) = raster
+            .as_ref()
+            .ok()
+            .and_then(|frame| ImageView::try_from_render_frame(frame).ok())
+        {
+            ImageWidget::new(image)
+                .pixel_mode(PixelMode::Ascii)
+                .color_mode(self.options.color_mode)
+                .preserve_aspect(false)
+                .render(area, buf);
+        } else {
+            // An unallocatable raster leaves a blank area rather than stale cells.
+            clear_area(visible, buf);
+        }
+    }
 }
 
 impl Widget for &SceneWidget<'_> {
@@ -239,12 +281,19 @@ impl Widget for &SceneWidget<'_> {
         if area.is_empty() {
             return;
         }
+        let mut options = self.options;
+        match self.pixel_mode {
+            PixelMode::HalfBlock => options.marker = SceneMarker::HalfBlock,
+            PixelMode::Braille => options.marker = SceneMarker::Braille,
+            PixelMode::Ascii => return self.render_ascii(area, buf),
+            _ => {}
+        }
         let visible = area.intersection(*buf.area());
         if visible.is_empty() {
             return;
         }
 
-        let background = terminal_color(self.options.background, self.options.color_mode);
+        let background = terminal_color(options.background, options.color_mode);
         clear_area(visible, buf);
         buf.set_style(visible, Style::new().bg(background));
         let draw_area = letterboxed_area(area, self.scene.aspect_ratio);
@@ -252,10 +301,9 @@ impl Widget for &SceneWidget<'_> {
         if visible_draw_area.is_empty() {
             return;
         }
-        let raster = RasterTransform::new(draw_area, visible_draw_area, self.options.marker);
+        let raster = RasterTransform::new(draw_area, visible_draw_area, options.marker);
 
         let scene = self.scene;
-        let options = self.options;
         Canvas::default()
             .x_bounds([-1.0, 1.0])
             .y_bounds([-1.0, 1.0])
@@ -363,6 +411,59 @@ mod tests {
         assert_eq!(cell.fg, Color::Yellow);
         assert_eq!(cell.bg, Color::Magenta);
         assert!(cell.modifier.contains(Modifier::BOLD));
+    }
+
+    #[test]
+    fn pixel_mode_selects_the_marker_or_an_ascii_raster() {
+        let scene = scene(
+            vec![Primitive::Circle {
+                x: 0.0,
+                y: 0.0,
+                radius: 0.6,
+                color: [255, 255, 255, 255],
+            }],
+            1.0,
+        );
+        let area = Rect::new(0, 0, 12, 6);
+        let draw = |widget: SceneWidget<'_>| {
+            let mut buffer = Buffer::empty(area);
+            (&widget).render(area, &mut buffer);
+            buffer
+        };
+
+        let automatic = draw(SceneWidget::new(&scene));
+        assert_eq!(
+            automatic,
+            draw(SceneWidget::new(&scene).pixel_mode(PixelMode::Braille))
+        );
+        assert_eq!(
+            draw(SceneWidget::new(&scene).pixel_mode(PixelMode::HalfBlock)),
+            draw(SceneWidget::new(&scene).marker(SceneMarker::HalfBlock))
+        );
+        // Auto keeps an explicitly configured marker.
+        assert_eq!(
+            draw(
+                SceneWidget::new(&scene)
+                    .marker(SceneMarker::HalfBlock)
+                    .pixel_mode(PixelMode::Auto)
+            ),
+            draw(SceneWidget::new(&scene).marker(SceneMarker::HalfBlock))
+        );
+
+        let ascii = draw(
+            SceneWidget::new(&scene)
+                .pixel_mode(PixelMode::Ascii)
+                .color_mode(ColorMode::Monochrome),
+        );
+        let symbols: String = ascii.content().iter().map(|cell| cell.symbol()).collect();
+        assert!(
+            symbols.is_ascii(),
+            "ASCII mode drew non-ASCII cells: {symbols:?}"
+        );
+        assert!(
+            symbols.trim().len() > 1,
+            "ASCII mode drew nothing: {symbols:?}"
+        );
     }
 
     #[test]

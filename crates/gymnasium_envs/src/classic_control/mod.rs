@@ -1,4 +1,4 @@
-//! Classic-control environments with Gymnasium-compatible physics.
+//! Classic-control environments with Gymnasium-compatible physics, plus PointMass and Flappy.
 
 use rand::{SeedableRng, rngs::StdRng};
 

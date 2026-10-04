@@ -69,6 +69,10 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
         .arg(manifest_dir.join("tests"))
         .current_dir(workspace_dir)
         .env("PYTHONPATH", pythonpath)
+        .env(
+            "GYMNASIUM_RS_EXPECT_ENVS",
+            if cfg!(feature = "envs") { "1" } else { "0" },
+        )
         .output()?;
     println!("{}", std::str::from_utf8(&output.stdout)?);
     eprintln!("{}", std::str::from_utf8(&output.stderr)?);

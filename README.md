@@ -87,15 +87,21 @@ from that scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
 | dataset | Scalar/vector trajectory recording and JSONL |
 | arrow | Experimental Arrow interchange and summaries; implies dataset |
 | burn | Tensor conversion, not a complete training backend |
-| cubecl-wgpu | Facade native resident environments on WGPU; crate wiring differs |
-| cubecl-cpu | Facade native resident environments on CubeCL CPU (MLIR/LLVM JIT, host threads) |
+| cubecl-wgpu | Facade native resident environments on WGPU; implies envs |
+| cubecl-cpu | Facade native resident environments on CubeCL CPU (MLIR/LLVM JIT, host threads); implies envs |
 | serde | Serialize/Deserialize for Info, parameter schemas and wrapper statistics snapshots (dataset enables it in core) |
-| python (CLI) | Run Python-hosted Gymnasium IDs from the `gymnasium` executable |
+| envs (CLI, default) | Native catalog commands |
+| dataset, arrow (CLI) | `record`, `rollout` recording and (with ratatui) `watch`; arrow adds Arrow output, `dataset inspect` and Arrow watch summaries |
+| python (CLI) | `check` and `rollout` of Python-hosted Gymnasium IDs from the `gymnasium` executable |
 | ratatui (CLI) | Headless and interactive `view` |
 | cubecl-wgpu, cubecl-cpu (CLI) | `view --resident` on WGPU or CubeCL CPU (`--runtime`) |
 
 `.github/scripts/check_feature_matrix.py` checks every crate with no default
-features, default features, each feature alone and all features; CI runs it.
+features, default features, each feature alone, the combinations its manifest
+declares under `[package.metadata.feature-matrix]` and all features; CI runs its
+`check` mode and its `doc` mode (rustdoc warnings denied, public and private
+items). `clippy` and `test` modes and `--package`/`--profile` filters serve local
+runs.
 
 PythonEnv handles Box action spaces. PythonDiscreteActionEnv,
 PythonMultiBinaryActionEnv and PythonMultiDiscreteActionEnv provide the matching
@@ -151,7 +157,8 @@ cargo run --locked -p gymnasium_cli --features ratatui,dataset,arrow -- --help
 ```
 
 After publication, install with `cargo install --locked gymnasium_cli` and select
-the required optional features. Commands include:
+the required optional features (`record` needs `dataset`, `dataset inspect` needs
+`arrow`, `view` needs `ratatui`). Commands include:
 
 ```bash
 gymnasium params rs/classic_control/cart_pole
@@ -164,8 +171,8 @@ gymnasium view rs/classic_control/pendulum --interactive --count 4
 
 Native check, rollout, record and headless/live view cover both action families.
 Recording stores integer discrete actions and f32 continuous actions. --param
-is accepted by check/rollout/record/host view; Python-hosted IDs and
-`view --resident` reject it. Construction overrides are stored as env_params;
+is accepted for native IDs by check/rollout/record/host view; Python-hosted
+check/rollout and `view --resident` reject it. Construction overrides are stored as env_params;
 dataset inspect and Arrow watch summaries display that tag. JSONL watch's
 per-frame UI does not yet display parameter metadata.
 
@@ -176,24 +183,26 @@ uses Braille and truecolor by default. Any RGB or grayscale image renders throug
 `ImageWidget` with half blocks, Braille or ASCII, in truecolor, 256-colour,
 16-colour or monochrome; `PixelMode::Auto` picks half blocks, or Braille without
 colour, and `ColorMode::detect()` reads `COLORTERM`, `TERM` and `NO_COLOR`.
-Graphics-protocol tiles fall back to it when the protocol fails. `view` switches
-these with `--render scene|rgb`, `--pixels auto|half-block|braille|ascii` and
+Graphics-protocol tiles fall back to it when the protocol fails;
+`SceneWidget::pixel_mode` applies the same pixel choice to vector scenes. `view`
+and `watch` switch these with `--render scene|rgb`,
+`--pixels auto|half-block|braille|ascii` and
 `--color auto|truecolor|indexed|ansi16|mono`; `auto` colour is detected only in
-interactive runs, so live views follow the terminal while headless output is
-deterministic. Headless host `view` prints text previews unless one of these
+interactive runs (`watch` always is), so live views follow the terminal while
+headless output is deterministic. Headless host `view` prints text previews unless one of these
 flags is given, `auto` included. `view --count`, `--width`
 and `--height` are each capped at 1,024. No production application opts into
 terminal protocols; kitty/sixel/iTerm2 support is unclaimed.
 
 ```bash
 cargo run --locked -p gymnasium_tui --features envs,runner --example dashboard
-cargo run --locked -p gymnasium_cli --features ratatui,cubecl-wgpu -- view rs/classic_control/flappy --resident --count 4
+cargo run --locked -p gymnasium_cli --features cubecl-wgpu -- view rs/classic_control/flappy --resident --count 4
 cargo run --locked -p gymnasium_cli --features ratatui -- view rs/classic_control/cart_pole --render rgb --pixels braille
 ```
 
 ## Batch and resident environments
 
-Host batch environments (`HostBatchEnv`, built by `NativeEnvCatalog::make_batch`)
+Host batch environments (`HostBatchEnv`, returned by `NativeEnvCatalog::make_batch` as `AnyNativeBatchEnv`)
 step every lane of a native row in one call and match catalog vector workers bit
 for bit. Resident CartPole, Flappy, Pendulum, MountainCar, MountainCarContinuous,
 Acrobot and PointMass keep their state on the device and run the same kernels on
@@ -202,8 +211,9 @@ fetched at build time; binaries linked by mold 1.0.3 crash in its JIT, so link
 CubeCL CPU builds with the default linker). Resident view uses host readback for
 display, and `view --resident --runtime cpu` runs it on CubeCL CPU. Live viewing
 of opaque render output remains unsupported.
-WgpuHostCartPoleVectorEnv keeps host state and transfers physics columns each
-step; it is distinct from resident environments.
+WgpuHostCartPoleVectorEnv (and `CpuHostCartPoleVectorEnv` on CubeCL CPU) keeps
+host state and transfers physics columns each step; it is distinct from resident
+environments.
 
 Browser callers must use `step_device_async`; the checked doors validate
 actions before any state change. ProviderUnknown/Poisoned resident failures

@@ -13,16 +13,16 @@
 //! provide the no-validation/deferred-validation path for callers that can prove raw-handle and
 //! value invariants. Generic trainers are written once over a trait and monomorphized per env:
 //! pixel envs over `ResidentPixelEnv`
-//! (`crate::classic_control::cart_pole_cubecl::WgpuResidentCartPole`,
-//! `crate::classic_control::flappy_cubecl::WgpuResidentFlappy`),
+//! (`crate::classic_control::cart_pole_cubecl::ResidentCartPole`,
+//! `crate::classic_control::flappy_cubecl::ResidentFlappy`),
 //! continuous-action envs over `ResidentContinuousEnv`
-//! (`crate::classic_control::pendulum_cubecl::WgpuResidentPendulum`,
-//! `crate::classic_control::mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous`,
-//! `crate::classic_control::point_mass_cubecl::WgpuResidentPointMass`),
+//! (`crate::classic_control::pendulum_cubecl::ResidentPendulum`,
+//! `crate::classic_control::mountain_car_continuous_cubecl::ResidentMountainCarContinuous`,
+//! `crate::classic_control::point_mass_cubecl::ResidentPointMass`),
 //! discrete-action state-observation envs over `ResidentDiscreteEnv`
-//! (`crate::classic_control::cart_pole_cubecl::WgpuResidentCartPole`,
-//! `crate::classic_control::mountain_car_cubecl::WgpuResidentMountainCar`,
-//! `crate::classic_control::acrobot_cubecl::WgpuResidentAcrobot`).
+//! (`crate::classic_control::cart_pole_cubecl::ResidentCartPole`,
+//! `crate::classic_control::mountain_car_cubecl::ResidentMountainCar`,
+//! `crate::classic_control::acrobot_cubecl::ResidentAcrobot`).
 //!
 //! Every resident family is generic over its CubeCL runtime `R` (a sealed
 //! [`gymnasium_core::CubeClBackend`]): the same kernels run on WGPU (`Wgpu*` aliases, feature
@@ -95,7 +95,7 @@ mod runtime;
 mod simulation;
 
 pub(super) use runtime::{
-    catch_provider_panic, launch_dims, runtime_client, validate_buffer_bytes,
+    catch_provider_panic, launch_dims, runtime_client, validate_f32_buffer,
     validate_launch_elements,
 };
 

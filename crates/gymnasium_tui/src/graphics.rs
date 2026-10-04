@@ -118,7 +118,7 @@ impl GraphicsContext {
 /// [`Self::last_error`] expose that state as soon as it is observed (the
 /// runner drains worker responses every loop iteration), so applications can
 /// surface the failure or fall back to portable rendering such as
-/// [`FrameWidget`] instead of showing a silently blank tile.
+/// [`crate::ImageWidget`] instead of showing a silently blank tile.
 #[derive(Clone)]
 pub struct GraphicsFrameState {
     shared: Arc<GraphicsFrameShared>,

@@ -3,7 +3,7 @@
 //! `x + x_dot·dt`, handing the policy its velocity), this env renders a SINGLE honest frame, so
 //! bird velocity is recoverable only by differencing frames over time (the consumer supplies a
 //! frame-stack). Physics + render + reward all run on-device; the observation never leaves the
-//! GPU.
+//! CubeCL runtime.
 //!
 //! Dynamics (a 16×16 frame doubling as the coordinate system): a bird at a fixed column falls
 //! under gravity; the `flap` action sets an upward velocity. One pipe scrolls in from the right
@@ -15,9 +15,9 @@
 //! termination is a collision with the pipe body or the floor/ceiling, and the kernel never
 //! truncates (the host row's 500-step cap is a registry `TimeLimit`). NextStep autoreset is
 //! on-device (a terminated lane resets next step with ZERO host sync), mirroring
-//! [`super::cart_pole_cubecl::WgpuResidentCartPole`].
+//! [`super::cart_pole_cubecl::ResidentCartPole`].
 //!
-//! f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Dynamic physics
+//! f32 on every runtime → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Dynamic physics
 //! and gap parameters use each lane's parameter buffer. Constructors check element/byte extents
 //! and the u32 index limit; tiled kernels length-guard lanes, and provider memory limits apply.
 
@@ -54,8 +54,7 @@ use super::resident::family::{self, ResidentAction, ResidentFamily};
 use super::resident::validate_host_discrete_action_row;
 use super::resident::{
     ActionValidationSpec, DeviceStep, ResidentCore, ResidentPixelEnv, autoreset_flag_index,
-    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_buffer_bytes,
-    validate_launch_elements,
+    catch_provider_panic, check_resident_params, hash_draw, launch_dims, validate_f32_buffer,
 };
 
 /// Units per cube (mirrors the CartPole resident block); bounds the cubecl thread count and stays
@@ -253,7 +252,7 @@ fn render_flappy(in_state: &Array<f32>, params: &Array<f32>, out: &mut Array<f32
 /// omits that readback when the caller proves the action contract. Implements [`ResidentPixelEnv`], so
 /// oniro's generic conv-DQN collector drives it exactly like the resident CartPole.
 ///
-/// f32/wgpu → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Dynamic physics
+/// f32 on every runtime → seed-stable + within-tolerance, not bit-exact (WGSL has no f64). Dynamic physics
 /// and gap parameters use each lane's buffer. Constructors check lane extents and the u32
 /// index limit; provider memory limits still apply.
 pub struct ResidentFlappy<R: CubeClBackend> {
@@ -262,7 +261,7 @@ pub struct ResidentFlappy<R: CubeClBackend> {
     /// autoreset flags and the RNG seed. Packing the four per-dim arrays into one buffer keeps the
     /// autoreset kernel's storage-buffer count down (the per-stage count and the adapter limit it
     /// must fit are in `ResidentCore::counters`), mirroring
-    /// [`super::cart_pole_cubecl::WgpuResidentCartPole`].
+    /// [`super::cart_pole_cubecl::ResidentCartPole`].
     /// The per-lane WITHIN-episode pipe-respawn counter (mixed into the mid-episode respawn gap
     /// draw so successive respawns in one episode draw fresh gaps; zeroed by the kernel's reset
     /// branch on every episode start) lives in this core's merged counter buffer, in slot 1.
@@ -315,14 +314,9 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
         device: R::Device,
     ) -> GymnasiumResult<Self> {
         check_resident_params(&params)?;
-        let render_elements = validate_launch_elements(
+        validate_f32_buffer(
             num_envs,
             Self::RENDER_C * Self::RENDER_H * Self::RENDER_W,
-            "Flappy render",
-        )?;
-        validate_buffer_bytes(
-            render_elements,
-            core::mem::size_of::<f32>(),
             "Flappy render",
         )?;
         // Packed `[N, OBS_DIM]` lane-major state buffer (4·N f32), plus the shared

@@ -30,8 +30,8 @@ mod formatting;
 mod native_env;
 use args::{
     Args, Command, DEFAULT_RECORD_CHUNK_EPISODES, DEFAULT_RECORD_MAX_ACTIVE_EPISODE_BYTES,
-    DEFAULT_RECORD_MAX_ACTIVE_EPISODE_TRANSITIONS, DatasetCommand, ViewColor, ViewPixels,
-    ViewRender, ViewRuntime, WatchFormat, WatchLimitArgs,
+    DEFAULT_RECORD_MAX_ACTIVE_EPISODE_TRANSITIONS, DatasetCommand, ParamArgs, PictureArgs,
+    ViewColor, ViewPixels, ViewRender, ViewRuntime, WatchFormat, WatchLimitArgs,
 };
 use availability::{
     check_native_env, check_python_env, list_envs, print_params, rollout_native, rollout_python,
@@ -43,6 +43,8 @@ use gymnasium::{GymnasiumError, RenderMode, VectorAutoResetMode};
 mod pacing;
 mod params;
 mod parsing;
+#[cfg(feature = "ratatui")]
+mod picture;
 #[cfg(feature = "python")]
 mod python_env;
 mod recording;
@@ -197,6 +199,8 @@ struct ViewRequest<'a> {
 struct WatchRequest<'a> {
     path: &'a std::path::Path,
     format: Option<WatchFormat>,
+    render: Option<ViewRender>,
+    picture: PictureArgs,
     limits: WatchLimitArgs,
 }
 
@@ -207,7 +211,7 @@ fn run(args: Args) -> CliResult<()> {
             env_id,
             seed,
             strict,
-            param,
+            param: ParamArgs { param },
         } => check_env(&env_id, seed, strict, &param),
         Command::Params { env_id, all } => print_params(&env_id, all),
         Command::Rollout {
@@ -220,7 +224,7 @@ fn run(args: Args) -> CliResult<()> {
             chunk_episodes,
             max_active_episode_transitions,
             max_active_episode_bytes,
-            param,
+            param: ParamArgs { param },
         } => {
             let recording_requested = record.is_some() || arrow.is_some();
             let recording_option_given = chunk_episodes.is_some()
@@ -264,7 +268,7 @@ fn run(args: Args) -> CliResult<()> {
             chunk_episodes,
             max_active_episode_transitions,
             max_active_episode_bytes,
-            param,
+            param: ParamArgs { param },
         } => recording::record_rollout(recording::RecordRolloutRequest {
             env_id: &env_id,
             steps,
@@ -285,10 +289,14 @@ fn run(args: Args) -> CliResult<()> {
         Command::Watch {
             path,
             format,
+            render,
+            picture,
             limits,
         } => watch(WatchRequest {
             path: &path,
             format,
+            render,
+            picture,
             limits,
         }),
         Command::View {
@@ -302,10 +310,9 @@ fn run(args: Args) -> CliResult<()> {
             seed,
             fallback_fps,
             render,
-            pixels,
-            color,
+            picture: PictureArgs { pixels, color },
             runtime,
-            param,
+            param: ParamArgs { param },
             resident,
         } => view(ViewRequest {
             env_id: &env_id,
