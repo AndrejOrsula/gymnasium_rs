@@ -170,6 +170,10 @@ jobs:
         run: cargo test --locked --release
       - &build-site
         name: Build the site
+        # rustc overflowed its stack in LLVM's GVN pass building gymnasium_envs
+        # for release wasm32 (run 37160348375) and suggested this size.
+        env:
+          RUST_MIN_STACK: "16777216"
         run: gymnasium_rs/web/build_site.sh --output "$PAGES_WORK/site"
       # Two containers from one pinned image: the first fetches playwright-core,
       # checks it against its pinned integrity and installs it (host networking,

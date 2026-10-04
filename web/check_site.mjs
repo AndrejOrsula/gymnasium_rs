@@ -545,10 +545,14 @@ try {
   check("the map resolution is one 2 to 128 slider, 64 by default", cellsSlider.join() === "range,2,128,64,64 × 64" && (await page.locator("#map-cols, #map-rows").count()) === 0, cellsSlider.join());
   // Lowered from the keyboard while the pointer rests on the terrain, the map must not pick a
   // cell of the old, finer grid (that cell does not exist, and the map used to stop on it).
+  // The map only ticks on screen, and a hover needs a drawn terrain frame to pick from, so wait
+  // for both rather than for a fixed time (a slow runner missed a 400 ms window).
   await page.click("#map-view >> text=3D terrain");
+  await reveal(page, "#map-canvas");
+  await page.waitForFunction(() => window.__map.faces.length > 0, null, { timeout: 10000 }).catch(() => {});
   const restBox = await page.locator("#map-canvas").boundingBox();
   await page.mouse.move(restBox.x + restBox.width * 0.6, restBox.y + restBox.height * 0.5);
-  await page.waitForTimeout(400);
+  await page.waitForFunction(() => window.__map.hover >= 4, null, { timeout: 5000 }).catch(() => {});
   const restHover = await page.evaluate(() => window.__map.hover);
   await page.focus("#map-cells");
   await page.keyboard.press("Home");
@@ -689,10 +693,14 @@ try {
   await page.waitForTimeout(400);
   await setSlider(page, "map-x-hi", 1000);
   await setSlider(page, "map-y-hi", 1000);
-  await page.waitForTimeout(400);
+  // The progress line and status are written by the map's tick, which runs only on screen.
+  await reveal(page, "#map-canvas");
+  await page.waitForFunction(() => /^Custom range refused/.test(document.getElementById("map-status").textContent), null, { timeout: 5000 }).catch(() => {});
   const fallback = await page.evaluate(() => ({
     range: window.__map.range,
+    note: window.__map.note,
     error: window.__map.error,
+    fault: document.getElementById("demo-fault").textContent,
     progress: document.getElementById("map-progress").textContent,
     status: document.getElementById("map-status").textContent,
   }));
