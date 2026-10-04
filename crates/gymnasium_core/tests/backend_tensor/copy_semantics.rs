@@ -4,7 +4,7 @@
 // Copy-spy proof that the owned-copy hot paths adopt the borrowed-host
 // views.
 //
-// One spy tensor, three modes, covering the whole tri-state at the ADOPTION
+// One spy tensor, three modes, covering the borrowed/absent/conflict tri-state at the ADOPTION
 // sites (host_views covers it at the provider sites):
 //   BORROWED  — real views: every hot path must complete with ZERO copies.
 //   ABSENT    — `Ok(None)`: every hot path must still succeed, via owned copies.
@@ -62,7 +62,7 @@ mod copy_spy {
 
     /// A host-backed tensor that counts owned round-trips. `MODE` is one of
     /// [`BORROWED`], [`ABSENT`] or [`ERRORING`] and selects which of the three
-    /// The outcomes the borrowed-view methods report.
+    /// borrowed/absent/conflict outcomes the borrowed-view methods report.
     pub struct CopySpyTensor<const MODE: u8> {
         shape: Vec<usize>,
         values: Vec<f32>,
@@ -464,7 +464,7 @@ fn absent_host_views_still_drive_hot_paths_through_owned_copies() {
     );
 }
 
-/// The error half at the adoption sites: a provider that DETECTED an
+/// The conflict half at the adoption sites: a provider that DETECTED an
 /// aliasing/borrow conflict must surface as a propagated error, never as a
 /// silent retry through the owned copy path.
 #[test]

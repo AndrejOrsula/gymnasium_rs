@@ -175,7 +175,7 @@ fn numpy_host_views_read_write_and_refuse_noncontiguous() {
 
 /// (4) Aliasing-refusal proof: while a mutable NumPy borrow is outstanding,
 /// `with_host_read` must report the conflict as an error rather than silently
-/// copying around it.
+/// copying around it (the conflict case of the borrowed/absent/conflict split).
 #[cfg(feature = "numpy")]
 #[test]
 fn numpy_host_read_refuses_while_array_is_mutably_borrowed() {
@@ -280,7 +280,7 @@ fn py_tensor_has_no_borrowed_host_view() {
     assert_eq!(tensor.with_host_write(|values| values.len()).unwrap(), None);
 }
 
-/// Split: a read-only NumPy array is a permanent capability ABSENCE, not a
+/// Borrowed/absent split: a read-only NumPy array is a permanent capability ABSENCE, not a
 /// detected aliasing conflict. `with_host_write` therefore returns `Ok(None)`
 /// (the caller falls back to the rebinding `replace_from_vec`), while reading
 /// stays fully borrowable.

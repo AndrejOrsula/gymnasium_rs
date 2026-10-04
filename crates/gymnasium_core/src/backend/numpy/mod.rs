@@ -120,7 +120,7 @@ where
     /// closure call, mutating the existing array in place.
     ///
     /// Non-C-contiguous arrays return `Ok(None)`. NumPy's two borrow-checker
-    /// outcomes are split three ways:
+    /// outcomes are split deliberately:
     ///
     /// - [`numpy::BorrowError::AlreadyBorrowed`] is a DETECTED aliasing
     ///   conflict — an outstanding borrow on this array — and is reported as

@@ -42,7 +42,7 @@
 //! - **Reward statistics.** Real transitions update the shared estimator and scale their
 //!   reward one lane at a time, in ascending worker order. Later lanes include earlier lanes'
 //!   updates, as documented by [`VectorNormalizeReward`](super::vector_normalize_reward::VectorNormalizeReward).
-//! - **Final observations are transform-only**. [`VectorWrapper::wrap_final_observations`]
+//! - **Final observations are transform-only.** [`VectorWrapper::wrap_final_observations`]
 //!   normalizes the masked rows with the statistics as of *after* the primary batch update but
 //!   contributes no update of its own: a final observation was already counted when it was that
 //!   worker's primary observation.
