@@ -233,9 +233,116 @@ pub(super) fn pack_obs(in_state: &Array<f32>, out: &mut Array<f32>) {
 /// slant tracks `θ`. Baked 16×16×2 (must match `ResidentCartPole::RENDER_{H,W,C}`). Lets the
 /// resident env hand a PIXEL obs `Handle` to a Burn conv policy — the wedge for the pixel
 /// regime, with no host render.
+///
+/// `row_per_unit` picks the unit shape. With it, one unit draws one 16-pixel image row: launch
+/// `N·C·H` units (`out.len() / W`). The lane's state and length load, the index split, the zoom,
+/// the channel's look-ahead and the row's band tests and pole column are then paid once per row
+/// instead of once per pixel, which is what CubeCL CPU's per-unit cost needs. Without it, one
+/// unit draws one pixel over `N·C·H·W` units, so neighbouring GPU threads store neighbouring
+/// pixels; on WGPU the row shape's strided stores cost more than the arithmetic it saves. Either
+/// way every pixel evaluates the same f32 operations on the same inputs, in the same order, as
+/// the original one-unit-per-pixel kernel (`render_pixels_reference`, which the tests compare
+/// byte for byte for both shapes on every enabled runtime).
+///
+/// The column loop is a runtime loop on purpose, not `#[unroll]`. Unrolling emits identical WGSL
+/// arithmetic but turns each column into a shader constant, which leaves the Vulkan driver free
+/// to fold it into the surrounding float math (shader arithmetic without `NoContraction` may be
+/// reassociated); unrolled, boundary pixels flipped against the reference on an RTX 4090. Loops
+/// over rows are unsafe for the same reason: the pole column is affine in the row, and a driver
+/// that strength-reduces it changes its rounding (that also failed on the RTX 4090).
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 #[cube(launch)]
-pub(super) fn render_pixels(in_state: &Array<f32>, params: &Array<f32>, out: &mut Array<f32>) {
+pub(super) fn render_pixels(
+    in_state: &Array<f32>,
+    params: &Array<f32>,
+    out: &mut Array<f32>,
+    #[comptime] row_per_unit: bool,
+) {
+    let span = comptime![if row_per_unit { 16usize } else { 1usize }];
+    if ABSOLUTE_POS < out.len() / span {
+        let first = ABSOLUTE_POS * span; // this unit's first pixel
+        let w = 16usize;
+        let h = 16usize;
+        let hw = h * w; // 256 per channel
+        let chw = 2usize * hw; // C = 2
+        let i = first / chw; // lane
+        let rem = first - i * chw;
+        let ch = rem / hw; // channel (0 = now, 1 = ahead)
+        let pix = rem - ch * hw;
+        let r = pix / w; // row
+        let first_col = pix - r * w; // 0 for a whole row; the pixel's column otherwise
+
+        // `in_state` is packed `[N, 4]` lane-major: lane `i`'s dims at `in_state[i*4 + d]`.
+        let sx = in_state[i * 4];
+        let sx_dot = in_state[i * 4 + 1];
+        let stheta = in_state[i * 4 + 2];
+        let stheta_dot = in_state[i * 4 + 3];
+        let half_length = params[i * CART_POLE_PARAM_COUNT + param_layout::IDX_LENGTH];
+
+        // The legacy camera fits a half-length of .5. Shorter poles end inside that frame;
+        // longer poles pull the camera back about the pivot, scaling the cart and stroke too.
+        // Scaling the whole drawing preserves angle rather than inventing a length-dependent
+        // slant. At the default, every factor below is exactly one and the raster is unchanged.
+        let zoom = select(half_length > 0.5f32, 0.5f32 / half_length, 1.0f32);
+        let pole_height = select(half_length > 0.5f32, 13.0f32, 26.0f32 * half_length);
+
+        // Channel 1 renders a short step ahead, so the two frames encode velocity.
+        let ahead = ch == 1usize;
+        let dt = 0.15f32;
+        let xv = select(ahead, sx + sx_dot * dt, sx);
+        let thv = select(ahead, stheta + stheta_dot * dt, stheta);
+
+        let wf = 16.0f32;
+        let hf = 16.0f32;
+        let rf = f32::cast_from(u32::cast_from(r));
+        let cart_col = (xv * zoom / 4.8f32 + 0.5f32) * wf;
+        let pivot_row = hf - 3.0f32;
+
+        // Row-invariant halves of the cart and pole tests: whether this row lies in the cart's
+        // bottom band or the pole's vertical span, the half-widths, and the pole's column here.
+        let cart_row = rf >= hf - 3.0f32 && rf <= pivot_row + 3.0f32 * zoom;
+        let cart_half_width = 2.0f32 * zoom;
+        let pole_col = cart_col + (pivot_row - rf) * thv * 4.0f32;
+        let pole_row = rf <= pivot_row && rf >= pivot_row - pole_height;
+        let pole_half_width = 1.3f32 * zoom;
+
+        // Runtime loop on purpose: see the doc comment before adding `#[unroll]`.
+        for col in first_col..first_col + span {
+            let cf = f32::cast_from(u32::cast_from(col));
+
+            // Cart: a bar in the bottom rows near `cart_col`.
+            let dc = cf - cart_col;
+            let adc = select(dc < 0.0f32, 0.0f32 - dc, dc);
+            let is_cart = select(
+                cart_row,
+                select(adc < cart_half_width, 1.0f32, 0.0f32),
+                0.0f32,
+            );
+
+            // Pole: a line above the pivot whose column follows the angle.
+            let dp = cf - pole_col;
+            let adp = select(dp < 0.0f32, 0.0f32 - dp, dp);
+            let is_pole = select(
+                pole_row,
+                select(adp < pole_half_width, 1.0f32, 0.0f32),
+                0.0f32,
+            );
+
+            out[first - first_col + col] = select(is_cart > is_pole, is_cart, is_pole);
+        }
+    }
+}
+
+/// The original one-unit-per-pixel CartPole render, kept as the bit-identity oracle for
+/// [`render_pixels`]: every output pixel runs the full per-lane state/parameter load and index
+/// split. Launch it over `N·C·H·W` units. Test-only; production launches `render_pixels`.
+#[cfg(all(test, any(feature = "cubecl-cpu", feature = "cubecl-wgpu")))]
+#[cube(launch)]
+pub(super) fn render_pixels_reference(
+    in_state: &Array<f32>,
+    params: &Array<f32>,
+    out: &mut Array<f32>,
+) {
     if ABSOLUTE_POS < out.len() {
         let idx = ABSOLUTE_POS;
         let w = 16usize;

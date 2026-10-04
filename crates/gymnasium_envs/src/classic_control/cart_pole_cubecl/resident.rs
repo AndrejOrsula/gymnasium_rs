@@ -281,7 +281,17 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
             let n = self.core.num_envs;
             let elems = n * Self::RENDER_C * Self::RENDER_H * Self::RENDER_W;
             let out = client.empty(elems * core::mem::size_of::<f32>());
-            let (cubes, dim) = launch_dims(&client, elems as u32, CARTPOLE_CUBE_BLOCK);
+            // CubeCL CPU pays a per-unit cost, so it draws one image row per unit (`N·C·H`
+            // units); a GPU keeps one pixel per unit for coalesced stores. Both shapes are bit
+            // identical (see `render_pixels`). The constructor checked that `elems` fits the u32
+            // index limit, so the smaller row count does too.
+            let row_per_unit = client.properties().hardware.num_cpu_cores.is_some();
+            let units = if row_per_unit {
+                n * Self::RENDER_C * Self::RENDER_H
+            } else {
+                elems
+            };
+            let (cubes, dim) = launch_dims(&client, units as u32, CARTPOLE_CUBE_BLOCK);
             unsafe {
                 render_pixels::launch::<R>(
                     &client,
@@ -290,6 +300,7 @@ impl<R: CubeClBackend> ResidentCartPole<R> {
                     ArrayArg::from_raw_parts(self.core.state.clone(), n * Self::OBS_DIM),
                     ArrayArg::from_raw_parts(self.core.params.clone(), n * CART_POLE_PARAM_COUNT),
                     ArrayArg::from_raw_parts(out.clone(), elems),
+                    row_per_unit,
                 );
             }
             Ok(out)

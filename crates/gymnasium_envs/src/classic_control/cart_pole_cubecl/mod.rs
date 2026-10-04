@@ -32,6 +32,8 @@
 mod host_vector;
 mod kernels;
 mod physics;
+#[cfg(all(test, any(feature = "cubecl-cpu", feature = "cubecl-wgpu")))]
+mod render_tests;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 mod resident;
 
