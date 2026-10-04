@@ -13,10 +13,12 @@
 
 use std::{num::NonZeroU32, time::Duration};
 
-use gymnasium::envs::classic_control::{ResidentContinuousEnv, ResidentPixelEnv, ResidentSceneEnv};
+use gymnasium::envs::classic_control::{
+    ResidentContinuousEnv, ResidentDiscreteEnv, ResidentPixelEnv, ResidentSceneEnv,
+};
 use gymnasium::envs::{
-    WgpuResidentCartPole, WgpuResidentFlappy, WgpuResidentMountainCarContinuous,
-    WgpuResidentPendulum, WgpuResidentPointMass,
+    WgpuResidentAcrobot, WgpuResidentCartPole, WgpuResidentFlappy, WgpuResidentMountainCar,
+    WgpuResidentMountainCarContinuous, WgpuResidentPendulum, WgpuResidentPointMass,
 };
 use gymnasium_tui::{
     EnvGrid, EnvTile, TileVisual,
@@ -41,9 +43,11 @@ const RESIDENT_FALLBACK_FPS: Option<u32> = None;
 /// action dtype, and erasing that difference here would only move the same
 /// match one level down while losing the typed action row.
 enum ResidentEnv {
+    Acrobot(Box<WgpuResidentAcrobot>),
     CartPole(Box<WgpuResidentCartPole>),
     Flappy(Box<WgpuResidentFlappy>),
     Pendulum(Box<WgpuResidentPendulum>),
+    MountainCar(Box<WgpuResidentMountainCar>),
     MountainCarContinuous(Box<WgpuResidentMountainCarContinuous>),
     PointMass(Box<WgpuResidentPointMass>),
 }
@@ -55,6 +59,9 @@ impl ResidentEnv {
     /// `view --resident` and every other command name the same environments.
     fn try_new(env_id: &str, lanes: usize, seed: u64) -> CliResult<Self> {
         let env = match env_id {
+            "rs/classic_control/acrobot" => {
+                Self::Acrobot(Box::new(WgpuResidentAcrobot::try_new(lanes, seed)?))
+            }
             "rs/classic_control/cart_pole" => {
                 Self::CartPole(Box::new(WgpuResidentCartPole::try_new(lanes, seed)?))
             }
@@ -63,6 +70,9 @@ impl ResidentEnv {
             }
             "rs/classic_control/pendulum" => {
                 Self::Pendulum(Box::new(WgpuResidentPendulum::try_new(lanes, seed)?))
+            }
+            "rs/classic_control/mountain_car" => {
+                Self::MountainCar(Box::new(WgpuResidentMountainCar::try_new(lanes, seed)?))
             }
             "rs/classic_control/mountain_car_continuous" => Self::MountainCarContinuous(Box::new(
                 WgpuResidentMountainCarContinuous::try_new(lanes, seed)?,
@@ -73,8 +83,8 @@ impl ResidentEnv {
             other => {
                 return Err(CliError::unsupported(format!(
                     "environment '{other}' ships no device-resident implementation; \
-                     view --resident supports cart_pole, flappy, pendulum, \
-                     mountain_car_continuous, and point_mass"
+                     view --resident supports acrobot, cart_pole, flappy, mountain_car, \
+                     mountain_car_continuous, pendulum, and point_mass"
                 )));
             }
         };
@@ -83,9 +93,11 @@ impl ResidentEnv {
 
     fn reset(&mut self) -> CliResult<()> {
         match self {
+            Self::Acrobot(env) => env.try_reset_device()?,
             Self::CartPole(env) => env.try_reset_device()?,
             Self::Flappy(env) => env.try_reset_device()?,
             Self::Pendulum(env) => env.try_reset_device()?,
+            Self::MountainCar(env) => env.try_reset_device()?,
             Self::MountainCarContinuous(env) => env.try_reset_device()?,
             Self::PointMass(env) => env.try_reset_device()?,
         }
@@ -94,9 +106,11 @@ impl ResidentEnv {
 
     fn lanes(&self) -> usize {
         match self {
+            Self::Acrobot(env) => ResidentDiscreteEnv::num_envs(env.as_ref()),
             Self::CartPole(env) => ResidentPixelEnv::num_envs(env.as_ref()),
             Self::Flappy(env) => ResidentPixelEnv::num_envs(env.as_ref()),
             Self::Pendulum(env) => ResidentContinuousEnv::num_envs(env.as_ref()),
+            Self::MountainCar(env) => ResidentDiscreteEnv::num_envs(env.as_ref()),
             Self::MountainCarContinuous(env) => ResidentContinuousEnv::num_envs(env.as_ref()),
             Self::PointMass(env) => ResidentContinuousEnv::num_envs(env.as_ref()),
         }
@@ -111,6 +125,11 @@ impl ResidentEnv {
     /// Each lane's view is a [`TileVisual`], owned by the app because a tile borrows it.
     fn lane_views(&self) -> CliResult<Vec<TileVisual>> {
         let views = match self {
+            Self::Acrobot(env) => env
+                .lane_scenes()?
+                .into_iter()
+                .map(TileVisual::Scene)
+                .collect(),
             Self::Flappy(env) => env
                 .render_frames()?
                 .into_iter()
@@ -122,6 +141,11 @@ impl ResidentEnv {
                 .map(TileVisual::Scene)
                 .collect(),
             Self::Pendulum(env) => env
+                .lane_scenes()?
+                .into_iter()
+                .map(TileVisual::Scene)
+                .collect(),
+            Self::MountainCar(env) => env
                 .lane_scenes()?
                 .into_iter()
                 .map(TileVisual::Scene)
@@ -143,6 +167,10 @@ impl ResidentEnv {
     /// One step with a fresh random action per lane, drawn from the lane's own stream.
     fn step_random(&mut self, rngs: &mut [StdRng]) -> CliResult<()> {
         match self {
+            Self::Acrobot(env) => {
+                let actions = discrete_actions(rngs, 3);
+                env.step_host_actions(&actions)?;
+            }
             Self::CartPole(env) => {
                 let actions = discrete_actions(rngs, 2);
                 env.step_host_actions(&actions)?;
@@ -153,6 +181,10 @@ impl ResidentEnv {
             }
             Self::Pendulum(env) => {
                 let actions = continuous_actions::<WgpuResidentPendulum>(rngs);
+                env.step_host_actions(&actions)?;
+            }
+            Self::MountainCar(env) => {
+                let actions = discrete_actions(rngs, 3);
                 env.step_host_actions(&actions)?;
             }
             Self::MountainCarContinuous(env) => {

@@ -57,17 +57,19 @@ pub use classic_control::{
 };
 #[cfg(feature = "cubecl-cpu")]
 pub use classic_control::{
-    CpuResidentFlappy, CpuResidentMountainCarContinuous, CpuResidentPendulum, CpuResidentPointMass,
+    CpuResidentAcrobot, CpuResidentFlappy, CpuResidentMountainCar,
+    CpuResidentMountainCarContinuous, CpuResidentPendulum, CpuResidentPointMass,
 };
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub use classic_control::{
-    ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFlappy, ResidentMountainCarContinuous,
-    ResidentPendulum, ResidentPixelEnv, ResidentPointMass, ResidentSceneEnv,
+    ResidentAcrobot, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFlappy,
+    ResidentMountainCar, ResidentMountainCarContinuous, ResidentPendulum, ResidentPixelEnv,
+    ResidentPointMass, ResidentSceneEnv,
 };
 #[cfg(feature = "cubecl-wgpu")]
 pub use classic_control::{
-    WgpuResidentFlappy, WgpuResidentMountainCarContinuous, WgpuResidentPendulum,
-    WgpuResidentPointMass,
+    WgpuResidentAcrobot, WgpuResidentFlappy, WgpuResidentMountainCar,
+    WgpuResidentMountainCarContinuous, WgpuResidentPendulum, WgpuResidentPointMass,
 };
 #[cfg(feature = "ndarray")]
 pub use preview::{NativeTextFrame, NativeTextPreview, NativeTextPreviewConfig};

@@ -3,6 +3,8 @@
 use rand::{SeedableRng, rngs::StdRng};
 
 pub mod acrobot;
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub mod acrobot_cubecl;
 pub mod acrobot_params;
 /// Host batch environments: many lanes of one classic-control family in contiguous buffers.
 pub mod batch;
@@ -21,6 +23,8 @@ pub mod mountain_car_continuous;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod mountain_car_continuous_cubecl;
 pub mod mountain_car_continuous_params;
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub mod mountain_car_cubecl;
 pub mod mountain_car_params;
 pub mod pendulum;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
@@ -36,15 +40,22 @@ pub mod point_mass_params;
 /// [`resident::ResidentContinuousEnv`] and [`resident::ResidentDiscreteEnv`] traits plus
 /// [`resident::DeviceStep`], with the resident area's cross-cutting concerns (runtime acquisition,
 /// device-lease validation, simulation policy, host summaries) isolated as PRIVATE per-concern
-/// submodules shared by `cart_pole_cubecl`/`pendulum_cubecl`/`mountain_car_continuous_cubecl`/
-/// `point_mass_cubecl`/`flappy_cubecl` (see the seam map in `resident`'s module doc). Generic over
-/// the CubeCL runtime: WGPU under `cubecl-wgpu`, CubeCL CPU under `cubecl-cpu`.
+/// submodules shared by `cart_pole_cubecl`/`mountain_car_cubecl`/`acrobot_cubecl`/
+/// `pendulum_cubecl`/`mountain_car_continuous_cubecl`/`point_mass_cubecl`/`flappy_cubecl`
+/// (see the seam map in `resident`'s module doc). Generic over the CubeCL runtime: WGPU under
+/// `cubecl-wgpu`, CubeCL CPU under `cubecl-cpu`.
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod resident;
 /// UI-agnostic drawable [`gymnasium_core::Scene`]s built from a live observation vector.
 mod scene;
 pub(crate) mod visual;
 
+#[cfg(feature = "cubecl-cpu")]
+pub use acrobot_cubecl::CpuResidentAcrobot;
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub use acrobot_cubecl::ResidentAcrobot;
+#[cfg(feature = "cubecl-wgpu")]
+pub use acrobot_cubecl::WgpuResidentAcrobot;
 #[cfg(feature = "cubecl-cpu")]
 pub use flappy_cubecl::CpuResidentFlappy;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
@@ -57,6 +68,12 @@ pub use mountain_car_continuous_cubecl::CpuResidentMountainCarContinuous;
 pub use mountain_car_continuous_cubecl::ResidentMountainCarContinuous;
 #[cfg(feature = "cubecl-wgpu")]
 pub use mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous;
+#[cfg(feature = "cubecl-cpu")]
+pub use mountain_car_cubecl::CpuResidentMountainCar;
+#[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
+pub use mountain_car_cubecl::ResidentMountainCar;
+#[cfg(feature = "cubecl-wgpu")]
+pub use mountain_car_cubecl::WgpuResidentMountainCar;
 #[cfg(feature = "cubecl-cpu")]
 pub use pendulum_cubecl::CpuResidentPendulum;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]

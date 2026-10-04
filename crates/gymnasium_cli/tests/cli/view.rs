@@ -198,17 +198,28 @@ fn headless_resident_view_renders_one_tile_per_device_lane() {
     assert!(stdout(&resident_only).contains("rs/classic_control/flappy"));
 }
 
-/// A row with no device-resident twin is refused by name.
+/// Both new discrete resident twins draw state-space scenes.
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui", feature = "cubecl-wgpu"))]
-fn resident_view_refuses_a_row_with_no_device_twin() {
-    let output = gymnasium(&["view", "rs/classic_control/acrobot", "--resident"]);
-    assert!(!output.status.success());
-    assert!(
-        stderr(&output).contains("ships no device-resident implementation"),
-        "stderr: {}",
-        stderr(&output)
-    );
+fn resident_view_draws_new_discrete_twins() {
+    for id in [
+        "rs/classic_control/acrobot",
+        "rs/classic_control/mountain_car",
+    ] {
+        let output = gymnasium(&[
+            "view",
+            id,
+            "--resident",
+            "--count",
+            "1",
+            "--width",
+            "60",
+            "--height",
+            "14",
+        ]);
+        assert!(output.status.success(), "{id}: stderr: {}", stderr(&output));
+        assert!(stdout(&output).contains(id));
+    }
 }
 
 /// Without the feature, `--resident` says what to rebuild instead of pretending.

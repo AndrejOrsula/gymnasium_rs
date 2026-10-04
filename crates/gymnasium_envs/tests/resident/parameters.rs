@@ -11,14 +11,17 @@ use super::{HostCartPole, Rt};
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use gymnasium_core::{CubeClBuffer, DeviceDType, EnvParams, GymnasiumResult};
+use gymnasium_envs::classic_control::acrobot_params::AcrobotParams;
 use gymnasium_envs::classic_control::cart_pole_params::CartPoleParams;
 use gymnasium_envs::classic_control::flappy_params::FlappyParams;
 use gymnasium_envs::classic_control::mountain_car_continuous_params::MountainCarContinuousParams;
+use gymnasium_envs::classic_control::mountain_car_params::MountainCarParams;
 use gymnasium_envs::classic_control::pendulum_params::PendulumParams;
 use gymnasium_envs::classic_control::point_mass_params::PointMassParams;
 use gymnasium_envs::{
-    ResidentContinuousEnv, ResidentFlappy, ResidentMountainCarContinuous, ResidentPendulum,
-    ResidentPixelEnv, ResidentPointMass,
+    ResidentAcrobot, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFlappy,
+    ResidentMountainCar, ResidentMountainCarContinuous, ResidentPendulum, ResidentPixelEnv,
+    ResidentPointMass,
 };
 
 type Dev = <Rt as Runtime>::Device;
@@ -27,6 +30,41 @@ type Flappy = ResidentFlappy<Rt>;
 type Pendulum = ResidentPendulum<Rt>;
 type MountainCar = ResidentMountainCarContinuous<Rt>;
 type PointMass = ResidentPointMass<Rt>;
+
+#[test]
+fn new_discrete_families_read_lane_parameters() {
+    let mut base = ResidentMountainCar::<Rt>::new(2, 815);
+    let mut changed = ResidentMountainCar::<Rt>::new(2, 815);
+    base.try_reset_device().unwrap();
+    changed.try_reset_device().unwrap();
+    let params = MountainCarParams {
+        force: 0.005,
+        ..Default::default()
+    };
+    changed.set_lane_params(0, params).unwrap();
+    base.step_host_actions(&[2, 2]).unwrap();
+    changed.step_host_actions(&[2, 2]).unwrap();
+    let a = read(base.obs_packed_buffer().unwrap().into_handle());
+    let b = read(changed.obs_packed_buffer().unwrap().into_handle());
+    assert_ne!(&a[..2], &b[..2]);
+    assert_eq!(&a[2..], &b[2..]);
+
+    let mut base = ResidentAcrobot::<Rt>::new(2, 816);
+    let mut changed = ResidentAcrobot::<Rt>::new(2, 816);
+    base.try_reset_device().unwrap();
+    changed.try_reset_device().unwrap();
+    let params = AcrobotParams {
+        torque_magnitude: 20.0,
+        ..Default::default()
+    };
+    changed.set_lanes_params(&[(0, params)]).unwrap();
+    base.step_host_actions(&[2, 2]).unwrap();
+    changed.step_host_actions(&[2, 2]).unwrap();
+    let a = read(base.obs_packed_buffer().unwrap().into_handle());
+    let b = read(changed.obs_packed_buffer().unwrap().into_handle());
+    assert_ne!(&a[..6], &b[..6]);
+    assert_eq!(&a[6..], &b[6..]);
+}
 
 fn client() -> ComputeClient<Rt> {
     Rt::client(&Default::default())

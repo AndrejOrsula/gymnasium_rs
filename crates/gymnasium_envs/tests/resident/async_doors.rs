@@ -18,9 +18,9 @@ use gymnasium_core::{
     MutationDisposition,
 };
 use gymnasium_envs::{
-    DeviceStep, ResidentCartPole, ResidentContinuousEnv, ResidentFlappy,
-    ResidentMountainCarContinuous, ResidentPendulum, ResidentPixelEnv, ResidentPointMass,
-    ResidentSceneEnv,
+    DeviceStep, ResidentAcrobot, ResidentCartPole, ResidentContinuousEnv, ResidentDiscreteEnv,
+    ResidentFlappy, ResidentMountainCar, ResidentMountainCarContinuous, ResidentPendulum,
+    ResidentPixelEnv, ResidentPointMass, ResidentSceneEnv,
 };
 
 type Dev = <Rt as Runtime>::Device;
@@ -30,6 +30,30 @@ type Flappy = ResidentFlappy<Rt>;
 type Pendulum = ResidentPendulum<Rt>;
 type MountainCar = ResidentMountainCarContinuous<Rt>;
 type PointMass = ResidentPointMass<Rt>;
+
+/// The discrete families without a pixel or continuous door: one async step matches the sync
+/// door bit for bit, and an out-of-range action refuses through the future without touching state.
+fn new_discrete_async_parity<E: ResidentDiscreteEnv<Rt>>(label: &str) {
+    let mut sync = E::new(3, 801);
+    let mut asynchronous = E::new(3, 801);
+    sync.try_reset_device().unwrap();
+    asynchronous.try_reset_device().unwrap();
+    let expected = sync.step_device(u32_lease(&[0, 1, 2], vec![3])).unwrap();
+    let (actual, _) = drive(asynchronous.step_device_async(u32_lease(&[0, 1, 2], vec![3])));
+    assert_steps_equal(&expected, &actual.unwrap(), label);
+    let before = read_f32(asynchronous.obs_packed_buffer().unwrap());
+    let (invalid, _) = drive(asynchronous.step_device_async(u32_lease(&[0, 3, 2], vec![3])));
+    assert!(invalid.is_err(), "{label}: invalid action must fail");
+    assert_eq!(before, read_f32(asynchronous.obs_packed_buffer().unwrap()));
+}
+
+/// MountainCar and Acrobot keep async parity and refusal on every enabled runtime.
+#[test]
+fn new_discrete_families_have_async_parity_and_refusal() {
+    let _ = foreign_device();
+    new_discrete_async_parity::<ResidentMountainCar<Rt>>("MountainCar");
+    new_discrete_async_parity::<ResidentAcrobot<Rt>>("Acrobot");
+}
 
 struct ThreadWaker {
     thread: thread::Thread,

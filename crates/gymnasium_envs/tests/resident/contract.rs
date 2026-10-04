@@ -5,8 +5,8 @@ use cubecl::prelude::*;
 use gymnasium_core::MutationDisposition;
 use gymnasium_core::{CubeClBuffer, DeviceDType, GymnasiumResult};
 use gymnasium_envs::{
-    ResidentCartPole, ResidentContinuousEnv, ResidentFlappy, ResidentMountainCarContinuous,
-    ResidentPendulum, ResidentPixelEnv, ResidentPointMass,
+    ResidentAcrobot, ResidentCartPole, ResidentContinuousEnv, ResidentFlappy, ResidentMountainCar,
+    ResidentMountainCarContinuous, ResidentPendulum, ResidentPixelEnv, ResidentPointMass,
 };
 
 type Dev = <Rt as Runtime>::Device;
@@ -16,6 +16,8 @@ type Flappy = ResidentFlappy<Rt>;
 type Pendulum = ResidentPendulum<Rt>;
 type MountainCar = ResidentMountainCarContinuous<Rt>;
 type PointMass = ResidentPointMass<Rt>;
+type DiscreteMountainCar = ResidentMountainCar<Rt>;
+type Acrobot = ResidentAcrobot<Rt>;
 
 fn u32_action(values: &[u32], shape: Vec<usize>) -> Lease {
     let client = Rt::client(&Dev::default());
@@ -103,6 +105,41 @@ fn resident_unchecked_valid_steps_match_checked_for_all_families() {
         unchecked
             .step_device_unchecked(u32_action(&[1, 0], vec![n]))
             .expect("unchecked CartPole step")
+    };
+    assert_steps_match(&checked_step, &unchecked_step);
+
+    let mut checked = DiscreteMountainCar::new(n, 76);
+    let mut unchecked = DiscreteMountainCar::new(n, 76);
+    checked.try_reset_device().unwrap();
+    unchecked.try_reset_device().unwrap();
+    let checked_step =
+        <DiscreteMountainCar as gymnasium_envs::ResidentDiscreteEnv<Rt>>::step_device(
+            &mut checked,
+            u32_action(&[2, 0], vec![n]),
+        )
+        .unwrap();
+    // SAFETY: default-device contiguous [N] u32 values in [0, 3).
+    let unchecked_step = unsafe {
+        unchecked
+            .step_device_unchecked(u32_action(&[2, 0], vec![n]))
+            .unwrap()
+    };
+    assert_steps_match(&checked_step, &unchecked_step);
+
+    let mut checked = Acrobot::new(n, 77);
+    let mut unchecked = Acrobot::new(n, 77);
+    checked.try_reset_device().unwrap();
+    unchecked.try_reset_device().unwrap();
+    let checked_step = <Acrobot as gymnasium_envs::ResidentDiscreteEnv<Rt>>::step_device(
+        &mut checked,
+        u32_action(&[2, 0], vec![n]),
+    )
+    .unwrap();
+    // SAFETY: default-device contiguous [N] u32 values in [0, 3).
+    let unchecked_step = unsafe {
+        unchecked
+            .step_device_unchecked(u32_action(&[2, 0], vec![n]))
+            .unwrap()
     };
     assert_steps_match(&checked_step, &unchecked_step);
 

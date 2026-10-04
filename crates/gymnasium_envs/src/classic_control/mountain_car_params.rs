@@ -132,6 +132,9 @@ pub const IDX_MAX_POSITION: usize = 7;
 /// See [`IDX_FORCE`].
 pub const IDX_MAX_SPEED: usize = 8;
 
+/// Number of `f32` slots one lane occupies in the device parameter buffer.
+pub const MOUNTAIN_CAR_PARAM_COUNT: usize = 9;
+
 pub const MOUNTAIN_CAR_PARAM_SCHEMA: ParamSchema = ParamSchema::new(FIELDS);
 
 /// MountainCar's level fields: the searchable parameters, then one field per initial-state component.
@@ -277,6 +280,7 @@ mod tests {
             (IDX_MAX_POSITION, "max_position"),
             (IDX_MAX_SPEED, "max_speed"),
         ],
+        count: MOUNTAIN_CAR_PARAM_COUNT,
     );
 
     #[test]

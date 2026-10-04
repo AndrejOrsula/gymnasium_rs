@@ -20,7 +20,9 @@
 //! `crate::classic_control::mountain_car_continuous_cubecl::WgpuResidentMountainCarContinuous`,
 //! `crate::classic_control::point_mass_cubecl::WgpuResidentPointMass`),
 //! discrete-action state-observation envs over `ResidentDiscreteEnv`
-//! (`crate::classic_control::cart_pole_cubecl::WgpuResidentCartPole`).
+//! (`crate::classic_control::cart_pole_cubecl::WgpuResidentCartPole`,
+//! `crate::classic_control::mountain_car_cubecl::WgpuResidentMountainCar`,
+//! `crate::classic_control::acrobot_cubecl::WgpuResidentAcrobot`).
 //!
 //! Every resident family is generic over its CubeCL runtime `R` (a sealed
 //! [`gymnasium_core::CubeClBackend`]): the same kernels run on WGPU (`Wgpu*` aliases, feature
@@ -29,7 +31,7 @@
 //! parameter that defaults to WGPU when `cubecl-wgpu` is enabled; a build without it names the
 //! runtime, so code written there keeps compiling when another crate enables `cubecl-wgpu`.
 //!
-//! The unchecked doors are inherent methods on the five resident families on purpose: their
+//! The unchecked doors are inherent methods on the seven resident families on purpose: their
 //! exact action domain, shape, and raw-handle provenance preconditions differ by environment.
 //! The generic traits remain checked, so generic resident consumers cannot silently skip the
 //! validation readback and no unsafe precondition is hidden behind trait dispatch.
@@ -51,7 +53,7 @@
 //! - `host` — host summaries: the one checked device→host readback door (`read_device_values`,
 //!   and `read_device_bytes_batch` for many handles in one provider read) behind rollout
 //!   summaries and validation-flag reads.
-//! - `family` — the door bodies the five resident types share (parameter setters, the
+//! - `family` — the door bodies the seven resident types share (parameter setters, the
 //!   all-lanes reset launch, the typed output lease, the checked/unchecked step doors and the
 //!   per-lane scene decode), parameterised by the private `family::ResidentFamily` trait each
 //!   type implements next to its kernels. The public methods remain on the concrete types as

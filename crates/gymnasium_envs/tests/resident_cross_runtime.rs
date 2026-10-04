@@ -18,8 +18,9 @@ use cubecl::prelude::*;
 use cubecl::wgpu::WgpuRuntime;
 use gymnasium_core::{CubeClBackend, CubeClBuffer, DeviceDType, GymnasiumResult};
 use gymnasium_envs::{
-    DeviceStep, ResidentCartPole, ResidentContinuousEnv, ResidentDiscreteEnv, ResidentFlappy,
-    ResidentMountainCarContinuous, ResidentPendulum, ResidentPixelEnv, ResidentPointMass,
+    DeviceStep, ResidentAcrobot, ResidentCartPole, ResidentContinuousEnv, ResidentDiscreteEnv,
+    ResidentFlappy, ResidentMountainCar, ResidentMountainCarContinuous, ResidentPendulum,
+    ResidentPixelEnv, ResidentPointMass,
 };
 
 const LANES: usize = 37;
@@ -223,6 +224,44 @@ fn continuous_trajectory<R: CubeClBackend, E: ResidentContinuousEnv<R>>(seed: u6
         trajectory.states.push(read_f32(env.obs_packed_buffer()));
     }
     trajectory
+}
+
+fn discrete_trajectory<R: CubeClBackend, E: ResidentDiscreteEnv<R>>(seed: u64) -> Trajectory {
+    let mut env = E::new(LANES, seed);
+    env.try_reset_device().expect("discrete reset");
+    let mut trajectory = Trajectory::default();
+    trajectory.states.push(read_f32(env.obs_packed_buffer()));
+    for step in 0..STEPS {
+        let actions = discrete_actions(step, E::N_ACTIONS);
+        let action = lease::<R>(u32::as_bytes(&actions), vec![LANES], DeviceDType::U32);
+        trajectory.record(&env.step_device(action).expect("checked discrete step"));
+        trajectory.states.push(read_f32(env.obs_packed_buffer()));
+    }
+    trajectory
+}
+
+#[test]
+fn mountain_car_trajectory_agrees_across_runtimes() {
+    for seed in SEEDS {
+        compare(
+            &format!("MountainCar seed {seed}"),
+            false,
+            &discrete_trajectory::<CpuRuntime, ResidentMountainCar<CpuRuntime>>(seed),
+            &discrete_trajectory::<WgpuRuntime, ResidentMountainCar<WgpuRuntime>>(seed),
+        );
+    }
+}
+
+#[test]
+fn acrobot_trajectory_agrees_across_runtimes() {
+    for seed in SEEDS {
+        compare(
+            &format!("Acrobot seed {seed}"),
+            false,
+            &discrete_trajectory::<CpuRuntime, ResidentAcrobot<CpuRuntime>>(seed),
+            &discrete_trajectory::<WgpuRuntime, ResidentAcrobot<WgpuRuntime>>(seed),
+        );
+    }
 }
 
 #[test]

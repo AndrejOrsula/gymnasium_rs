@@ -194,6 +194,9 @@ pub const IDX_MAX_VEL_2: usize = 10;
 /// See [`IDX_LINK_LENGTH_1`].
 pub const IDX_TORQUE_MAGNITUDE: usize = 11;
 
+/// Number of `f32` slots one lane occupies in the device parameter buffer.
+pub const ACROBOT_PARAM_COUNT: usize = 12;
+
 /// Acrobot's level fields: the searchable parameters, then one field per initial-state component.
 ///
 /// The parameter half is written as `FIELDS[..]` rather than re-declared, so the two schemas
@@ -346,6 +349,7 @@ mod tests {
             (IDX_MAX_VEL_2, "max_vel_2"),
             (IDX_TORQUE_MAGNITUDE, "torque_magnitude"),
         ],
+        count: ACROBOT_PARAM_COUNT,
     );
 
     #[test]

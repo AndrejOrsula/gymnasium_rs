@@ -310,9 +310,6 @@ const fn dataset_capability() -> NativeCapability {
 const VECTOR_PREVIEW_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
     reason: "vector text preview is not provided by the native catalog",
 };
-const RESIDENT_EXECUTION_UNSUPPORTED: NativeCapability = NativeCapability::Unsupported {
-    reason: "this environment ships no device-resident implementation",
-};
 
 /// Whether a device-resident twin of this row can execute here.
 ///
@@ -405,8 +402,7 @@ impl CatalogRow for MountainCarEnv {
     const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(3);
     const OBSERVATION_SCHEMA: NativeSpaceSchema =
         per_element_box(&[2], &[(-1.2, 0.6), (-0.07, 0.07)]);
-    const CAPABILITIES: NativeEnvCapabilities =
-        classic_capabilities(30, RESIDENT_EXECUTION_UNSUPPORTED);
+    const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(30, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = MountainCarParams::schema;
 }
 
@@ -425,8 +421,7 @@ impl CatalogRow for AcrobotEnv {
             (-ACROBOT_MAX_VEL_2, ACROBOT_MAX_VEL_2),
         ],
     );
-    const CAPABILITIES: NativeEnvCapabilities =
-        classic_capabilities(5, RESIDENT_EXECUTION_UNSUPPORTED);
+    const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(5, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = AcrobotParams::schema;
 }
 

@@ -13,9 +13,11 @@ use std::collections::BTreeMap;
 
 use cubecl::config::compilation::CompilationLogLevel;
 use cubecl::config::{CubeClRuntimeConfig, RuntimeConfig};
+use cubecl::prelude::*;
 use gymnasium_envs::{
-    ResidentContinuousEnv, ResidentPixelEnv, WgpuResidentCartPole, WgpuResidentFlappy,
-    WgpuResidentMountainCarContinuous, WgpuResidentPendulum, WgpuResidentPointMass,
+    ResidentContinuousEnv, ResidentPixelEnv, WgpuResidentAcrobot, WgpuResidentCartPole,
+    WgpuResidentFlappy, WgpuResidentMountainCar, WgpuResidentMountainCarContinuous,
+    WgpuResidentPendulum, WgpuResidentPointMass,
 };
 
 /// WebGPU's default `maxStorageBuffersPerShaderStage`.
@@ -28,10 +30,16 @@ const EXPECTED_KERNELS: &[&str] = &[
     "flappy_autoreset_step",
     "pendulum_autoreset_step",
     "mcc_autoreset_step",
+    "mc_autoreset_step",
+    "ac_autoreset_step",
     "point_mass_autoreset_step",
     "classify_and_pack_mcc",
+    "classify_and_pack_mc",
+    "classify_and_pack_ac",
     "pack_obs_pendulum",
     "pack_obs_mcc",
+    "pack_obs_mc",
+    "pack_obs_ac",
     "pack_obs_point_mass",
     "render_pixels",
     "render_flappy",
@@ -59,7 +67,33 @@ fn drive_continuous<E: ResidentContinuousEnv>() {
         env.step_host_actions(&vec![0.0; LANES * E::ACT_DIM])
             .expect("valid resident step");
     }
-    env.obs_packed_buffer().expect("resident observations");
+    let obs = env.obs_packed_buffer().expect("resident observations");
+    let client = cubecl::wgpu::WgpuRuntime::client(obs.device());
+    client.read_one_unchecked(obs.into_handle());
+}
+
+fn drive_discrete<E: gymnasium_envs::ResidentDiscreteEnv>() {
+    let mut env = E::new(LANES, 7);
+    env.try_reset_device().expect("resident reset");
+    for _ in 0..STEPS {
+        let actions = vec![0u32; LANES];
+        let device = E::device(&env).clone();
+        let client = cubecl::wgpu::WgpuRuntime::client(&device);
+        // SAFETY: upload and lease have the same device, shape and dtype.
+        let action = unsafe {
+            gymnasium_core::CubeClBuffer::try_from_handle(
+                client.create_from_slice(u32::as_bytes(&actions)),
+                vec![LANES],
+                gymnasium_core::DeviceDType::U32,
+                device,
+            )
+        }
+        .expect("discrete action lease");
+        env.step_device(action).expect("valid resident step");
+    }
+    let obs = env.obs_packed_buffer().expect("resident observations");
+    let client = cubecl::wgpu::WgpuRuntime::client(obs.device());
+    client.read_one_unchecked(obs.into_handle());
 }
 
 /// Storage bindings per compiled kernel, keyed by the WGSL entry point's name.
@@ -107,10 +141,13 @@ fn every_resident_pipeline_fits_the_default_webgpu_storage_buffer_budget() {
     drive_continuous::<WgpuResidentPendulum>();
     drive_continuous::<WgpuResidentMountainCarContinuous>();
     drive_continuous::<WgpuResidentPointMass>();
+    drive_discrete::<WgpuResidentMountainCar>();
+    drive_discrete::<WgpuResidentAcrobot>();
 
     let log = std::fs::read_to_string(&log_path).expect("CubeCL compilation log");
     std::fs::remove_file(&log_path).expect("remove the compilation log");
     let counts = storage_bindings(&log);
+    println!("resident storage bindings: {counts:?}");
     for kernel in EXPECTED_KERNELS {
         assert!(
             counts.contains_key(*kernel),

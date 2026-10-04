@@ -1,7 +1,7 @@
 //! Unit witnesses for the resident health owner, compiled once per enabled CubeCL runtime:
 //! `mod.rs` mounts this file under a per-runtime parent module that names the runtime under test as `Rt`.
 //!
-//! The five concrete families all route through [`super::super::ResidentCore`]. These
+//! The seven concrete families all route through [`super::super::ResidentCore`]. These
 //! tests inject synthetic and panic failures at each shared commit boundary and then exercise the
 //! public checked door, proving that the concrete wrappers do not invent family-specific recovery
 //! semantics.
@@ -11,9 +11,10 @@ use crate::classic_control::resident::{
     DeviceStep, ResidentContinuousEnv, ResidentFailureStage, ResidentPixelEnv, ResidentSceneEnv,
 };
 use crate::classic_control::{
-    cart_pole_cubecl::ResidentCartPole, flappy_cubecl::ResidentFlappy,
-    mountain_car_continuous_cubecl::ResidentMountainCarContinuous,
-    pendulum_cubecl::ResidentPendulum, point_mass_cubecl::ResidentPointMass,
+    acrobot_cubecl::ResidentAcrobot, cart_pole_cubecl::ResidentCartPole,
+    flappy_cubecl::ResidentFlappy, mountain_car_continuous_cubecl::ResidentMountainCarContinuous,
+    mountain_car_cubecl::ResidentMountainCar, pendulum_cubecl::ResidentPendulum,
+    point_mass_cubecl::ResidentPointMass,
 };
 use cubecl::future::block_on;
 use cubecl::prelude::*;
@@ -29,6 +30,8 @@ type Flappy = ResidentFlappy<Rt>;
 type Pendulum = ResidentPendulum<Rt>;
 type MountainCar = ResidentMountainCarContinuous<Rt>;
 type PointMass = ResidentPointMass<Rt>;
+type DiscreteMountainCar = ResidentMountainCar<Rt>;
+type Acrobot = ResidentAcrobot<Rt>;
 
 fn action_u32(values: &[u32], shape: Vec<usize>) -> Lease {
     let client = Rt::client(&Dev::default());
@@ -409,7 +412,7 @@ fn cart_pole_resident_failure_disposition_matrix() {
 #[test]
 fn cart_pole_reset_provider_failures_are_contained_and_terminal() {
     // Every resident family's reset starts with ResidentCore::reset_flags, so this representative
-    // CartPole witness covers the shared reset provider boundary used by all five families.
+    // CartPole witness covers the shared reset provider boundary used by all seven families.
     for stage in [
         ResidentFailureStage::ResetProvider,
         ResidentFailureStage::ResetProviderPanic,
@@ -578,6 +581,69 @@ fn point_mass_validation_provider_failure_is_terminal_sync_and_async() {
         reset_device,
         point_mass_action,
         point_mass_obs_lease
+    );
+}
+
+fn discrete_action() -> Lease {
+    action_u32(&[0, 2], vec![2])
+}
+
+fn discrete_mountain_car_obs(env: &DiscreteMountainCar) -> Vec<f32> {
+    read_f32(
+        <DiscreteMountainCar as crate::classic_control::ResidentDiscreteEnv<Rt>>::obs_packed_buffer(
+            env,
+        ),
+    )
+}
+
+fn discrete_mountain_car_obs_lease(env: &DiscreteMountainCar) -> GymnasiumResult<Lease> {
+    <DiscreteMountainCar as crate::classic_control::ResidentDiscreteEnv<Rt>>::obs_packed_buffer(env)
+}
+
+fn acrobot_obs(env: &Acrobot) -> Vec<f32> {
+    read_f32(<Acrobot as crate::classic_control::ResidentDiscreteEnv<
+        Rt,
+    >>::obs_packed_buffer(env))
+}
+
+fn acrobot_obs_lease(env: &Acrobot) -> GymnasiumResult<Lease> {
+    <Acrobot as crate::classic_control::ResidentDiscreteEnv<Rt>>::obs_packed_buffer(env)
+}
+
+#[test]
+fn discrete_mountain_car_failure_disposition_matrix() {
+    use crate::classic_control::ResidentDiscreteEnv;
+    resident_failure_matrix!(
+        DiscreteMountainCar,
+        705,
+        reset_device,
+        discrete_action,
+        discrete_mountain_car_obs
+    );
+}
+
+#[test]
+fn acrobot_failure_disposition_matrix() {
+    use crate::classic_control::ResidentDiscreteEnv;
+    resident_failure_matrix!(Acrobot, 706, reset_device, discrete_action, acrobot_obs);
+}
+
+#[test]
+fn new_discrete_validation_provider_failures_are_terminal() {
+    use crate::classic_control::ResidentDiscreteEnv;
+    validation_provider_failure_matrix!(
+        DiscreteMountainCar,
+        707,
+        reset_device,
+        discrete_action,
+        discrete_mountain_car_obs_lease
+    );
+    validation_provider_failure_matrix!(
+        Acrobot,
+        708,
+        reset_device,
+        discrete_action,
+        acrobot_obs_lease
     );
 }
 

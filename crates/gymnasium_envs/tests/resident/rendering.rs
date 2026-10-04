@@ -8,7 +8,7 @@
 //! runtime; a WGPU run needs a real device and is recorded as unavailable without one.
 
 use super::{HostCartPole, Rt};
-use cubecl::prelude::Runtime;
+use cubecl::prelude::{CubeElement, Runtime};
 use gymnasium_core::CubeClBuffer;
 use gymnasium_core::{
     Primitive, RenderFrame, RenderMode, RenderOutput, Scene, VectorAutoResetMode, VectorEnv,
@@ -17,8 +17,8 @@ use gymnasium_envs::classic_control::cart_pole::CartPoleConfig;
 use gymnasium_envs::classic_control::pixels::lease_frames;
 use gymnasium_envs::classic_control::scene_from_obs;
 use gymnasium_envs::{
-    ResidentCartPole, ResidentContinuousEnv, ResidentFlappy, ResidentPendulum, ResidentPixelEnv,
-    ResidentSceneEnv,
+    ResidentAcrobot, ResidentCartPole, ResidentContinuousEnv, ResidentFlappy, ResidentMountainCar,
+    ResidentPendulum, ResidentPixelEnv, ResidentSceneEnv,
 };
 
 type Dev = <Rt as Runtime>::Device;
@@ -26,6 +26,24 @@ type Lease = CubeClBuffer<Rt>;
 type CartPole = ResidentCartPole<Rt>;
 type Flappy = ResidentFlappy<Rt>;
 type Pendulum = ResidentPendulum<Rt>;
+
+#[test]
+fn new_discrete_resident_scenes_match_the_host_decoder() {
+    fn check<E: gymnasium_envs::ResidentDiscreteEnv<Rt> + ResidentSceneEnv>(id: &str) {
+        let mut env = E::new(LANES, 43);
+        env.try_reset_device().unwrap();
+        let lease = env.obs_packed_buffer().unwrap();
+        let client = Rt::client(lease.device());
+        let values = f32::from_bytes(&client.read_one_unchecked(lease.into_handle())).to_vec();
+        let scenes = env.lane_scenes().unwrap();
+        assert_eq!(scenes.len(), LANES);
+        for (lane, row) in values.chunks_exact(E::OBS_DIM).enumerate() {
+            assert_eq!(scenes[lane], scene_from_obs(id, row).unwrap());
+        }
+    }
+    check::<ResidentMountainCar<Rt>>("mountain_car");
+    check::<ResidentAcrobot<Rt>>("acrobot");
+}
 
 const LANES: usize = 3;
 

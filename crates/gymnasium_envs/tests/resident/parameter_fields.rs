@@ -8,6 +8,7 @@ use super::Rt;
 use cubecl::prelude::*;
 use cubecl::server::Handle;
 use gymnasium_core::{CubeClBuffer, DeviceDType, EnvParams, GymnasiumResult};
+use gymnasium_envs::classic_control::acrobot_params::{ACROBOT_PARAM_COUNT, AcrobotParams};
 use gymnasium_envs::classic_control::mountain_car_continuous_params::{
     IDX_GOAL_POSITION as MCC_IDX_GOAL_POSITION, IDX_GOAL_VELOCITY as MCC_IDX_GOAL_VELOCITY,
     IDX_GRAVITY as MCC_IDX_GRAVITY, IDX_MAX_ACTION as MCC_IDX_MAX_ACTION,
@@ -16,6 +17,9 @@ use gymnasium_envs::classic_control::mountain_car_continuous_params::{
     IDX_POWER as MCC_IDX_POWER, IDX_RESET_HIGH as MCC_IDX_RESET_HIGH,
     IDX_RESET_LOW as MCC_IDX_RESET_LOW, MOUNTAIN_CAR_CONTINUOUS_PARAM_COUNT,
     MountainCarContinuousParams,
+};
+use gymnasium_envs::classic_control::mountain_car_params::{
+    MOUNTAIN_CAR_PARAM_COUNT, MountainCarParams,
 };
 use gymnasium_envs::classic_control::pendulum_params::{
     IDX_DT as PENDULUM_IDX_DT, IDX_GRAVITY as PENDULUM_IDX_GRAVITY,
@@ -38,7 +42,8 @@ use gymnasium_envs::classic_control::point_mass_params::{
     PointMassParams,
 };
 use gymnasium_envs::{
-    ResidentContinuousEnv, ResidentMountainCarContinuous, ResidentPendulum, ResidentPointMass,
+    ResidentAcrobot, ResidentContinuousEnv, ResidentMountainCar, ResidentMountainCarContinuous,
+    ResidentPendulum, ResidentPointMass,
 };
 
 type Dev = <Rt as Runtime>::Device;
@@ -83,6 +88,26 @@ fn assert_static_rejected<T>(label: &str, result: GymnasiumResult<T>) {
     );
 }
 
+#[test]
+fn new_discrete_static_fields_are_rejected_at_construction() {
+    let mountain_car = MountainCarParams {
+        max_speed: 0.08,
+        ..Default::default()
+    };
+    assert_static_rejected(
+        "MountainCar max_speed",
+        ResidentMountainCar::<Rt>::try_new_with_params_on(1, 1, mountain_car, Dev::default()),
+    );
+    let acrobot = AcrobotParams {
+        dt: 0.3,
+        ..Default::default()
+    };
+    assert_static_rejected(
+        "Acrobot dt",
+        ResidentAcrobot::<Rt>::try_new_with_params_on(1, 1, acrobot, Dev::default()),
+    );
+}
+
 fn assert_f32_close(actual: &[f32], expected: &[f32], label: &str) {
     assert_eq!(actual.len(), expected.len(), "{label}: length");
     for (index, (&actual, &expected)) in actual.iter().zip(expected).enumerate() {
@@ -99,7 +124,46 @@ fn clamp(value: f32, low: f32, high: f32) -> f32 {
 }
 
 #[test]
-fn owner_index_tables_cover_all_three_resident_rows() {
+fn owner_index_tables_cover_all_five_state_resident_rows() {
+    let mountain_car = MountainCarParams::schema();
+    assert_eq!(mountain_car.fields().len(), MOUNTAIN_CAR_PARAM_COUNT);
+    for (index, name) in [
+        "force",
+        "gravity",
+        "goal_position",
+        "goal_velocity",
+        "reset_low",
+        "reset_high",
+        "min_position",
+        "max_position",
+        "max_speed",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(mountain_car.fields()[index].name, name);
+    }
+    let acrobot = AcrobotParams::schema();
+    assert_eq!(acrobot.fields().len(), ACROBOT_PARAM_COUNT);
+    for (index, name) in [
+        "link_length_1",
+        "link_mass_1",
+        "link_mass_2",
+        "link_com_pos_1",
+        "link_com_pos_2",
+        "link_moi",
+        "gravity",
+        "reset_bound",
+        "dt",
+        "max_vel_1",
+        "max_vel_2",
+        "torque_magnitude",
+    ]
+    .into_iter()
+    .enumerate()
+    {
+        assert_eq!(acrobot.fields()[index].name, name);
+    }
     let pendulum = PendulumParams::schema();
     assert_eq!(pendulum.fields().len(), PENDULUM_PARAM_COUNT);
     for (index, name) in [

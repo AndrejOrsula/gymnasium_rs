@@ -36,8 +36,8 @@ pub(in crate::classic_control) enum ResidentAction {
 
 /// What one resident family supplies to the shared door bodies.
 ///
-/// Implemented by the five resident families next to their kernels, once per CubeCL runtime. The constants
-/// carry the family's provider-boundary labels verbatim, because they are part of the published
+/// Implemented by the seven resident families next to their kernels, once per CubeCL runtime. The
+/// constants carry the family's provider-boundary labels verbatim, because they are part of the published
 /// error text.
 pub(in crate::classic_control) trait ResidentFamily {
     /// The CubeCL runtime the family's kernels run on.
@@ -236,6 +236,28 @@ pub(in crate::classic_control) async fn step_device_async<F: ResidentFamily>(
     // SAFETY: the checked validator established all action metadata and values, and returned a
     // fresh copy of them, so a later write to the caller's buffer cannot reach the step.
     unsafe { step_device_unchecked(env, validated) }
+}
+
+/// One checked step driven by a host `[N]` discrete action row.
+///
+/// The body of the inherent `step_host_actions` door on the discrete state-space families
+/// (MountainCar, Acrobot), whose public trait has no host-action method: the same shape
+/// refusals and panic-contained upload as `ResidentPixelEnv::step_host_actions`, then the
+/// checked device door, which refuses an out-of-range action before any state change.
+pub(in crate::classic_control) fn step_host_discrete_actions<F: ResidentFamily>(
+    env: &mut F,
+    actions: &[u32],
+) -> GymnasiumResult<DeviceStep<F::Runtime>> {
+    let num_envs = env.core().num_envs;
+    super::runtime::validate_host_shape(&[num_envs], DeviceDType::U32, "host action")?;
+    if actions.len() != num_envs {
+        return Err(GymnasiumError::ValueError(format!(
+            "a resident host action row must hold {num_envs} actions, got {}",
+            actions.len()
+        )));
+    }
+    let lease = super::upload_action_lease_u32(actions, env.core().device())?;
+    step_device(env, lease)
 }
 
 /// One resident step without validation or flag readback. Any failure, including the

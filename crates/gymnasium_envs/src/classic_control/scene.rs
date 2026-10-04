@@ -101,7 +101,7 @@ pub(super) fn pendulum_state(obs: &[f32]) -> Option<PendulumState> {
     ))
 }
 
-fn mountain_car_state(obs: &[f32]) -> Option<MountainCarState> {
+pub(super) fn mountain_car_state(obs: &[f32]) -> Option<MountainCarState> {
     let [position, velocity] = <[f32; 2]>::try_from(obs).ok()?;
     Some(MountainCarState::new(
         f64::from(position),
@@ -117,7 +117,7 @@ pub(super) fn mountain_car_continuous_state(obs: &[f32]) -> Option<MountainCarCo
     ))
 }
 
-fn acrobot_state(obs: &[f32]) -> Option<AcrobotState> {
+pub(super) fn acrobot_state(obs: &[f32]) -> Option<AcrobotState> {
     let [cos1, sin1, cos2, sin2, dtheta1, dtheta2] = <[f32; 6]>::try_from(obs).ok()?;
     Some(AcrobotState::new(
         f64::from(sin1).atan2(f64::from(cos1)),

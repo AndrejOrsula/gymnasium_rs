@@ -794,11 +794,12 @@ fn every_catalog_descriptor_advertises_generic_host_capabilities() {
         assert_eq!(capabilities.execution_scalar(), NativeCapability::Supported);
         assert_eq!(capabilities.execution_vector(), NativeCapability::Supported);
 
-        // A host row advertises a resident twin only when one is actually shipped. The five
-        // twins say so; the two without a device implementation still carry a reason.
+        // A host row advertises a resident twin only when one is actually shipped.
         let has_resident_twin = matches!(
             descriptor.id(),
             "rs/classic_control/cart_pole"
+                | "rs/classic_control/mountain_car"
+                | "rs/classic_control/acrobot"
                 | "rs/classic_control/flappy"
                 | "rs/classic_control/pendulum"
                 | "rs/classic_control/mountain_car_continuous"
@@ -883,9 +884,11 @@ fn every_catalog_descriptor_advertises_generic_host_capabilities() {
 fn resident_environments_are_discoverable_twins_of_host_rows() {
     let catalog = NativeEnvCatalog::new().unwrap();
 
-    // The five shipped resident environments, each the twin of a host row.
+    // The seven shipped resident environments, each the twin of a host row.
     let twins = [
         "rs/classic_control/cart_pole",
+        "rs/classic_control/mountain_car",
+        "rs/classic_control/acrobot",
         "rs/classic_control/pendulum",
         "rs/classic_control/mountain_car_continuous",
         "rs/classic_control/point_mass",
