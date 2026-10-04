@@ -45,7 +45,6 @@ name = "resident_collection_scaling"
 
 [[example]]
 name = "pixel_render_scaling"
-required-features = ["cubecl-wgpu"]
 
 [[test]]
 name = "cart_pole_cubecl_parity"
