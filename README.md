@@ -2,8 +2,7 @@
 
 Rust-first [Gymnasium](https://gymnasium.farama.org) environment contracts,
 native environments, Python adapters, datasets and terminal tools. Version 0.1
-is **pre-release**; remaining work includes ongoing correctness, browser and
-downstream compatibility gates.
+is **pre-release**.
 
 ## Workspace
 
@@ -96,12 +95,8 @@ from that scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
 | ratatui (CLI) | Headless and interactive `view` |
 | cubecl-wgpu, cubecl-cpu (CLI) | `view --resident` on WGPU or CubeCL CPU (`--runtime`) |
 
-`.github/scripts/check_feature_matrix.py` checks every crate with no default
-features, default features, each feature alone, the combinations its manifest
-declares under `[package.metadata.feature-matrix]` and all features; CI runs its
-`check` mode and its `doc` mode (rustdoc warnings denied, public and private
-items). `clippy` and `test` modes and `--package`/`--profile` filters serve local
-runs.
+`.github/scripts/check_feature_matrix.py` checks every crate's feature
+profiles, including combinations declared under `[package.metadata.feature-matrix]`.
 
 PythonEnv handles Box action spaces. PythonDiscreteActionEnv,
 PythonMultiBinaryActionEnv and PythonMultiDiscreteActionEnv provide the matching
@@ -264,8 +259,8 @@ host-CPU evidence, never GPU evidence.
 
 The configured wheel matrix is manylinux_2_28_x86_64, Windows x86_64, macOS x86_64
 and macOS arm64. CI selects self-hosted OS/architecture runner labels;
-Windows/macOS validation is deferred from the current Linux milestone. Cross-built
-Linux arm64 is not claimed. Rust/dataset/PTY evidence is Linux-only.
+Windows/macOS validation is deferred.
+Cross-built Linux arm64 is not claimed. Rust/dataset/PTY evidence is Linux-only.
 
 ## Known limits
 

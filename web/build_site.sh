@@ -59,7 +59,7 @@ gym_rev=$(git -C "$REPO_DIR" rev-parse HEAD)
 gym_status=$(git -C "$REPO_DIR" status --porcelain -- crates web Cargo.lock Cargo.toml)
 gym_dirty=false
 [ -z "$gym_status" ] || gym_dirty=true
-# The page footer shows the build date only when this is 1. It is hidden by default; set
+# The page footer shows the build date only when this is 1; it is hidden by default. Set
 # SHOW_BUILD_DATE=1 here (or in the environment) to show it again.
 SHOW_BUILD_DATE=${SHOW_BUILD_DATE:-0}
 [[ "$SHOW_BUILD_DATE" =~ ^[01]$ ]] || fail "SHOW_BUILD_DATE must be 0 or 1, got: $SHOW_BUILD_DATE"

@@ -249,11 +249,9 @@ jobs:
         run: cargo test --locked --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --exclude ${{ env.SYS_LIB_PACKAGE_NAME }} --doc --all-features --verbose
 
       ## [stable] Run the headless examples.
-      # `--all-targets` only compiles examples, so one can stay green for months while
-      # failing the moment it runs. On 2026-08-18 the facade's only example did exactly
-      # that: it required the `gymnasium[box2d]` extra and a display, so it could not run
-      # in this documented environment at all. These examples need no display, no GPU, and
-      # nothing beyond the `gymnasium` install this job already provisions.
+      # `--all-targets` only compiles examples, so one can stay green while failing the
+      # moment it runs. These examples need no display, no GPU, and nothing beyond the
+      # `gymnasium` install this job already provisions.
       - name: stable | run headless examples
         if: ${{ matrix.toolchain == 'stable' }}
         run: |

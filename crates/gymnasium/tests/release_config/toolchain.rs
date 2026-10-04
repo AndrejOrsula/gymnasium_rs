@@ -80,7 +80,7 @@ fn remote_ci_tooling_matches_current_dependency_floor() {
     );
     assert!(
         pre_commit.contains("\"crate,ratatui,ot,ser,bu,ths,implementors\""),
-        "codespell should ignore domain terms plus the code identifiers and rustdoc convention added 2026-08-17"
+        "codespell should ignore domain terms plus the code identifiers and rustdoc convention"
     );
     assert!(
         pre_commit.contains("exclude: (Cargo\\.lock|\\.snap$)"),
