@@ -7,7 +7,10 @@ use num_traits::ToPrimitive;
 use crate::{
     GymnasiumError, Result,
     env::{Env, Info, StepReturn},
-    wrappers::Wrapper,
+    wrappers::{
+        Wrapper,
+        record_episode_statistics_shared::{add_reward, checked_next_length, episode_info},
+    },
 };
 
 /// A [`Wrapper`] that accumulates the per-episode return and length, injecting them into the
@@ -108,7 +111,7 @@ impl<E: Env> Default for RecordEpisodeStatistics<E> {
 
 impl<E: Env<InfoType = Info>> Wrapper<E> for RecordEpisodeStatistics<E> {
     fn pre_step(&mut self, _env: &E) -> Result<()> {
-        self.episode_length.checked_add(1).ok_or_else(|| {
+        checked_next_length(self.episode_length, || {
             GymnasiumError::ValueError(
                 "RecordEpisodeStatistics episode length exhausted".to_string(),
             )
@@ -117,7 +120,7 @@ impl<E: Env<InfoType = Info>> Wrapper<E> for RecordEpisodeStatistics<E> {
     }
 
     fn post_step(&mut self, _env: &E) -> Result<()> {
-        self.episode_length = self.episode_length.checked_add(1).ok_or_else(|| {
+        self.episode_length = checked_next_length(self.episode_length, || {
             GymnasiumError::ValueError(
                 "RecordEpisodeStatistics episode length exhausted".to_string(),
             )
@@ -140,16 +143,14 @@ impl<E: Env<InfoType = Info>> Wrapper<E> for RecordEpisodeStatistics<E> {
             // that is one step stale; `wrap_reward` below never mutates the reward value, so
             // this read observes the same value `wrap_reward` will accumulate moments later.
             let episode_return = self.episode_return + step_return.reward.to_f64().unwrap_or(0.0);
-            let mut episode = Info::new();
-            episode.insert("r", episode_return);
-            episode.insert("l", self.episode_length);
+            let episode = episode_info(episode_return, self.episode_length);
             step_return.info.insert("episode", episode);
         }
         Ok(())
     }
 
     fn wrap_reward(&mut self, _env: &E, reward: &mut E::RewardType) -> Result<()> {
-        self.episode_return += reward.to_f64().unwrap_or(0.0);
+        add_reward(&mut self.episode_return, reward);
         Ok(())
     }
 

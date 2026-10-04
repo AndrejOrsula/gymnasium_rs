@@ -21,6 +21,7 @@ serde = { workspace = true, optional = true }
 serde_json = { workspace = true, optional = true }
 tracing = { workspace = true }
 tracing-subscriber = { workspace = true }
+cubecl = { workspace = true, optional = true }
 
 [dev-dependencies]
 portable-pty = { workspace = true }
@@ -33,9 +34,10 @@ dataset = ["envs", "dep:serde", "dep:serde_json", "gymnasium/dataset"]
 python = ["dep:rand", "gymnasium/python"]
 arrow = ["dataset", "gymnasium/arrow"]
 ratatui = ["envs", "dep:gymnasium_tui", "gymnasium_tui/envs", "gymnasium_tui/runner"]
-# Device-resident viewing. Kept separate from `ratatui` because a GPU-resident build pulls in the
-# whole CubeCL/WGPU stack, which a terminal-only CLI build has no reason to carry.
-cubecl-wgpu = ["ratatui", "gymnasium/cubecl-wgpu"]
+# Device-resident viewing on WGPU or CubeCL CPU. Kept separate from `ratatui` because a resident
+# build pulls in the whole CubeCL stack, which a terminal-only CLI build has no reason to carry.
+cubecl-wgpu = ["ratatui", "dep:cubecl", "gymnasium/cubecl-wgpu"]
+cubecl-cpu = ["ratatui", "dep:cubecl", "gymnasium/cubecl-cpu"]
 
 [[bin]]
 name = "gymnasium"

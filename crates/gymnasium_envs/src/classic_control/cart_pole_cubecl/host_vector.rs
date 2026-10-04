@@ -553,9 +553,9 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
     /// Every lane is dispatched through the same private `render_frame` owner the scalar
     /// environments use, so the requested render mode means the same thing here: `None` renders
     /// nothing, `Text`/`ansi` renders the glyph strip, `Scene` renders the vector scene, and
-    /// `Image` is refused. The text and scene both come from the shared visual owner and are
-    /// drawn with THIS environment's parameters, so a retargeted environment is drawn as the
-    /// world it simulates.
+    /// `Image` rasterizes that scene to a 600x400 RGB frame. The text and scene both come from the
+    /// shared visual owner and are drawn with THIS environment's parameters, so a retargeted
+    /// environment is drawn as the world it simulates.
     ///
     /// A lane that has not been reset yet has no state to draw, so it yields
     /// [`RenderOutput::None`] whatever the mode: an empty tile is honest, an upright pole at the
@@ -569,6 +569,7 @@ impl<P: CartPolePhysics> VectorEnv for CartPoleCubeVectorEnv<P> {
                 Some(state) => super::super::render_frame(
                     &self.cfg.render_mode,
                     "CartPole",
+                    super::super::cart_pole::CART_POLE_RENDER_SIZE,
                     || super::super::visual::cart_pole_strip(*state, &self.cfg.params),
                     || {
                         Ok(super::super::visual::cart_pole_scene(

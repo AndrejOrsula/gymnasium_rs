@@ -169,6 +169,27 @@ def test_rust_scene_render_mode_uses_typed_python_schema():
         envs.close()
 
 
+def test_rust_rgb_render_mode_returns_uint8_image():
+    if not gymnasium_rs.HAS_ENVS:
+        pytest.skip("envs feature is not enabled")
+
+    env = gymnasium_rs.make(
+        "rs/classic_control/cart_pole", seed=7, render_mode="rgb_array"
+    )
+    try:
+        assert env.render_mode == "rgb_array"
+        assert "rgb_array" in env.metadata["render_modes"]
+        env.reset()
+        image = env.render()
+        assert isinstance(image, np.ndarray)
+        assert image.shape == (400, 600, 3)
+        assert image.dtype == np.uint8
+        assert np.any(np.all(image == 0, axis=-1))
+        assert np.unique(image.reshape(-1, 3), axis=0).shape[0] > 1
+    finally:
+        env.close()
+
+
 def test_rust_pendulum_env_exposes_continuous_gymnasium_contract():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")

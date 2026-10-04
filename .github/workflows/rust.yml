@@ -115,6 +115,14 @@ jobs:
       ## Install dependencies
       - run: python -m pip install gymnasium==${{ env.GYMNASIUM_VERSION }}
 
+      - name: stable | Feature matrix script tests
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: python3 -B .github/scripts/test_feature_matrix.py
+
+      - name: stable | Workspace feature matrix
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: python3 -B .github/scripts/check_feature_matrix.py --mode check --keep-going
+
       ## cargo check
       - name: cargo check
         run: cargo check --locked --workspace --exclude ${{ env.PYTHON_PACKAGE_NAME }} --all-targets --verbose
@@ -202,6 +210,10 @@ jobs:
           PY
       - name: cargo test gymnasium_core (cubecl-wgpu all targets)
         run: cargo test --locked -p ${{ env.CORE_LIB_PACKAGE_NAME }} --no-default-features --features cubecl-wgpu --lib --bins --tests
+
+      - name: stable | cargo test gymnasium_envs (cubecl-cpu)
+        if: ${{ matrix.toolchain == 'stable' }}
+        run: cargo test --locked -p ${{ env.ENVS_LIB_PACKAGE_NAME }} --features cubecl-cpu --lib --tests
 
       ## cargo test
       - name: cargo test
@@ -422,6 +434,10 @@ jobs:
         run: cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features numpy --lib --bins --tests --examples --verbose
       - name: cargo test (standalone ndarray feature)
         run: cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --no-default-features --features ndarray --lib --bins --tests --examples --verbose
+      - name: cargo test (python and envs features)
+        run: cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --features python,envs --lib --tests --verbose
+      - name: cargo test (all Python crate features)
+        run: cargo test --locked -p ${{ env.PYTHON_PACKAGE_NAME }} --all-features --lib --tests --verbose
 
   deny:
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]

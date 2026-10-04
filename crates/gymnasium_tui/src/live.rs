@@ -9,7 +9,10 @@
 use gymnasium::{RenderFrame, RenderOutput, Scene};
 use thiserror::Error;
 
-use crate::{TileContent, TileStatus, text::escape_terminal_text_preserving_newlines};
+use crate::{
+    Gray8Image, ImageViewError, TileContent, TileStatus,
+    text::escape_terminal_text_preserving_newlines,
+};
 
 /// Episode counters behind one tile's [`TileStatus`] footer.
 ///
@@ -74,9 +77,21 @@ pub enum TileVisual {
     Scene(Scene),
     /// A packed RGB render frame, boxed because frames dwarf the other variants.
     Frame(Box<RenderFrame>),
+    /// An owned grayscale image converted from normalized float pixels.
+    Gray8(Gray8Image),
 }
 
 impl TileVisual {
+    /// Converts normalized grayscale pixels into an owned tile visual.
+    pub fn gray8_from_f32(
+        values: &[f32],
+        width: usize,
+        height: usize,
+    ) -> Result<Self, ImageViewError> {
+        Ok(Self::Gray8(crate::ImageView::gray8_from_f32(
+            values, width, height,
+        )?))
+    }
     /// Lowers an environment render result into tile content.
     ///
     /// Render text is environment-controlled, so it is made terminal-safe with
@@ -118,6 +133,7 @@ impl TileVisual {
             Self::Text(text) => TileContent::Text(text),
             Self::Scene(scene) => TileContent::Scene(scene),
             Self::Frame(frame) => TileContent::Frame(frame),
+            Self::Gray8(image) => TileContent::Image(image.view()),
         }
     }
 }

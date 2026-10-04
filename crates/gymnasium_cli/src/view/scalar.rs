@@ -6,7 +6,6 @@
 
 use std::{num::NonZeroU32, time::Duration};
 
-use gymnasium::RenderMode;
 use gymnasium_tui::{
     EnvGrid, EnvTile, EpisodeProgress, TileStatus, TileVisual,
     rendering::{Buffer, Rect, Widget},
@@ -15,8 +14,8 @@ use gymnasium_tui::{
 use rand::{SeedableRng, rngs::StdRng};
 
 use super::support::{
-    attempt_all, close_after_initialization_error, render_interval, tile_seed, visual_for,
-    with_cleanup,
+    Presentation, attempt_all, close_after_initialization_error, render_interval, tile_seed,
+    visual_for, with_cleanup,
 };
 use crate::{CliError, CliResult, cleanup, formatting::escape_terminal_text};
 
@@ -38,12 +37,13 @@ impl ScalarTile {
         index: usize,
         base_seed: u64,
         params: &std::collections::BTreeMap<String, gymnasium::InfoValue>,
+        presentation: Presentation,
     ) -> CliResult<Self> {
         let seed = tile_seed(base_seed, index)?;
         let mut env = catalog.make_family(
             gymnasium::envs::NativeEnvConfig::new(env_id)
                 .with_seed(seed)
-                .with_render_mode(RenderMode::Scene)
+                .with_render_mode(presentation.render.clone())
                 .with_params_map(params.clone()),
         )?;
         let observation = match env.reset() {
@@ -121,9 +121,11 @@ pub(super) struct ScalarLiveApp {
     params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
     tiles: Vec<ScalarTile>,
     step_interval: Duration,
+    presentation: Presentation,
 }
 
 impl ScalarLiveApp {
+    #[cfg(test)]
     pub(super) fn new(
         catalog: gymnasium::envs::NativeEnvCatalog,
         env_id: impl Into<String>,
@@ -131,6 +133,26 @@ impl ScalarLiveApp {
         base_seed: u64,
         params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
         fallback_fps: NonZeroU32,
+    ) -> CliResult<Self> {
+        Self::new_with_presentation(
+            catalog,
+            env_id,
+            count,
+            base_seed,
+            params,
+            fallback_fps,
+            Presentation::default(),
+        )
+    }
+
+    pub(super) fn new_with_presentation(
+        catalog: gymnasium::envs::NativeEnvCatalog,
+        env_id: impl Into<String>,
+        count: usize,
+        base_seed: u64,
+        params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
+        fallback_fps: NonZeroU32,
+        presentation: Presentation,
     ) -> CliResult<Self> {
         if count == 0 {
             return Err(CliError::unsupported(
@@ -140,7 +162,14 @@ impl ScalarLiveApp {
         let env_id = env_id.into();
         let mut tiles = Vec::with_capacity(count);
         for index in 0..count {
-            match ScalarTile::new(&catalog, &env_id, index, base_seed, &params) {
+            match ScalarTile::new(
+                &catalog,
+                &env_id,
+                index,
+                base_seed,
+                &params,
+                presentation.clone(),
+            ) {
                 Ok(tile) => tiles.push(tile),
                 Err(primary) => {
                     let cleanup = close_scalar_tiles(&mut tiles);
@@ -157,6 +186,7 @@ impl ScalarLiveApp {
             params,
             tiles,
             step_interval,
+            presentation,
         })
     }
 
@@ -175,6 +205,7 @@ impl ScalarLiveApp {
             index,
             self.base_seed,
             &self.params,
+            self.presentation.clone(),
         )?;
         self.tiles.push(tile);
         Ok(())
@@ -230,7 +261,12 @@ impl TerminalApp for ScalarLiveApp {
         let tiles = self
             .tiles
             .iter()
-            .map(|tile| EnvTile::new(&tile.title, tile.visual.content()).status(tile.status()))
+            .map(|tile| {
+                EnvTile::new(&tile.title, tile.visual.content())
+                    .status(tile.status())
+                    .pixel_mode(self.presentation.pixels)
+                    .color_mode(self.presentation.color)
+            })
             .collect::<Vec<_>>();
         let grid = EnvGrid::new(&tiles)
             .focused_index(Some(state.focus()))

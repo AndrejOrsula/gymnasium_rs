@@ -16,6 +16,18 @@ use gymnasium_envs::{
 
 use crate::support::assert_opaque_render_lifecycle_error;
 
+fn rgb_parts(output: RenderOutput) -> (Vec<u8>, usize, usize) {
+    let RenderOutput::RgbArray {
+        data,
+        width,
+        height,
+    } = output
+    else {
+        panic!("expected RGB pixels");
+    };
+    (data, width, height)
+}
+
 #[test]
 fn cart_pole_render_fps_matches_tau() {
     let env = CartPoleEnv::new(CartPoleConfig::default()).unwrap();
@@ -151,6 +163,86 @@ fn native_catalog_scene_mode_is_typed_for_all_classic_control_envs() {
 }
 
 #[test]
+fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    for descriptor in catalog.host_descriptors().unwrap() {
+        let env_id = descriptor.id();
+        let (expected_width, expected_height) = match env_id {
+            CART_POLE_ID | MOUNTAIN_CAR_ID | MOUNTAIN_CAR_CONTINUOUS_ID => (600, 400),
+            PENDULUM_ID | ACROBOT_ID => (500, 500),
+            POINT_MASS_ID | FLAPPY_ID => (400, 400),
+            other => panic!("missing RGB dimensions for {other}"),
+        };
+        let config = NativeEnvConfig::new(env_id)
+            .with_seed(71)
+            .with_render_mode(RenderMode::Image);
+        let output = match descriptor.action_kind() {
+            NativeActionKind::Discrete => {
+                let mut env = catalog.make(config).unwrap();
+                env.reset().unwrap();
+                let first = rgb_parts(env.render().unwrap());
+                let second = rgb_parts(env.render().unwrap());
+                env.close().unwrap();
+                assert_eq!(first, second, "{env_id} render should be deterministic");
+                first
+            }
+            NativeActionKind::Continuous => {
+                let mut env = catalog.make_continuous(config).unwrap();
+                env.reset().unwrap();
+                let first = rgb_parts(env.render().unwrap());
+                let second = rgb_parts(env.render().unwrap());
+                env.close().unwrap();
+                assert_eq!(first, second, "{env_id} render should be deterministic");
+                first
+            }
+            other => panic!("unexpected action family {other:?}"),
+        };
+        let (data, width, height) = output;
+        assert_eq!(
+            (width, height),
+            (expected_width, expected_height),
+            "{env_id}"
+        );
+        assert!(
+            data.chunks_exact(3).any(|pixel| pixel != [0, 0, 0]),
+            "{env_id} is blank"
+        );
+        assert!(
+            data.chunks_exact(3).any(|pixel| pixel == [0, 0, 0]),
+            "{env_id} lacks black background"
+        );
+    }
+}
+
+#[test]
+fn host_cart_pole_vector_rgb_returns_one_frame_per_lane() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    let mut env = catalog
+        .make_vector(
+            NativeVectorEnvConfig::new(CART_POLE_ID, 2)
+                .with_seed(13)
+                .with_render_mode(RenderMode::Image),
+        )
+        .unwrap();
+    env.reset(VectorResetOptions::new()).unwrap();
+    let frames = env.render().unwrap();
+    assert_eq!(frames.len(), 2);
+    for frame in frames {
+        let RenderOutput::RgbArray {
+            data,
+            width,
+            height,
+        } = frame
+        else {
+            panic!("host vector lane must return RGB pixels");
+        };
+        assert_eq!((width, height), (600, 400));
+        assert!(data.chunks_exact(3).any(|pixel| pixel != [0, 0, 0]));
+    }
+    env.close().unwrap();
+}
+
+#[test]
 fn native_catalog_vector_scene_mode_returns_one_typed_scene_per_worker() {
     let catalog = NativeEnvCatalog::new().unwrap();
     let worker_count = 2;
@@ -281,32 +373,8 @@ fn render_text_is_a_capability_error_for_non_text_output_without_mutating_state(
 }
 
 #[test]
-fn undeclared_render_modes_are_rejected_before_construction_with_exact_diagnostics() {
+fn unknown_render_modes_are_rejected_before_construction_with_exact_diagnostics() {
     let catalog = NativeEnvCatalog::new().unwrap();
-
-    let Err(error) =
-        catalog.make(NativeEnvConfig::new(CART_POLE_ID).with_render_mode(RenderMode::Image))
-    else {
-        panic!("undeclared scalar render mode must fail before construction");
-    };
-    match &error {
-        GymnasiumError::InvalidConfigError(message) => {
-            assert!(message.contains(CART_POLE_ID), "{message}");
-            assert!(
-                message.contains("does not support render mode 'rgb_array'"),
-                "{message}"
-            );
-            assert!(
-                message.contains("supported render modes: none, ansi, human, scene"),
-                "{message}"
-            );
-            assert!(
-                message.contains("no environment was constructed"),
-                "{message}"
-            );
-        }
-        other => panic!("expected a pre-construction config error, got {other:?}"),
-    }
 
     let Err(error) = catalog.make_continuous(
         NativeEnvConfig::new(PENDULUM_ID)
@@ -322,19 +390,6 @@ fn undeclared_render_modes_are_rejected_before_construction_with_exact_diagnosti
         ),
         "{error:?}"
     );
-
-    let Err(error) = catalog.make_vector(
-        NativeVectorEnvConfig::new(CART_POLE_ID, 2).with_render_mode(RenderMode::Image),
-    ) else {
-        panic!("undeclared vector render mode must fail before construction");
-    };
-    assert!(matches!(error, GymnasiumError::InvalidConfigError(_)));
-    let Err(error) = catalog.make_continuous_vector(
-        NativeVectorEnvConfig::new(PENDULUM_ID, 2).with_render_mode(RenderMode::Image),
-    ) else {
-        panic!("undeclared continuous vector render mode must fail before construction");
-    };
-    assert!(matches!(error, GymnasiumError::InvalidConfigError(_)));
 
     // The Python-parity 'ansi' alias of the declared text mode keeps working.
     let mut env = catalog
@@ -465,17 +520,9 @@ fn declared_render_modes_construct_for_every_catalog_environment_family() {
             }
         }
 
-        // The undeclared image mode is rejected before construction for every
-        // environment, through the family the descriptor names.
-        let image_cfg = NativeEnvConfig::new(&env_id).with_render_mode(RenderMode::Image);
-        let error = match descriptor.action_kind() {
-            NativeActionKind::Discrete => catalog.make(image_cfg).err(),
-            NativeActionKind::Continuous => catalog.make_continuous(image_cfg).err(),
-            other => panic!("unexpected action family {other:?}"),
-        };
         assert!(
-            matches!(error, Some(GymnasiumError::InvalidConfigError(_))),
-            "{env_id}"
+            declared.contains(&RenderMode::Image),
+            "{env_id} must advertise host RGB rendering"
         );
     }
 }

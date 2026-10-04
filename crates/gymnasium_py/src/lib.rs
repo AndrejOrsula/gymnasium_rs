@@ -154,13 +154,13 @@ mod tests {
     use pyo3::exceptions::PyValueError;
 
     #[test]
-    fn undeclared_render_modes_fail_before_construction_as_python_value_errors() {
+    fn unknown_render_modes_fail_before_construction_as_python_value_errors() {
         Python::initialize();
         Python::attach(|py| {
             let Err(error) = make_native_env(
                 "rs/classic_control/cart_pole",
                 None,
-                RenderMode::Image,
+                RenderMode::Other("holographic".to_owned()),
                 &std::collections::BTreeMap::new(),
                 true,
             ) else {
@@ -169,7 +169,7 @@ mod tests {
             assert!(error.is_instance_of::<PyValueError>(py));
             let message = error.to_string();
             assert!(
-                message.contains("does not support render mode 'rgb_array'"),
+                message.contains("does not support render mode 'holographic'"),
                 "{message}"
             );
             assert!(
@@ -181,7 +181,7 @@ mod tests {
                 "rs/classic_control/pendulum",
                 2,
                 None,
-                RenderMode::Image,
+                RenderMode::Other("holographic".to_owned()),
                 VectorAutoResetMode::NextStep,
                 &std::collections::BTreeMap::new(),
             ) else {
@@ -189,7 +189,7 @@ mod tests {
             };
             assert!(error.is_instance_of::<PyValueError>(py));
             assert!(
-                error.to_string().contains("'rgb_array'"),
+                error.to_string().contains("'holographic'"),
                 "{}",
                 error.to_string()
             );

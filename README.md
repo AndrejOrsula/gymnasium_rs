@@ -74,7 +74,9 @@ typed scalar/vector factories; PointMass has two-dimensional actions with
 independent bounds, and Flappy observes one `[1, 16, 16]` pixel frame. Upstream
 Gymnasium registration is scalar-only; native vectors use
 `gymnasium_rs.make_vec`. Default native resets return empty info. Python
-`render_mode="scene"` returns aspect_ratio and typed primitive dictionaries.
+`render_mode="scene"` returns aspect_ratio and typed primitive dictionaries;
+`render_mode="rgb_array"` returns a `(height, width, 3)` uint8 array rasterized
+from that scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
 
 | Feature | Scope |
 | --- | --- |
@@ -89,6 +91,11 @@ Gymnasium registration is scalar-only; native vectors use
 | cubecl-cpu | Facade native resident environments on CubeCL CPU (MLIR/LLVM JIT, host threads) |
 | serde | Serialize/Deserialize for Info, parameter schemas and wrapper statistics snapshots (dataset enables it in core) |
 | python (CLI) | Run Python-hosted Gymnasium IDs from the `gymnasium` executable |
+| ratatui (CLI) | Headless and interactive `view` |
+| cubecl-wgpu, cubecl-cpu (CLI) | `view --resident` on WGPU or CubeCL CPU (`--runtime`) |
+
+`.github/scripts/check_feature_matrix.py` checks every crate with no default
+features, default features, each feature alone and all features; CI runs it.
 
 PythonEnv handles Box action spaces. PythonDiscreteActionEnv,
 PythonMultiBinaryActionEnv and PythonMultiDiscreteActionEnv provide the matching
@@ -165,13 +172,23 @@ per-frame UI does not yet display parameter metadata.
 TUI defaults to a backend-independent widget layer; envs adds native adapters,
 runner adds Crossterm, and graphics adds experimental ratatui-image protocol
 infrastructure. CLI ratatui enables envs/runner, not graphics. Scene rendering
-uses Braille and truecolor by default. `view --count`, `--width` and `--height`
-are each capped at 1,024. No production application opts into
+uses Braille and truecolor by default. Any RGB or grayscale image renders through
+`ImageWidget` with half blocks, Braille or ASCII, in truecolor, 256-colour,
+16-colour or monochrome; `PixelMode::Auto` picks half blocks, or Braille without
+colour, and `ColorMode::detect()` reads `COLORTERM`, `TERM` and `NO_COLOR`.
+Graphics-protocol tiles fall back to it when the protocol fails. `view` switches
+these with `--render scene|rgb`, `--pixels auto|half-block|braille|ascii` and
+`--color auto|truecolor|indexed|ansi16|mono`; `auto` colour is detected only in
+interactive runs, so live views follow the terminal while headless output is
+deterministic. Headless host `view` prints text previews unless one of these
+flags is given, `auto` included. `view --count`, `--width`
+and `--height` are each capped at 1,024. No production application opts into
 terminal protocols; kitty/sixel/iTerm2 support is unclaimed.
 
 ```bash
 cargo run --locked -p gymnasium_tui --features envs,runner --example dashboard
 cargo run --locked -p gymnasium_cli --features ratatui,cubecl-wgpu -- view rs/classic_control/flappy --resident --count 4
+cargo run --locked -p gymnasium_cli --features ratatui -- view rs/classic_control/cart_pole --render rgb --pixels braille
 ```
 
 ## Batch and resident environments
@@ -183,7 +200,8 @@ Acrobot and PointMass keep their state on the device and run the same kernels on
 WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native only; its LLVM bundle is
 fetched at build time; binaries linked by mold 1.0.3 crash in its JIT, so link
 CubeCL CPU builds with the default linker). Resident view uses host readback for
-display. Host live RGB/opaque rendering remains unsupported.
+display, and `view --resident --runtime cpu` runs it on CubeCL CPU. Live viewing
+of opaque render output remains unsupported.
 WgpuHostCartPoleVectorEnv keeps host state and transfers physics columns each
 step; it is distinct from resident environments.
 
@@ -251,7 +269,7 @@ Linux arm64 is not claimed. Rust/dataset/PTY evidence is Linux-only.
   need Box observation spaces, stay on their creating thread, hold the GIL while
   stepping and cannot be pickled; vector observation batches are capped at
   1,000,000 elements.
-- Classic control has no `rgb_array` render mode, so RecordVideo does not apply.
+- `rgb_array` frames are rasterized scenes, not Gymnasium's pygame pixels.
 - Wheels are built for CPython 3.10 only.
 
 ## License

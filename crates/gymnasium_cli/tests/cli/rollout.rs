@@ -33,7 +33,7 @@ fn rollout_rejects_undeclared_render_modes_before_construction() {
         "--steps",
         "1",
         "--render-mode",
-        "rgb_array",
+        "holographic",
     ]);
 
     assert!(!output.status.success(), "stdout: {}", stdout(&output));
@@ -41,12 +41,32 @@ fn rollout_rejects_undeclared_render_modes_before_construction() {
     assert!(output.stdout.is_empty(), "stdout: {}", stdout(&output));
     let diagnostic = stderr(&output);
     assert!(
-        diagnostic.contains("does not support render mode 'rgb_array'"),
+        diagnostic.contains("does not support render mode 'holographic'"),
         "stderr: {diagnostic}"
     );
     assert!(
         diagnostic.contains("no environment was constructed"),
         "stderr: {diagnostic}"
+    );
+}
+
+#[test]
+#[cfg(feature = "envs")]
+fn rollout_accepts_rgb_render_mode() {
+    let output = gymnasium(&[
+        "rollout",
+        "rs/classic_control/cart_pole",
+        "--steps",
+        "1",
+        "--render-mode",
+        "rgb_array",
+    ]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    assert!(
+        stdout(&output).contains("step=1"),
+        "stdout: {}",
+        stdout(&output)
     );
 }
 

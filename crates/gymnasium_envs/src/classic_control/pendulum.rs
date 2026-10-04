@@ -300,6 +300,10 @@ impl Env for PendulumEnv {
         render_frame(
             &self.cfg.render_mode,
             "Pendulum",
+            super::RenderSize::Fixed {
+                width: 500,
+                height: 500,
+            },
             || self.render_text(),
             || {
                 let state = self.state.ok_or_else(|| {

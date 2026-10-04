@@ -8,6 +8,7 @@ pub mod frame;
 mod graphics;
 pub mod grid;
 pub mod headless;
+pub mod image;
 pub mod live;
 pub mod pacing;
 pub mod progress;
@@ -34,6 +35,7 @@ pub use frame::{FrameWidget, FrameWidgetError};
 pub use graphics::{GraphicsContext, GraphicsError, GraphicsFrameState};
 pub use grid::EnvGrid;
 pub use headless::{HeadlessTextTile, buffer_to_string, render_env_grid, render_text_grid};
+pub use image::{Gray8Image, ImageView, ImageViewError, ImageWidget, PixelMode};
 pub use live::{EpisodeProgress, TileVisual, TileVisualError};
 pub use pacing::Pacer;
 pub use progress::{ProgressMode, ProgressPane, ProgressState, ProgressWarning};
@@ -52,8 +54,9 @@ pub use tile::{EnvTile, TileContent, TileStatus};
 /// Common imports for applications using terminal environment rendering.
 pub mod prelude {
     pub use crate::{
-        ColorMode, EnvGrid, EnvTile, FrameWidget, FrameWidgetError, Pacer, SceneMarker,
-        SceneOptions, SceneWidget, TileContent, TileStatus, render_env_grid,
+        ColorMode, EnvGrid, EnvTile, FrameWidget, FrameWidgetError, Gray8Image, ImageView,
+        ImageViewError, ImageWidget, Pacer, PixelMode, SceneMarker, SceneOptions, SceneWidget,
+        TileContent, TileStatus, render_env_grid,
     };
     #[cfg(feature = "graphics")]
     pub use crate::{GraphicsContext, GraphicsError, GraphicsFrameState};

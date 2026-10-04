@@ -7,49 +7,45 @@ use crate::{
     rollout::print_random_rollout,
 };
 
-pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> {
-    let cfg = gymnasium::PythonEnvConfig {
+fn python_env_config(
+    env_id: &str,
+    seed: u64,
+    render_mode: RenderMode,
+) -> gymnasium::PythonEnvConfig {
+    gymnasium::PythonEnvConfig {
         env_id: env_id.to_string(),
         seed: Some(seed),
-        render_mode: RenderMode::None,
-    };
-    match gymnasium::PythonEnv::<f32>::new(cfg) {
-        Ok(mut env) => {
-            check_env_instance(env_id, seed, strict, &mut env)?;
-        }
-        Err(err) => match classify_integer_action_space_error(&err) {
-            Some(PythonActionSpaceFallback::Discrete) => {
-                let mut env =
-                    gymnasium::PythonDiscreteActionEnv::<f32>::new(gymnasium::PythonEnvConfig {
-                        env_id: env_id.to_string(),
-                        seed: Some(seed),
-                        render_mode: RenderMode::None,
-                    })?;
-                check_env_instance(env_id, seed, strict, &mut env)?;
-            }
-            Some(PythonActionSpaceFallback::MultiDiscrete) => {
-                let mut env = gymnasium::PythonMultiDiscreteActionEnv::<f32>::new(
-                    gymnasium::PythonEnvConfig {
-                        env_id: env_id.to_string(),
-                        seed: Some(seed),
-                        render_mode: RenderMode::None,
-                    },
-                )?;
-                check_env_instance(env_id, seed, strict, &mut env)?;
-            }
-            Some(PythonActionSpaceFallback::MultiBinary) => {
-                let mut env = gymnasium::PythonMultiBinaryActionEnv::<f32>::new(
-                    gymnasium::PythonEnvConfig {
-                        env_id: env_id.to_string(),
-                        seed: Some(seed),
-                        render_mode: RenderMode::None,
-                    },
-                )?;
-                check_env_instance(env_id, seed, strict, &mut env)?;
-            }
-            None => return Err(err.into()),
-        },
+        render_mode,
     }
+}
+
+macro_rules! with_python_env {
+    ($config:expr, $env:ident => $body:block) => {{
+        match gymnasium::PythonEnv::<f32>::new($config) {
+            Ok(mut $env) => $body,
+            Err(err) => match classify_integer_action_space_error(&err) {
+                Some(PythonActionSpaceFallback::Discrete) => {
+                    let mut $env = gymnasium::PythonDiscreteActionEnv::<f32>::new($config)?;
+                    $body
+                }
+                Some(PythonActionSpaceFallback::MultiDiscrete) => {
+                    let mut $env = gymnasium::PythonMultiDiscreteActionEnv::<f32>::new($config)?;
+                    $body
+                }
+                Some(PythonActionSpaceFallback::MultiBinary) => {
+                    let mut $env = gymnasium::PythonMultiBinaryActionEnv::<f32>::new($config)?;
+                    $body
+                }
+                None => return Err(err.into()),
+            },
+        }
+    }};
+}
+
+pub(super) fn check_env(env_id: &str, seed: u64, strict: bool) -> CliResult<()> {
+    with_python_env!(python_env_config(env_id, seed, RenderMode::None), env => {
+        check_env_instance(env_id, seed, strict, &mut env)?;
+    });
 
     Ok(())
 }
@@ -79,68 +75,23 @@ where
     Ok(())
 }
 
+#[allow(unused_mut)] // The shared fallback macro also serves the mutable checker path.
 pub(super) fn rollout(
     env_id: &str,
     steps: u64,
     seed: u64,
     render_mode: RenderMode,
 ) -> CliResult<()> {
-    let cfg = gymnasium::PythonEnvConfig {
-        env_id: env_id.to_string(),
-        seed: Some(seed),
-        render_mode: render_mode.clone(),
-    };
-    match gymnasium::PythonEnv::<f32>::new(cfg) {
-        Ok(env) => run_with_cleanup(
-            env,
-            |env| print_random_rollout(env, env_id, steps, seed, &render_mode, None),
-            Env::close,
-        )?,
-        Err(err) => match classify_integer_action_space_error(&err) {
-            Some(PythonActionSpaceFallback::Discrete) => {
-                let env =
-                    gymnasium::PythonDiscreteActionEnv::<f32>::new(gymnasium::PythonEnvConfig {
-                        env_id: env_id.to_string(),
-                        seed: Some(seed),
-                        render_mode: render_mode.clone(),
-                    })?;
-                run_with_cleanup(
-                    env,
-                    |env| print_random_rollout(env, env_id, steps, seed, &render_mode, None),
-                    Env::close,
-                )?;
-            }
-            Some(PythonActionSpaceFallback::MultiDiscrete) => {
-                let env = gymnasium::PythonMultiDiscreteActionEnv::<f32>::new(
-                    gymnasium::PythonEnvConfig {
-                        env_id: env_id.to_string(),
-                        seed: Some(seed),
-                        render_mode: render_mode.clone(),
-                    },
-                )?;
-                run_with_cleanup(
-                    env,
-                    |env| print_random_rollout(env, env_id, steps, seed, &render_mode, None),
-                    Env::close,
-                )?;
-            }
-            Some(PythonActionSpaceFallback::MultiBinary) => {
-                let env = gymnasium::PythonMultiBinaryActionEnv::<f32>::new(
-                    gymnasium::PythonEnvConfig {
-                        env_id: env_id.to_string(),
-                        seed: Some(seed),
-                        render_mode: render_mode.clone(),
-                    },
-                )?;
-                run_with_cleanup(
-                    env,
-                    |env| print_random_rollout(env, env_id, steps, seed, &render_mode, None),
-                    Env::close,
-                )?;
-            }
-            None => return Err(err.into()),
-        },
-    }
+    with_python_env!(
+        python_env_config(env_id, seed, render_mode.clone()),
+        env => {
+            run_with_cleanup(
+                env,
+                |env| print_random_rollout(env, env_id, steps, seed, &render_mode, None),
+                Env::close,
+            )?;
+        }
+    );
 
     Ok(())
 }

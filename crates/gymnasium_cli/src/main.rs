@@ -30,7 +30,8 @@ mod formatting;
 mod native_env;
 use args::{
     Args, Command, DEFAULT_RECORD_CHUNK_EPISODES, DEFAULT_RECORD_MAX_ACTIVE_EPISODE_BYTES,
-    DEFAULT_RECORD_MAX_ACTIVE_EPISODE_TRANSITIONS, DatasetCommand, WatchFormat, WatchLimitArgs,
+    DEFAULT_RECORD_MAX_ACTIVE_EPISODE_TRANSITIONS, DatasetCommand, ViewColor, ViewPixels,
+    ViewRender, ViewRuntime, WatchFormat, WatchLimitArgs,
 };
 use availability::{
     check_native_env, check_python_env, list_envs, print_params, rollout_native, rollout_python,
@@ -185,6 +186,10 @@ struct ViewRequest<'a> {
     height: u16,
     seed: u64,
     fallback_fps: NonZeroU32,
+    render: Option<ViewRender>,
+    pixels: Option<ViewPixels>,
+    color: Option<ViewColor>,
+    runtime: ViewRuntime,
 }
 
 #[derive(Clone, Copy, Debug)]
@@ -296,6 +301,10 @@ fn run(args: Args) -> CliResult<()> {
             height,
             seed,
             fallback_fps,
+            render,
+            pixels,
+            color,
+            runtime,
             param,
             resident,
         } => view(ViewRequest {
@@ -308,6 +317,10 @@ fn run(args: Args) -> CliResult<()> {
             height,
             seed,
             fallback_fps,
+            render,
+            pixels,
+            color,
+            runtime,
             params: &param,
             resident,
         }),

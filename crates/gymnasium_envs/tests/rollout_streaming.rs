@@ -478,7 +478,8 @@ fn streamed_rollout_preflight_errors_report_zero_writes_and_publication_state() 
     let mut vector_writer = RecordingWriter::default();
     let vector_error = recorder
         .record_vector_rollout_to(
-            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 1).with_render_mode(RenderMode::Image),
+            NativeVectorRolloutConfig::new(CART_POLE_ID, 2, 1)
+                .with_render_mode(RenderMode::Other("holographic".to_string())),
             NativeRolloutChunking::new(1).unwrap(),
             &mut vector_writer,
         )

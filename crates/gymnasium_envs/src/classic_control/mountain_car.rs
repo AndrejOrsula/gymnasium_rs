@@ -310,6 +310,10 @@ impl Env for MountainCarEnv {
         render_frame(
             &self.cfg.render_mode,
             "MountainCar",
+            super::RenderSize::Fixed {
+                width: 600,
+                height: 400,
+            },
             || self.render_text(),
             || {
                 let state = self.state.ok_or_else(|| {

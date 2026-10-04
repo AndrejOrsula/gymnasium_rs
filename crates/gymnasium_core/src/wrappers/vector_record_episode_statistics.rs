@@ -3,12 +3,13 @@
 
 use core::marker::PhantomData;
 
-use num_traits::ToPrimitive;
-
 use crate::{
     GymnasiumError, Result,
     env::{Info, VectorEnv, VectorResetReturn, VectorStepReturn, VectorWorkerStepKind},
-    wrappers::vector::VectorWrapper,
+    wrappers::{
+        record_episode_statistics_shared::{add_reward, checked_next_length, episode_info},
+        vector::VectorWrapper,
+    },
 };
 
 /// A [`VectorWrapper`] that accumulates each lane's episode return and length, injecting them into
@@ -248,7 +249,7 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
                 any_episode_ends |= worker.records_transition() && worker.done();
                 if worker.records_transition() {
                     let length = self.episode_lengths.get(index).copied().unwrap_or(0);
-                    length.checked_add(1).ok_or_else(|| {
+                    checked_next_length(length, || {
                         GymnasiumError::ValueError(format!(
                             "VectorRecordEpisodeStatistics episode length exhausted at lane {index}"
                         ))
@@ -280,17 +281,23 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
             // Mirrors the scalar wrapper's `to_f64().unwrap_or(0.0)`, including its treatment of a
             // NaN reward: it is folded in as-is rather than skipped, so a NaN reward surfaces in
             // the reported return instead of being silently dropped.
-            self.episode_returns[index] += step_return.rewards[index].to_f64().unwrap_or(0.0);
-            self.episode_lengths[index] += 1;
+            add_reward(
+                &mut self.episode_returns[index],
+                &step_return.rewards[index],
+            );
+            self.episode_lengths[index] = checked_next_length(self.episode_lengths[index], || {
+                GymnasiumError::ValueError(format!(
+                    "VectorRecordEpisodeStatistics episode length exhausted at lane {index}"
+                ))
+            })?;
 
             if worker.done() {
                 // Exactly the nested-`Info` shape the scalar wrapper builds: `"r"` as `f64`,
                 // `"l"` as `u64`, both under a single `"episode"` key.
-                let mut episode = Info::new();
-                episode.insert("r", self.episode_returns[index]);
-                episode.insert("l", self.episode_lengths[index]);
+                let episode_info =
+                    episode_info(self.episode_returns[index], self.episode_lengths[index]);
                 let mut worker_info = Info::new();
-                worker_info.insert("episode", episode);
+                worker_info.insert("episode", episode_info);
                 step_return.infos.insert_worker_info(index, worker_info)?;
 
                 if matches!(worker.kind(), VectorWorkerStepKind::SameStepAutoReset) {

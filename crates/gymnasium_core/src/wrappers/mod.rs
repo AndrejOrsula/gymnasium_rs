@@ -16,6 +16,7 @@ pub mod normalize;
 pub mod normalize_reward;
 pub mod param_sampler;
 pub mod record_episode_statistics;
+mod record_episode_statistics_shared;
 pub mod rescale_action;
 mod stats;
 pub mod time_limit;

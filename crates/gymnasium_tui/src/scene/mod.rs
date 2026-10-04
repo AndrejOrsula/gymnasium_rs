@@ -25,7 +25,7 @@ mod color;
 mod primitives;
 mod raster;
 
-use color::terminal_color;
+pub(crate) use color::terminal_color;
 use gymnasium::Scene;
 use primitives::{SceneShape, letterboxed_area};
 use raster::RasterTransform;
@@ -76,12 +76,65 @@ impl From<SceneMarker> for Marker {
 
 /// Color representation used by [`SceneWidget`].
 #[derive(Clone, Copy, Debug, Default, Eq, PartialEq)]
+#[non_exhaustive]
 pub enum ColorMode {
     /// Emit 24-bit terminal colors.
     #[default]
     TrueColor,
     /// Quantize colors to the fixed xterm palette entries 16–255.
     Indexed,
+    /// Quantize colors to the sixteen basic ANSI colors.
+    Ansi16,
+    /// Emit no explicit foreground or background colors.
+    Monochrome,
+}
+
+impl ColorMode {
+    /// Detects color support from terminal environment values.
+    ///
+    /// A non-empty `NO_COLOR` takes precedence, following <https://no-color.org>;
+    /// `TERM=dumb` is also monochrome. `COLORTERM=truecolor` or `24bit` selects
+    /// truecolor; a `TERM` ending in `-direct` also selects truecolor, and a
+    /// `TERM` containing `256color` selects the indexed palette. Other set
+    /// terminals use ANSI 16; an absent or empty `TERM` uses monochrome.
+    #[must_use]
+    pub fn from_env_values(
+        colorterm: Option<&str>,
+        term: Option<&str>,
+        no_color: Option<&str>,
+    ) -> Self {
+        if no_color.is_some_and(|value| !value.is_empty()) {
+            return Self::Monochrome;
+        }
+        if term.is_some_and(|value| value.eq_ignore_ascii_case("dumb")) {
+            return Self::Monochrome;
+        }
+        if colorterm.is_some_and(|value| {
+            matches!(value.to_ascii_lowercase().as_str(), "truecolor" | "24bit")
+        }) || term.is_some_and(|value| value.to_ascii_lowercase().ends_with("-direct"))
+        {
+            return Self::TrueColor;
+        }
+        if term.is_some_and(|value| value.to_ascii_lowercase().contains("256color")) {
+            return Self::Indexed;
+        }
+        if term.is_some_and(|value| !value.is_empty()) {
+            Self::Ansi16
+        } else {
+            Self::Monochrome
+        }
+    }
+
+    /// Detects terminal color support from `COLORTERM`, `TERM`, and `NO_COLOR`.
+    #[must_use]
+    pub fn detect() -> Self {
+        let var = |name| std::env::var_os(name).map(|value| value.to_string_lossy().into_owned());
+        Self::from_env_values(
+            var("COLORTERM").as_deref(),
+            var("TERM").as_deref(),
+            var("NO_COLOR").as_deref(),
+        )
+    }
 }
 
 /// Rendering options for a [`SceneWidget`].
@@ -217,7 +270,12 @@ impl Widget for &SceneWidget<'_> {
                     };
                     if shape.is_drawable() {
                         context.draw(&shape);
-                        context.layer();
+                        // A layer keeps each primitive's colour. Without colour, one
+                        // shared layer lets later shapes add coverage to a cell
+                        // instead of replacing its earlier dots or half blocks.
+                        if options.color_mode != ColorMode::Monochrome {
+                            context.layer();
+                        }
                     }
                 }
             })
@@ -408,6 +466,34 @@ mod tests {
                 .content()
                 .iter()
                 .all(|cell| matches!(cell.bg, Color::Indexed(index) if index >= 16))
+        );
+    }
+
+    #[test]
+    fn scene_ansi16_and_monochrome_modes_use_terminal_palette_and_defaults() {
+        let scene = scene(vec![rect([255, 0, 0, 255])], 1.0);
+        let ansi = render(
+            &scene,
+            4,
+            2,
+            SceneOptions::default()
+                .marker(SceneMarker::HalfBlock)
+                .color_mode(ColorMode::Ansi16),
+        );
+        assert_eq!(first_visible_cell(&ansi).fg, Color::LightRed);
+
+        let mono = render(
+            &scene,
+            4,
+            2,
+            SceneOptions::default()
+                .marker(SceneMarker::HalfBlock)
+                .color_mode(ColorMode::Monochrome),
+        );
+        assert!(
+            mono.content()
+                .iter()
+                .all(|cell| { cell.fg == Color::Reset && cell.bg == Color::Reset })
         );
     }
 

@@ -35,7 +35,7 @@ use ratatui_core::{
     widgets::{StatefulWidget, Widget},
 };
 use ratatui_image::{
-    StatefulImage,
+    Resize, StatefulImage,
     picker::Picker,
     protocol::StatefulProtocol,
     thread::{ResizeRequest, ResizeResponse, ThreadProtocol},
@@ -131,6 +131,12 @@ impl fmt::Debug for GraphicsFrameState {
             .field("active", &self.is_active())
             .field("last_error", &self.last_error())
             .finish()
+    }
+}
+
+impl PartialEq for GraphicsFrameState {
+    fn eq(&self, other: &Self) -> bool {
+        Arc::ptr_eq(&self.shared, &other.shared)
     }
 }
 
@@ -328,6 +334,19 @@ impl GraphicsFrameInner {
         }
         StatefulWidget::render(StatefulImage::new(), area, buf, protocol);
         self.in_flight = protocol.protocol_type().is_none();
+        // The protocol image covers only its fitted size from the top-left, so
+        // reset the rest of the area: a portable fallback drawn underneath
+        // must not stay visible beside it.
+        if let Some(size) = protocol.size_for(Resize::Fit(None), area.as_size()) {
+            let drawn = Rect::new(area.x, area.y, size.width, size.height);
+            for y in area.top()..area.bottom() {
+                for x in area.left()..area.right() {
+                    if !drawn.contains((x, y).into()) {
+                        buf[(x, y)].reset();
+                    }
+                }
+            }
+        }
     }
 
     fn drain_responses(&mut self) -> bool {
@@ -779,6 +798,25 @@ mod tests {
         assert!(matches!(buffer[(2, 3)].fg, Color::Rgb(_, _, _)));
         assert!(matches!(buffer[(2, 3)].bg, Color::Rgb(_, _, _)));
         assert_eq!(state.last_error(), None);
+    }
+
+    #[test]
+    fn protocol_render_resets_cells_beside_the_fitted_image() {
+        let session = GraphicsSession::new(Picker::halfblocks());
+        let state = session.context().frame_state(&frame([12, 34, 56])).unwrap();
+        let area = Rect::new(0, 0, 6, 3);
+        let mut buffer = Buffer::empty(area);
+        (&state).render(area, &mut buffer);
+        wait_for_redraw(&session);
+        for cell in buffer.content.iter_mut() {
+            cell.set_symbol("x");
+        }
+        (&state).render(area, &mut buffer);
+
+        assert_eq!(buffer[(0, 0)].symbol(), "▀");
+        // A fallback drawn underneath must not survive beside the protocol image.
+        assert!(buffer.content().iter().all(|cell| cell.symbol() != "x"));
+        assert!(buffer.content().iter().any(|cell| cell.symbol() == " "));
     }
 
     #[test]

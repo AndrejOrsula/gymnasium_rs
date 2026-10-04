@@ -148,8 +148,18 @@ def test_catalog_metadata_is_instance_local_on_python_wrappers() -> None:
         assert pendulum.metadata["gymnasium_rs_id"] == PENDULUM
         assert mountain_car.metadata["gymnasium_rs_id"] == MOUNTAIN_CAR_CONTINUOUS
         assert pendulum.metadata["entry_point"] != mountain_car.metadata["entry_point"]
-        assert pendulum.metadata["render_modes"] == ["ansi", "human", "scene"]
-        assert mountain_car.metadata["render_modes"] == ["ansi", "human", "scene"]
+        assert pendulum.metadata["render_modes"] == [
+            "ansi",
+            "human",
+            "scene",
+            "rgb_array",
+        ]
+        assert mountain_car.metadata["render_modes"] == [
+            "ansi",
+            "human",
+            "scene",
+            "rgb_array",
+        ]
         assert pendulum.metadata is not mountain_car.metadata
 
 

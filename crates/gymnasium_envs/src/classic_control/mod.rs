@@ -329,6 +329,7 @@ pub(crate) const CLASSIC_CONTROL_RENDER_MODES: &[gymnasium_core::RenderMode] = &
     gymnasium_core::RenderMode::Text,
     gymnasium_core::RenderMode::Human,
     gymnasium_core::RenderMode::Scene,
+    gymnasium_core::RenderMode::Image,
 ];
 
 /// Whether `render_mode` is `Other("ansi")`, the Python-parity name of the text mode.
@@ -362,10 +363,35 @@ pub(crate) fn render_mode_produces_text(render_mode: &gymnasium_core::RenderMode
     }
 }
 
+/// The RGB frame size an environment rasterizes its scene to for `RenderMode::Image`.
+#[derive(Clone, Copy)]
+pub(crate) enum RenderSize {
+    Fixed { width: usize, height: usize },
+    AspectAtHeight { height: usize },
+}
+
+impl RenderSize {
+    fn resolve(self, scene: &gymnasium_core::Scene) -> (usize, usize) {
+        match self {
+            Self::Fixed { width, height } => (width, height),
+            Self::AspectAtHeight { height } => {
+                let aspect = if scene.aspect_ratio.is_finite() && scene.aspect_ratio > 0.0 {
+                    f64::from(scene.aspect_ratio)
+                } else {
+                    1.0
+                };
+                (((height as f64 * aspect).round() as usize).max(1), height)
+            }
+        }
+    }
+}
+
 /// Shared render dispatch for the classic-control envs: a textual frame for
-/// `Text`/`Human`/`"ansi"`, a typed [`gymnasium_core::Scene`] for `Scene`,
-/// `RenderOutput::None` for `None`, and typed errors for `Image` and unknown
-/// modes. Closures are evaluated only for the selected output.
+/// `Text`/`Human`/`"ansi"`, a typed [`gymnasium_core::Scene`] for `Scene`, that
+/// scene rasterized at `image_size` for `Image` (on black, the terminal scene
+/// widget's default background, so both views agree), `RenderOutput::None` for
+/// `None`, and typed errors for unknown modes. Closures are evaluated only for
+/// the selected output.
 /// Turn one render request into output.
 ///
 /// The `scene` closure is the environment's own picture of itself, built by the single visual
@@ -377,6 +403,7 @@ pub(crate) fn render_mode_produces_text(render_mode: &gymnasium_core::RenderMode
 pub(crate) fn render_frame(
     render_mode: &gymnasium_core::RenderMode,
     env_name: &str,
+    image_size: RenderSize,
     text: impl FnOnce() -> String,
     scene: impl FnOnce() -> gymnasium_core::GymnasiumResult<gymnasium_core::Scene>,
 ) -> gymnasium_core::GymnasiumResult<gymnasium_core::RenderOutput> {
@@ -385,9 +412,12 @@ pub(crate) fn render_frame(
         RenderMode::None => Ok(RenderOutput::None),
         RenderMode::Human | RenderMode::Text => Ok(RenderOutput::text(text())),
         RenderMode::Scene => Ok(RenderOutput::scene(scene()?)),
-        RenderMode::Image => Err(gymnasium_core::GymnasiumError::DependencyError(format!(
-            "{env_name} RGB rendering is not implemented in the headless env crate",
-        ))),
+        RenderMode::Image => {
+            let scene = scene()?;
+            let (width, height) = image_size.resolve(&scene);
+            let frame = scene.rasterize(width, height, [0, 0, 0])?;
+            Ok(frame.into())
+        }
         RenderMode::Other(_) if is_ansi_alias(render_mode) => Ok(RenderOutput::text(text())),
         RenderMode::Other(mode) => Err(gymnasium_core::GymnasiumError::ValueError(format!(
             "{env_name} render mode '{mode}' is not supported",
@@ -499,7 +529,7 @@ pub(crate) fn extract_continuous_action(
 
 #[cfg(test)]
 mod tests {
-    use super::{render_frame, render_mode_produces_text};
+    use super::{RenderSize, render_frame, render_mode_produces_text};
     use gymnasium_core::{RenderMode, RenderOutput};
 
     #[test]
@@ -517,6 +547,10 @@ mod tests {
                 render_frame(
                     &mode,
                     "PredicateProbe",
+                    RenderSize::Fixed {
+                        width: 600,
+                        height: 400,
+                    },
                     || "frame".to_string(),
                     || {
                         Ok(gymnasium_core::Scene {

@@ -280,6 +280,12 @@ impl CartPoleEnv {
     }
 }
 
+/// Gymnasium's CartPole frame size, shared by the scalar and host-vector environments.
+pub(crate) const CART_POLE_RENDER_SIZE: super::RenderSize = super::RenderSize::Fixed {
+    width: 600,
+    height: 400,
+};
+
 impl Env for CartPoleEnv {
     type DType = f32;
     type TensorLike = Observation;
@@ -379,6 +385,7 @@ impl Env for CartPoleEnv {
         render_frame(
             &self.cfg.render_mode,
             "CartPole",
+            CART_POLE_RENDER_SIZE,
             || self.render_text(),
             || {
                 let state = self.state.ok_or_else(|| {

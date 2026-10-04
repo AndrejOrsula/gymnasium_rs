@@ -14,6 +14,9 @@ fn view_help_describes_live_mode_and_nonzero_fallback_fps() {
     assert!(help.contains("live terminal viewer"), "stdout: {help}");
     assert!(help.contains("--fallback-fps"), "stdout: {help}");
     assert!(help.contains("[default: 20]"), "stdout: {help}");
+    for flag in ["--render", "--pixels", "--color", "--runtime"] {
+        assert!(help.contains(flag), "view help missing {flag}: {help}");
+    }
 
     let zero = gymnasium(&[
         "view",
@@ -22,6 +25,37 @@ fn view_help_describes_live_mode_and_nonzero_fallback_fps() {
         "0",
     ]);
     assert!(!zero.status.success(), "stdout: {}", stdout(&zero));
+}
+
+#[test]
+#[cfg(feature = "envs")]
+fn view_options_reject_invalid_value_enum_options() {
+    for (flag, value) in [
+        ("--render", "pixels"),
+        ("--pixels", "pixels"),
+        ("--color", "pixels"),
+        ("--runtime", "pixels"),
+    ] {
+        let output = gymnasium(&["view", "rs/classic_control/cart_pole", flag, value]);
+        assert!(!output.status.success(), "{flag} accepted {value}");
+        assert!(
+            stderr(&output).contains("possible values"),
+            "{flag} did not report valid values: {}",
+            stderr(&output)
+        );
+    }
+}
+
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+fn runtime_requires_resident_mode() {
+    let output = gymnasium(&["view", "rs/classic_control/cart_pole", "--runtime", "cpu"]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("view --runtime requires --resident"),
+        "stderr: {}",
+        stderr(&output)
+    );
 }
 
 #[test]
@@ -134,6 +168,163 @@ fn view_renders_headless_grid_for_every_catalog_family() {
 
 #[test]
 #[cfg(all(feature = "envs", feature = "ratatui"))]
+fn view_pixel_modes_are_deterministic_and_change_rendering() {
+    let args = [
+        "view",
+        "rs/classic_control/cart_pole",
+        "--width",
+        "60",
+        "--height",
+        "14",
+        "--seed",
+        "8",
+    ];
+    let default_a = gymnasium(&args);
+    let default_b = gymnasium(&args);
+    assert!(default_a.status.success(), "{}", stderr(&default_a));
+    assert_eq!(stdout(&default_a), stdout(&default_b));
+
+    let mut rendered_modes = Vec::new();
+    for mode in ["auto", "half-block", "braille", "ascii"] {
+        let mode_args = [
+            "view",
+            "rs/classic_control/cart_pole",
+            "--render",
+            "rgb",
+            "--width",
+            "60",
+            "--height",
+            "14",
+            "--seed",
+            "8",
+            "--pixels",
+            mode,
+            "--color",
+            "truecolor",
+        ];
+        let first = gymnasium(&mode_args);
+        let second = gymnasium(&mode_args);
+        assert!(first.status.success(), "{mode}: {}", stderr(&first));
+        assert!(second.status.success(), "{mode}: {}", stderr(&second));
+        assert_eq!(
+            stdout(&first),
+            stdout(&second),
+            "{mode} must be deterministic"
+        );
+        rendered_modes.push((mode, stdout(&first)));
+    }
+    // Auto uses half-block when color is available. The other encoders produce distinct cells.
+    assert_eq!(rendered_modes[0].1, rendered_modes[1].1);
+    assert_ne!(rendered_modes[1].1, rendered_modes[2].1);
+    assert_ne!(rendered_modes[2].1, rendered_modes[3].1);
+
+    let ascii = gymnasium(&[
+        "view",
+        "rs/classic_control/cart_pole",
+        "--render",
+        "rgb",
+        "--width",
+        "60",
+        "--height",
+        "14",
+        "--seed",
+        "8",
+        "--pixels",
+        "ascii",
+        "--color",
+        "mono",
+    ]);
+    assert!(ascii.status.success(), "{}", stderr(&ascii));
+    let ramp = " .:-=+*#%@";
+    for line in stdout(&ascii).lines().filter(|line| line.starts_with('│')) {
+        for cell_content in line.trim_matches('│').split("││") {
+            assert!(
+                cell_content
+                    .chars()
+                    .all(|character| ramp.contains(character)),
+                "unexpected character in ASCII tile: {cell_content:?}"
+            );
+        }
+    }
+}
+
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+fn any_explicit_presentation_flag_selects_picture_tiles() {
+    let base = [
+        "view",
+        "rs/classic_control/cart_pole",
+        "--count",
+        "1",
+        "--width",
+        "40",
+        "--height",
+        "12",
+        "--seed",
+        "3",
+    ];
+    let run = |extra: &[&str]| {
+        let mut args = base.to_vec();
+        args.extend_from_slice(extra);
+        let output = gymnasium(&args);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        stdout(&output)
+    };
+    let text = run(&[]);
+    // Explicit auto values still opt into picture tiles, like any other value.
+    for extra in [
+        &["--pixels", "auto"][..],
+        &["--color", "auto"],
+        &["--color", "mono"],
+    ] {
+        assert_ne!(run(extra), text, "{extra:?}");
+    }
+    assert_eq!(run(&["--pixels", "auto"]), run(&["--color", "auto"]));
+}
+
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui"))]
+fn rgb_render_mode_is_deterministic_for_headless_view() {
+    let args = [
+        "view",
+        "rs/classic_control/cart_pole",
+        "--render",
+        "rgb",
+        "--pixels",
+        "ascii",
+        "--color",
+        "mono",
+        "--width",
+        "60",
+        "--height",
+        "14",
+        "--seed",
+        "8",
+    ];
+    let first = gymnasium(&args);
+    let second = gymnasium(&args);
+    let scene = gymnasium(&[
+        "view",
+        "rs/classic_control/cart_pole",
+        "--pixels",
+        "ascii",
+        "--color",
+        "mono",
+        "--width",
+        "60",
+        "--height",
+        "14",
+        "--seed",
+        "8",
+    ]);
+    assert!(first.status.success(), "{}", stderr(&first));
+    assert!(scene.status.success(), "{}", stderr(&scene));
+    assert_eq!(stdout(&first), stdout(&second));
+    assert_ne!(stdout(&first), stdout(&scene));
+}
+
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui"))]
 fn vector_view_requires_interactive_mode_before_environment_construction() {
     let output = gymnasium(&[
         "view",
@@ -224,7 +415,11 @@ fn resident_view_draws_new_discrete_twins() {
 
 /// Without the feature, `--resident` says what to rebuild instead of pretending.
 #[test]
-#[cfg(all(feature = "envs", feature = "ratatui", not(feature = "cubecl-wgpu")))]
+#[cfg(all(
+    feature = "envs",
+    feature = "ratatui",
+    not(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))
+))]
 fn resident_view_without_the_feature_names_the_missing_feature() {
     let output = gymnasium(&["view", "rs/classic_control/cart_pole", "--resident"]);
     assert!(!output.status.success());
@@ -233,6 +428,130 @@ fn resident_view_without_the_feature_names_the_missing_feature() {
         "stderr: {}",
         stderr(&output)
     );
+}
+
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui", not(feature = "cubecl-cpu")))]
+fn resident_cpu_runtime_without_feature_names_cubecl_cpu() {
+    let output = gymnasium(&[
+        "view",
+        "rs/classic_control/cart_pole",
+        "--resident",
+        "--runtime",
+        "cpu",
+    ]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("cubecl-cpu"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
+#[cfg(all(
+    feature = "envs",
+    feature = "ratatui",
+    feature = "cubecl-cpu",
+    not(feature = "cubecl-wgpu")
+))]
+fn resident_wgpu_runtime_without_feature_names_cubecl_wgpu() {
+    let output = gymnasium(&[
+        "view",
+        "rs/classic_control/cart_pole",
+        "--resident",
+        "--runtime",
+        "wgpu",
+    ]);
+    assert!(!output.status.success());
+    assert!(
+        stderr(&output).contains("cubecl-wgpu"),
+        "stderr: {}",
+        stderr(&output)
+    );
+}
+
+#[test]
+#[cfg(all(feature = "envs", feature = "ratatui", feature = "cubecl-cpu"))]
+fn headless_cpu_resident_view_covers_pixel_and_scene_rows() {
+    for (id, render) in [
+        ("rs/classic_control/cart_pole", "scene"),
+        ("rs/classic_control/acrobot", "rgb"),
+    ] {
+        let output = gymnasium(&[
+            "view",
+            id,
+            "--resident",
+            "--runtime",
+            "cpu",
+            "--render",
+            render,
+            "--pixels",
+            "ascii",
+            "--color",
+            "mono",
+            "--count",
+            "1",
+            "--width",
+            "60",
+            "--height",
+            "14",
+            "--seed",
+            "5",
+        ]);
+        assert!(output.status.success(), "{id}: stderr: {}", stderr(&output));
+        assert!(stdout(&output).contains(id));
+    }
+
+    // Flappy shows its pixel frame unless scenes are requested explicitly.
+    let flappy = |render: &[&str]| {
+        let mut args = vec![
+            "view",
+            "rs/classic_control/flappy",
+            "--resident",
+            "--runtime",
+            "cpu",
+            "--count",
+            "1",
+            "--width",
+            "60",
+            "--height",
+            "14",
+            "--seed",
+            "5",
+        ];
+        args.extend_from_slice(render);
+        let output = gymnasium(&args);
+        assert!(output.status.success(), "stderr: {}", stderr(&output));
+        stdout(&output)
+    };
+    let frame = flappy(&[]);
+    assert_eq!(flappy(&["--render", "rgb"]), frame);
+    assert_ne!(flappy(&["--render", "scene"]), frame);
+}
+
+#[test]
+#[cfg(all(
+    feature = "envs",
+    feature = "ratatui",
+    feature = "cubecl-wgpu",
+    feature = "cubecl-cpu"
+))]
+fn resident_runtime_explicit_cpu_is_available_in_dual_runtime_build() {
+    let output = gymnasium(&[
+        "view",
+        "rs/classic_control/cart_pole",
+        "--resident",
+        "--runtime",
+        "cpu",
+        "--count",
+        "1",
+        "--width",
+        "40",
+        "--height",
+        "12",
+    ]);
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
 }
 
 /// `--vec` and `--resident` are refused together rather than one silently winning.

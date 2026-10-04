@@ -100,6 +100,26 @@ fn assert_render_output(output: RenderOutput, mode: &RenderMode, context: &str) 
                 "{context}: scene aspect ratio"
             );
         }
+        RenderMode::Image => {
+            let RenderOutput::RgbArray {
+                data,
+                width,
+                height,
+            } = output
+            else {
+                panic!("{context}: expected RGB output")
+            };
+            assert!(width > 0 && height > 0, "{context}: empty image dimensions");
+            assert_eq!(data.len(), width * height * 3, "{context}: RGB byte count");
+            assert!(
+                data.chunks_exact(3).any(|pixel| pixel != [0, 0, 0]),
+                "{context}: blank image"
+            );
+            assert!(
+                data.chunks_exact(3).any(|pixel| pixel == [0, 0, 0]),
+                "{context}: missing black background"
+            );
+        }
         other => panic!("{context}: unsupported declared render mode {other}"),
     }
 }
@@ -789,7 +809,7 @@ fn every_catalog_descriptor_advertises_generic_host_capabilities() {
                 .is_supported()
         );
         assert!(capabilities.render_mode(&RenderMode::Scene).is_supported());
-        assert!(!capabilities.render_mode(&RenderMode::Image).is_supported());
+        assert!(capabilities.render_mode(&RenderMode::Image).is_supported());
 
         assert_eq!(capabilities.execution_scalar(), NativeCapability::Supported);
         assert_eq!(capabilities.execution_vector(), NativeCapability::Supported);

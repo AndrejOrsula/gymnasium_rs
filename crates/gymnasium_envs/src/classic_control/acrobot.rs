@@ -296,6 +296,10 @@ impl Env for AcrobotEnv {
         render_frame(
             &self.cfg.render_mode,
             "Acrobot",
+            super::RenderSize::Fixed {
+                width: 500,
+                height: 500,
+            },
             || self.render_text(),
             || {
                 let state = self.state.ok_or_else(|| {

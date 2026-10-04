@@ -182,12 +182,29 @@ pub(crate) enum Command {
         /// Frames per second used when an environment reports no native cadence.
         #[arg(long, default_value = "20")]
         fallback_fps: NonZeroU32,
-        /// View the GPU-resident twin of the environment instead of the host one.
+        /// View the CubeCL-resident twin of the environment instead of the host one.
         ///
-        /// Requires a build with the `cubecl-wgpu` feature and a working WGPU device. Each tile
-        /// is one device lane: a rendered frame for the pixel row, a vector scene for the rest.
+        /// Requires `cubecl-wgpu` or `cubecl-cpu`; `--runtime` selects the backend. Each tile is
+        /// one resident lane: Flappy's pixel frame, or a scene for the other environments.
         #[arg(long)]
         resident: bool,
+        /// Render native environments as vector scenes or RGB frames.
+        ///
+        /// When unset, host views show scenes and resident Flappy shows its pixel frame. A headless
+        /// host view without `--render`, `--pixels` or `--color` prints the environments' text
+        /// preview; any of them renders picture tiles. Headless resident views always render
+        /// pictures.
+        #[arg(long, value_enum)]
+        render: Option<ViewRender>,
+        /// Pixel encoding for RGB frames and rasterized scenes; auto when unset.
+        #[arg(long, value_enum)]
+        pixels: Option<ViewPixels>,
+        /// Terminal color representation for rendered views; auto when unset.
+        #[arg(long, value_enum)]
+        color: Option<ViewColor>,
+        /// Resident execution runtime; auto prefers WGPU when compiled, else CPU.
+        #[arg(long, value_enum, default_value_t = ViewRuntime::Auto)]
+        runtime: ViewRuntime,
         /// Environment parameter override, repeatable: `--param NAME=VALUE`.
         ///
         /// Applied before the environment is constructed, which is the only point at which a
@@ -208,6 +225,40 @@ pub(crate) enum Command {
         #[arg(long)]
         all: bool,
     },
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub(crate) enum ViewRender {
+    #[default]
+    Scene,
+    Rgb,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub(crate) enum ViewPixels {
+    #[default]
+    Auto,
+    HalfBlock,
+    Braille,
+    Ascii,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub(crate) enum ViewColor {
+    #[default]
+    Auto,
+    Truecolor,
+    Indexed,
+    Ansi16,
+    Mono,
+}
+
+#[derive(Clone, Copy, Debug, Default, Eq, PartialEq, ValueEnum)]
+pub(crate) enum ViewRuntime {
+    #[default]
+    Auto,
+    Wgpu,
+    Cpu,
 }
 
 impl Command {

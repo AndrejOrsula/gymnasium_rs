@@ -6,13 +6,31 @@
 
 use std::{fmt::Display, num::NonZeroU32, time::Duration};
 
+use crate::args::{ViewColor, ViewPixels};
 use gymnasium::RenderOutput;
-use gymnasium_tui::{TileVisual, TileVisualError};
+use gymnasium_tui::{ColorMode, PixelMode, TileVisual, TileVisualError};
 
 use crate::{CliError, CliResult, cleanup};
 
 #[cfg(test)]
 pub(super) const DEFAULT_FALLBACK_FPS: NonZeroU32 = NonZeroU32::new(20).unwrap();
+
+#[derive(Clone)]
+pub(super) struct Presentation {
+    pub render: gymnasium::RenderMode,
+    pub pixels: PixelMode,
+    pub color: ColorMode,
+}
+
+impl Default for Presentation {
+    fn default() -> Self {
+        Self {
+            render: gymnasium::RenderMode::Scene,
+            pixels: PixelMode::Auto,
+            color: ColorMode::TrueColor,
+        }
+    }
+}
 
 pub(super) fn tile_seed(base_seed: u64, index: usize) -> CliResult<u64> {
     let index = u64::try_from(index)
@@ -28,18 +46,12 @@ pub(super) fn visual_for(env: &mut gymnasium::envs::AnyNativeFamilyEnv) -> CliRe
     visual_from_output(env.render()?, "scalar environment")
 }
 
-/// Lowers one scene-mode render result through the TUI's tile intake.
+/// Lowers one typed render result through the TUI's tile intake.
 ///
-/// The live views request scene rendering, so an RGB frame is refused here even
-/// though a tile could draw it: it would mean the environment ignored the mode.
+/// Scene and RGB frame outputs both become tile visuals; the selected pixel
+/// mode controls how any RGB frame appears in the terminal.
 pub(super) fn visual_from_output(output: RenderOutput, context: &str) -> CliResult<TileVisual> {
     match TileVisual::from_render_output(output) {
-        Ok(TileVisual::Frame(frame)) => {
-            let (width, height, _) = frame.rgb_shape().unwrap_or_default();
-            Err(CliError::unsupported(format!(
-                "{context} returned an unsupported {width}x{height} RGB frame"
-            )))
-        }
         Ok(visual) => Ok(visual),
         Err(TileVisualError::NoOutput) => Err(CliError::unsupported(format!(
             "{context} returned no visual output"
@@ -50,6 +62,28 @@ pub(super) fn visual_from_output(output: RenderOutput, context: &str) -> CliResu
         Err(_) => Err(CliError::unsupported(format!(
             "{context} returned a future unsupported render output"
         ))),
+    }
+}
+
+pub(super) const fn pixel_mode(value: Option<ViewPixels>) -> PixelMode {
+    let Some(value) = value else {
+        return PixelMode::Auto;
+    };
+    match value {
+        ViewPixels::Auto => PixelMode::Auto,
+        ViewPixels::HalfBlock => PixelMode::HalfBlock,
+        ViewPixels::Braille => PixelMode::Braille,
+        ViewPixels::Ascii => PixelMode::Ascii,
+    }
+}
+
+pub(super) fn color_mode(value: Option<ViewColor>, interactive: bool) -> ColorMode {
+    match value.unwrap_or_default() {
+        ViewColor::Auto if interactive => ColorMode::detect(),
+        ViewColor::Auto | ViewColor::Truecolor => ColorMode::TrueColor,
+        ViewColor::Indexed => ColorMode::Indexed,
+        ViewColor::Ansi16 => ColorMode::Ansi16,
+        ViewColor::Mono => ColorMode::Monochrome,
     }
 }
 
@@ -114,7 +148,7 @@ pub(super) fn render_interval(fps: Option<u32>, fallback_fps: NonZeroU32) -> Dur
 
 #[cfg(test)]
 mod tests {
-    use gymnasium_tui::runner::TerminalApp;
+    use gymnasium_tui::{ColorMode, PixelMode, runner::TerminalApp};
 
     use super::*;
     use crate::view::{scalar::ScalarLiveApp, vector::VectorLiveApp};
@@ -244,6 +278,40 @@ mod tests {
             text.chars()
                 .all(|character| character == '\n' || !character.is_control()),
             "text render output contains a terminal control: {text:?}"
+        );
+    }
+
+    #[test]
+    fn view_presentation_maps_cli_modes_for_headless_and_interactive() {
+        assert_eq!(pixel_mode(None), PixelMode::Auto);
+        assert_eq!(pixel_mode(Some(ViewPixels::Auto)), PixelMode::Auto);
+        assert_eq!(
+            pixel_mode(Some(ViewPixels::HalfBlock)),
+            PixelMode::HalfBlock
+        );
+        assert_eq!(pixel_mode(Some(ViewPixels::Braille)), PixelMode::Braille);
+        assert_eq!(pixel_mode(Some(ViewPixels::Ascii)), PixelMode::Ascii);
+        assert_eq!(color_mode(None, false), ColorMode::TrueColor);
+        assert_eq!(
+            color_mode(Some(ViewColor::Auto), false),
+            ColorMode::TrueColor
+        );
+        assert_eq!(color_mode(Some(ViewColor::Auto), true), ColorMode::detect());
+        assert_eq!(
+            color_mode(Some(ViewColor::Truecolor), false),
+            ColorMode::TrueColor
+        );
+        assert_eq!(
+            color_mode(Some(ViewColor::Indexed), false),
+            ColorMode::Indexed
+        );
+        assert_eq!(
+            color_mode(Some(ViewColor::Ansi16), false),
+            ColorMode::Ansi16
+        );
+        assert_eq!(
+            color_mode(Some(ViewColor::Mono), false),
+            ColorMode::Monochrome
         );
     }
 }

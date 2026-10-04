@@ -344,6 +344,10 @@ impl Env for MountainCarContinuousEnv {
         render_frame(
             &self.cfg.render_mode,
             "MountainCarContinuous",
+            super::RenderSize::Fixed {
+                width: 600,
+                height: 400,
+            },
             || self.render_text(),
             || {
                 let state = self.state.ok_or_else(|| {

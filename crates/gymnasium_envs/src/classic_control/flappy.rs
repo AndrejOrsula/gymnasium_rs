@@ -324,6 +324,7 @@ impl Env for FlappyEnv {
         render_frame(
             &self.cfg.render_mode,
             "Flappy",
+            super::RenderSize::AspectAtHeight { height: 400 },
             || self.render_text(),
             || {
                 let state = self.state.ok_or_else(|| {

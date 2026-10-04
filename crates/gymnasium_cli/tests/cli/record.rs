@@ -85,6 +85,32 @@ fn record_writes_jsonl_dataset() {
 }
 
 #[test]
+#[cfg(all(feature = "dataset", feature = "envs"))]
+fn record_accepts_rgb_array_without_changing_jsonl_or_text_output() {
+    let path = temp_path("gymnasium-record-rgb", "jsonl");
+    let output = gymnasium(&[
+        "record",
+        "rs/classic_control/cart_pole",
+        path.to_str().unwrap(),
+        "--steps",
+        "1",
+        "--render-mode",
+        "rgb_array",
+    ]);
+
+    assert!(output.status.success(), "stderr: {}", stderr(&output));
+    let text = stdout(&output);
+    assert!(text.contains("reset: shape=[4]"), "stdout: {text}");
+    assert!(text.contains("step=1 reward="), "stdout: {text}");
+    assert!(text.contains("recorded:"), "stdout: {text}");
+    let contents = std::fs::read_to_string(&path).unwrap();
+    assert!(contents.contains("\"type\":\"metadata\""));
+    assert!(contents.contains("\"type\":\"episode\""));
+    assert!(contents.contains("gymnasium_cli_rollout"));
+    std::fs::remove_file(path).unwrap();
+}
+
+#[test]
 #[cfg(all(feature = "dataset", unix))]
 fn record_output_escapes_path_controls() {
     let path = temp_path("gymnasium-record-\u{1b}\n", "jsonl");
@@ -190,7 +216,7 @@ fn record_uses_bounded_streaming_and_does_not_publish_on_active_limit() {
 
 #[test]
 #[cfg(all(feature = "envs", feature = "dataset"))]
-fn record_invalid_render_mode_fails_before_writer_or_stdout() {
+fn record_undeclared_render_mode_fails_before_writer_or_stdout() {
     let path = temp_path("gymnasium-invalid-render", "jsonl");
     let output = gymnasium(&[
         "record",
@@ -199,7 +225,7 @@ fn record_invalid_render_mode_fails_before_writer_or_stdout() {
         "--steps",
         "1",
         "--render-mode",
-        "rgb_array",
+        "holographic",
     ]);
 
     assert!(!output.status.success(), "stdout: {}", stdout(&output));

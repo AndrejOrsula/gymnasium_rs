@@ -1,3 +1,4 @@
+use super::raster;
 use crate::{GymnasiumError, Result};
 use std::{any::Any, fmt, fmt::Display, str::FromStr};
 
@@ -350,6 +351,35 @@ pub enum Primitive {
 pub struct Scene {
     pub primitives: Vec<Primitive>,
     pub aspect_ratio: f32,
+}
+
+impl Scene {
+    /// Rasterize this scene into packed RGB bytes, with row zero at the top.
+    ///
+    /// The normalized scene coordinates use `[-1, 1]` with +y up. The scene is
+    /// mapped without distortion into the largest centered rectangle matching
+    /// `aspect_ratio`; pixels outside it use `background`. Invalid aspect ratios
+    /// fall back to 1.0. Primitive dimensions (line width, circle radius, and
+    /// rectangle dimensions) use normalized scene units. Polygons fill by the
+    /// even-odd rule and their outline is stroked half a pixel wide, as in the
+    /// terminal scene widget. Primitives are drawn back-to-front with
+    /// straight-alpha source-over compositing; transparent, non-finite or
+    /// non-positive-size primitives are skipped. Sampling uses pixel centers
+    /// and does not apply antialiasing.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`GymnasiumError::ValueError`] if either dimension is zero, the
+    /// packed RGB buffer size overflows `usize`, or that buffer cannot be
+    /// allocated.
+    pub fn rasterize(
+        &self,
+        width: usize,
+        height: usize,
+        background: [u8; 3],
+    ) -> Result<RenderFrame> {
+        raster::rasterize(self, width, height, background)
+    }
 }
 
 #[cfg(test)]

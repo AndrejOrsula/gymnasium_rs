@@ -11,7 +11,12 @@ use ratatui_core::{
 };
 use ratatui_widgets::{block::Block, borders::Borders, paragraph::Paragraph};
 
-use crate::{FrameWidget, SceneWidget, rendering::clear_area};
+#[cfg(feature = "graphics")]
+use crate::GraphicsFrameState;
+use crate::{
+    ColorMode, FrameWidget, ImageView, ImageWidget, PixelMode, SceneMarker, SceneOptions,
+    SceneWidget, rendering::clear_area,
+};
 
 /// Borrowed content rendered inside an [`EnvTile`].
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -23,6 +28,14 @@ pub enum TileContent<'a> {
     Scene(&'a Scene),
     /// A packed RGB render frame.
     Frame(&'a RenderFrame),
+    /// A validated packed RGB8 or Gray8 image.
+    Image(ImageView<'a>),
+    /// An image protocol state drawn over the portable image fallback.
+    #[cfg(feature = "graphics")]
+    GraphicsImage {
+        image: ImageView<'a>,
+        state: &'a GraphicsFrameState,
+    },
 }
 
 impl TileContent<'_> {
@@ -33,6 +46,11 @@ impl TileContent<'_> {
             Self::Frame(frame) => FrameWidget::try_new(frame)
                 .ok()
                 .map(|widget| widget.aspect_ratio()),
+            Self::Image(image) => Some(image.dimensions().0 as f32 / image.dimensions().1 as f32),
+            #[cfg(feature = "graphics")]
+            Self::GraphicsImage { image, .. } => {
+                Some(image.dimensions().0 as f32 / image.dimensions().1 as f32)
+            }
         }
     }
 }
@@ -92,6 +110,8 @@ pub struct EnvTile<'a> {
     content: TileContent<'a>,
     focused: bool,
     status: Option<TileStatus>,
+    pixel_mode: PixelMode,
+    color_mode: ColorMode,
 }
 
 impl<'a> EnvTile<'a> {
@@ -103,6 +123,8 @@ impl<'a> EnvTile<'a> {
             content,
             focused: false,
             status: None,
+            pixel_mode: PixelMode::Auto,
+            color_mode: ColorMode::TrueColor,
         }
     }
 
@@ -122,6 +144,44 @@ impl<'a> EnvTile<'a> {
     #[must_use]
     pub const fn frame(title: &'a str, frame: &'a RenderFrame) -> Self {
         Self::new(title, TileContent::Frame(frame))
+    }
+
+    /// Creates an image tile from a validated RGB8 or Gray8 view.
+    #[must_use]
+    pub const fn image(title: &'a str, image: ImageView<'a>) -> Self {
+        Self::new(title, TileContent::Image(image))
+    }
+
+    /// Selects how this tile turns pictures into terminal cells.
+    ///
+    /// Images and frames use the [`ImageWidget`] mode directly. Scenes map
+    /// `HalfBlock` and `Braille` to the matching [`crate::SceneMarker`],
+    /// rasterize to an image for `Ascii`, and keep their Braille default for
+    /// `Auto`.
+    #[must_use]
+    pub const fn pixel_mode(mut self, mode: PixelMode) -> Self {
+        self.pixel_mode = mode;
+        self
+    }
+
+    /// Selects the terminal color representation for scene, frame and image
+    /// content.
+    #[must_use]
+    pub const fn color_mode(mut self, mode: ColorMode) -> Self {
+        self.color_mode = mode;
+        self
+    }
+
+    /// Creates an image tile with optional terminal-protocol output and a
+    /// portable image fallback for errors or inactive workers.
+    #[cfg(feature = "graphics")]
+    #[must_use]
+    pub const fn graphics_image(
+        title: &'a str,
+        image: ImageView<'a>,
+        state: &'a GraphicsFrameState,
+    ) -> Self {
+        Self::new(title, TileContent::GraphicsImage { image, state })
     }
 
     /// Sets the tile's intrinsic focus state.
@@ -170,6 +230,17 @@ impl<'a> EnvTile<'a> {
     }
 
     pub(crate) fn render_with_focus(&self, area: Rect, buf: &mut Buffer, focused: bool) {
+        self.render_with_image_options(area, buf, focused, None, None);
+    }
+
+    pub(crate) fn render_with_image_options(
+        &self,
+        area: Rect,
+        buf: &mut Buffer,
+        focused: bool,
+        pixel_mode: Option<PixelMode>,
+        color_mode: Option<ColorMode>,
+    ) {
         let area = area.intersection(*buf.area());
         if area.is_empty() {
             return;
@@ -190,14 +261,38 @@ impl<'a> EnvTile<'a> {
             .borders(Borders::ALL)
             .border_style(focus_style);
         let (content_area, status_area) = split_inner(block.inner(area), self.status.is_some());
+        let pixel_mode = pixel_mode.unwrap_or(self.pixel_mode);
+        let colors = color_mode.unwrap_or(self.color_mode);
         (&block).render(area, buf);
 
         match self.content {
             TileContent::Text(text) => Paragraph::new(text).render(content_area, buf),
-            TileContent::Scene(scene) => SceneWidget::new(scene).render(content_area, buf),
+            TileContent::Scene(scene) => render_scene(scene, content_area, buf, pixel_mode, colors),
+            // Frames keep FrameWidget's stretch-to-fit sampling; the grid
+            // already sizes tiles by aspect ratio.
             TileContent::Frame(frame) => {
-                if let Ok(widget) = FrameWidget::try_new(frame) {
-                    (&widget).render(content_area, buf);
+                if let Ok(image) = ImageView::try_from_render_frame(frame) {
+                    ImageWidget::new(image)
+                        .pixel_mode(pixel_mode)
+                        .color_mode(colors)
+                        .preserve_aspect(false)
+                        .render(content_area, buf);
+                }
+            }
+            TileContent::Image(image) => ImageWidget::new(image)
+                .pixel_mode(pixel_mode)
+                .color_mode(colors)
+                .render(content_area, buf),
+            // The portable image is drawn first so a failed or stopped
+            // protocol worker still leaves a picture in the tile.
+            #[cfg(feature = "graphics")]
+            TileContent::GraphicsImage { image, state } => {
+                ImageWidget::new(image)
+                    .pixel_mode(pixel_mode)
+                    .color_mode(colors)
+                    .render(content_area, buf);
+                if state.is_active() && state.last_error().is_none() {
+                    state.render(content_area, buf);
                 }
             }
         }
@@ -208,6 +303,45 @@ impl<'a> EnvTile<'a> {
                 .render(status_area, buf);
         }
     }
+}
+
+fn render_scene(
+    scene: &Scene,
+    area: Rect,
+    buf: &mut Buffer,
+    pixel_mode: PixelMode,
+    colors: ColorMode,
+) {
+    let marker = match pixel_mode {
+        PixelMode::HalfBlock => SceneMarker::HalfBlock,
+        PixelMode::Ascii => {
+            // A terminal cell is about twice as tall as it is wide, so two
+            // raster rows per cell keep the scene's aspect ratio square.
+            let options = SceneOptions::default();
+            let raster = scene.rasterize(
+                usize::from(area.width),
+                usize::from(area.height).saturating_mul(2),
+                options.background,
+            );
+            if let Some(image) = raster
+                .as_ref()
+                .ok()
+                .and_then(|frame| ImageView::try_from_render_frame(frame).ok())
+            {
+                ImageWidget::new(image)
+                    .pixel_mode(PixelMode::Ascii)
+                    .color_mode(colors)
+                    .preserve_aspect(false)
+                    .render(area, buf);
+            }
+            return;
+        }
+        _ => SceneMarker::Braille,
+    };
+    SceneWidget::new(scene)
+        .marker(marker)
+        .color_mode(colors)
+        .render(area, buf);
 }
 
 pub(crate) fn tile_content_area(area: Rect, has_status: bool) -> Rect {
@@ -368,6 +502,138 @@ mod tests {
         assert_eq!(buffer[(5, 7)].bg, Color::Rgb(0, 0, 255));
         assert_eq!(buffer[(6, 7)].fg, Color::Rgb(0, 255, 0));
         assert_eq!(buffer[(6, 7)].bg, Color::Rgb(255, 255, 255));
+    }
+
+    #[test]
+    fn tile_renders_grayscale_image_with_configured_pixel_and_color_modes() {
+        let image = ImageView::gray8(&[0, 255], 2, 1).unwrap();
+        let tile = EnvTile::image("gray", image)
+            .pixel_mode(PixelMode::Ascii)
+            .color_mode(ColorMode::Monochrome);
+        let area = Rect::new(0, 0, 8, 4);
+        let mut buffer = Buffer::empty(area);
+
+        tile.render(area, &mut buffer);
+
+        assert!(glyphs(&buffer).contains(" @"));
+        assert!(buffer.content().iter().all(|cell| cell.fg == Color::Reset));
+    }
+
+    #[cfg(feature = "graphics")]
+    #[test]
+    fn graphics_tile_keeps_portable_pixels_when_protocol_session_closes() {
+        use ratatui_image::picker::Picker;
+
+        let frame = RenderFrame::rgb_array(vec![255, 10, 20], 1, 1).unwrap();
+        let session = crate::graphics::GraphicsSession::new(Picker::halfblocks());
+        let state = session.context().frame_state(&frame).unwrap();
+        drop(session);
+        let image = ImageView::try_from_render_frame(&frame).unwrap();
+        let tile = EnvTile::graphics_image("protocol", image, &state)
+            .pixel_mode(PixelMode::HalfBlock)
+            .color_mode(ColorMode::TrueColor);
+        let area = Rect::new(0, 0, 5, 3);
+        let mut buffer = Buffer::empty(area);
+
+        tile.render(area, &mut buffer);
+
+        assert_eq!(buffer[(2, 1)].symbol(), "▀");
+        assert_eq!(buffer[(2, 1)].fg, Color::Rgb(255, 10, 20));
+        assert_eq!(buffer[(2, 1)].bg, Color::Rgb(255, 10, 20));
+    }
+
+    #[test]
+    fn tile_pixel_modes_switch_frame_and_scene_rendering() {
+        let frame = RenderFrame::rgb_array(vec![255; 2 * 4 * 3], 2, 4).unwrap();
+        let area = Rect::new(0, 0, 6, 4);
+        let mut buffer = Buffer::empty(area);
+        EnvTile::frame("frame", &frame)
+            .pixel_mode(PixelMode::Braille)
+            .render(area, &mut buffer);
+        assert!(glyphs(&buffer).contains('⣿'));
+
+        let scene = Scene {
+            primitives: vec![Primitive::Rect {
+                x: 0.0,
+                y: 0.0,
+                width: 2.0,
+                height: 2.0,
+                color: [255, 255, 255, 255],
+            }],
+            aspect_ratio: 1.0,
+        };
+        let area = Rect::new(0, 0, 10, 6);
+        let mut buffer = Buffer::empty(area);
+        let tiles = [EnvTile::scene("scene", &scene)];
+        crate::EnvGrid::new(&tiles)
+            .pixel_mode(PixelMode::Ascii)
+            .color_mode(ColorMode::Monochrome)
+            .render(area, &mut buffer);
+        assert!(glyphs(&buffer).contains('@'));
+        assert!(buffer.content().iter().all(|cell| cell.fg == Color::Reset));
+    }
+
+    #[test]
+    fn ascii_scenes_keep_one_pixel_horizontal_lines() {
+        // A hairline covers one rasterized row; ASCII cells span two rows, so
+        // either row must show, whichever of them the line lands on.
+        for y in [-0.05, 0.0, 0.05, 0.1, 0.15] {
+            let scene = Scene {
+                primitives: vec![Primitive::Line {
+                    x1: -1.0,
+                    y1: y,
+                    x2: 1.0,
+                    y2: y,
+                    width: 0.01,
+                    color: [255, 255, 255, 255],
+                }],
+                aspect_ratio: 2.0,
+            };
+            let area = Rect::new(0, 0, 40, 10);
+            let mut buffer = Buffer::empty(area);
+            EnvTile::scene("scene", &scene)
+                .pixel_mode(PixelMode::Ascii)
+                .render(area, &mut buffer);
+            assert!(
+                glyphs(&buffer)
+                    .chars()
+                    .any(|glyph| ".:-=+*#%@".contains(glyph)),
+                "y={y}: {}",
+                glyphs(&buffer)
+            );
+        }
+    }
+
+    #[test]
+    fn monochrome_half_block_scenes_merge_overlapping_coverage() {
+        let scene = Scene {
+            primitives: vec![
+                Primitive::Rect {
+                    x: 0.0,
+                    y: 0.0,
+                    width: 2.0,
+                    height: 2.0,
+                    color: [255, 255, 255, 255],
+                },
+                // One half-block row: the top half of the first cell row.
+                Primitive::Rect {
+                    x: 0.0,
+                    y: 0.875,
+                    width: 2.0,
+                    height: 0.25,
+                    color: [255, 0, 0, 255],
+                },
+            ],
+            aspect_ratio: 1.0,
+        };
+        let area = Rect::new(0, 0, 8, 4);
+        let mut buffer = Buffer::empty(area);
+        crate::SceneWidget::new(&scene)
+            .marker(crate::SceneMarker::HalfBlock)
+            .color_mode(ColorMode::Monochrome)
+            .render(area, &mut buffer);
+        // The later rect covers only the top half; the full rect beneath stays lit.
+        assert!(buffer.content().iter().all(|cell| cell.symbol() == "█"));
     }
 
     #[test]

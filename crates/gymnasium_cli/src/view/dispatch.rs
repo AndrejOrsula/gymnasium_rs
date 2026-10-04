@@ -7,7 +7,7 @@
 use std::{num::NonZeroU32, time::Duration};
 
 use gymnasium_tui::{
-    HeadlessTextTile, render_text_grid,
+    EnvTile, HeadlessTextTile, render_text_grid,
     rendering::{Buffer, Rect},
     runner::{
         RunnerConfig, RunnerMode, RunnerState, TerminalApp, run_stdout, validate_stdout_terminal,
@@ -16,6 +16,7 @@ use gymnasium_tui::{
 
 use super::ViewState;
 use super::scalar::ScalarLiveApp;
+use super::support::{Presentation, color_mode, pixel_mode};
 use super::vector::VectorLiveApp;
 use crate::{
     CliError, CliResult,
@@ -38,28 +39,45 @@ impl LiveViewApp {
         fallback_fps: NonZeroU32,
     ) -> CliResult<Self> {
         if vector {
-            VectorLiveApp::new(
+            VectorLiveApp::new_with_presentation(
                 catalog,
                 state.env_id.clone(),
                 state.count,
                 state.seed,
                 state.params.clone(),
                 fallback_fps,
+                Presentation {
+                    render: render_mode(state.render.unwrap_or_default()),
+                    pixels: pixel_mode(state.pixels),
+                    color: color_mode(state.color, true),
+                },
             )
             .map(Box::new)
             .map(Self::Vector)
         } else {
-            ScalarLiveApp::new(
+            ScalarLiveApp::new_with_presentation(
                 catalog.clone(),
                 state.env_id.clone(),
                 state.count,
                 state.seed,
                 state.params.clone(),
                 fallback_fps,
+                Presentation {
+                    render: render_mode(state.render.unwrap_or_default()),
+                    pixels: pixel_mode(state.pixels),
+                    color: color_mode(state.color, true),
+                },
             )
             .map(Box::new)
             .map(Self::Scalar)
         }
+    }
+}
+
+fn render_mode(mode: crate::args::ViewRender) -> gymnasium::RenderMode {
+    match mode {
+        crate::args::ViewRender::Scene => gymnasium::RenderMode::Scene,
+        crate::args::ViewRender::Rgb => gymnasium::RenderMode::Image,
     }
 }
 
@@ -129,6 +147,9 @@ pub(super) fn render_headless_view(
     width: u16,
     height: u16,
 ) -> CliResult<String> {
+    if state.render.is_some() || state.pixels.is_some() || state.color.is_some() {
+        return render_configured_headless_view(catalog, state, width, height);
+    }
     let preview = gymnasium::envs::NativeTextPreview::render(catalog, state.preview_config())?;
     // One pass over the frames produces both escaped fields; the previous form
     // walked the frame list three times and built two separate collections.
@@ -149,6 +170,60 @@ pub(super) fn render_headless_view(
         .map(|(frame, (title, text))| HeadlessTextTile::new(title, text).focused(frame.focused()))
         .collect::<Vec<_>>();
     Ok(render_text_grid(&tiles, width, height))
+}
+
+fn render_configured_headless_view(
+    catalog: &gymnasium::envs::NativeEnvCatalog,
+    state: &ViewState,
+    width: u16,
+    height: u16,
+) -> CliResult<String> {
+    let presentation = Presentation {
+        render: render_mode(state.render.unwrap_or_default()),
+        pixels: pixel_mode(state.pixels),
+        color: color_mode(state.color, false),
+    };
+    let mut titles = Vec::with_capacity(state.count);
+    let mut visuals = Vec::with_capacity(state.count);
+    for index in 0..state.count {
+        let seed = super::support::tile_seed(state.seed, index)?;
+        let env = catalog.make_family(
+            gymnasium::envs::NativeEnvConfig::new(&state.env_id)
+                .with_seed(seed)
+                .with_render_mode(presentation.render.clone())
+                .with_params_map(state.params.clone()),
+        )?;
+        // The rendered visual owns its data, so each environment closes before the next opens.
+        let visual = crate::cleanup::run_with_cleanup(
+            env,
+            |env| {
+                env.reset()?;
+                gymnasium_tui::TileVisual::from_render_output(env.render()?).map_err(|error| {
+                    CliError::unsupported(format!("headless view render failed: {error}"))
+                })
+            },
+            gymnasium::envs::AnyNativeFamilyEnv::close,
+        )?;
+        titles.push(crate::formatting::escape_terminal_text(&format!(
+            "{} #{index}",
+            state.env_id
+        )));
+        visuals.push(visual);
+    }
+    let tiles = titles
+        .iter()
+        .zip(&visuals)
+        .map(|(title, visual)| {
+            EnvTile::new(title, visual.content())
+                .focused(false)
+                .pixel_mode(presentation.pixels)
+                .color_mode(presentation.color)
+        })
+        .collect::<Vec<_>>();
+    let grid = gymnasium_tui::EnvGrid::new(&tiles).focused_index(Some(state.focus));
+    Ok(gymnasium_tui::headless::render_env_grid(
+        &grid, width, height,
+    ))
 }
 
 pub(super) fn run_interactive_view(
@@ -174,9 +249,9 @@ pub(super) fn run_interactive_view(
 /// The resident app is not a `LiveViewApp` variant: that enum's two variants are host models that
 /// share tile mutation and close semantics, and a resident environment has neither. Sharing the
 /// RUNNER is the part that matters, and that is what this does.
-#[cfg(feature = "cubecl-wgpu")]
-pub(super) fn run_resident_view(
-    app: &mut super::resident::ResidentLiveApp,
+#[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
+pub(super) fn run_resident_view<R: gymnasium::backend::CubeClBackend>(
+    app: &mut super::resident::ResidentLiveApp<R>,
     focus: usize,
 ) -> CliResult<()> {
     validate_stdout_terminal().map_err(|error| CliError::unsupported(error.to_string()))?;

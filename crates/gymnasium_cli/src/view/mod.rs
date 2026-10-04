@@ -29,7 +29,7 @@
 //! validated [`ViewState`] shared by headless and interactive dispatch.
 
 mod dispatch;
-#[cfg(feature = "cubecl-wgpu")]
+#[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
 mod resident;
 mod scalar;
 mod support;
@@ -39,6 +39,7 @@ use dispatch::{render_headless_view, run_interactive_view};
 
 use std::collections::BTreeMap;
 
+use crate::args::{ViewColor, ViewPixels, ViewRender, ViewRuntime};
 use gymnasium::InfoValue;
 
 use crate::{CliError, CliResult, native_env};
@@ -47,6 +48,14 @@ use crate::{CliError, CliResult, native_env};
 /// per tile, one cell per headless position), so an unbounded value would abort the process
 /// instead of reporting an error; no terminal shows more.
 const MAX_VIEW_EXTENT: usize = 1024;
+
+#[derive(Clone, Copy, Default)]
+struct ViewOptions {
+    render: Option<ViewRender>,
+    pixels: Option<ViewPixels>,
+    color: Option<ViewColor>,
+    runtime: ViewRuntime,
+}
 
 #[derive(Clone, Debug, PartialEq)]
 struct ViewState {
@@ -57,6 +66,10 @@ struct ViewState {
     /// Construction-time parameter overrides, already resolved against the environment's
     /// published schema, applied identically to every tile or lane.
     params: BTreeMap<String, InfoValue>,
+    render: Option<ViewRender>,
+    pixels: Option<ViewPixels>,
+    color: Option<ViewColor>,
+    runtime: ViewRuntime,
 }
 
 impl ViewState {
@@ -66,6 +79,7 @@ impl ViewState {
         focus: Option<usize>,
         seed: u64,
         params: BTreeMap<String, InfoValue>,
+        options: ViewOptions,
     ) -> CliResult<Self> {
         if count == 0 {
             return Err(CliError::unsupported(
@@ -91,6 +105,10 @@ impl ViewState {
             focus,
             seed,
             params,
+            render: options.render,
+            pixels: options.pixels,
+            color: options.color,
+            runtime: options.runtime,
         })
     }
 
@@ -101,6 +119,16 @@ impl ViewState {
             .with_seed(self.seed)
             .with_focus(Some(self.focus))
             .with_params_map(self.params.clone())
+    }
+
+    #[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
+    const fn options(&self) -> ViewOptions {
+        ViewOptions {
+            render: self.render,
+            pixels: self.pixels,
+            color: self.color,
+            runtime: self.runtime,
+        }
     }
 }
 
@@ -117,6 +145,10 @@ pub(super) fn view(request: crate::ViewRequest<'_>) -> CliResult<()> {
         fallback_fps,
         params,
         resident,
+        render,
+        pixels,
+        color,
+        runtime,
     } = request;
     if width == 0 || height == 0 {
         return Err(CliError::unsupported(
@@ -141,6 +173,9 @@ pub(super) fn view(request: crate::ViewRequest<'_>) -> CliResult<()> {
             "view --resident is already a fixed-width device environment; --vec does not apply",
         ));
     }
+    if !resident && runtime != ViewRuntime::Auto {
+        return Err(CliError::unsupported("view --runtime requires --resident"));
+    }
 
     let catalog = native_env::catalog()?;
     // A resident view resolves through discovery rather than through the registry: the
@@ -152,7 +187,19 @@ pub(super) fn view(request: crate::ViewRequest<'_>) -> CliResult<()> {
         native_env::canonical_env_id(&catalog, env_id)?
     };
     let param_overrides = native_env::resolve_overrides(&catalog, &canonical_id, params)?;
-    let state = ViewState::new(canonical_id, count, focus, seed, param_overrides)?;
+    let state = ViewState::new(
+        canonical_id,
+        count,
+        focus,
+        seed,
+        param_overrides,
+        ViewOptions {
+            render,
+            pixels,
+            color,
+            runtime,
+        },
+    )?;
 
     if resident {
         return view_resident(&state, interactive, width, height, fallback_fps);
@@ -171,8 +218,49 @@ pub(super) fn view(request: crate::ViewRequest<'_>) -> CliResult<()> {
 /// A parameter override is refused here rather than ignored: the resident construction door takes
 /// its own override map (the resident `Static` rule is stricter than the host one), and silently
 /// dropping a `--param` would show a world the operator did not ask for.
-#[cfg(feature = "cubecl-wgpu")]
+#[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
 fn view_resident(
+    state: &ViewState,
+    interactive: bool,
+    width: u16,
+    height: u16,
+    fallback_fps: std::num::NonZeroU32,
+) -> CliResult<()> {
+    let use_cpu = match state.runtime {
+        ViewRuntime::Auto => !cfg!(feature = "cubecl-wgpu"),
+        ViewRuntime::Cpu => true,
+        ViewRuntime::Wgpu => false,
+    };
+    if use_cpu {
+        #[cfg(feature = "cubecl-cpu")]
+        return view_resident_with_runtime::<cubecl::cpu::CpuRuntime>(
+            state,
+            interactive,
+            width,
+            height,
+            fallback_fps,
+        );
+        #[cfg(not(feature = "cubecl-cpu"))]
+        return Err(CliError::unsupported(
+            "view --runtime cpu requires rebuilding the CLI with the cubecl-cpu feature",
+        ));
+    }
+    #[cfg(feature = "cubecl-wgpu")]
+    return view_resident_with_runtime::<cubecl::wgpu::WgpuRuntime>(
+        state,
+        interactive,
+        width,
+        height,
+        fallback_fps,
+    );
+    #[cfg(not(feature = "cubecl-wgpu"))]
+    Err(CliError::unsupported(
+        "view --runtime wgpu requires rebuilding the CLI with the cubecl-wgpu feature",
+    ))
+}
+
+#[cfg(any(feature = "cubecl-wgpu", feature = "cubecl-cpu"))]
+fn view_resident_with_runtime<R: gymnasium::backend::CubeClBackend>(
     state: &ViewState,
     interactive: bool,
     width: u16,
@@ -186,25 +274,31 @@ fn view_resident(
         ));
     }
     if interactive {
-        let mut app =
-            resident::ResidentLiveApp::new(&state.env_id, state.count, state.seed, fallback_fps)?;
+        let mut app = resident::ResidentLiveApp::<R>::new(
+            &state.env_id,
+            state.count,
+            state.seed,
+            fallback_fps,
+            state.options(),
+        )?;
         return dispatch::run_resident_view(&mut app, state.focus);
     }
     out!(
         "{}",
-        resident::render_headless_resident_view(
+        resident::render_headless_resident_view::<R>(
             &state.env_id,
             state.count,
             state.focus,
             state.seed,
             width,
             height,
+            state.options(),
         )?
     );
     Ok(())
 }
 
-#[cfg(not(feature = "cubecl-wgpu"))]
+#[cfg(not(any(feature = "cubecl-wgpu", feature = "cubecl-cpu")))]
 fn view_resident(
     state: &ViewState,
     _interactive: bool,
@@ -212,8 +306,13 @@ fn view_resident(
     _height: u16,
     _fallback_fps: std::num::NonZeroU32,
 ) -> CliResult<()> {
+    let feature = match state.runtime {
+        ViewRuntime::Auto => "cubecl-wgpu or cubecl-cpu",
+        ViewRuntime::Wgpu => "cubecl-wgpu",
+        ViewRuntime::Cpu => "cubecl-cpu",
+    };
     Err(CliError::unsupported(format!(
-        "device-resident viewing of '{}' requires rebuilding the CLI with the cubecl-wgpu feature",
+        "device-resident viewing of '{}' requires rebuilding the CLI with {feature}",
         state.env_id
     )))
 }
@@ -230,13 +329,22 @@ mod tests {
             Some(2),
             7,
             BTreeMap::new(),
+            ViewOptions::default(),
         )
         .unwrap();
         assert_eq!(state.count, 3);
         assert_eq!(state.focus, 2);
 
         assert!(
-            ViewState::new("rs/classic_control/cart_pole", 0, None, 7, BTreeMap::new()).is_err()
+            ViewState::new(
+                "rs/classic_control/cart_pole",
+                0,
+                None,
+                7,
+                BTreeMap::new(),
+                ViewOptions::default()
+            )
+            .is_err()
         );
         assert!(
             ViewState::new(
@@ -244,7 +352,8 @@ mod tests {
                 MAX_VIEW_EXTENT,
                 None,
                 7,
-                BTreeMap::new()
+                BTreeMap::new(),
+                ViewOptions::default()
             )
             .is_ok()
         );
@@ -254,7 +363,8 @@ mod tests {
                 MAX_VIEW_EXTENT + 1,
                 None,
                 7,
-                BTreeMap::new()
+                BTreeMap::new(),
+                ViewOptions::default()
             )
             .is_err()
         );
@@ -264,7 +374,8 @@ mod tests {
                 3,
                 Some(3),
                 7,
-                BTreeMap::new()
+                BTreeMap::new(),
+                ViewOptions::default()
             )
             .is_err()
         );

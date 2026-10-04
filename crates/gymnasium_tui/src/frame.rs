@@ -1,8 +1,7 @@
 //! Portable rendering for packed RGB environment frames.
 
 use gymnasium::RenderFrame;
-use image::{ImageBuffer, Rgb};
-use ratatui_core::{buffer::Buffer, layout::Rect, style::Color, widgets::Widget};
+use ratatui_core::{buffer::Buffer, layout::Rect, widgets::Widget};
 use thiserror::Error;
 
 /// A validated, borrowed RGB frame rendered with terminal half blocks.
@@ -102,40 +101,17 @@ impl Widget for &FrameWidget<'_> {
             return;
         }
 
-        let target_width = u32::from(area.width);
-        let Some(target_height) = u32::from(area.height).checked_mul(2) else {
-            return;
-        };
-        let visible = area.intersection(*buf.area());
-        if visible.is_empty() {
-            return;
-        }
-        let Some(source) = ImageBuffer::<Rgb<u8>, _>::from_raw(self.width, self.height, self.data)
-        else {
-            return;
-        };
-
-        for y in visible.top()..visible.bottom() {
-            let target_upper_y = u32::from(y - area.y) * 2;
-            let target_lower_y = target_upper_y + 1;
-            let source_upper_y = nearest_source_index(target_upper_y, target_height, self.height);
-            let source_lower_y = nearest_source_index(target_lower_y, target_height, self.height);
-            for x in visible.left()..visible.right() {
-                let target_x = u32::from(x - area.x);
-                let source_x = nearest_source_index(target_x, target_width, self.width);
-                let upper = source.get_pixel(source_x, source_upper_y).0;
-                let lower = source.get_pixel(source_x, source_lower_y).0;
-                let cell = &mut buf[(x, y)];
-                cell.reset();
-                cell.set_symbol("▀")
-                    .set_fg(Color::Rgb(upper[0], upper[1], upper[2]))
-                    .set_bg(Color::Rgb(lower[0], lower[1], lower[2]));
-            }
-        }
+        let image = crate::ImageView::rgb8(self.data, self.width as usize, self.height as usize)
+            .expect("FrameWidget construction validated the RGB image");
+        crate::ImageWidget::new(image)
+            .pixel_mode(crate::PixelMode::HalfBlock)
+            .color_mode(crate::ColorMode::TrueColor)
+            .preserve_aspect(false)
+            .render(area, buf);
     }
 }
 
-fn nearest_source_index(target: u32, target_len: u32, source_len: u32) -> u32 {
+pub(crate) fn nearest_source_index(target: u32, target_len: u32, source_len: u32) -> u32 {
     let numerator = (u64::from(target) * 2 + 1) * u64::from(source_len);
     let denominator = u64::from(target_len) * 2;
     u32::try_from(numerator / denominator)
@@ -167,7 +143,7 @@ pub enum FrameWidgetError {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use ratatui_core::style::Modifier;
+    use ratatui_core::style::{Color, Modifier};
 
     fn rgb(data: Vec<u8>, width: usize, height: usize) -> RenderFrame {
         RenderFrame::RgbArray {

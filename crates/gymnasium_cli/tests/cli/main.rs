@@ -252,6 +252,7 @@ fn select_newest_binary(
 fn enabled_cli_features() -> Vec<String> {
     [
         ("arrow", cfg!(feature = "arrow")),
+        ("cubecl-cpu", cfg!(feature = "cubecl-cpu")),
         ("cubecl-wgpu", cfg!(feature = "cubecl-wgpu")),
         ("dataset", cfg!(feature = "dataset")),
         ("default", cfg!(feature = "default")),

@@ -8,7 +8,7 @@
 use std::{num::NonZeroU32, time::Duration};
 
 use gymnasium::{
-    RenderMode, VectorAutoResetMode, VectorResetOptions, VectorWorkerStep, VectorWorkerStepKind,
+    VectorAutoResetMode, VectorResetOptions, VectorWorkerStep, VectorWorkerStepKind,
     split_batched_tensor,
 };
 use gymnasium_tui::{
@@ -18,7 +18,7 @@ use gymnasium_tui::{
 };
 use rand::{SeedableRng, rngs::StdRng};
 
-use super::support::{close_once, render_interval, tile_seed, visual_from_output};
+use super::support::{Presentation, close_once, render_interval, tile_seed, visual_from_output};
 use crate::{CliError, CliResult, cleanup, formatting::escape_terminal_text};
 
 struct VectorWorker {
@@ -50,10 +50,12 @@ pub(super) struct VectorLiveApp {
     single_observation_shape: Vec<usize>,
     workers: Vec<VectorWorker>,
     step_interval: Duration,
+    presentation: Presentation,
     closed: bool,
 }
 
 impl VectorLiveApp {
+    #[cfg(test)]
     pub(super) fn new(
         catalog: &gymnasium::envs::NativeEnvCatalog,
         env_id: impl Into<String>,
@@ -61,6 +63,26 @@ impl VectorLiveApp {
         base_seed: u64,
         params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
         fallback_fps: NonZeroU32,
+    ) -> CliResult<Self> {
+        Self::new_with_presentation(
+            catalog,
+            env_id,
+            count,
+            base_seed,
+            params,
+            fallback_fps,
+            Presentation::default(),
+        )
+    }
+
+    pub(super) fn new_with_presentation(
+        catalog: &gymnasium::envs::NativeEnvCatalog,
+        env_id: impl Into<String>,
+        count: usize,
+        base_seed: u64,
+        params: std::collections::BTreeMap<String, gymnasium::InfoValue>,
+        fallback_fps: NonZeroU32,
+        presentation: Presentation,
     ) -> CliResult<Self> {
         if count == 0 {
             return Err(CliError::unsupported(
@@ -74,7 +96,7 @@ impl VectorLiveApp {
         let mut env = catalog.make_family_vector(
             gymnasium::envs::NativeVectorEnvConfig::new(&env_id, count)
                 .with_seed(base_seed)
-                .with_render_mode(RenderMode::Scene)
+                .with_render_mode(presentation.render.clone())
                 .with_auto_reset_mode(VectorAutoResetMode::NextStep)
                 .with_params_map(params),
         )?;
@@ -129,6 +151,7 @@ impl VectorLiveApp {
             single_observation_shape,
             workers,
             step_interval,
+            presentation,
             closed: false,
         })
     }
@@ -199,7 +222,10 @@ impl TerminalApp for VectorLiveApp {
             .workers
             .iter()
             .map(|worker| {
-                EnvTile::new(&worker.title, worker.visual.content()).status(worker.status())
+                EnvTile::new(&worker.title, worker.visual.content())
+                    .status(worker.status())
+                    .pixel_mode(self.presentation.pixels)
+                    .color_mode(self.presentation.color)
             })
             .collect::<Vec<_>>();
         let grid = EnvGrid::new(&tiles)

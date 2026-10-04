@@ -10,6 +10,7 @@ mod r#dyn;
 mod info;
 mod lifecycle;
 mod params;
+mod raster;
 mod render;
 mod return_types;
 mod vector;

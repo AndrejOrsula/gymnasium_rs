@@ -4,7 +4,7 @@ use core::cmp::Ordering;
 
 use ratatui_core::{buffer::Buffer, layout::Rect, widgets::Widget};
 
-use crate::{EnvTile, rendering::clear_area, tile::tile_content_area};
+use crate::{ColorMode, EnvTile, PixelMode, rendering::clear_area, tile::tile_content_area};
 
 /// A reusable grid of borrowed environment tiles.
 #[derive(Clone, Copy, Debug, PartialEq)]
@@ -12,6 +12,8 @@ pub struct EnvGrid<'a> {
     tiles: &'a [EnvTile<'a>],
     focused_index: Option<usize>,
     zoom_to_focused: bool,
+    pixel_mode: Option<PixelMode>,
+    color_mode: Option<ColorMode>,
 }
 
 impl<'a> EnvGrid<'a> {
@@ -22,6 +24,8 @@ impl<'a> EnvGrid<'a> {
             tiles,
             focused_index: None,
             zoom_to_focused: false,
+            pixel_mode: None,
+            color_mode: None,
         }
     }
 
@@ -39,6 +43,20 @@ impl<'a> EnvGrid<'a> {
     #[must_use]
     pub const fn zoom_to_focused(mut self, enabled: bool) -> Self {
         self.zoom_to_focused = enabled;
+        self
+    }
+
+    /// Overrides pixel rendering for every scene, frame and image tile in this grid.
+    #[must_use]
+    pub const fn pixel_mode(mut self, mode: PixelMode) -> Self {
+        self.pixel_mode = Some(mode);
+        self
+    }
+
+    /// Overrides color representation for every scene, frame and image tile in this grid.
+    #[must_use]
+    pub const fn color_mode(mut self, mode: ColorMode) -> Self {
+        self.color_mode = Some(mode);
         self
     }
 
@@ -80,7 +98,13 @@ impl Widget for &EnvGrid<'_> {
         if self.zoom_to_focused
             && let Some(index) = effective_focus
         {
-            self.tiles[index].render_with_focus(area, buf, true);
+            self.tiles[index].render_with_image_options(
+                area,
+                buf,
+                true,
+                self.pixel_mode,
+                self.color_mode,
+            );
             return;
         }
 
@@ -101,7 +125,13 @@ impl Widget for &EnvGrid<'_> {
                 Some(_) => effective_focus == Some(index),
                 None => tile.is_focused(),
             };
-            tile.render_with_focus(tile_area, buf, focused);
+            tile.render_with_image_options(
+                tile_area,
+                buf,
+                focused,
+                self.pixel_mode,
+                self.color_mode,
+            );
         }
     }
 }
