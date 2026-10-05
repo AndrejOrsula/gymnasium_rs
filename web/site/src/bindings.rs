@@ -77,9 +77,11 @@ impl WebSwarm {
     /// for the resident (CubeCL) twins on the browser's high-performance or fallback (CPU)
     /// WebGPU adapter. Resolves once the lanes' first states are on the host.
     // Native builds (the unit tests) have only the host simulator, which needs no await.
+    // Clippy 1.92 (the Pages toolchain) predates `unused_async_trait_impl`; later stable
+    // Clippy reports this wasm-bindgen export under it.
     #[cfg_attr(
         not(target_arch = "wasm32"),
-        allow(clippy::unused_async, clippy::unused_async_trait_impl)
+        allow(unknown_lints, clippy::unused_async, clippy::unused_async_trait_impl)
     )]
     pub async fn create(
         env: String,

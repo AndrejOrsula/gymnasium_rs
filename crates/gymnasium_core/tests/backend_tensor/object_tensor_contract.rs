@@ -92,7 +92,7 @@ fn python_object_tensor_rejects_zero_element_shape_metadata_drift_on_read() {
             .unwrap();
         let tensor = PyTensor::<f32>::from_py_any(&object).unwrap();
         assert_eq!(tensor.shape().as_ref(), &[0, 2]);
-        assert!(tensor.to_vec().unwrap().is_empty());
+        assert_eq!(tensor.to_vec().unwrap(), Vec::<f32>::new());
 
         object.setattr("shape", (0, 3)).unwrap();
 

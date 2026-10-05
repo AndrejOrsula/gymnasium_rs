@@ -27,6 +27,16 @@ use wasm_bindgen_test::*;
 
 wasm_bindgen_test_configure!(run_in_browser);
 
+// Chromium can answer a request made while its GPU process is still starting with null, and
+// wgpu's browser backend panics on that answer. One warm-up request, asked again after a null,
+// lets the provider's own request find the adapter; a second null still fails the test.
+#[wasm_bindgen::prelude::wasm_bindgen(
+    inline_js = "export async function warm_webgpu_adapter() { const o = {powerPreference:'high-performance'}; return Boolean((await navigator.gpu.requestAdapter(o)) || (await navigator.gpu.requestAdapter(o))); }"
+)]
+extern "C" {
+    async fn warm_webgpu_adapter() -> JsValue;
+}
+
 #[derive(Debug, PartialEq)]
 struct StepDigest {
     observation: Vec<f32>,
@@ -493,6 +503,10 @@ async fn exercise_continuous<E: ResidentContinuousEnv>(label: &str, wrong_device
 
 #[wasm_bindgen_test]
 async fn async_resident_all_five_validation_and_cancellation() {
+    assert!(
+        warm_webgpu_adapter().await.is_truthy(),
+        "the browser offers no WebGPU adapter"
+    );
     let device = WgpuDevice::default();
     let setup = init_setup_async::<WebGpu>(&device, RuntimeOptions::default()).await;
     println!("ASYNC_PROBE_WGPU_ADAPTER={:?}", setup.adapter.get_info());
