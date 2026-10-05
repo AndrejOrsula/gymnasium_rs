@@ -53,7 +53,7 @@ pub use classic_control::{
     point_mass::{
         POINT_MASS_ID, POINT_MASS_MAX_EPISODE_STEPS, PointMassConfig, PointMassEnv, PointMassState,
     },
-    scene_from_obs,
+    scene_from_obs, scene_from_obs_with_params,
 };
 #[cfg(feature = "cubecl-cpu")]
 pub use classic_control::{

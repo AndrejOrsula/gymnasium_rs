@@ -3,7 +3,8 @@
 use std::collections::{BTreeMap, VecDeque};
 
 use gymnasium::envs::{
-    AnyNativeBatchEnv, NativeBoxBounds, NativeEnvCatalog, NativeSpaceSchema, NativeVectorEnvConfig,
+    AnyNativeBatchEnv, NativeBoxBounds, NativeEnvCatalog, NativeEnvDescriptor, NativeSpaceSchema,
+    NativeVectorEnvConfig,
 };
 use gymnasium::{
     GymnasiumError, GymnasiumResult, InfoValue, ParamSchema, Scene, VectorAutoResetMode,
@@ -24,6 +25,10 @@ const RECENT_RETURNS: usize = 128;
 pub const ENVIRONMENTS: &[(&str, &str)] = &[
     ("cartpole", "rs/classic_control/cart_pole"),
     ("mountaincar", "rs/classic_control/mountain_car"),
+    (
+        "mountaincarcontinuous",
+        "rs/classic_control/mountain_car_continuous",
+    ),
     ("acrobot", "rs/classic_control/acrobot"),
     ("pendulum", "rs/classic_control/pendulum"),
     ("flappy", "rs/classic_control/flappy"),
@@ -68,19 +73,77 @@ pub struct SweepAxis<'a> {
     pub high: f64,
 }
 
+/// What steps a swarm's lanes.
+enum Simulator {
+    /// The host batch: the native environments, stepped on the CPU in this WASM module.
+    Host(Box<AnyNativeBatchEnv>),
+    /// The resident (CubeCL) twins on a WebGPU adapter, with a host copy of what the page reads.
+    #[cfg(target_arch = "wasm32")]
+    Resident(Box<Resident>),
+}
+
+impl Simulator {
+    fn observation(&self, lane: usize) -> Option<&[f32]> {
+        match self {
+            Self::Host(batch) => batch.lane_observation(lane),
+            #[cfg(target_arch = "wasm32")]
+            Self::Resident(resident) => resident
+                .observations
+                .get(lane * resident.width..(lane + 1) * resident.width),
+        }
+    }
+}
+
+/// A resident batch and the host copy the page reads between steps. Browser builds only.
+#[cfg(target_arch = "wasm32")]
+struct Resident {
+    /// `None` while a step or read is in flight; everything that touches the device waits.
+    batch: Option<crate::device::ResidentBatch>,
+    connection: std::rc::Rc<crate::device::Connection>,
+    adapter: crate::device::Adapter,
+    /// Values in one lane's state row.
+    width: usize,
+    /// Every lane's state row as last read, lane-major.
+    observations: Vec<f32>,
+    /// Each lane's parameter values in schema order; the device holds the same values as f32.
+    params: Vec<Vec<f64>>,
+    /// A device reset moved the state since `observations` was read; read it before choosing.
+    stale: bool,
+    /// Lanes whose episode ended on the last step. The resident environments reset them on the
+    /// next step and ignore their action there.
+    ended: Vec<bool>,
+    render_fps: Option<u32>,
+}
+
+/// Swarm-wide statistics since the last reset.
+#[derive(Default)]
+struct Tally {
+    total_steps: u64,
+    episodes: u64,
+    recent_returns: VecDeque<f32>,
+}
+
+/// One step's signals, lane by lane.
+struct Signals<'a> {
+    rewards: &'a [f32],
+    terminated: &'a [bool],
+    truncated: &'a [bool],
+    /// Lanes the step reset instead of stepping (resident `NextStep` autoreset); `None` when the
+    /// simulator resets in the step that ends an episode.
+    reset: Option<&'a [bool]>,
+}
+
 /// A batch of independent environments of one catalog row.
 pub struct Swarm {
     short_name: &'static str,
     env_id: String,
     domain: ActionDomain,
     schema: ParamSchema,
-    /// Every lane's environment, stepped together; lane `i` of `batch` is `lanes[i]`.
-    batch: AnyNativeBatchEnv,
+    /// Every lane's environment, stepped together; lane `i` of the simulator is `lanes[i]`.
+    sim: Simulator,
     lanes: Vec<Lane>,
     seed: u64,
-    total_steps: u64,
-    episodes: u64,
-    recent_returns: VecDeque<f32>,
+    tally: Tally,
     /// The action [`Swarm::choose`] picked last, refilled in place by every policy.
     action: Vec<f32>,
     /// Every lane's action for the step in progress, lane-major.
@@ -92,42 +155,51 @@ pub struct Swarm {
 }
 
 impl Swarm {
-    /// Build `lanes` environments of `env`, seeding lane `i` and its random actions with
-    /// `seed + i`, and reset them all. `env` is a short name or canonical ID from
+    /// Build `lanes` environments of `env` on the host batch, seeding lane `i` and its random
+    /// actions with `seed + i`, and reset them all. `env` is a short name or canonical ID from
     /// [`ENVIRONMENTS`]; registry aliases are not resolved.
     pub fn new(env: &str, lanes: usize, seed: u64) -> GymnasiumResult<Self> {
-        if lanes == 0 || lanes > MAX_LANES {
-            return Err(GymnasiumError::ValueError(format!(
-                "lane count must be in 1..={MAX_LANES}, got {lanes}"
-            )));
-        }
-        let (short_name, id) = resolve(env)?;
+        let (short_name, id) = admit(env, lanes)?;
         let catalog = NativeEnvCatalog::new()?;
         let descriptor = catalog.descriptor(id)?;
-        let env_id = descriptor.id().to_owned();
-        let domain = action_domain(descriptor.action_schema())?;
         // Lane `i` and its random actions are seeded `seed + i`. The batch resets a lane in the
         // step that ends its episode, at termination or at the registered episode limit.
         let seeds: Vec<Option<u64>> = (0..lanes)
             .map(|lane| Some(seed.wrapping_add(lane as u64)))
             .collect();
         let mut batch = catalog.make_batch(
-            NativeVectorEnvConfig::new(env_id.clone(), lanes)
-                .with_worker_seeds(seeds.clone())
+            NativeVectorEnvConfig::new(descriptor.id().to_owned(), lanes)
+                .with_worker_seeds(seeds)
                 .with_auto_reset_mode(VectorAutoResetMode::SameStep),
         )?;
         batch.reset()?;
+        Self::assemble(
+            short_name,
+            &descriptor,
+            Simulator::Host(Box::new(batch)),
+            lanes,
+            seed,
+        )
+    }
+
+    fn assemble(
+        short_name: &'static str,
+        descriptor: &NativeEnvDescriptor,
+        sim: Simulator,
+        lanes: usize,
+        seed: u64,
+    ) -> GymnasiumResult<Self> {
         Ok(Self {
             short_name,
+            env_id: descriptor.id().to_owned(),
+            domain: action_domain(descriptor.action_schema())?,
             schema: descriptor.params_schema(),
-            env_id,
-            domain,
-            batch,
-            lanes: seeds.into_iter().flatten().map(Lane::new).collect(),
+            sim,
+            lanes: (0..lanes)
+                .map(|lane| Lane::new(seed.wrapping_add(lane as u64)))
+                .collect(),
             seed,
-            total_steps: 0,
-            episodes: 0,
-            recent_returns: VecDeque::with_capacity(RECENT_RETURNS),
+            tally: Tally::default(),
             action: Vec::new(),
             actions: Vec::new(),
             indices: Vec::new(),
@@ -147,48 +219,90 @@ impl Swarm {
         self.lanes.len()
     }
 
+    /// What steps the lanes: `"rust"`, `"cubecl-gpu"` or `"cubecl-cpu"`.
+    pub fn simulator(&self) -> &'static str {
+        match &self.sim {
+            Simulator::Host(_) => "rust",
+            #[cfg(target_arch = "wasm32")]
+            Simulator::Resident(resident) => match resident.adapter {
+                crate::device::Adapter::Gpu => "cubecl-gpu",
+                crate::device::Adapter::Cpu => "cubecl-cpu",
+            },
+        }
+    }
+
+    /// The WebGPU adapter's self-description for a resident swarm; empty otherwise or when the
+    /// browser withholds it.
+    pub fn adapter_label(&self) -> &str {
+        match &self.sim {
+            Simulator::Host(_) => "",
+            #[cfg(target_arch = "wasm32")]
+            Simulator::Resident(resident) => &resident.connection.label,
+        }
+    }
+
     pub fn total_steps(&self) -> u64 {
-        self.total_steps
+        self.tally.total_steps
     }
 
     pub fn episodes(&self) -> u64 {
-        self.episodes
+        self.tally.episodes
     }
 
     pub fn recent_returns(&self) -> impl ExactSizeIterator<Item = f32> + '_ {
-        self.recent_returns.iter().copied()
+        self.tally.recent_returns.iter().copied()
     }
 
     pub fn observation(&self, lane: usize) -> Option<&[f32]> {
-        self.batch.lane_observation(lane)
+        self.sim.observation(lane)
     }
 
     pub fn episode_return(&self, lane: usize) -> Option<f32> {
         self.lanes.get(lane).map(|lane| lane.episode_return)
     }
 
-    /// `lane`'s most recent step, or `None` before its first since construction or the last reset.
+    /// `lane`'s most recent step, if it has stepped since construction or the last reset.
     pub fn last_transition(&self, lane: usize) -> Option<&Transition> {
         self.lanes.get(lane)?.last.as_ref()
     }
 
-    /// Whether `lane` has not stepped since its episode began, so its frame does not continue the
-    /// one before its last step.
+    /// Whether `lane`'s episode has not taken a step yet: its frame does not continue the
+    /// previous one. A resident lane that just ended still shows its final frame (it resets on
+    /// the next step), which continues the previous one.
     pub fn fresh(&self, lane: usize) -> Option<bool> {
-        self.lanes.get(lane).map(|lane| lane.episode_steps == 0)
+        let state = self.lanes.get(lane)?;
+        #[cfg(target_arch = "wasm32")]
+        if let Simulator::Resident(resident) = &self.sim
+            && resident.ended[lane]
+        {
+            return Some(false);
+        }
+        Some(state.episode_steps == 0)
     }
 
-    /// Step every lane once. Lanes that terminate, or reach the registered episode limit, record
-    /// their return and reset before the call returns.
+    /// Step every lane once with actions from `policy`. A manual action that any lane would
+    /// refuse is refused before a lane moves. Resident swarms step through
+    /// [`step_resident`] instead.
     pub fn step(&mut self, policy: &Policy) -> GymnasiumResult<()> {
+        // Refused before the choice, which advances the lanes' random streams.
+        #[cfg(target_arch = "wasm32")]
+        if matches!(self.sim, Simulator::Resident(_)) {
+            return Err(asynchronous());
+        }
         if let Policy::Manual(action) = policy {
             self.check_manual(action)?;
         }
-        self.actions.clear();
-        for index in 0..self.lanes.len() {
-            self.choose(index, policy);
-            self.actions.extend_from_slice(&self.action);
-        }
+        self.fill_actions(policy);
+        // Native builds have only the host simulator.
+        #[cfg_attr(
+            not(target_arch = "wasm32"),
+            allow(clippy::infallible_destructuring_match)
+        )]
+        let batch = match &mut self.sim {
+            Simulator::Host(batch) => batch,
+            #[cfg(target_arch = "wasm32")]
+            Simulator::Resident(_) => return Err(asynchronous()),
+        };
         match self.domain {
             ActionDomain::Discrete { .. } => {
                 // The page hands every action over as `f32`s; only a discrete row needs them
@@ -202,53 +316,54 @@ impl Swarm {
                     }
                     self.indices.push(value.round() as usize);
                 }
-                self.batch.step_discrete(&self.indices)?;
+                batch.step_discrete(&self.indices)?;
             }
-            ActionDomain::Box { .. } => self.batch.step_continuous(&self.actions)?,
+            ActionDomain::Box { .. } => batch.step_continuous(&self.actions)?,
         }
-        let width = self.batch.action_dim();
-        for (index, lane) in self.lanes.iter_mut().enumerate() {
-            let reward = self.batch.rewards()[index];
-            let terminated = self.batch.terminations()[index];
-            let truncated = self.batch.truncations()[index];
-            lane.episode_return += reward;
-            lane.episode_steps += 1;
-            self.total_steps += 1;
-            let last = lane.last.get_or_insert_with(Transition::default);
-            last.action.clear();
-            last.action
-                .extend_from_slice(&self.actions[index * width..(index + 1) * width]);
-            last.reward = reward;
-            last.terminated = terminated;
-            last.truncated = truncated;
-            last.episode_step = lane.episode_steps;
-            if terminated || truncated {
-                if !lane.straddles_write {
-                    if self.recent_returns.len() == RECENT_RETURNS {
-                        self.recent_returns.pop_front();
-                    }
-                    self.recent_returns.push_back(lane.episode_return);
-                    lane.completed += 1;
-                    lane.return_sum += f64::from(lane.episode_return);
-                }
-                self.episodes += 1;
-                lane.begin_episode();
-            }
-        }
+        let width = batch.action_dim();
+        record(
+            &mut self.lanes,
+            &mut self.tally,
+            &self.actions,
+            width,
+            &Signals {
+                rewards: batch.rewards(),
+                terminated: batch.terminations(),
+                truncated: batch.truncations(),
+                reset: None,
+            },
+        );
         Ok(())
+    }
+
+    /// Choose every lane's action into `self.actions`.
+    fn fill_actions(&mut self, policy: &Policy) {
+        self.actions.clear();
+        for index in 0..self.lanes.len() {
+            self.choose(index, policy);
+            self.actions.extend_from_slice(&self.action);
+        }
     }
 
     /// Reseed every lane and its random actions with its construction seed, reset it, and clear
     /// the statistics, so a reset swarm replays what a new one with the same parameters would.
     pub fn reset(&mut self) -> GymnasiumResult<()> {
-        for (index, lane) in self.lanes.iter_mut().enumerate() {
-            self.batch.reset_lane(index, Some(lane.seed))?;
+        match &mut self.sim {
+            Simulator::Host(batch) => {
+                for (index, lane) in self.lanes.iter().enumerate() {
+                    batch.reset_lane(index, Some(lane.seed))?;
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            Simulator::Resident(resident) => resident.reset()?,
+        }
+        for lane in &mut self.lanes {
             lane.begin_episode();
             lane.rng = SplitMix64::for_actions(lane.seed);
             lane.last = None;
         }
-        self.total_steps = 0;
-        self.episodes = 0;
+        self.tally.total_steps = 0;
+        self.tally.episodes = 0;
         self.clear_returns();
         Ok(())
     }
@@ -259,7 +374,7 @@ impl Swarm {
             lane.completed = 0;
             lane.return_sum = 0.0;
         }
-        self.recent_returns.clear();
+        self.tally.recent_returns.clear();
     }
 
     /// The environment's published parameter schema.
@@ -279,53 +394,46 @@ impl Swarm {
         Ok(name)
     }
 
-    /// Apply `maps[i]` to lane `i` for every lane, or roll the lanes already written back to
-    /// their previous values of the written fields and return the refusal. Keys must be canonical
-    /// names, which is how the previous values are read back. Each lane validates its whole map
-    /// before storing any of it, and a lane's previous values passed that check, so the rollback
-    /// is not expected to be refused; if it is, every lane is still tried and the error names
-    /// the lanes left changed.
+    /// Apply `maps[i]` to lane `i` for every lane, or to none. Keys must be canonical names.
     fn write_lanes(&mut self, maps: &[BTreeMap<String, InfoValue>]) -> GymnasiumResult<()> {
-        let mut previous = Vec::with_capacity(maps.len());
-        for (index, map) in maps.iter().enumerate() {
-            let current = self.batch.lane_params_map(index)?;
-            let before: BTreeMap<String, InfoValue> = map
-                .keys()
-                .filter_map(|name| Some((name.clone(), current.get(name)?.clone())))
-                .collect();
-            if let Err(error) = self.batch.set_lane_params_map(index, map) {
-                let stuck: Vec<String> = previous
-                    .iter()
-                    .enumerate()
-                    .filter_map(|(index, before)| {
-                        self.batch
-                            .set_lane_params_map(index, before)
-                            .err()
-                            .map(|rollback| format!("lane {index}: {rollback}"))
-                    })
-                    .collect();
-                if stuck.is_empty() {
-                    return Err(error);
-                }
-                return Err(GymnasiumError::ValueError(format!(
-                    "{error}; restoring the earlier lanes then failed for {}",
-                    stuck.join("; ")
-                )));
-            }
-            previous.push(before);
+        match &mut self.sim {
+            Simulator::Host(batch) => write_host_lanes(batch, maps)?,
+            #[cfg(target_arch = "wasm32")]
+            Simulator::Resident(resident) => resident.write_lanes(self.schema, maps)?,
         }
         // Before anything has stepped, the redraw starts from each lane's construction seed, so
         // a reset swarm still replays a new one written the same way.
-        let untouched = self.total_steps == 0;
-        for (index, lane) in self.lanes.iter_mut().enumerate() {
-            if lane.episode_steps == 0 {
-                // Its start was drawn under the old parameters; draw it again under the new ones.
-                self.batch
-                    .reset_lane(index, untouched.then_some(lane.seed))?;
-                lane.begin_episode();
-            } else {
-                lane.memory.retune();
-                lane.straddles_write = true;
+        let untouched = self.tally.total_steps == 0;
+        match &mut self.sim {
+            Simulator::Host(batch) => {
+                for (index, lane) in self.lanes.iter_mut().enumerate() {
+                    if lane.episode_steps == 0 {
+                        // Its start was drawn under the old parameters; draw it again under the
+                        // new ones.
+                        batch.reset_lane(index, untouched.then_some(lane.seed))?;
+                        lane.begin_episode();
+                    } else {
+                        lane.memory.retune();
+                        lane.straddles_write = true;
+                    }
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            Simulator::Resident(resident) => {
+                // The device resets every lane or none. Untouched, that is the same redraw; once
+                // lanes have stepped, an ended lane draws its next start under the new values
+                // anyway, and every other episode in flight straddles the write.
+                if untouched {
+                    resident.reset()?;
+                }
+                for (index, lane) in self.lanes.iter_mut().enumerate() {
+                    if untouched {
+                        lane.begin_episode();
+                    } else if !resident.ended[index] {
+                        lane.memory.retune();
+                        lane.straddles_write = true;
+                    }
+                }
             }
         }
         self.clear_returns();
@@ -445,30 +553,59 @@ impl Swarm {
 
     /// Current value of one parameter on one lane, by canonical name or alias.
     pub fn param(&self, lane: usize, name: &str) -> Option<f64> {
-        let map = self.batch.lane_params_map(lane).ok()?;
-        let name = self.schema.field(name).map_or(name, |field| field.name);
-        match map.get(name)? {
-            InfoValue::F64(value) => Some(*value),
-            InfoValue::I64(value) => Some(*value as f64),
-            InfoValue::U64(value) => Some(*value as f64),
-            InfoValue::Bool(value) => Some(f64::from(u8::from(*value))),
-            _ => None,
+        match &self.sim {
+            Simulator::Host(batch) => {
+                let map = batch.lane_params_map(lane).ok()?;
+                let name = self.schema.field(name).map_or(name, |field| field.name);
+                match map.get(name)? {
+                    InfoValue::F64(value) => Some(*value),
+                    InfoValue::I64(value) => Some(*value as f64),
+                    InfoValue::U64(value) => Some(*value as f64),
+                    InfoValue::Bool(value) => Some(f64::from(u8::from(*value))),
+                    _ => None,
+                }
+            }
+            #[cfg(target_arch = "wasm32")]
+            Simulator::Resident(resident) => {
+                Some(resident.params.get(lane)?[self.schema.index_of(name)?])
+            }
         }
     }
 
-    /// Render one lane's current frame.
+    /// Render one lane's current frame, drawn with the parameters the lane simulates.
     pub fn scene(&mut self, lane: usize) -> GymnasiumResult<Scene> {
         if lane >= self.lanes.len() {
             return Err(GymnasiumError::ValueError(format!(
                 "lane {lane} is out of range"
             )));
         }
-        self.batch.lane_scene(lane)
+        match &self.sim {
+            Simulator::Host(batch) => batch.lane_scene(lane),
+            #[cfg(target_arch = "wasm32")]
+            Simulator::Resident(resident) => {
+                let row = self.sim.observation(lane).unwrap_or_default();
+                gymnasium::envs::scene_from_obs_with_params(
+                    self.short_name,
+                    row,
+                    &resident.params[lane],
+                )
+                .ok_or_else(|| {
+                    GymnasiumError::ValueError(format!(
+                        "lane {lane}'s state row cannot be drawn as {}",
+                        self.env_id
+                    ))
+                })
+            }
+        }
     }
 
     /// Frames per second the environment declares for real-time display (its control rate).
     pub fn render_fps(&self) -> Option<u32> {
-        self.batch.lane_frame_rate(0).ok()
+        match &self.sim {
+            Simulator::Host(batch) => batch.lane_frame_rate(0).ok(),
+            #[cfg(target_arch = "wasm32")]
+            Simulator::Resident(resident) => resident.render_fps,
+        }
     }
 
     /// Discrete action count, or 0 for a box action space.
@@ -541,7 +678,7 @@ impl Swarm {
     fn choose(&mut self, lane: usize, policy: &Policy) -> &[f32] {
         self.action.clear();
         let Self {
-            batch,
+            sim,
             lanes,
             action,
             scratch,
@@ -549,8 +686,16 @@ impl Swarm {
             short_name,
             ..
         } = self;
-        let obs = batch
-            .lane_observation(lane)
+        #[cfg(target_arch = "wasm32")]
+        if let Simulator::Resident(resident) = sim
+            && resident.ended[lane]
+        {
+            // This step resets the lane and ignores its action, which must still be admissible.
+            neutral_action(domain, action);
+            return &self.action;
+        }
+        let obs = sim
+            .observation(lane)
             .expect("every lane has an observation once the batch is reset");
         let lane = &mut lanes[lane];
         match policy {
@@ -565,6 +710,108 @@ impl Swarm {
         }
         controller::follow(short_name, obs, action, &mut lane.memory);
         &self.action
+    }
+
+    #[cfg(test)]
+    fn host_batch(&self) -> &AnyNativeBatchEnv {
+        match &self.sim {
+            Simulator::Host(batch) => batch,
+            #[cfg(target_arch = "wasm32")]
+            Simulator::Resident(_) => unreachable!("tests build host swarms"),
+        }
+    }
+}
+
+/// Check the lane budget and resolve `env` to its short name and canonical ID.
+fn admit(env: &str, lanes: usize) -> GymnasiumResult<(&'static str, &'static str)> {
+    if lanes == 0 || lanes > MAX_LANES {
+        return Err(GymnasiumError::ValueError(format!(
+            "lane count must be in 1..={MAX_LANES}, got {lanes}"
+        )));
+    }
+    resolve(env)
+}
+
+/// Apply `maps[i]` to lane `i` of a host batch for every lane, or roll the lanes already written
+/// back to their previous values of the written fields and return the refusal. Keys must be
+/// canonical names, which is how the previous values are read back. Each lane validates its whole
+/// map before storing any of it, and a lane's previous values passed that check, so the rollback
+/// is not expected to be refused; if it is, every lane is still tried and the error names the
+/// lanes left changed.
+fn write_host_lanes(
+    batch: &mut AnyNativeBatchEnv,
+    maps: &[BTreeMap<String, InfoValue>],
+) -> GymnasiumResult<()> {
+    let mut previous = Vec::with_capacity(maps.len());
+    for (index, map) in maps.iter().enumerate() {
+        let current = batch.lane_params_map(index)?;
+        let before: BTreeMap<String, InfoValue> = map
+            .keys()
+            .filter_map(|name| Some((name.clone(), current.get(name)?.clone())))
+            .collect();
+        if let Err(error) = batch.set_lane_params_map(index, map) {
+            let stuck: Vec<String> = previous
+                .iter()
+                .enumerate()
+                .filter_map(|(index, before)| {
+                    batch
+                        .set_lane_params_map(index, before)
+                        .err()
+                        .map(|rollback| format!("lane {index}: {rollback}"))
+                })
+                .collect();
+            if stuck.is_empty() {
+                return Err(error);
+            }
+            return Err(GymnasiumError::ValueError(format!(
+                "{error}; restoring the earlier lanes then failed for {}",
+                stuck.join("; ")
+            )));
+        }
+        previous.push(before);
+    }
+    Ok(())
+}
+
+/// Fold one step's signals into the lanes and the tally. A lane the step reset instead of stepping
+/// (resident autoreset) keeps its last transition and counts nothing; its episode already ended.
+fn record(
+    lanes: &mut [Lane],
+    tally: &mut Tally,
+    actions: &[f32],
+    width: usize,
+    signals: &Signals<'_>,
+) {
+    for (index, lane) in lanes.iter_mut().enumerate() {
+        if signals.reset.is_some_and(|reset| reset[index]) {
+            continue;
+        }
+        let reward = signals.rewards[index];
+        let terminated = signals.terminated[index];
+        let truncated = signals.truncated[index];
+        lane.episode_return += reward;
+        lane.episode_steps += 1;
+        tally.total_steps += 1;
+        let last = lane.last.get_or_insert_with(Transition::default);
+        last.action.clear();
+        last.action
+            .extend_from_slice(&actions[index * width..(index + 1) * width]);
+        last.reward = reward;
+        last.terminated = terminated;
+        last.truncated = truncated;
+        last.episode_step = lane.episode_steps;
+        if terminated || truncated {
+            if !lane.straddles_write {
+                if tally.recent_returns.len() == RECENT_RETURNS {
+                    tally.recent_returns.pop_front();
+                }
+                tally.recent_returns.push_back(lane.episode_return);
+                lane.completed += 1;
+                lane.return_sum += f64::from(lane.episode_return);
+            }
+            tally.episodes += 1;
+            lane.begin_episode();
+        }
     }
 }
 
@@ -581,6 +828,20 @@ fn sample_action(domain: &ActionDomain, rng: &mut SplitMix64, out: &mut Vec<f32>
                 out.push(low + (high - low) * unit);
             }
         }
+    }
+}
+
+/// An admissible action that means nothing in particular: the first index, or zero clipped into
+/// the box.
+#[cfg(target_arch = "wasm32")]
+fn neutral_action(domain: &ActionDomain, out: &mut Vec<f32>) {
+    match domain {
+        ActionDomain::Discrete { start, .. } => out.push(*start as f32),
+        ActionDomain::Box { low, high } => out.extend(
+            low.iter()
+                .zip(high)
+                .map(|(low, high)| 0.0_f32.clamp(*low, *high)),
+        ),
     }
 }
 
@@ -610,6 +871,257 @@ fn action_domain(schema: NativeSpaceSchema) -> GymnasiumResult<ActionDomain> {
         }
     };
     Ok(ActionDomain::Box { low, high })
+}
+
+/// The resident path: construction, the asynchronous step and read, and the host copy's upkeep.
+#[cfg(target_arch = "wasm32")]
+mod resident_path {
+    use std::cell::RefCell;
+    use std::rc::Rc;
+
+    use super::{
+        ActionDomain, BTreeMap, GymnasiumError, GymnasiumResult, InfoValue, NativeEnvCatalog,
+        ParamSchema, Policy, Resident, Signals, Simulator, Swarm, admit, record,
+    };
+    use crate::device::{Adapter, ResidentBatch, connect};
+
+    fn busy() -> GymnasiumError {
+        GymnasiumError::EnvLifecycleError(
+            "the CubeCL simulator is busy with a step; try again once it lands".to_owned(),
+        )
+    }
+
+    impl Resident {
+        fn batch(&mut self) -> GymnasiumResult<&mut ResidentBatch> {
+            if let Some(failure) = self.connection.failure() {
+                return Err(GymnasiumError::EnvLifecycleError(failure));
+            }
+            self.batch.as_mut().ok_or_else(busy)
+        }
+
+        /// Reset every lane on the device; the host copy is read again before the next choice.
+        pub(super) fn reset(&mut self) -> GymnasiumResult<()> {
+            self.batch()?.reset()?;
+            self.stale = true;
+            self.ended.fill(false);
+            Ok(())
+        }
+
+        /// Merge `maps[i]` into lane `i`'s values and install them all with one upload, or none.
+        pub(super) fn write_lanes(
+            &mut self,
+            schema: ParamSchema,
+            maps: &[BTreeMap<String, InfoValue>],
+        ) -> GymnasiumResult<()> {
+            let mut updates = Vec::with_capacity(maps.len());
+            for (lane, map) in maps.iter().enumerate() {
+                let mut values = self.params[lane].clone();
+                schema.apply_map(&mut values, map, true)?;
+                updates.push((lane, values));
+            }
+            self.batch()?.set_lanes_params(&updates)?;
+            for (lane, values) in updates {
+                self.params[lane] = values;
+            }
+            Ok(())
+        }
+    }
+
+    impl Swarm {
+        /// Build `lanes` resident lanes of `env` on `adapter`'s WebGPU device, seeded with `seed`
+        /// (the device keys each lane's draws on seed, lane and episode), and read their starts.
+        /// Random actions still come from lane `i`'s host stream, seeded `seed + i`.
+        pub async fn new_resident(
+            env: &str,
+            lanes: usize,
+            seed: u64,
+            adapter: Adapter,
+        ) -> GymnasiumResult<Self> {
+            let (short_name, id) = admit(env, lanes)?;
+            let catalog = NativeEnvCatalog::new()?;
+            let descriptor = catalog.descriptor(id)?;
+            let connection = connect(adapter)
+                .await
+                .map_err(GymnasiumError::EnvLifecycleError)?;
+            let batch = ResidentBatch::new(short_name, lanes, seed, &connection.device)?;
+            let observations = batch.observe().await?;
+            if let Some(failure) = connection.failure() {
+                return Err(GymnasiumError::EnvLifecycleError(failure));
+            }
+            let schema = descriptor.params_schema();
+            let resident = Resident {
+                width: batch.row_width(),
+                batch: Some(batch),
+                connection,
+                adapter,
+                observations,
+                params: vec![schema.default_values(); lanes],
+                stale: false,
+                ended: vec![false; lanes],
+                render_fps: descriptor.capabilities().render_fps(),
+            };
+            let swarm = Self::assemble(
+                short_name,
+                &descriptor,
+                Simulator::Resident(Box::new(resident)),
+                lanes,
+                seed,
+            )?;
+            if let ActionDomain::Discrete { start, .. } = swarm.domain
+                && start != 0
+            {
+                return Err(GymnasiumError::ValueError(format!(
+                    "{} numbers its actions from {start}; resident actions start at 0",
+                    swarm.env_id
+                )));
+            }
+            Ok(swarm)
+        }
+
+        fn resident(&mut self) -> GymnasiumResult<&mut Resident> {
+            match &mut self.sim {
+                Simulator::Resident(resident) => Ok(resident),
+                Simulator::Host(_) => Err(GymnasiumError::ValueError(
+                    "the host batch steps synchronously".to_owned(),
+                )),
+            }
+        }
+
+        /// Take the device batch for an asynchronous operation, after any device failure.
+        fn take_batch(&mut self) -> GymnasiumResult<ResidentBatch> {
+            let resident = self.resident()?;
+            resident.batch()?;
+            Ok(resident.batch.take().expect("checked just above"))
+        }
+
+        /// Choose every lane's action, admissible for the strict resident admission: a manual
+        /// action is checked like the host batch's, and a box action is clipped into the bounds
+        /// as the host batch clips it.
+        fn resident_actions(&mut self, policy: &Policy) -> GymnasiumResult<Vec<f32>> {
+            if let Policy::Manual(action) = policy {
+                self.check_manual(action)?;
+            }
+            self.fill_actions(policy);
+            match &self.domain {
+                ActionDomain::Discrete { n, .. } => {
+                    for &value in &self.actions {
+                        if !(value.is_finite() && value >= 0.0 && value.round() < *n as f32) {
+                            return Err(GymnasiumError::ValueError(format!(
+                                "discrete action must be an integer in 0..{n}, got {value}"
+                            )));
+                        }
+                    }
+                    Ok(self.actions.iter().map(|value| value.round()).collect())
+                }
+                ActionDomain::Box { low, high } => self
+                    .actions
+                    .chunks_exact(low.len())
+                    .flat_map(|row| row.iter().zip(low).zip(high))
+                    .map(|((value, low), high)| {
+                        if value.is_finite() {
+                            Ok(value.clamp(*low, *high))
+                        } else {
+                            Err(GymnasiumError::ValueError(format!(
+                                "box action must be finite, got {value}"
+                            )))
+                        }
+                    })
+                    .collect(),
+            }
+        }
+
+        fn finish_step(
+            &mut self,
+            batch: ResidentBatch,
+            actions: &[f32],
+            readback: GymnasiumResult<crate::device::Readback>,
+        ) -> GymnasiumResult<()> {
+            let width = match &self.domain {
+                ActionDomain::Discrete { .. } => 1,
+                ActionDomain::Box { low, .. } => low.len(),
+            };
+            let Self {
+                sim, lanes, tally, ..
+            } = self;
+            let Simulator::Resident(resident) = sim else {
+                unreachable!("only resident swarms take a device batch");
+            };
+            resident.batch = Some(batch);
+            let readback = readback?;
+            record(
+                lanes,
+                tally,
+                actions,
+                width,
+                &Signals {
+                    rewards: &readback.rewards,
+                    terminated: &readback.terminated,
+                    truncated: &readback.truncated,
+                    reset: Some(&readback.reset),
+                },
+            );
+            for (ended, (terminated, truncated)) in resident
+                .ended
+                .iter_mut()
+                .zip(readback.terminated.iter().zip(&readback.truncated))
+            {
+                *ended = *terminated || *truncated;
+            }
+            resident.observations = readback.observations;
+            Ok(())
+        }
+
+        fn finish_read(
+            &mut self,
+            batch: ResidentBatch,
+            observations: GymnasiumResult<Vec<f32>>,
+        ) -> GymnasiumResult<()> {
+            let resident = self.resident()?;
+            resident.batch = Some(batch);
+            resident.observations = observations?;
+            resident.stale = false;
+            Ok(())
+        }
+    }
+
+    /// Read a resident swarm's state again if a reset moved it.
+    pub async fn refresh(swarm: &Rc<RefCell<Swarm>>) -> GymnasiumResult<()> {
+        let batch = {
+            let mut guard = swarm.borrow_mut();
+            if !guard.resident()?.stale {
+                return Ok(());
+            }
+            guard.take_batch()?
+        };
+        let observations = batch.observe().await;
+        swarm.borrow_mut().finish_read(batch, observations)
+    }
+
+    /// Step a resident swarm once with actions from `policy`. No borrow of the swarm is held
+    /// across an await, so the page can read the host copy while the device works; anything
+    /// that needs the device meanwhile is refused as busy.
+    pub async fn step_resident(swarm: &Rc<RefCell<Swarm>>, policy: &Policy) -> GymnasiumResult<()> {
+        refresh(swarm).await?;
+        let (mut batch, actions) = {
+            let mut guard = swarm.borrow_mut();
+            // A busy or failed device is refused before the choice, which advances the lanes'
+            // random streams and controller memory.
+            guard.resident()?.batch()?;
+            let actions = guard.resident_actions(policy)?;
+            (guard.take_batch()?, actions)
+        };
+        let readback = batch.step(&actions).await;
+        swarm.borrow_mut().finish_step(batch, &actions, readback)
+    }
+}
+
+#[cfg(target_arch = "wasm32")]
+pub use resident_path::{refresh, step_resident};
+
+/// The refusal of a synchronous step on a resident swarm.
+#[cfg(target_arch = "wasm32")]
+fn asynchronous() -> GymnasiumError {
+    GymnasiumError::ValueError("a resident swarm steps asynchronously".to_owned())
 }
 
 #[cfg(test)]
@@ -738,7 +1250,7 @@ mod tests {
         assert!((0..16).all(|lane| swarm.param(lane, "goal_position") == Some(goal)));
 
         assert!(swarm.lane_mean_returns().all(|mean| mean.is_none()));
-        let limit = swarm.batch.max_episode_steps().unwrap();
+        let limit = swarm.host_batch().max_episode_steps().unwrap();
         for _ in 0..limit {
             swarm.step(&Policy::Controller).unwrap();
         }
@@ -856,7 +1368,7 @@ mod tests {
         assert!((0..4).all(|lane| swarm.fresh(lane) == Some(true)));
         swarm.step(&Policy::Random).unwrap();
         assert!((0..4).all(|lane| swarm.fresh(lane) == Some(false)));
-        let limit = swarm.batch.max_episode_steps().unwrap();
+        let limit = swarm.host_batch().max_episode_steps().unwrap();
         for _ in 1..limit {
             swarm.step(&Policy::Random).unwrap();
         }
@@ -1083,11 +1595,12 @@ mod tests {
     #[test]
     fn controllers_beat_random_and_reach_their_goals() {
         // Minimum mean return of every lane. Episode-limit returns are CartPole and Flappy 500,
-        // MountainCar -200 and Acrobot -500, so beating those bounds means every lane reached
-        // the goal.
+        // MountainCar -200 and Acrobot -500, and MountainCarContinuous only earns a positive
+        // return from its goal bonus, so beating those bounds means every lane reached the goal.
         for (short, minimum) in [
             ("cartpole", 475.0),
             ("mountaincar", -200.0),
+            ("mountaincarcontinuous", 0.0),
             ("acrobot", -500.0),
             ("pendulum", -400.0),
             ("flappy", 400.0),

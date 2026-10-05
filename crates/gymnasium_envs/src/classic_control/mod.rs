@@ -119,7 +119,7 @@ pub use point_mass::{
     POINT_MASS_ID, POINT_MASS_MAX_EPISODE_STEPS, PointMassConfig, PointMassEnv, PointMassState,
     register as register_point_mass,
 };
-pub use scene::scene_from_obs;
+pub use scene::{scene_from_obs, scene_from_obs_with_params};
 
 pub type Observation = ndarray::Array<f32, ndarray::IxDyn>;
 pub type DiscreteAction = ndarray::Array<usize, ndarray::IxDyn>;

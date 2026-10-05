@@ -1,0 +1,2 @@
+# Product names the docs use as words; ".." keeps Clippy's default list.
+doc-valid-idents = ["CubeCL", "SwiftShader", "WebGPU", ".."]

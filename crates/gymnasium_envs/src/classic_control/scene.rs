@@ -21,18 +21,12 @@
 use gymnasium_core::{EnvParams, Scene};
 
 use super::acrobot::AcrobotState;
-use super::acrobot_params::AcrobotParams;
 use super::cart_pole::CartPoleState;
-use super::cart_pole_params::CartPoleParams;
 use super::flappy_params::FlappyParams;
 use super::mountain_car::MountainCarState;
 use super::mountain_car_continuous::MountainCarContinuousState;
-use super::mountain_car_continuous_params::MountainCarContinuousParams;
-use super::mountain_car_params::MountainCarParams;
 use super::pendulum::PendulumState;
-use super::pendulum_params::PendulumParams;
 use super::point_mass::PointMassState;
-use super::point_mass_params::PointMassParams;
 use super::visual;
 
 /// Build a drawable [`Scene`] from an environment's NAME and its current observation vector —
@@ -42,41 +36,67 @@ use super::visual;
 /// it does not determine the state.
 #[must_use]
 pub fn scene_from_obs(env: &str, obs: &[f32]) -> Option<Scene> {
+    draw_named(env, obs, None)
+}
+
+/// [`scene_from_obs`] drawn with explicit parameters: `params` holds one value per field of the
+/// environment's parameter schema, in schema order (the [`EnvParams::to_values`] layout).
+///
+/// This is the door for a consumer that holds a lane's observation and that lane's parameters
+/// but no environment to ask, such as a browser reading a resident batch back: a lane retargeted
+/// to a longer pole is drawn with one, as the environment's own `render()` would draw it.
+/// Returns `None` where [`scene_from_obs`] does, and for values the schema or the parameter
+/// type's cross-field validation refuses. Flappy's pixel frame is drawn as pixels whatever the
+/// parameters.
+#[must_use]
+pub fn scene_from_obs_with_params(env: &str, obs: &[f32], params: &[f64]) -> Option<Scene> {
+    draw_named(env, obs, Some(params))
+}
+
+fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
     match normalize_name(env).as_str() {
-        "cartpole" => Some(visual::cart_pole_scene(
-            cart_pole_state(obs)?,
-            &CartPoleParams::defaults(),
-        )),
-        "pendulum" => Some(visual::pendulum_scene(
-            pendulum_state(obs)?,
-            &PendulumParams::defaults(),
-        )),
-        "mountaincar" => Some(visual::mountain_car_scene(
-            mountain_car_state(obs)?,
-            &MountainCarParams::defaults(),
-        )),
-        "mountaincarcontinuous" => Some(visual::mountain_car_continuous_scene(
-            mountain_car_continuous_state(obs)?,
-            &MountainCarContinuousParams::defaults(),
-        )),
-        "acrobot" => Some(visual::acrobot_scene(
-            acrobot_state(obs)?,
-            &AcrobotParams::defaults(),
-        )),
-        "pointmass" => Some(visual::point_mass_scene(
-            point_mass_state(obs)?,
-            &PointMassParams::defaults(),
-        )),
+        "cartpole" => draw(obs, params, cart_pole_state, visual::cart_pole_scene),
+        "pendulum" => draw(obs, params, pendulum_state, visual::pendulum_scene),
+        "mountaincar" => draw(obs, params, mountain_car_state, visual::mountain_car_scene),
+        "mountaincarcontinuous" => draw(
+            obs,
+            params,
+            mountain_car_continuous_state,
+            visual::mountain_car_continuous_scene,
+        ),
+        "acrobot" => draw(obs, params, acrobot_state, visual::acrobot_scene),
+        "pointmass" => draw(obs, params, point_mass_state, visual::point_mass_scene),
         // Flappy's observation is a pixel frame. This door accepts that frame, which it draws as
         // pixels because the frame does not determine the state, and the four-value state row
-        // `[bird_y, bird_vy, pipe_x, gap_y]` the resident twin packs, which it draws at the schema
-        // defaults like every other row. The two lengths, 256 and 4, cannot be confused.
-        "flappy" => match visual::FlappyState::from_obs(obs) {
-            Some(state) => Some(visual::flappy_scene(state, &FlappyParams::defaults())),
-            None => visual::flappy_frame_scene(obs),
-        },
+        // `[bird_y, bird_vy, pipe_x, gap_y]` the resident twin packs, which it draws like every
+        // other row. The two lengths, 256 and 4, cannot be confused.
+        "flappy" => {
+            let params = resolve_params::<FlappyParams>(params)?;
+            match visual::FlappyState::from_obs(obs) {
+                Some(state) => Some(visual::flappy_scene(state, &params)),
+                None => visual::flappy_frame_scene(obs),
+            }
+        }
         _ => None,
     }
+}
+
+/// The schema defaults when no values are given, else the checked values.
+fn resolve_params<P: EnvParams>(params: Option<&[f64]>) -> Option<P> {
+    match params {
+        None => Some(P::defaults()),
+        Some(values) => P::from_values_checked(values).ok(),
+    }
+}
+
+fn draw<P: EnvParams, S>(
+    obs: &[f32],
+    params: Option<&[f64]>,
+    decode: fn(&[f32]) -> Option<S>,
+    scene: fn(S, &P) -> Scene,
+) -> Option<Scene> {
+    let params = resolve_params::<P>(params)?;
+    Some(scene(decode(obs)?, &params))
 }
 
 // The per-family observation decoders, each the ONE decode of its observation layout. The
@@ -170,6 +190,7 @@ fn strip_version_suffix(name: &str) -> &str {
 
 #[cfg(test)]
 mod tests {
+    use super::super::cart_pole_params::{CartPoleParams, IDX_LENGTH};
     use super::*;
     use gymnasium_core::Primitive;
 
@@ -335,5 +356,36 @@ mod tests {
         assert!(scene_from_obs("rs/classic_control/cart_pole", &obs).is_some());
         // A genuinely-unknown env id must still correctly return None.
         assert!(scene_from_obs("NotARealEnv-v1", &obs).is_none());
+    }
+
+    #[test]
+    fn explicit_parameters_draw_the_world_they_describe() {
+        let obs = [0.0, 0.0, 0.3, 0.0];
+        let defaults = CartPoleParams::defaults();
+        let published = scene_from_obs("cartpole", &obs).expect("default scene");
+        assert_eq!(
+            scene_from_obs_with_params("cartpole", &obs, &defaults.to_values()),
+            Some(published.clone()),
+            "the defaults draw the published scene"
+        );
+        let mut longer = defaults;
+        longer.length *= 2.0;
+        let retargeted = scene_from_obs_with_params("cartpole", &obs, &longer.to_values())
+            .expect("retargeted scene");
+        assert_eq!(
+            retargeted,
+            visual::cart_pole_scene(cart_pole_state(&obs).unwrap(), &longer)
+        );
+        assert_ne!(retargeted, published, "a longer pole is drawn longer");
+        // Refused values and a short vector draw nothing, rather than the defaults.
+        let mut refused = defaults.to_values();
+        refused[IDX_LENGTH] = -1.0;
+        assert!(scene_from_obs_with_params("cartpole", &obs, &refused).is_none());
+        assert!(scene_from_obs_with_params("cartpole", &obs, &refused[1..]).is_none());
+        // Flappy's pixel frame ignores the parameters but still refuses bad ones.
+        let flappy = FlappyParams::defaults();
+        let frame = visual::FlappyState::new(8.0, 0.0, 12.0, 8.0).pixels(&flappy);
+        assert!(scene_from_obs_with_params("flappy", &frame, &flappy.to_values()).is_some());
+        assert!(scene_from_obs_with_params("flappy", &frame, &[]).is_none());
     }
 }

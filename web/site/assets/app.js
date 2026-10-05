@@ -8,6 +8,7 @@
 const ENV_INFO = {
   cartpole: { title: "CartPole", action: "Discrete(2)", obs: 4, blurb: "Balance a pole on a cart by pushing left or right.", map: ["gravity", "force_mag"] },
   mountaincar: { title: "MountainCar", action: "Discrete(3)", obs: 2, blurb: "An underpowered car must rock itself out of a valley.", map: ["force", "gravity"] },
+  mountaincarcontinuous: { title: "MountainCarContinuous", action: "Box(-1, 1, (1,))", obs: 2, blurb: "The same valley with a continuous throttle, where every push costs reward.", map: ["power", "gravity"] },
   acrobot: { title: "Acrobot", action: "Discrete(3)", obs: 6, blurb: "Swing a two-link arm above the bar using only the elbow.", map: ["link_length_1", "link_mass_2"] },
   pendulum: { title: "Pendulum", action: "Box(-2, 2, (1,))", obs: 3, blurb: "Swing a pendulum upright and hold it there.", map: ["mass", "length"] },
   flappy: { title: "Flappy", action: "Discrete(2)", obs: "1\u00d716\u00d716", frame: 16, blurb: "Flap through the gap in each pipe. The agent sees one 16 \u00d7 16 pixel frame.", map: ["gravity", "gap_half_height"] },
@@ -31,6 +32,27 @@ const VIEW_HINTS = {
   ghost: "All copies drawn on top of each other in one frame.",
   trails: "The overlay with fading trails of the past second.",
 };
+// Who steps the lab: the native Rust environments compiled into this page, or their CubeCL
+// kernels on a WebGPU adapter. CubeCL's own CPU runtime compiles through LLVM and cannot run in a
+// browser, so "CubeCL CPU" runs the same kernels on WebGPU's fallback adapter, a software
+// implementation on the CPU.
+const SIMULATORS = [
+  ["rust", "Rust"],
+  ["cubecl-cpu", "CubeCL CPU"],
+  ["cubecl-gpu", "CubeCL GPU"],
+];
+const SIM_LABEL = Object.fromEntries(SIMULATORS);
+const SIM_HINTS = {
+  rust: "The native Rust environments, compiled to WebAssembly and stepped on this page's main thread.",
+  "cubecl-cpu": "The CubeCL kernels on WebGPU's fallback adapter, a software device on your CPU (CubeCL's own CPU runtime cannot run in a browser).",
+  "cubecl-gpu": "The CubeCL kernels on your GPU through WebGPU, with every step read back to draw it.",
+};
+// Adapter names that describe a software device, whatever the browser's fallback flag says.
+const SOFTWARE_ADAPTER = /swiftshader|llvmpipe|lavapipe|softpipe|software|microsoft basic render/i;
+// Resident steps chained into one device operation (a round trip each): per frame at real time,
+// per launch at max.
+const RESIDENT_REPEAT_MAX = 8;
+const RESIDENT_TURBO_REPEAT = 4;
 // Lab speeds above this are "max": time-budgeted stepping instead of a real-time multiple.
 const SPEED_REALTIME_MAX = 16;
 // Below this many steps per second, frames are drawn between the last two steps, so a 5 Hz Acrobot
@@ -642,8 +664,39 @@ const KEYMAP = {
   // Positive torque turns the pendulum counterclockwise, so → (clockwise at the top) is negative.
   pendulum: { axes: [["ArrowRight", "ArrowLeft"]], hint: "← / → apply torque" },
   flappy: { discrete: { ArrowUp: 1 }, idle: 0, hint: "↑ flaps" },
+  mountaincarcontinuous: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → throttle" },
   pointmass: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrow keys thrust in 2D" },
 };
+
+const errorText = (err) => String(err && err.message ? err.message : err);
+
+// The WebGPU adapters this browser offers, kept by no one: `{ gpu, cpu }`, each `{ label }` or
+// `{ reason }` saying why that simulator is off. Never rejects.
+async function probeAdapters() {
+  if (!navigator.gpu) {
+    const reason = window.isSecureContext ? "this browser offers no WebGPU" : "WebGPU needs a secure (https) page";
+    return { gpu: { reason }, cpu: { reason } };
+  }
+  // Chromium can answer a request made while its GPU process is still starting with null,
+  // so one null is asked again before the adapter is declared missing.
+  const request = async (options) => (await navigator.gpu.requestAdapter(options)) || navigator.gpu.requestAdapter(options);
+  const describe = async (options) => {
+    try {
+      const adapter = await request(options);
+      if (!adapter) return null;
+      const info = adapter.info || {};
+      const label = [info.vendor, info.architecture, info.device, info.description].filter(Boolean).join(" ");
+      return { label, software: Boolean(info.isFallbackAdapter ?? adapter.isFallbackAdapter) || SOFTWARE_ADAPTER.test(label) };
+    } catch {
+      return null;
+    }
+  };
+  const [gpu, cpu] = await Promise.all([describe({ powerPreference: "high-performance" }), describe({ forceFallbackAdapter: true })]);
+  return {
+    gpu: !gpu ? { reason: "the browser offers no WebGPU adapter" } : gpu.software ? { reason: "the browser's only WebGPU adapter is software; choose CubeCL CPU" } : gpu,
+    cpu: cpu || { reason: "the browser offers no WebGPU fallback (software) adapter" },
+  };
+}
 
 const lab = {
   swarm: null,
@@ -653,6 +706,7 @@ const lab = {
   lanes: 256,
   policy: "controller",
   view: "grid",
+  sim: "rust",
   speed: 1,
   spread: 0.5,
   acc: 0,
@@ -672,6 +726,20 @@ const lab = {
   appliedSpread: 0.5,
   roll: 0,
   overrides: {},
+  // A CubeCL swarm takes one device operation at a time. While one is in flight (or the swarm is
+  // still being created) later operations wait in `queue`, and parameter writes waiting there
+  // read back from `queuedParams`. `generation` changes with every rebuild, so work started for
+  // an earlier swarm lands nowhere.
+  resident: false,
+  busy: false,
+  queue: [],
+  queuedParams: {},
+  generation: 0,
+  // Steps landed since the last frame: per lane, for the smoother, and in total, for the rate.
+  landed: 0,
+  stepsLanded: 0,
+  adapters: null,
+  probing: null,
 
   init() {
     const envSel = document.getElementById("lab-env");
@@ -698,6 +766,21 @@ const lab = {
       this.showHints();
       if (v === "manual") document.getElementById("lab-canvas").focus({ preventScroll: true });
       share.touch("lab");
+    });
+    this.simSeg = segmented("lab-sim", SIMULATORS, this.sim, (v) => {
+      // The new simulator keeps the copies' physics: the same draw and the same explicit writes.
+      const state = Object.fromEntries(Object.entries(this.state()).map(([key, value]) => [key, String(value)]));
+      this.apply({ ...state, sim: v });
+      share.touch("lab");
+    });
+    for (const [value] of SIMULATORS.slice(1)) this.simSeg.enable(value, false, "Checking for WebGPU\u2026");
+    this.probing = probeAdapters().then((adapters) => {
+      this.adapters = adapters;
+      for (const [value] of SIMULATORS.slice(1)) {
+        const reason = this.unavailable(value);
+        this.simSeg.enable(value, !reason, reason ? `Unavailable: ${reason}` : SIM_HINTS[value]);
+      }
+      this.showSim();
     });
     this.viewSeg = segmented("lab-view", [["grid", "Grid"], ["ghost", "Overlay"], ["trails", "Long exposure"]], this.view, (v) => {
       this.view = v;
@@ -779,7 +862,7 @@ const lab = {
     this.asked = 0;
     this.done = 0;
     document.getElementById("lab-speed").value = String(this.speed);
-    document.getElementById("lab-speed-out").textContent = this.speed > SPEED_REALTIME_MAX ? "max, as fast as your CPU allows" : `${this.speed}× real time`;
+    document.getElementById("lab-speed-out").textContent = this.speed > SPEED_REALTIME_MAX ? "max, as fast as the simulator allows" : `${this.speed}× real time`;
   },
 
   showLanes(n) {
@@ -799,21 +882,27 @@ const lab = {
   // Draw every lane's parameters from `(spread, roll)`; explicit writes are discarded. A single
   // copy always runs the defaults, so the page and its share link agree. A failed draw stops the
   // lab like a failed step, and a successful one does not restart a stopped lab.
+  // A draw waiting for a CubeCL swarm records itself when it runs, after the writes queued before
+  // it, and then redraws the parameter panel.
   draw(spread, roll) {
     const applied = this.lanes > 1 ? spread : 0;
-    try {
-      this.swarm.randomize(applied, roll);
-    } catch (err) {
-      this.error = String(err && err.message ? err.message : err);
-    }
-    this.appliedSpread = applied;
-    this.roll = roll;
-    this.overrides = {};
+    this.device((late) => {
+      this.appliedSpread = applied;
+      this.roll = roll;
+      this.overrides = {};
+      try {
+        this.swarm.randomize(applied, roll);
+      } catch (err) {
+        this.error = errorText(err);
+      }
+      if (late) this.renderParams(this.appliedSpread > 0);
+    });
   },
 
   // Everything needed to rebuild this exact setup: lane seeds are fixed and draws are indexed.
   state() {
     const state = { env: this.env, lanes: this.lanes, policy: this.policy, view: this.view, speed: this.speed };
+    if (this.sim !== "rust") state.sim = this.sim;
     state.spread = Math.round(this.appliedSpread * 100);
     if (this.roll) state.roll = this.roll;
     for (const [name, value] of Object.entries(this.overrides)) state[`p.${name}`] = value;
@@ -826,11 +915,14 @@ const lab = {
     if (isLanes(lanes)) this.lanes = lanes;
     if (["controller", "random", "manual"].includes(state.policy)) this.policy = state.policy;
     if (["grid", "ghost", "trails"].includes(state.view)) this.view = state.view;
+    // A link without `sim` is a Rust one: `state()` names only the CubeCL simulators.
+    this.sim = Object.hasOwn(SIM_LABEL, state.sim) ? state.sim : "rust";
     if (state.speed !== undefined) this.setSpeed(Number(state.speed));
     if (state.spread !== undefined) this.setSpread(Number(state.spread) / 100);
     document.getElementById("lab-env").value = this.env;
     this.policySeg.set(this.policy);
     this.viewSeg.set(this.view);
+    this.simSeg.set(this.sim);
     this.rebuild();
     const roll = Math.floor(Number(state.roll) || 0);
     if (roll > 0 && roll < 2 ** 32) this.draw(this.spread, roll);
@@ -846,22 +938,153 @@ const lab = {
     this.showHints();
   },
 
+  // The Rust swarm is built at once; a CubeCL swarm connects to its adapter first, and the work
+  // asked of it meanwhile (this draw, a share link's writes) waits in the queue. A CubeCL swarm
+  // that cannot start is reported and replaced by the Rust one, which then runs that work.
   rebuild() {
+    const generation = ++this.generation;
     if (this.swarm) this.swarm.free();
-    this.swarm = new wasm.Swarm(this.env, this.lanes, 42);
+    this.swarm = null;
+    this.resident = false;
+    this.busy = true;
+    this.queue = [];
+    this.queuedParams = {};
     this.showLanes(this.lanes);
     this.error = null;
-    this.draw(this.spread, 0);
-    this.aspect = this.swarm.aspectRatio();
-    this.fps = this.swarm.renderFps() || 50;
     this.acc = 0;
     this.asked = 0;
     this.done = 0;
+    this.landed = 0;
+    this.stepsLanded = 0;
     this.smoother.clear();
-    document.getElementById("lab-id").textContent = `${ENV_INFO[this.env].title} · ${this.lanes.toLocaleString("en-US")} ${this.lanes > 1 ? "copies" : "copy"}`;
+    this.showId();
+    this.draw(this.spread, 0);
     this.renderParams(this.appliedSpread > 0);
     this.showKeys();
     this.showHints();
+    if (this.sim === "rust") {
+      this.adopt(new wasm.Swarm(this.env, this.lanes, 42));
+      return;
+    }
+    const sim = this.sim;
+    setText(document.getElementById("lab-rate"), `connecting to ${SIM_LABEL[sim]}\u2026`);
+    this.showSim();
+    Promise.resolve(this.probing)
+      .then(() => {
+        // A newer rebuild owns the lab now; connecting for this one would only race it.
+        if (generation !== this.generation) return null;
+        const reason = this.unavailable(sim);
+        if (reason) throw new Error(reason);
+        return wasm.Swarm.create(this.env, this.lanes, 42, sim);
+      })
+      .then(
+        (swarm) => {
+          if (generation === this.generation) this.adopt(swarm);
+          else if (swarm) swarm.free();
+        },
+        (err) => {
+          if (generation !== this.generation) return;
+          this.refuse(SIM_LABEL[sim], `${errorText(err)}; running Rust instead`);
+          this.sim = "rust";
+          this.simSeg.set(this.sim);
+          this.showId();
+          this.adopt(new wasm.Swarm(this.env, this.lanes, 42));
+          share.touch("lab");
+        },
+      );
+  },
+
+  // Start running `swarm`, then the work that waited for it.
+  adopt(swarm) {
+    this.swarm = swarm;
+    this.resident = swarm.simulator() !== "rust";
+    this.aspect = swarm.aspectRatio();
+    this.fps = swarm.renderFps() || 50;
+    this.busy = false;
+    this.drain();
+    this.renderParams(this.appliedSpread > 0);
+    this.showSim();
+  },
+
+  // Why `sim` cannot run here, or null when it can (or the WebGPU check has not finished).
+  unavailable(sim) {
+    if (sim === "rust" || !this.adapters) return null;
+    return this.adapters[sim === "cubecl-gpu" ? "gpu" : "cpu"].reason || null;
+  },
+
+  showId() {
+    const copies = `${this.lanes.toLocaleString("en-US")} ${this.lanes > 1 ? "copies" : "copy"}`;
+    document.getElementById("lab-id").textContent = `${ENV_INFO[this.env].title} · ${copies} · ${SIM_LABEL[this.sim]}`;
+  },
+
+  // The simulator's description and, for CubeCL, the adapter it runs on. A software adapter is
+  // named as such: its speed says nothing about a GPU.
+  showSim() {
+    let text = SIM_HINTS[this.sim];
+    if (this.sim !== "rust") {
+      const probed = this.adapters && this.adapters[this.sim === "cubecl-gpu" ? "gpu" : "cpu"];
+      const label = (this.resident && this.swarm.adapterLabel()) || (probed && probed.label) || "";
+      const software = this.sim === "cubecl-cpu" || SOFTWARE_ADAPTER.test(label);
+      if (label) text += ` Adapter: ${label}${software ? " (software)" : ""}.`;
+    }
+    setText(document.getElementById("lab-sim-hint"), text);
+  },
+
+  // Run `op(late)` on the swarm now, or queue it while a CubeCL operation is in flight; `late`
+  // says it waited. The Rust swarm runs every operation at once. On a CubeCL swarm, an operation
+  // that returns no promise is followed by a read of any lanes it reset, so the next frame draws
+  // them where they now are.
+  device(op) {
+    if (this.busy) this.queue.push(op);
+    else this.launch(op, false);
+  },
+
+  launch(op, late) {
+    const generation = this.generation;
+    let result;
+    try {
+      result = op(late);
+    } catch (err) {
+      this.error = errorText(err);
+    }
+    if (!this.resident) return;
+    this.busy = true;
+    Promise.resolve(result instanceof Promise ? result : this.swarm.refresh())
+      .catch((err) => {
+        if (generation === this.generation) this.error = errorText(err);
+      })
+      .finally(() => {
+        if (generation !== this.generation) return;
+        this.busy = false;
+        this.drain();
+      });
+  },
+
+  drain() {
+    while (!this.busy && this.queue.length) this.launch(this.queue.shift(), true);
+  },
+
+  // A parameter as the copies will run it: a write still waiting in the queue, else copy 1's.
+  param(name) {
+    return Object.hasOwn(this.queuedParams, name) ? this.queuedParams[name] : this.swarm.param(name);
+  },
+
+  // Step a CubeCL swarm `repeat` times as one device operation, each step one round trip; the frame
+  // after it lands draws it.
+  stepResident(action, repeat) {
+    const swarm = this.swarm;
+    const generation = this.generation;
+    const before = swarm.totalSteps();
+    this.device(() =>
+      swarm.stepAsync(this.policy, action, repeat).finally(() => {
+        if (generation !== this.generation) return;
+        const after = swarm.totalSteps();
+        const steps = after >= before ? after - before : after;
+        counters.steps += steps;
+        this.landed += repeat;
+        this.stepsLanded += steps;
+      }),
+    );
   },
 
   guard(fn) {
@@ -876,6 +1099,24 @@ const lab = {
   // Write one parameter on every copy and record it for share links; returns whether it applied.
   // A refusal changes no copy (the bridge rolls back) and does not stop the lab.
   writeParam(name, value) {
+    if (this.busy) {
+      // Applied when the device is free; a refusal then is reported and the panel redrawn.
+      this.queuedParams[name] = value;
+      this.device(() => {
+        if (this.queuedParams[name] === value) delete this.queuedParams[name];
+        if (!this.applyParam(name, value)) this.renderParams(this.appliedSpread > 0);
+      });
+      return true;
+    }
+    // Through `launch`, so a write that redrew a CubeCL swarm's lanes is read back.
+    let applied = false;
+    this.launch(() => {
+      applied = this.applyParam(name, value);
+    }, false);
+    return applied;
+  },
+
+  applyParam(name, value) {
     try {
       // Recorded under the canonical name, so an alias and its field share one link entry.
       this.overrides[this.swarm.setParam(name, value)] = value;
@@ -963,6 +1204,7 @@ const lab = {
   renderParams(randomized) {
     const host = document.getElementById("lab-params");
     host.innerHTML = "";
+    if (!this.swarm) return;
     let fields;
     try {
       fields = JSON.parse(this.swarm.schemaJson());
@@ -1002,7 +1244,7 @@ const lab = {
         input.setAttribute("aria-label", f.name);
         input.addEventListener("change", () => {
           if (!this.writeParam(f.name, input.checked ? 1 : 0)) input.checked = !input.checked;
-          show(this.swarm.param(f.name));
+          show(this.param(f.name));
           share.touch("lab");
         });
         row.appendChild(input);
@@ -1021,8 +1263,8 @@ const lab = {
         input.setAttribute("aria-label", f.name);
         input.addEventListener("input", () => {
           const value = integer ? Number(input.value) : paramSlider.fromPos(f, Number(input.value));
-          if (!this.writeParam(f.name, value)) input.value = toSlider(this.swarm.param(f.name));
-          const now = this.swarm.param(f.name);
+          if (!this.writeParam(f.name, value)) input.value = toSlider(this.param(f.name));
+          const now = this.param(f.name);
           input.setAttribute("aria-valuetext", formatParam(now));
           show(now);
           share.touch("lab");
@@ -1041,7 +1283,9 @@ const lab = {
     const stepping = !this.held || this.pending > 0;
     const action = this.policy === "manual" && stepping ? this.manualAction() : NO_ACTION;
     let done = 0;
-    if (this.held) {
+    if (this.resident) {
+      done = this.tickResident(dt, action);
+    } else if (this.held) {
       // Paused: only the requested single steps, drawn as they land.
       while (this.pending > 0 && !this.error) {
         this.guard(() => stepSwarm(this.swarm, this.policy, action, 1));
@@ -1134,7 +1378,7 @@ const lab = {
     } else if (this.speed > SPEED_REALTIME_MAX) {
       if (this.turboRate) rate += ` · ${formatCount(this.turboRate)} steps/s here`;
     } else if (this.asked > 0 && this.done < this.asked * 0.9) {
-      rate += ` · ${((this.speed * this.done) / this.asked).toFixed(1)}× real time (CPU-bound)`;
+      rate += ` · ${((this.speed * this.done) / this.asked).toFixed(1)}× real time (${this.resident ? "device" : "CPU"}-bound)`;
     }
     setText(document.getElementById("lab-rate"), rate);
     if (this.notice && performance.now() > this.noticeUntil) this.notice = null;
@@ -1151,15 +1395,46 @@ const lab = {
     this.renderStats();
   },
 
+  // A CubeCL swarm's share of `tick`: start the steps this frame asks for unless a device operation
+  // is still in flight (each costs a round trip to the adapter), and return the steps that landed
+  // since the last frame.
+  tickResident(dt, action) {
+    const { landed, stepsLanded } = this;
+    this.landed = 0;
+    this.stepsLanded = 0;
+    const free = !this.busy && !this.error;
+    if (this.held) {
+      if (free && this.pending > 0) this.stepResident(action, Math.min(this.pending, RESIDENT_REPEAT_MAX));
+      if (free) this.pending = 0;
+      this.acc = 0;
+    } else if (this.speed > SPEED_REALTIME_MAX) {
+      this.acc = 0;
+      if (free) this.stepResident(action, RESIDENT_TURBO_REPEAT);
+      this.turboRate = 0.9 * (this.turboRate || 0) + 0.1 * (stepsLanded / Math.max(dt, 1e-3));
+    } else {
+      this.acc += this.error ? 0 : dt * this.fps * this.speed;
+      const steps = Math.floor(this.acc);
+      this.acc -= steps;
+      const repeat = free ? Math.min(steps, RESIDENT_REPEAT_MAX) : 0;
+      if (repeat > 0) this.stepResident(action, repeat);
+      if (repeat < steps) this.acc = 0;
+      this.asked = 0.95 * this.asked + steps;
+      this.done = 0.95 * this.done + repeat;
+    }
+    return landed;
+  },
+
   // Copy 1's last step, in the terms of Gymnasium's `step`: the action taken, the reward and the
-  // two end flags. An ended episode has already restarted, so the next observation is a reset's.
+  // two end flags. The Rust swarm restarts an ended episode at once, so the next observation is a
+  // reset's; a CubeCL swarm shows the final one and restarts on the next step.
   renderTransition() {
     const t = this.swarm.lastTransition(0);
     let text = "Copy 1 has not stepped yet.";
     if (t.length) {
       const [reward, terminated, truncated, step] = t;
       const action = Array.from(t.slice(4), (v) => (this.swarm.discreteActions() ? String(v) : v.toFixed(2)));
-      const ended = terminated ? "terminated, episode restarted" : truncated ? "truncated at the time limit, episode restarted" : "episode continues";
+      const restart = this.resident ? "episode restarts next step" : "episode restarted";
+      const ended = terminated ? `terminated, ${restart}` : truncated ? `truncated at the time limit, ${restart}` : "episode continues";
       text = `step ${step} · action ${action.length > 1 ? `[${action.join(", ")}]` : action[0]} · reward ${reward.toFixed(3)} · ${ended}`;
     }
     const host = document.getElementById("lab-transition");
@@ -1279,7 +1554,8 @@ function segmented(id, options, initial, onChange) {
       const move = { ArrowRight: 1, ArrowDown: 1, ArrowLeft: -1, ArrowUp: -1 }[e.key];
       if (!move) return;
       e.preventDefault();
-      const next = buttons[(buttons.indexOf(b) + move + buttons.length) % buttons.length];
+      const enabled = buttons.filter((x) => !x.disabled);
+      const next = enabled[(enabled.indexOf(b) + move + enabled.length) % enabled.length];
       next.focus();
       next.click();
     });
@@ -1287,7 +1563,13 @@ function segmented(id, options, initial, onChange) {
     return b;
   });
   mark(initial);
-  return { set: mark };
+  // `enable(value, on, title)` turns one choice on or off and says why in its tooltip.
+  const enable = (value, on, title) => {
+    const b = buttons.find((x) => x.dataset.value === value);
+    b.disabled = !on;
+    b.title = title;
+  };
+  return { set: mark, enable };
 }
 
 function drawSpark(canvas, values) {

@@ -77,7 +77,7 @@
     <section id="arcade" class="section">
         <div class="section-head">
             <p class="eyebrow">01 &middot; The catalog</p>
-            <h2>Six native environments, one contract.</h2>
+            <h2>Seven native environments, one contract.</h2>
             <p>Each card runs one environment from the Rust catalog, driven by a small hand-written
                 controller, not a learned policy.</p>
             <p class="try"><b>Try</b> Press a card's <i>controller</i> button to switch it to random
@@ -91,7 +91,9 @@
             <p class="eyebrow">02 &middot; Swarm lab</p>
             <h2>Thousands of worlds, each with its own physics.</h2>
             <p>Up to 16,384 copies of one environment, each with its own gravity, masses and lengths,
-                all driven by one controller tuned for the defaults.</p>
+                all driven by one controller tuned for the defaults. Step them with the Rust
+                environments or with their CubeCL kernels on your GPU or, through WebGPU's software
+                adapter, your CPU.</p>
             <p class="try"><b>Try</b> Press <i>New random physics</i>, or set <i>Who acts</i> to
                 <i>You</i> and steer every copy yourself.</p>
         </div>
@@ -113,6 +115,10 @@
                 <div class="field">
                     <label class="row-between" for="lab-lanes">Parallel environments <output id="lab-lanes-out">256</output></label>
                     <input id="lab-lanes" type="range" min="0" max="14" step="1" value="8" />
+                </div>
+                <div class="field">Simulator
+                    <div class="seg" id="lab-sim" role="radiogroup" aria-label="Simulator"></div>
+                    <p class="hint" id="lab-sim-hint"></p>
                 </div>
                 <div class="field">Who acts
                     <div class="seg" id="lab-policy" role="radiogroup" aria-label="Who acts"></div>
@@ -320,8 +326,8 @@ cargo run --release -p oniro_cli --features wedge -- run --config &lt;tier-gpu.t
 
 <footer class="foot">
     <p>gymnasium_rs is in private pre-release development; this site ships compiled WebAssembly
-        only. The environments on this page run on your CPU; the WebGPU playground runs its
-        environments on your GPU. By <a href="https://andrejorsula.github.io/">Andrej Orsula</a>.</p>
+        only. The environments on this page run on your CPU unless the lab's simulator is set to
+        CubeCL GPU; the WebGPU playground runs its environments on your GPU. By <a href="https://andrejorsula.github.io/">Andrej Orsula</a>.</p>
     <p class="muted" id="build-info">&nbsp;</p>
 </footer>
 

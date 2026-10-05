@@ -408,6 +408,7 @@ select {
   cursor: pointer;
 }
 .seg button[aria-checked="true"] { background: linear-gradient(135deg, var(--blue), #7a5bff); color: #fff; }
+.seg button:disabled { opacity: 0.45; cursor: not-allowed; }
 input[type="range"] { width: 100%; accent-color: var(--blue); }
 .params { border-top: 1px solid var(--line); padding-top: 10px; }
 .params summary { cursor: pointer; font-size: 13px; margin-bottom: 8px; }

@@ -203,15 +203,16 @@ for bit. Resident CartPole, Flappy, Pendulum, MountainCar, MountainCarContinuous
 Acrobot and PointMass keep their state on the device and run the same kernels on
 WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native only; its LLVM bundle is
 fetched at build time; binaries linked by mold 1.0.3 crash in its JIT, so link
-CubeCL CPU builds with the default linker). Resident view uses host readback for
+CubeCL CPU builds without mold, e.g. clang with its default `ld`). Resident view uses host readback for
 display, and `view --resident --runtime cpu` runs it on CubeCL CPU. Live viewing
 of opaque render output remains unsupported.
 WgpuHostCartPoleVectorEnv (and `CpuHostCartPoleVectorEnv` on CubeCL CPU) keeps
 host state and transfers physics columns each step; it is distinct from resident
 environments.
 
-Browser callers must use `step_device_async`; the checked doors validate
-actions before any state change. ProviderUnknown/Poisoned resident failures
+Browser callers must not block on a device read: use `step_device_async`, or the
+`unsafe` `step_device_unchecked` with an asynchronous read; the checked doors
+validate actions before any state change. ProviderUnknown/Poisoned resident failures
 require reconstruction. `set_lanes_params` validates a batch before replacing
 the full parameter buffer once.
 

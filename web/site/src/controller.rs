@@ -90,6 +90,9 @@ pub fn act(
             action.push(cart_pole(x, x_dot, theta, theta_dot));
         }
         ("mountaincar", &[_, velocity]) => action.push(if velocity >= 0.0 { 2.0 } else { 0.0 }),
+        ("mountaincarcontinuous", &[_, velocity]) => {
+            action.push(if velocity >= 0.0 { 1.0 } else { -1.0 });
+        }
         ("acrobot", &[_, _, _, _, dtheta1, _]) => action.push(acrobot(dtheta1)),
         ("pendulum", &[cos, sin, theta_dot]) => action.push(pendulum(cos, sin, theta_dot)),
         ("pointmass", &[x, y, vx, vy]) => action.extend([point_mass(x, vx), point_mass(y, vy)]),

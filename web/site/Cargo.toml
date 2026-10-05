@@ -6,18 +6,25 @@ edition = "2024"
 rust-version = "1.92"
 publish = false
 license = "MIT OR Apache-2.0"
-description = "Browser demo site for gymnasium_rs: native environments stepped and rendered live via WASM."
+description = "Browser demo site for gymnasium_rs: native and CubeCL environments stepped and rendered live via WASM and WebGPU."
 
 [lib]
 crate-type = ["cdylib", "rlib"]
 
 [dependencies]
-# Host environments and their Scene renderers only. No resident/WGPU feature: the demo steps the
-# ordinary CPU environments.
+# Host environments and their Scene renderers. Native builds (the bridge's unit tests) stop here.
 gymnasium = { path = "../../crates/gymnasium", default-features = false, features = ["envs"] }
 wasm-bindgen = "=0.2.126"
 js-sys = "0.3"
+wasm-bindgen-futures = "0.4"
 console_error_panic_hook = "0.1"
+
+# The browser build adds the resident (CubeCL) environments, run through CubeCL's WGPU runtime on
+# the page's WebGPU adapter, and raw wgpu to request that adapter fallibly.
+[target.'cfg(target_arch = "wasm32")'.dependencies]
+gymnasium = { path = "../../crates/gymnasium", default-features = false, features = ["envs", "cubecl-wgpu"] }
+cubecl = { version = "0.10.0", features = ["wgpu"] }
+wgpu = "29.0.3"
 
 # A DETACHED sub-workspace: it is not a member of the root workspace, has its own lockfile, and
 # never takes part in crate or wheel publication.
@@ -34,7 +41,9 @@ codegen-units = 1
 panic = "abort"
 
 [lints.rust]
-unsafe_code = "forbid"
+# Denied, not forbidden: `device` uploads action leases through the unsafe lease constructor and
+# steps through each row's unsafe unchecked door, each with its proof.
+unsafe_code = "deny"
 
 [lints.clippy]
 pedantic = { level = "warn", priority = -1 }

@@ -1,5 +1,8 @@
 //! The wasm-bindgen surface: flat values in and out of a [`Swarm`].
 
+use std::cell::{Ref, RefCell, RefMut};
+use std::rc::Rc;
+
 use wasm_bindgen::prelude::*;
 
 use gymnasium::GymnasiumError;
@@ -24,41 +27,155 @@ pub fn environment_ids() -> Vec<String> {
         .collect()
 }
 
+fn parse_policy(policy: &str, action: &[f32]) -> Result<Policy, JsError> {
+    match policy {
+        "random" => Ok(Policy::Random),
+        "controller" => Ok(Policy::Controller),
+        "manual" => Ok(Policy::Manual(action.to_vec())),
+        other => Err(JsError::new(&format!("unknown policy {other:?}"))),
+    }
+}
+
 /// JavaScript handle for a [`Swarm`].
+///
+/// A resident swarm's steps are asynchronous, and the page keeps reading the swarm while one is
+/// in flight, so the swarm is shared with the step's future. No borrow outlives a call or spans
+/// an await.
 #[wasm_bindgen(js_name = Swarm)]
 pub struct WebSwarm {
-    inner: Swarm,
+    inner: Rc<RefCell<Swarm>>,
     packed: Vec<f32>,
+}
+
+impl WebSwarm {
+    fn wrap(inner: Swarm) -> Self {
+        Self {
+            inner: Rc::new(RefCell::new(inner)),
+            packed: Vec::new(),
+        }
+    }
+
+    fn swarm(&self) -> Ref<'_, Swarm> {
+        self.inner.borrow()
+    }
+
+    fn swarm_mut(&self) -> RefMut<'_, Swarm> {
+        self.inner.borrow_mut()
+    }
 }
 
 #[wasm_bindgen(js_class = Swarm)]
 impl WebSwarm {
+    /// A swarm on the host batch: the native environments stepped by this WASM module.
     #[wasm_bindgen(constructor)]
     pub fn new(env: &str, lanes: u32, seed: u32) -> Result<WebSwarm, JsError> {
         let inner = Swarm::new(env, lanes as usize, u64::from(seed)).map_err(|e| js_error(&e))?;
-        Ok(Self {
-            inner,
-            packed: Vec::new(),
-        })
+        Ok(Self::wrap(inner))
     }
 
-    /// Step every lane `repeat` times. `policy` is `"random"`, `"controller"` or `"manual"`; a
-    /// manual step applies `action` to every lane.
+    /// A swarm on `simulator`: `"rust"` for the host batch, `"cubecl-gpu"` or `"cubecl-cpu"`
+    /// for the resident (CubeCL) twins on the browser's high-performance or fallback (CPU)
+    /// WebGPU adapter. Resolves once the lanes' first states are on the host.
+    // Native builds (the unit tests) have only the host simulator, which needs no await.
+    #[cfg_attr(
+        not(target_arch = "wasm32"),
+        allow(clippy::unused_async, clippy::unused_async_trait_impl)
+    )]
+    pub async fn create(
+        env: String,
+        lanes: u32,
+        seed: u32,
+        simulator: String,
+    ) -> Result<WebSwarm, JsError> {
+        let (lanes, seed) = (lanes as usize, u64::from(seed));
+        let inner = match simulator.as_str() {
+            "rust" => Swarm::new(&env, lanes, seed),
+            #[cfg(target_arch = "wasm32")]
+            "cubecl-gpu" => {
+                Swarm::new_resident(&env, lanes, seed, crate::device::Adapter::Gpu).await
+            }
+            #[cfg(target_arch = "wasm32")]
+            "cubecl-cpu" => {
+                Swarm::new_resident(&env, lanes, seed, crate::device::Adapter::Cpu).await
+            }
+            other => return Err(JsError::new(&format!("unknown simulator {other:?}"))),
+        }
+        .map_err(|e| js_error(&e))?;
+        Ok(Self::wrap(inner))
+    }
+
+    /// `"rust"`, `"cubecl-gpu"` or `"cubecl-cpu"`.
+    pub fn simulator(&self) -> String {
+        self.swarm().simulator().to_owned()
+    }
+
+    /// A resident swarm's WebGPU adapter description; empty for the host batch or when the
+    /// browser withholds it.
+    #[wasm_bindgen(js_name = adapterLabel)]
+    pub fn adapter_label(&self) -> String {
+        self.swarm().adapter_label().to_owned()
+    }
+
+    /// Step every lane `repeat` times on the host batch. `policy` is `"random"`, `"controller"`
+    /// or `"manual"`; a manual step applies `action` to every lane. A resident swarm refuses;
+    /// it steps through `stepAsync`.
     pub fn step(&mut self, policy: &str, action: &[f32], repeat: u32) -> Result<(), JsError> {
-        let policy = match policy {
-            "random" => Policy::Random,
-            "controller" => Policy::Controller,
-            "manual" => Policy::Manual(action.to_vec()),
-            other => return Err(JsError::new(&format!("unknown policy {other:?}"))),
-        };
+        let policy = parse_policy(policy, action)?;
+        let mut swarm = self.swarm_mut();
         for _ in 0..repeat {
-            self.inner.step(&policy).map_err(|e| js_error(&e))?;
+            swarm.step(&policy).map_err(|e| js_error(&e))?;
         }
         Ok(())
     }
 
+    /// [`WebSwarm::step`] for any simulator, resolving once the steps have landed. While a
+    /// resident step is in flight the swarm still answers reads; device operations are refused
+    /// as busy, so callers wait for the promise first.
+    #[wasm_bindgen(js_name = stepAsync)]
+    pub fn step_async(
+        &self,
+        policy: &str,
+        action: &[f32],
+        repeat: u32,
+    ) -> Result<js_sys::Promise, JsError> {
+        let policy = parse_policy(policy, action)?;
+        #[cfg(target_arch = "wasm32")]
+        if self.swarm().simulator() != "rust" {
+            let inner = self.inner.clone();
+            return Ok(wasm_bindgen_futures::future_to_promise(async move {
+                for _ in 0..repeat {
+                    crate::swarm::step_resident(&inner, &policy)
+                        .await
+                        .map_err(|e| JsValue::from(js_error(&e)))?;
+                }
+                Ok(JsValue::UNDEFINED)
+            }));
+        }
+        let mut swarm = self.swarm_mut();
+        for _ in 0..repeat {
+            swarm.step(&policy).map_err(|e| js_error(&e))?;
+        }
+        Ok(js_sys::Promise::resolve(&JsValue::UNDEFINED))
+    }
+
+    /// Resolves once the host copy of a resident swarm is current after a reset or a parameter
+    /// write that redrew its lanes; at once for the host batch.
+    pub fn refresh(&self) -> js_sys::Promise {
+        #[cfg(target_arch = "wasm32")]
+        if self.swarm().simulator() != "rust" {
+            let inner = self.inner.clone();
+            return wasm_bindgen_futures::future_to_promise(async move {
+                crate::swarm::refresh(&inner)
+                    .await
+                    .map_err(|e| JsValue::from(js_error(&e)))?;
+                Ok(JsValue::UNDEFINED)
+            });
+        }
+        js_sys::Promise::resolve(&JsValue::UNDEFINED)
+    }
+
     pub fn reset(&mut self) -> Result<(), JsError> {
-        self.inner.reset().map_err(|e| js_error(&e))
+        self.swarm_mut().reset().map_err(|e| js_error(&e))
     }
 
     /// The first `max_lanes` lanes' current frames, each packed by `pack_scene`, preceded by the
@@ -91,11 +208,15 @@ impl WebSwarm {
     /// Aspect ratio (width / height) of lane 0's frame.
     #[wasm_bindgen(js_name = aspectRatio)]
     pub fn aspect_ratio(&mut self) -> Result<f32, JsError> {
-        Ok(self.inner.scene(0).map_err(|e| js_error(&e))?.aspect_ratio)
+        Ok(self
+            .swarm_mut()
+            .scene(0)
+            .map_err(|e| js_error(&e))?
+            .aspect_ratio)
     }
 
     pub fn observation(&self, lane: u32) -> Vec<f32> {
-        self.inner
+        self.swarm()
             .observation(lane as usize)
             .map(<[f32]>::to_vec)
             .unwrap_or_default()
@@ -103,14 +224,15 @@ impl WebSwarm {
 
     #[wasm_bindgen(js_name = episodeReturn)]
     pub fn episode_return(&self, lane: u32) -> f32 {
-        self.inner.episode_return(lane as usize).unwrap_or(0.0)
+        self.swarm().episode_return(lane as usize).unwrap_or(0.0)
     }
 
     /// `lane`'s last step as `[reward, terminated, truncated, episode step, action...]`, flags as
     /// 0 or 1; empty before its first step since construction or the last reset.
     #[wasm_bindgen(js_name = lastTransition)]
     pub fn last_transition(&self, lane: u32) -> Vec<f64> {
-        let Some(last) = self.inner.last_transition(lane as usize) else {
+        let swarm = self.swarm();
+        let Some(last) = swarm.last_transition(lane as usize) else {
             return Vec::new();
         };
         let mut out = vec![
@@ -126,61 +248,61 @@ impl WebSwarm {
     /// One byte per lane, for the first `max_lanes` lanes: 1 when [`Swarm::fresh`] holds.
     #[wasm_bindgen(js_name = freshLanes)]
     pub fn fresh_lanes(&self, max_lanes: u32) -> Vec<u8> {
-        let lanes = self.inner.lanes().min(max_lanes as usize);
+        let lanes = self.swarm().lanes().min(max_lanes as usize);
         (0..lanes)
-            .map(|lane| u8::from(self.inner.fresh(lane).unwrap_or(true)))
+            .map(|lane| u8::from(self.swarm().fresh(lane).unwrap_or(true)))
             .collect()
     }
 
     #[wasm_bindgen(js_name = recentReturns)]
     pub fn recent_returns(&self) -> Vec<f32> {
-        self.inner.recent_returns().collect()
+        self.swarm().recent_returns().collect()
     }
 
     /// Environment steps taken since construction or the last reset. `f64` keeps it exact in JS.
     #[wasm_bindgen(js_name = totalSteps)]
     pub fn total_steps(&self) -> f64 {
-        self.inner.total_steps() as f64
+        self.swarm().total_steps() as f64
     }
 
     pub fn episodes(&self) -> f64 {
-        self.inner.episodes() as f64
+        self.swarm().episodes() as f64
     }
 
     pub fn lanes(&self) -> u32 {
-        self.inner.lanes() as u32
+        self.swarm().lanes() as u32
     }
 
     #[wasm_bindgen(js_name = envId)]
     pub fn env_id(&self) -> String {
-        self.inner.env_id().to_owned()
+        self.swarm().env_id().to_owned()
     }
 
     /// Declared real-time rate, or 0 when the environment declares none.
     #[wasm_bindgen(js_name = renderFps)]
     pub fn render_fps(&self) -> u32 {
-        self.inner.render_fps().unwrap_or(0)
+        self.swarm().render_fps().unwrap_or(0)
     }
 
     #[wasm_bindgen(js_name = discreteActions)]
     pub fn discrete_actions(&self) -> u32 {
-        self.inner.discrete_actions() as u32
+        self.swarm().discrete_actions() as u32
     }
 
     #[wasm_bindgen(js_name = actionBounds)]
     pub fn action_bounds(&self) -> Vec<f32> {
-        self.inner.action_bounds()
+        self.swarm().action_bounds()
     }
 
     #[wasm_bindgen(js_name = schemaJson)]
     pub fn schema_json(&self) -> String {
-        schema_json(self.inner.schema())
+        schema_json(self.swarm().schema())
     }
 
     /// See [`Swarm::set_param`]; returns the canonical name, so an alias is recorded once.
     #[wasm_bindgen(js_name = setParam)]
     pub fn set_param(&mut self, name: &str, value: f64) -> Result<String, JsError> {
-        self.inner
+        self.swarm_mut()
             .set_param(name, value)
             .map(str::to_owned)
             .map_err(|e| js_error(&e))
@@ -203,20 +325,20 @@ impl WebSwarm {
                 "roll must be a non-negative integer, got {roll}"
             )));
         }
-        self.inner
+        self.swarm_mut()
             .randomize(spread, roll as u64)
             .map_err(|e| js_error(&e))
     }
 
     /// Lane 0's current value of `name`, or NaN when unknown.
     pub fn param(&self, name: &str) -> f64 {
-        self.inner.param(0, name).unwrap_or(f64::NAN)
+        self.swarm().param(0, name).unwrap_or(f64::NAN)
     }
 
     /// `lane`'s current value of `name`, or NaN when unknown.
     #[wasm_bindgen(js_name = laneParam)]
     pub fn lane_param(&self, lane: u32, name: &str) -> f64 {
-        self.inner.param(lane as usize, name).unwrap_or(f64::NAN)
+        self.swarm().param(lane as usize, name).unwrap_or(f64::NAN)
     }
 
     /// Grid the lanes `columns` cells wide over two parameters; see [`Swarm::sweep`]. Returns
@@ -233,7 +355,7 @@ impl WebSwarm {
         columns: u32,
     ) -> Result<u32, JsError> {
         let rows = self
-            .inner
+            .swarm_mut()
             .sweep(
                 &SweepAxis {
                     name: x,
@@ -255,7 +377,7 @@ impl WebSwarm {
     /// write, NaN before its first.
     #[wasm_bindgen(js_name = laneMeanReturns)]
     pub fn lane_mean_returns(&self) -> Vec<f32> {
-        self.inner
+        self.swarm()
             .lane_mean_returns()
             .map(|mean| mean.unwrap_or(f32::NAN))
             .collect()
@@ -264,7 +386,7 @@ impl WebSwarm {
     /// Each lane's completed episodes since the last reset or accepted parameter write.
     #[wasm_bindgen(js_name = laneEpisodes)]
     pub fn lane_episodes(&self) -> Vec<u32> {
-        self.inner.lane_episodes().collect()
+        self.swarm().lane_episodes().collect()
     }
 
     /// One lane's current frame, packed like [`WebSwarm::scenes`] with a count of 1.
@@ -272,7 +394,10 @@ impl WebSwarm {
     pub fn scene_of(&mut self, lane: u32) -> Result<js_sys::Float32Array, JsError> {
         self.packed.clear();
         self.packed.push(1.0);
-        let scene = self.inner.scene(lane as usize).map_err(|e| js_error(&e))?;
+        let scene = self
+            .swarm_mut()
+            .scene(lane as usize)
+            .map_err(|e| js_error(&e))?;
         pack_scene(&scene, &mut self.packed);
         Ok(js_sys::Float32Array::from(self.packed.as_slice()))
     }
@@ -282,10 +407,10 @@ impl WebSwarm {
     /// Pack the first `max_lanes` lanes' frames into `self.packed`, preceded by their count.
     fn pack_scenes(&mut self, max_lanes: u32) -> Result<(), JsError> {
         self.packed.clear();
-        let lanes = self.inner.lanes().min(max_lanes as usize);
+        let lanes = self.swarm().lanes().min(max_lanes as usize);
         self.packed.push(lanes as f32);
         for lane in 0..lanes {
-            let scene = self.inner.scene(lane).map_err(|e| js_error(&e))?;
+            let scene = self.swarm_mut().scene(lane).map_err(|e| js_error(&e))?;
             pack_scene(&scene, &mut self.packed);
         }
         Ok(())
