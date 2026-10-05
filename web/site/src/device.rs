@@ -23,14 +23,13 @@ use cubecl::Runtime;
 use cubecl::wgpu::{RuntimeOptions, WgpuDevice, WgpuRuntime, WgpuSetup, init_device};
 use gymnasium::envs::classic_control::{
     acrobot_params::AcrobotParams, cart_pole_params::CartPoleParams, flappy_params::FlappyParams,
-    mountain_car_continuous_params::MountainCarContinuousParams,
     mountain_car_params::MountainCarParams, pendulum_params::PendulumParams,
     point_mass_params::PointMassParams,
 };
 use gymnasium::envs::{
     ResidentContinuousEnv, ResidentDiscreteEnv, ResidentPixelEnv, WgpuResidentAcrobot,
-    WgpuResidentCartPole, WgpuResidentFlappy, WgpuResidentMountainCar,
-    WgpuResidentMountainCarContinuous, WgpuResidentPendulum, WgpuResidentPointMass,
+    WgpuResidentCartPole, WgpuResidentFlappy, WgpuResidentMountainCar, WgpuResidentPendulum,
+    WgpuResidentPointMass,
 };
 use gymnasium::{CubeClWgpuBuffer, DeviceDType, EnvParams, GymnasiumError, GymnasiumResult};
 use wasm_bindgen::prelude::*;
@@ -253,7 +252,6 @@ pub enum ResidentBatch {
     Acrobot(WgpuResidentAcrobot),
     Flappy(WgpuResidentFlappy),
     Pendulum(WgpuResidentPendulum),
-    MountainCarContinuous(WgpuResidentMountainCarContinuous),
     PointMass(WgpuResidentPointMass),
 }
 
@@ -282,10 +280,6 @@ macro_rules! each {
                 type $params = PendulumParams;
                 $body
             }
-            ResidentBatch::MountainCarContinuous($env) => {
-                type $params = MountainCarContinuousParams;
-                $body
-            }
             ResidentBatch::PointMass($env) => {
                 type $params = PointMassParams;
                 $body
@@ -312,9 +306,6 @@ impl ResidentBatch {
             "acrobot" => Self::Acrobot(WgpuResidentAcrobot::try_new_on(lanes, seed, device)?),
             "flappy" => Self::Flappy(WgpuResidentFlappy::try_new_on(lanes, seed, device)?),
             "pendulum" => Self::Pendulum(WgpuResidentPendulum::try_new_on(lanes, seed, device)?),
-            "mountaincarcontinuous" => Self::MountainCarContinuous(
-                WgpuResidentMountainCarContinuous::try_new_on(lanes, seed, device)?,
-            ),
             "pointmass" => Self::PointMass(WgpuResidentPointMass::try_new_on(lanes, seed, device)?),
             other => {
                 return Err(GymnasiumError::ValueError(format!(
@@ -339,9 +330,6 @@ impl ResidentBatch {
                     * <WgpuResidentFlappy as ResidentPixelEnv>::RENDER_W
             }
             Self::Pendulum(_) => <WgpuResidentPendulum as ResidentContinuousEnv>::OBS_DIM,
-            Self::MountainCarContinuous(_) => {
-                <WgpuResidentMountainCarContinuous as ResidentContinuousEnv>::OBS_DIM
-            }
             Self::PointMass(_) => <WgpuResidentPointMass as ResidentContinuousEnv>::OBS_DIM,
         }
     }
@@ -376,7 +364,6 @@ impl ResidentBatch {
             Self::Acrobot(env) => ResidentDiscreteEnv::obs_packed_buffer(env),
             Self::Flappy(env) => ResidentPixelEnv::render_packed_buffer(env),
             Self::Pendulum(env) => ResidentContinuousEnv::obs_packed_buffer(env),
-            Self::MountainCarContinuous(env) => ResidentContinuousEnv::obs_packed_buffer(env),
             Self::PointMass(env) => ResidentContinuousEnv::obs_packed_buffer(env),
         }
     }
@@ -444,9 +431,6 @@ impl ResidentBatch {
                 )?
             ),
             Self::Pendulum(env) => unchecked!(env, continuous_action(actions, &*env)?),
-            Self::MountainCarContinuous(env) => {
-                unchecked!(env, continuous_action(actions, &*env)?)
-            }
             Self::PointMass(env) => unchecked!(env, continuous_action(actions, &*env)?),
         };
         let handles = vec![

@@ -8,7 +8,6 @@
 const ENV_INFO = {
   cartpole: { title: "CartPole", action: "Discrete(2)", obs: 4, blurb: "Balance a pole on a cart by pushing left or right.", map: ["gravity", "force_mag"] },
   mountaincar: { title: "MountainCar", action: "Discrete(3)", obs: 2, blurb: "An underpowered car must rock itself out of a valley.", map: ["force", "gravity"] },
-  mountaincarcontinuous: { title: "MountainCarContinuous", action: "Box(-1, 1, (1,))", obs: 2, blurb: "The same valley with a continuous throttle, where every push costs reward.", map: ["power", "gravity"] },
   acrobot: { title: "Acrobot", action: "Discrete(3)", obs: 6, blurb: "Swing a two-link arm above the bar using only the elbow.", map: ["link_length_1", "link_mass_2"] },
   pendulum: { title: "Pendulum", action: "Box(-2, 2, (1,))", obs: 3, blurb: "Swing a pendulum upright and hold it there.", map: ["mass", "length"] },
   flappy: { title: "Flappy", action: "Discrete(2)", obs: "1\u00d716\u00d716", frame: 16, blurb: "Flap through the gap in each pipe. The agent sees one 16 \u00d7 16 pixel frame.", map: ["gravity", "gap_half_height"] },
@@ -35,12 +34,15 @@ const VIEW_HINTS = {
 // Who steps the lab: the native Rust environments compiled into this page, or their CubeCL
 // kernels on a WebGPU adapter. CubeCL's own CPU runtime compiles through LLVM and cannot run in a
 // browser, so "CubeCL CPU" runs the same kernels on WebGPU's fallback adapter, a software
-// implementation on the CPU.
-const SIMULATORS = [
-  ["rust", "Rust"],
+// implementation on the CPU. Both step slower than Rust in the browser, so the page offers only
+// Rust for now; set CUBECL_OFFERED to bring back the simulator choice, its share links and its
+// page checks.
+const CUBECL_OFFERED = false;
+const CUBECL_SIMULATORS = [
   ["cubecl-cpu", "CubeCL CPU"],
   ["cubecl-gpu", "CubeCL GPU"],
 ];
+const SIMULATORS = [["rust", "Rust"], ...(CUBECL_OFFERED ? CUBECL_SIMULATORS : [])];
 const SIM_LABEL = Object.fromEntries(SIMULATORS);
 const SIM_HINTS = {
   rust: "The native Rust environments, compiled to WebAssembly and stepped on this page's main thread.",
@@ -664,7 +666,6 @@ const KEYMAP = {
   // Positive torque turns the pendulum counterclockwise, so → (clockwise at the top) is negative.
   pendulum: { axes: [["ArrowRight", "ArrowLeft"]], hint: "← / → apply torque" },
   flappy: { discrete: { ArrowUp: 1 }, idle: 0, hint: "↑ flaps" },
-  mountaincarcontinuous: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → throttle" },
   pointmass: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrow keys thrust in 2D" },
 };
 
@@ -773,8 +774,10 @@ const lab = {
       this.apply({ ...state, sim: v });
       share.touch("lab");
     });
+    // With Rust alone there is nothing to choose and no adapter to look for.
+    document.getElementById("lab-sim").closest(".field").hidden = SIMULATORS.length === 1;
     for (const [value] of SIMULATORS.slice(1)) this.simSeg.enable(value, false, "Checking for WebGPU\u2026");
-    this.probing = probeAdapters().then((adapters) => {
+    this.probing = SIMULATORS.length === 1 ? null : probeAdapters().then((adapters) => {
       this.adapters = adapters;
       for (const [value] of SIMULATORS.slice(1)) {
         const reason = this.unavailable(value);
@@ -915,7 +918,8 @@ const lab = {
     if (isLanes(lanes)) this.lanes = lanes;
     if (["controller", "random", "manual"].includes(state.policy)) this.policy = state.policy;
     if (["grid", "ghost", "trails"].includes(state.view)) this.view = state.view;
-    // A link without `sim` is a Rust one: `state()` names only the CubeCL simulators.
+    // A link without `sim` is a Rust one: `state()` names only the CubeCL simulators. A link
+    // naming a CubeCL simulator the page does not offer opens on Rust and says so below.
     this.sim = Object.hasOwn(SIM_LABEL, state.sim) ? state.sim : "rust";
     if (state.speed !== undefined) this.setSpeed(Number(state.speed));
     if (state.spread !== undefined) this.setSpread(Number(state.spread) / 100);
@@ -924,6 +928,8 @@ const lab = {
     this.viewSeg.set(this.view);
     this.simSeg.set(this.sim);
     this.rebuild();
+    const hidden = CUBECL_SIMULATORS.find(([value]) => value === state.sim && !Object.hasOwn(SIM_LABEL, value));
+    if (hidden) this.refuse(hidden[1], "not offered on this page; running Rust instead");
     const roll = Math.floor(Number(state.roll) || 0);
     if (roll > 0 && roll < 2 ** 32) this.draw(this.spread, roll);
     // A value the environment refuses is skipped and reported; the rest of the link still applies.

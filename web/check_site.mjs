@@ -9,11 +9,12 @@
 // not merely on load events, and writes screenshots plus report.json to the
 // evidence directory. Software rendering in CI proves page behavior only; it is
 // not GPU evidence, so the WebGPU page is only required to load without faults.
-// The lab's CubeCL simulators run where Chromium offers a WebGPU adapter; a second
-// browser enables SwiftShader's software one. A simulator without an adapter is
-// reported as unavailable, never as passed. --hardware-webgpu gives that second browser the
-// machine's Vulkan GPU instead (a local run on a GPU host, for physical-adapter evidence; the
-// fallback adapter stays SwiftShader).
+// When app.js offers them (CUBECL_OFFERED), the lab's CubeCL simulators run where Chromium
+// offers a WebGPU adapter; a second browser enables SwiftShader's software one. A simulator
+// without an adapter is reported as unavailable, never as passed. --hardware-webgpu gives that
+// second browser the machine's Vulkan GPU instead (a local run on a GPU host, for
+// physical-adapter evidence; the fallback adapter stays SwiftShader). Without them the check
+// confirms the page offers only Rust.
 //
 // --social-card captures the hero at 1200x630 in the page's deterministic `?still=` mode and
 // writes OUT.png (web/site/assets/social-card.png is produced this way); no checks run.
@@ -158,6 +159,32 @@ const painted = (page, selector) =>
     return n;
   }, selector);
 
+// The CubeCL half of the lab check, run when the page offers those simulators.
+async function checkCubeclSimulators(page, log) {
+  await checkSimulators(page, log, "default");
+  // A second Chromium offers WebGPU on SwiftShader, so the CubeCL simulators have an adapter even
+  // without a GPU. A share link names its simulator; one this browser cannot run falls back to
+  // Rust and says so.
+  const webgpu = await chromium.launch({ executablePath: browserPath, args: hardwareWebgpu ? HARDWARE_WEBGPU_ARGS : [...BROWSER_ARGS, ...WEBGPU_ARGS] });
+  try {
+    const wpage = await webgpu.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const wlog = watch(wpage, "lab-webgpu");
+    await wpage.goto(origin + BASE + "#lab?env=cartpole&lanes=64&policy=controller&spread=50&sim=cubecl-cpu", { waitUntil: "load" });
+    await wpage.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    await wpage.waitForFunction(() => window.__lab.resident || (window.__lab.adapters && window.__lab.swarm), null, { timeout: 30000 }).catch(() => {});
+    const linked = await wpage.evaluate(() => ({ sim: window.__lab.sim, resident: window.__lab.resident, adapters: window.__lab.adapters, status: document.getElementById("lab-status").textContent }));
+    if (linked.adapters && !linked.adapters.cpu.reason) {
+      check("a share link opens the lab on its CubeCL simulator", linked.sim === "cubecl-cpu" && linked.resident, JSON.stringify(linked));
+    } else {
+      check("a share link naming a simulator without an adapter falls back to Rust and says so", linked.sim === "rust" && /CubeCL CPU/.test(linked.status), JSON.stringify(linked));
+    }
+    await checkSimulators(wpage, wlog, hardwareWebgpu ? "webgpu-hardware" : "webgpu");
+    await wpage.close();
+  } finally {
+    await webgpu.close();
+  }
+}
+
 // Switches the lab through every simulator the page offers and back to Rust. Each CubeCL option
 // must be on exactly when its adapter exists, then step and draw the lab with the same physics.
 // Headless Chromium has SwiftShader at most, so a CubeCL run here shows that the page drives the
@@ -228,7 +255,7 @@ async function checkSimulators(page, log, label) {
   const sweep = ["cubecl-gpu", "cubecl-cpu"].find((sim) => !reasons[sim]);
   if (!sweep) return;
   await page.click(`#lab-sim button[data-value="${sweep}"]`);
-  for (const env of ["cartpole", "mountaincar", "mountaincarcontinuous", "acrobot", "pendulum", "flappy", "pointmass"]) {
+  for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]) {
     await page.selectOption("#lab-env", env);
     await page
       .waitForFunction((env) => window.__lab.env === env && (window.__lab.resident || window.__lab.error !== null || window.__lab.sim === "rust"), env, { timeout: 30000 })
@@ -305,7 +332,7 @@ try {
   check(
     "pointing at a wall cell reads that copy's physics",
     /^Each visit draws a new wall, .+ Point at one to read it\.$/.test(idleHint) &&
-      /^(CartPole|MountainCar|MountainCarContinuous|Acrobot|Pendulum|Flappy|PointMass), copy \d+ of \d+ · \w+ \S+ · \w+ \S+$/.test(pointed.hint) &&
+      /^(CartPole|MountainCar|Acrobot|Pendulum|Flappy|PointMass), copy \d+ of \d+ · \w+ \S+ · \w+ \S+$/.test(pointed.hint) &&
       pointed.outline > 200 &&
       cleared.hint === idleHint &&
       cleared.outline === 0,
@@ -336,9 +363,9 @@ try {
       return n;
     }),
   );
-  check("seven catalog cards paint", cardPixels.length === 7 && cardPixels.every((n) => n > 500), cardPixels.join(","));
+  check("six catalog cards paint", cardPixels.length === 6 && cardPixels.every((n) => n > 500), cardPixels.join(","));
   const ids = await page.$$eval(".card .id", (els) => els.map((e) => e.textContent));
-  check("cards show canonical ids", ids.length === 7 && ids.every((id) => id.startsWith("rs/classic_control/")), ids.join(" "));
+  check("cards show canonical ids", ids.length === 6 && ids.every((id) => id.startsWith("rs/classic_control/")), ids.join(" "));
   await page.screenshot({ path: join(evidence, "02-arcade.png") });
 
   // ------------------------------------------------------------ swarm lab
@@ -383,7 +410,7 @@ try {
     requestAnimationFrame(probe);
   }));
   check("the default lab moves on every frame under a steady readout", motion.changed >= motion.frames * 0.8 && motion.texts.length === 1, `${motion.changed}/${motion.frames} frames changed; ${motion.texts.join(" | ")}`);
-  for (const env of ["cartpole", "mountaincar", "mountaincarcontinuous", "acrobot", "pendulum", "flappy", "pointmass"]) {
+  for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]) {
     await page.selectOption("#lab-env", env);
     await page.waitForTimeout(700);
     const px = await painted(page, "#lab-canvas");
@@ -538,27 +565,30 @@ try {
 
   // ------------------------------------------------------------ lab simulators
   await page.click("#lab-policy >> text=Controller");
-  await checkSimulators(page, log, "default");
-  // A second Chromium offers WebGPU on SwiftShader, so the CubeCL simulators have an adapter even
-  // without a GPU. A share link names its simulator; one this browser cannot run falls back to
-  // Rust and says so.
-  const webgpu = await chromium.launch({ executablePath: browserPath, args: hardwareWebgpu ? HARDWARE_WEBGPU_ARGS : [...BROWSER_ARGS, ...WEBGPU_ARGS] });
-  try {
-    const wpage = await webgpu.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
-    const wlog = watch(wpage, "lab-webgpu");
-    await wpage.goto(origin + BASE + "#lab?env=cartpole&lanes=64&policy=controller&spread=50&sim=cubecl-cpu", { waitUntil: "load" });
-    await wpage.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
-    await wpage.waitForFunction(() => window.__lab.resident || (window.__lab.adapters && window.__lab.swarm), null, { timeout: 30000 }).catch(() => {});
-    const linked = await wpage.evaluate(() => ({ sim: window.__lab.sim, resident: window.__lab.resident, adapters: window.__lab.adapters, status: document.getElementById("lab-status").textContent }));
-    if (linked.adapters && !linked.adapters.cpu.reason) {
-      check("a share link opens the lab on its CubeCL simulator", linked.sim === "cubecl-cpu" && linked.resident, JSON.stringify(linked));
-    } else {
-      check("a share link naming a simulator without an adapter falls back to Rust and says so", linked.sim === "rust" && /CubeCL CPU/.test(linked.status), JSON.stringify(linked));
-    }
-    await checkSimulators(wpage, wlog, hardwareWebgpu ? "webgpu-hardware" : "webgpu");
-    await wpage.close();
-  } finally {
-    await webgpu.close();
+  // app.js's CUBECL_OFFERED decides whether the page offers the CubeCL simulators. Without them
+  // the choice is hidden, no adapter is probed, and a share link naming one opens on Rust and
+  // says so.
+  const simOffer = await page.evaluate(() => ({
+    sims: [...document.querySelectorAll("#lab-sim button")].map((b) => b.dataset.value),
+    hidden: document.getElementById("lab-sim").closest(".field").hidden,
+    probing: window.__lab.probing,
+  }));
+  if (simOffer.sims.length === 1) {
+    check("the lab offers only the Rust simulator and hides the choice", simOffer.sims[0] === "rust" && simOffer.hidden && simOffer.probing === null, JSON.stringify(simOffer));
+    const rpage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const rlog = watch(rpage, "lab-cubecl-link");
+    await rpage.goto(origin + BASE + "#lab?env=cartpole&lanes=64&policy=controller&spread=50&sim=cubecl-cpu", { waitUntil: "load" });
+    await rpage.waitForFunction(() => window.__demoReady === true && window.__lab.swarm, null, { timeout: 30000 });
+    const linked = await rpage.evaluate(() => ({ sim: window.__lab.sim, resident: window.__lab.resident, env: window.__lab.env, lanes: window.__lab.lanes, id: document.getElementById("lab-id").textContent, status: document.getElementById("lab-status").textContent }));
+    check(
+      "a share link naming a CubeCL simulator opens the lab on Rust and says so",
+      linked.sim === "rust" && !linked.resident && linked.env === "cartpole" && linked.lanes === 64 && / · Rust$/.test(linked.id) &&
+        /CubeCL CPU: not offered on this page; running Rust instead/.test(linked.status) && faults(rlog).length === 0,
+      JSON.stringify(linked),
+    );
+    await rpage.close();
+  } else {
+    await checkCubeclSimulators(page, log);
   }
 
   // ------------------------------------------------------------ robustness map
@@ -568,7 +598,7 @@ try {
     window.__statusLog = [status.textContent];
     new MutationObserver(() => window.__statusLog.push(status.textContent)).observe(status, { childList: true, characterData: true, subtree: true });
   });
-  for (const env of ["cartpole", "mountaincar", "mountaincarcontinuous", "acrobot", "pendulum", "flappy", "pointmass"]) {
+  for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]) {
     await page.selectOption("#map-env", env);
     await page.waitForTimeout(600);
     const progress = await page.textContent("#map-progress");

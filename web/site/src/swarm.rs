@@ -25,10 +25,6 @@ const RECENT_RETURNS: usize = 128;
 pub const ENVIRONMENTS: &[(&str, &str)] = &[
     ("cartpole", "rs/classic_control/cart_pole"),
     ("mountaincar", "rs/classic_control/mountain_car"),
-    (
-        "mountaincarcontinuous",
-        "rs/classic_control/mountain_car_continuous",
-    ),
     ("acrobot", "rs/classic_control/acrobot"),
     ("pendulum", "rs/classic_control/pendulum"),
     ("flappy", "rs/classic_control/flappy"),
@@ -1595,12 +1591,11 @@ mod tests {
     #[test]
     fn controllers_beat_random_and_reach_their_goals() {
         // Minimum mean return of every lane. Episode-limit returns are CartPole and Flappy 500,
-        // MountainCar -200 and Acrobot -500, and MountainCarContinuous only earns a positive
-        // return from its goal bonus, so beating those bounds means every lane reached the goal.
+        // MountainCar -200 and Acrobot -500, so beating those bounds means every lane reached the
+        // goal.
         for (short, minimum) in [
             ("cartpole", 475.0),
             ("mountaincar", -200.0),
-            ("mountaincarcontinuous", 0.0),
             ("acrobot", -500.0),
             ("pendulum", -400.0),
             ("flappy", 400.0),
