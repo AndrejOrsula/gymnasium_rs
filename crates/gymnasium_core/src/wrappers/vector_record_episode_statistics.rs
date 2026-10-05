@@ -323,8 +323,8 @@ impl<V: VectorEnv> VectorWrapper<V> for VectorRecordEpisodeStatistics<V> {
         reset_return.validate_structure(num_envs)?;
         self.ensure_sized(num_envs)?;
 
-        for index in 0..num_envs {
-            if reset_return.reset_mask[index] {
+        for (index, &reset) in reset_return.reset_mask.iter().enumerate().take(num_envs) {
+            if reset {
                 self.restart(index);
             }
         }
