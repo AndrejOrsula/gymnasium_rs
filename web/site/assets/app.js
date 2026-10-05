@@ -4,14 +4,15 @@
 // `pack_scene` in src/lib.rs, or from `Swarm.scenesInto()`, which writes the same into a reused
 // buffer. Coordinates are normalized to [-1, 1] with +y up.
 
-// `map` holds the robustness map's default axes.
+// `map` holds the robustness map's default axes; `labels` name the observation entries in the
+// order the Rust environments write them.
 const ENV_INFO = {
-  cartpole: { title: "CartPole", action: "Discrete(2)", obs: 4, blurb: "Balance a pole on a cart by pushing left or right.", map: ["gravity", "force_mag"] },
-  mountaincar: { title: "MountainCar", action: "Discrete(3)", obs: 2, blurb: "An underpowered car must rock itself out of a valley.", map: ["force", "gravity"] },
-  acrobot: { title: "Acrobot", action: "Discrete(3)", obs: 6, blurb: "Swing a two-link arm above the bar using only the elbow.", map: ["link_length_1", "link_mass_2"] },
-  pendulum: { title: "Pendulum", action: "Box(-2, 2, (1,))", obs: 3, blurb: "Swing a pendulum upright and hold it there.", map: ["mass", "length"] },
+  cartpole: { title: "CartPole", action: "Discrete(2)", obs: 4, blurb: "Balance a pole on a cart by pushing left or right.", labels: ["cart pos", "cart vel", "pole ang", "pole vel"], map: ["gravity", "force_mag"] },
+  mountaincar: { title: "MountainCar", action: "Discrete(3)", obs: 2, blurb: "An underpowered car must rock itself out of a valley.", labels: ["position", "velocity"], map: ["force", "gravity"] },
+  acrobot: { title: "Acrobot", action: "Discrete(3)", obs: 6, blurb: "Swing a two-link arm above the bar using only the elbow.", labels: ["cos θ1", "sin θ1", "cos θ2", "sin θ2", "ω1", "ω2"], map: ["link_length_1", "link_mass_2"] },
+  pendulum: { title: "Pendulum", action: "Box(-2, 2, (1,))", obs: 3, blurb: "Swing a pendulum upright and hold it there.", labels: ["cos θ", "sin θ", "ω"], map: ["mass", "length"] },
   flappy: { title: "Flappy", action: "Discrete(2)", obs: "1\u00d716\u00d716", frame: 16, blurb: "Flap through the gap in each pipe. The agent sees one 16 \u00d7 16 pixel frame.", map: ["gravity", "gap_half_height"] },
-  pointmass: { title: "PointMass", action: "Box(2,)", obs: 4, blurb: "Thrust a drifting point mass to the origin in two dimensions.", map: ["drag", "reset_radius_high"] },
+  pointmass: { title: "PointMass", action: "Box(2,)", obs: 4, blurb: "Thrust a drifting point mass to the origin in two dimensions.", labels: ["x", "y", "vx", "vy"], map: ["drag", "reset_radius_high"] },
 };
 // Parallel environments in the lab: a power of two from 1 to 2 ** LANE_EXP_MAX, the bridge's
 // 16,384-lane swarm limit.
@@ -1020,7 +1021,8 @@ const lab = {
 
   showId() {
     const copies = `${this.lanes.toLocaleString("en-US")} ${this.lanes > 1 ? "copies" : "copy"}`;
-    document.getElementById("lab-id").textContent = `${ENV_INFO[this.env].title} · ${copies} · ${SIM_LABEL[this.sim]}`;
+    const sim = SIMULATORS.length > 1 ? ` · ${SIM_LABEL[this.sim]}` : "";
+    document.getElementById("lab-id").textContent = `${ENV_INFO[this.env].title} · ${copies}${sim}`;
   },
 
   // The simulator's description and, for CubeCL, the adapter it runs on. A software adapter is
@@ -1458,9 +1460,10 @@ const lab = {
     // A pixel observation draws as its frame; a vector draws one bar per value.
     const side = ENV_INFO[this.env].frame;
     const kind = side ? "frame" : "bars";
-    if (host.childElementCount !== obs.length || host.dataset.kind !== kind) {
+    if (host.childElementCount !== obs.length || host.dataset.kind !== kind || host.dataset.env !== this.env) {
       host.innerHTML = "";
       host.dataset.kind = kind;
+      host.dataset.env = this.env;
       host.classList.toggle("frame", Boolean(side));
       host.style.setProperty("--side", side || 1);
       // Each value's elements and the styles last written to them, so a frame writes only changes.
@@ -1472,7 +1475,8 @@ const lab = {
         }
         const bar = document.createElement("div");
         bar.className = "bar";
-        bar.innerHTML = `<span class="label">obs[${i}]</span><span class="track"><span class="fill"></span></span><span class="val"></span>`;
+        bar.innerHTML = `<span class="label"></span><span class="track"><span class="fill"></span></span><span class="val"></span>`;
+        bar.querySelector(".label").textContent = ENV_INFO[this.env].labels?.[i] ?? `obs[${i}]`;
         host.appendChild(bar);
         this.obsCells.push({ fill: bar.querySelector(".fill"), val: bar.querySelector(".val"), left: "", width: "" });
       }
@@ -1536,7 +1540,7 @@ function formatParam(v) {
 
 // Build a segmented radio control; returns `{ set(value) }` to select without firing `onChange`.
 // Like a native radio group it is one Tab stop, the checked button, and the arrow keys move the
-// choice.
+// choice. An option's optional third entry is a note shown under its label.
 function segmented(id, options, initial, onChange) {
   const host = document.getElementById(id);
   const mark = (value) => {
@@ -1546,10 +1550,16 @@ function segmented(id, options, initial, onChange) {
       b.tabIndex = b === checked ? 0 : -1;
     }
   };
-  const buttons = options.map(([value, label]) => {
+  const buttons = options.map(([value, label, note]) => {
     const b = document.createElement("button");
     b.type = "button";
     b.textContent = label;
+    if (note) {
+      const small = document.createElement("small");
+      small.textContent = note;
+      // The space keeps the label and note apart in the button's accessible name.
+      b.append(" ", small);
+    }
     b.dataset.value = value;
     b.setAttribute("role", "radio");
     b.addEventListener("click", () => {
@@ -2446,30 +2456,29 @@ const CPU_PRESETS = [
     id: "ppo-cartpole",
     label: "PPO · CartPole",
     query: "algo=ppo&env=cartpole&seed=1&iters=400&envs=16&lanes=16&go=1",
-    hint: "Proximal policy optimization learns to balance 16 poles at once: 400 updates, usually solved within a minute.",
+    note: "Balance 16 poles at once. 400 updates, solved in about a minute.",
   },
   {
     id: "ppo-acrobot",
     label: "PPO · Acrobot",
     query: "algo=ppo&env=acrobot&seed=1&iters=400&envs=16&lanes=4&go=1",
-    hint: "The same algorithm learns to swing a two-link arm above the bar from 16 environments (4 shown): usually solved within a minute.",
+    note: "Swing a two-link arm above the bar. 16 environments, 4 shown.",
   },
   {
     id: "reinforce-acrobot",
     label: "REINFORCE · Acrobot",
     query: "algo=reinforce&env=acrobot&seed=1&envs=16&lanes=16&go=1",
-    hint: "The simplest policy gradient on the same task: 200 updates, usually solved within a minute.",
+    note: "The simplest policy gradient on the same task. 200 updates.",
   },
 ];
-// The trainer never starts by itself: it loads only when a button (Start, a preset, Restart or
-// the WebGPU launch) is pressed.
+// The trainer never starts by itself: it loads only when a button (Train, a preset or Restart) is
+// pressed.
 
 function makeOniro() {
   const frame = document.getElementById("oniro-frame");
   const iframe = document.getElementById("oniro-iframe");
   const poster = document.getElementById("oniro-poster");
   const restart = document.getElementById("oniro-restart");
-  const hint = document.getElementById("train-hint");
   let preset = CPU_PRESETS[0];
   let running = false;
   // An idle stage shows only the poster, which phones draw compact.
@@ -2489,7 +2498,7 @@ function makeOniro() {
   // Off screen, the trainer stops: the same-origin playground shares this page's main thread. Its
   // eframe loop keeps one animation frame requested at a time and trains inside it, so parking that
   // request while no part of the stage shows pauses drawing and CPU training, without a hook in
-  // Oniro. The WebGPU tier trains in its own task; only its drawing pauses.
+  // Oniro.
   let shown = false;
   let parked = new Map();
   let forwarded = 0;
@@ -2540,7 +2549,6 @@ function makeOniro() {
   };
   const startPreset = () => open(`oniro/?${preset.query}`, `Oniro CPU playground — ${preset.label}`);
   const showPreset = () => {
-    hint.textContent = preset.hint;
     document.getElementById("oniro-start-label").textContent = `Train ${preset.label}`;
     if (!running) {
       document.getElementById("oniro-title").textContent = `Oniro CPU playground — ${preset.label}`;
@@ -2549,7 +2557,7 @@ function makeOniro() {
   };
   segmented(
     "train-preset",
-    CPU_PRESETS.map((p) => [p.id, p.label]),
+    CPU_PRESETS.map((p) => [p.id, p.label, p.note]),
     preset.id,
     (id) => {
       preset = CPU_PRESETS.find((p) => p.id === id);
@@ -2560,10 +2568,6 @@ function makeOniro() {
   showPreset();
   document.getElementById("oniro-start").addEventListener("click", startPreset);
   restart.addEventListener("click", () => open(last.src, last.title));
-  document.getElementById("gpu-launch").addEventListener("click", () => {
-    open("oniro-gpu/", "Oniro WebGPU playground");
-    frame.scrollIntoView({ behavior: reducedMotion ? "auto" : "smooth", block: "center" });
-  });
   new IntersectionObserver((entries) => {
     onScreen = entries[entries.length - 1].isIntersecting;
     syncPause();
@@ -2575,33 +2579,6 @@ function makeOniro() {
     presets: CPU_PRESETS.map((p) => p.query),
     frames: () => ({ forwarded, parked: parked.size }),
   };
-  const state = document.getElementById("gpu-state");
-  // The GPU playground cannot run without an adapter, so its launch waits for one.
-  const launch = document.getElementById("gpu-launch");
-  launch.disabled = true;
-  const noGpu = (text) => {
-    state.textContent = text;
-    launch.disabled = true;
-    launch.title = `Needs WebGPU: ${text}`;
-  };
-  if (!("gpu" in navigator)) {
-    noGpu("WebGPU unavailable in this browser");
-    return;
-  }
-  navigator.gpu
-    .requestAdapter()
-    .then((adapter) => {
-      if (!adapter) {
-        noGpu("no WebGPU adapter");
-        return;
-      }
-      launch.disabled = false;
-      const info = adapter.info || {};
-      const name = [info.vendor, info.architecture].filter(Boolean).join(" ");
-      state.textContent = info.isFallbackAdapter ? "software adapter only" : `adapter ready${name ? ` · ${name}` : ""}`;
-      state.classList.add(info.isFallbackAdapter ? "warn" : "ok");
-    })
-    .catch(() => noGpu("WebGPU adapter request failed"));
 }
 
 // ---------------------------------------------------------------- misc

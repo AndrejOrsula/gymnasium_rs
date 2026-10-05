@@ -56,7 +56,7 @@
         <canvas id="wall-fx" class="wall-fx" aria-hidden="true"></canvas>
         <div class="hero-copy">
             <p class="kicker"><span class="dot"></span> Rust-first Gymnasium &middot; compiled to WebAssembly</p>
-            <h1>Reinforcement-learning environments,<br /><span class="grad">running natively in your browser.</span></h1>
+            <h1>RL environments, <span class="grad">live in your browser.</span></h1>
             <p class="lede">Every simulation on this page is a gymnasium_rs environment running in
                 WebAssembly on your machine, including the agent that learns below. No server, no video.</p>
             <div class="cta-row">
@@ -77,7 +77,7 @@
     <section id="arcade" class="section">
         <div class="section-head">
             <p class="eyebrow">01 &middot; The catalog</p>
-            <h2>Six native environments, one contract.</h2>
+            <h2>Six environments, one contract.</h2>
             <p>Each card runs one environment from the Rust catalog, driven by a small hand-written
                 controller, not a learned policy.</p>
             <p class="try"><b>Try</b> Press a card's <i>controller</i> button to switch it to random
@@ -89,10 +89,9 @@
     <section id="lab" class="section">
         <div class="section-head">
             <p class="eyebrow">02 &middot; Swarm lab</p>
-            <h2>Thousands of worlds, each with its own physics.</h2>
+            <h2>Thousands of worlds at once.</h2>
             <p>Up to 16,384 copies of one environment, each with its own gravity, masses and lengths,
-                all driven by one controller tuned for the defaults and stepped by the Rust
-                environments compiled to WebAssembly.</p>
+                all driven by one controller tuned for the default physics.</p>
             <p class="try"><b>Try</b> Press <i>New random physics</i>, or set <i>Who acts</i> to
                 <i>You</i> and steer every copy yourself.</p>
         </div>
@@ -182,30 +181,32 @@
                 <label class="field">Environment
                     <select id="map-env"></select>
                 </label>
-                <label class="field">Horizontal axis
+                <div class="field">
+                    <label for="map-x">Horizontal axis</label>
                     <select id="map-x"></select>
-                </label>
-                <label class="field">Vertical axis
-                    <select id="map-y"></select>
-                </label>
-                <div class="field">Parameter range
-                    <div class="seg" id="map-range" role="radiogroup" aria-label="Parameter range"></div>
                     <div class="map-span">
-                        <div class="row-between"><span>Horizontal</span><output id="map-x-out">&ndash;</output></div>
+                        <div class="row-between"><span>range</span><output id="map-x-out">&ndash;</output></div>
                         <span aria-hidden="true">from</span>
                         <input id="map-x-lo" type="range" min="0" max="1000" step="1" value="0" aria-label="Horizontal axis from" />
                         <span aria-hidden="true">to</span>
                         <input id="map-x-hi" type="range" min="0" max="1000" step="1" value="1000" aria-label="Horizontal axis to" />
                     </div>
+                </div>
+                <div class="field">
+                    <label for="map-y">Vertical axis</label>
+                    <select id="map-y"></select>
                     <div class="map-span">
-                        <div class="row-between"><span>Vertical</span><output id="map-y-out">&ndash;</output></div>
+                        <div class="row-between"><span>range</span><output id="map-y-out">&ndash;</output></div>
                         <span aria-hidden="true">from</span>
                         <input id="map-y-lo" type="range" min="0" max="1000" step="1" value="0" aria-label="Vertical axis from" />
                         <span aria-hidden="true">to</span>
                         <input id="map-y-hi" type="range" min="0" max="1000" step="1" value="1000" aria-label="Vertical axis to" />
                     </div>
-                    <p class="hint">Default: the span the lab randomizes over at 100% variation. Custom: drag
-                        either end of an axis; the sliders reach two default spans past each end.</p>
+                </div>
+                <div class="field">Axis ranges
+                    <div class="seg" id="map-range" role="radiogroup" aria-label="Axis ranges"></div>
+                    <p class="hint">Default spans what the lab randomizes at 100% variation. Drag either end
+                        of an axis for a custom range, up to two default spans past each end.</p>
                 </div>
                 <div class="field">
                     <label class="row-between" for="map-cells">Resolution <output id="map-cells-out">64 &times; 64</output></label>
@@ -236,27 +237,21 @@
     <section id="train" class="section">
         <div class="section-head">
             <p class="eyebrow">04 &middot; Train with Oniro</p>
-            <h2>Watch an agent learn. In this tab.</h2>
-            <p>Oniro, a Rust reinforcement-learning trainer built on Burn, trains a PPO agent from
-                random weights on 16 gymnasium_rs CartPoles, in WebAssembly on your CPU.</p>
-            <p class="try"><b>Try</b> Press <i>Train</i>.
+            <h2>Watch an agent learn, live.</h2>
+            <p>Oniro, a Rust reinforcement-learning trainer built on Burn, trains an agent from
+                random weights on gymnasium_rs environments, in WebAssembly on your CPU.</p>
+            <p class="try"><b>Try</b> Pick an experiment and press <i>Train</i>.
                 Within about a minute the status line reads
                 <b class="solved">SOLVED&nbsp;&#10004;&#xFE0E;</b>.</p>
         </div>
         <div class="train">
-            <div class="train-bar">
-                <div class="field">Experiment
-                    <div class="seg" id="train-preset" role="radiogroup" aria-label="Training experiment"></div>
-                    <p class="hint" id="train-hint"></p>
-                </div>
-                <span class="chip dim">seeded &middot; same seed, same curve</span>
-            </div>
+            <div class="picks" id="train-preset" role="radiogroup" aria-label="Training experiment"></div>
             <div class="oniro-frame" id="oniro-frame">
                 <div class="frame-bar">
                     <span id="oniro-title">Oniro playground</span>
                     <span class="frame-actions">
                         <button class="btn small ghost" id="oniro-restart" type="button" hidden>Restart</button>
-                        <a id="oniro-open" href="oniro/" target="_blank" rel="noopener">Open full screen &#8599;</a>
+                        <a id="oniro-open" href="oniro/" target="_blank" rel="noopener" aria-label="Open full screen">Open<span class="wide"> full screen</span> &#8599;</a>
                     </span>
                 </div>
                 <div class="frame-body">
@@ -268,30 +263,17 @@
                     </div>
                 </div>
             </div>
-            <div class="tiers">
-                <article class="tier">
-                    <header><span class="chip">CPU tier</span><span class="chip dim">all algorithms</span></header>
-                    <h3>Try other algorithms</h3>
-                    <p>The full playground also offers SAC, TD-MPC2 and a Dreamer-style world model, and
-                        lets you set the seed, iterations and number of environments. The model-based
-                        algorithms are heavy for a browser CPU: expect a minute or more per update.</p>
-                    <div class="presets"><a class="btn small ghost" href="oniro/" target="_blank" rel="noopener">Open the CPU playground &#8599;</a></div>
-                </article>
-                <article class="tier gpu">
-                    <header><span class="chip hot">WebGPU tier</span><span class="chip dim" id="gpu-state">checking adapter&hellip;</span></header>
-                    <h3>Train GPU-resident</h3>
-                    <p>The environments and the learning both run on your graphics card, so no data has to
-                        travel back to the CPU between steps. Needs a browser with WebGPU and a real GPU.</p>
-                    <div class="presets"><button class="btn small primary" id="gpu-launch" type="button" aria-describedby="gpu-state">Launch WebGPU playground</button></div>
-                </article>
-            </div>
+            <p class="train-note">Runs are seeded, so an experiment always draws the same curve. The
+                <a href="oniro/" target="_blank" rel="noopener">full playground&nbsp;&#8599;</a> adds SAC,
+                TD-MPC2 and a Dreamer-style world model, plus your own seed and settings. The model-based
+                algorithms take a minute or more per update on a browser CPU.</p>
         </div>
     </section>
 
     <section id="code" class="section">
         <div class="section-head">
-            <p class="eyebrow">05 &middot; Use it</p>
-            <h2>The Gymnasium API, from Rust or Python.</h2>
+            <p class="eyebrow">05 &middot; Code</p>
+            <h2>Use it from Rust or Python.</h2>
             <p>A preview of the pre-release API. The crates and the Python package are not
                 published yet.</p>
         </div>
@@ -299,7 +281,6 @@
             <div class="tabs" role="tablist">
                 <button role="tab" aria-selected="true" data-tab="rust">Rust</button>
                 <button role="tab" aria-selected="false" data-tab="python">Python</button>
-                <button role="tab" aria-selected="false" data-tab="oniro">Oniro</button>
             </div>
 <pre data-panel="rust"><code><span class="k">use</span> gymnasium::{<span class="t">Env</span>, envs::{<span class="t">CartPoleConfig</span>, <span class="t">CartPoleEnv</span>}};
 
@@ -314,19 +295,13 @@ observation, info = env.reset(seed=<span class="n">42</span>)
 observation, reward, terminated, truncated, info = env.step([<span class="n">0.5</span>])
 env.set_params({<span class="s">"gravity"</span>: <span class="n">8.0</span>})
 vec = gymnasium_rs.make_vec(<span class="s">"rs/classic_control/point_mass"</span>, num_envs=<span class="n">1024</span>)</code></pre>
-<pre data-panel="oniro" hidden><code><span class="c"># Train on gymnasium_rs environments with Oniro</span>
-cargo run -p oniro_cli -- default-config
-cargo run -p oniro_cli -- run --config examples/run.toml
-<span class="c"># GPU-resident collection and training</span>
-cargo run --release -p oniro_cli --features wedge -- run --config &lt;tier-gpu.toml&gt;</code></pre>
         </div>
     </section>
 </main>
 
 <footer class="foot">
     <p>gymnasium_rs is in private pre-release development; this site ships compiled WebAssembly
-        only. The environments on this page run on your CPU; the WebGPU playground runs its
-        environments on your GPU. By <a href="https://andrejorsula.github.io/">Andrej Orsula</a>.</p>
+        only, and everything on it runs in your browser on your CPU. By <a href="https://andrejorsula.github.io/">Andrej Orsula</a>.</p>
     <p class="muted" id="build-info">&nbsp;</p>
 </footer>
 

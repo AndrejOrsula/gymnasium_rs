@@ -5,10 +5,10 @@
 //
 // Serves SITE_DIR under /gymnasium_rs/ (the Pages project path, so absolute-path
 // mistakes fail here), then drives Chromium through the landing page, the swarm
-// lab and both Oniro playgrounds. It asserts on page state and painted pixels,
-// not merely on load events, and writes screenshots plus report.json to the
-// evidence directory. Software rendering in CI proves page behavior only; it is
-// not GPU evidence, so the WebGPU page is only required to load without faults.
+// lab, the robustness map and the Oniro CPU playground. It asserts on page state
+// and painted pixels, not merely on load events, and writes screenshots plus
+// report.json to the evidence directory. Software rendering in CI proves page
+// behavior only; it is not GPU evidence.
 // When app.js offers them (CUBECL_OFFERED), the lab's CubeCL simulators run where Chromium
 // offers a WebGPU adapter; a second browser enables SwiftShader's software one. A simulator
 // without an adapter is reported as unavailable, never as passed. --hardware-webgpu gives that
@@ -146,6 +146,33 @@ async function* files(dir) {
     if (entry.isDirectory()) yield* files(path);
     else yield path;
   }
+}
+
+// Counts WebGPU adapter requests in `window.__adapterRequests` (an init script).
+function countAdapterRequests() {
+  window.__adapterRequests = 0;
+  const gpu = navigator.gpu;
+  if (!gpu) return;
+  const request = gpu.requestAdapter.bind(gpu);
+  gpu.requestAdapter = (...args) => {
+    window.__adapterRequests++;
+    return request(...args);
+  };
+}
+// Each visible h1, h2 and h3 must lay out as one line inside its box: `[ok, detail]` for check().
+async function oneLineHeadings(page) {
+  const wrapped = await page.evaluate(() =>
+    [...document.querySelectorAll("h1, h2, h3")]
+      .filter((h) => h.offsetParent)
+      .map((h) => {
+        const range = document.createRange();
+        range.selectNodeContents(h);
+        const lines = new Set([...range.getClientRects()].map((r) => Math.round(r.top))).size;
+        return { text: h.textContent.trim(), lines, overflow: Math.round(range.getBoundingClientRect().right - h.getBoundingClientRect().right) };
+      })
+      .filter((h) => h.lines !== 1 || h.overflow > 1),
+  );
+  return [wrapped.length === 0, wrapped.map((h) => `${h.text} (${h.lines} lines, ${h.overflow} px over)`).join(" | ")];
 }
 
 // Count painted (non-transparent) pixels in a canvas.
@@ -299,6 +326,7 @@ try {
   // ------------------------------------------------------------ landing page
   const page = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
   const log = watch(page, "landing");
+  await page.addInitScript(countAdapterRequests);
   const response = await page.goto(origin + BASE, { waitUntil: "load" });
   check("landing page responds 200", response?.status() === 200, String(response?.status()));
   await page.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
@@ -417,6 +445,13 @@ try {
     const params = await page.$$eval("#lab-params .param", (els) => els.length);
     const shown = await page.evaluate(() => [window.__lab.env, window.__lab.swarm.lanes(), window.__lab.error]);
     check(`lab runs ${env}`, shown[0] === env && shown[2] === null && px > 2000 && params > 0, `${shown.join(", ")}; ${px} px, ${params} params`);
+    // Vector observations are named; Flappy's pixel frame has no bars.
+    const labels = await page.$$eval("#lab-obs .label", (els) => els.map((e) => e.textContent));
+    check(
+      `the lab names ${env}'s observation entries`,
+      env === "flappy" ? labels.length === 0 : labels.length > 0 && labels.every((l) => l && !l.startsWith("obs[")) && (env !== "cartpole" || labels[0] === "cart pos"),
+      labels.join(", "),
+    );
   }
   await page.selectOption("#lab-env", "cartpole");
   await setLanes(page, 64);
@@ -582,7 +617,7 @@ try {
     const linked = await rpage.evaluate(() => ({ sim: window.__lab.sim, resident: window.__lab.resident, env: window.__lab.env, lanes: window.__lab.lanes, id: document.getElementById("lab-id").textContent, status: document.getElementById("lab-status").textContent }));
     check(
       "a share link naming a CubeCL simulator opens the lab on Rust and says so",
-      linked.sim === "rust" && !linked.resident && linked.env === "cartpole" && linked.lanes === 64 && / · Rust$/.test(linked.id) &&
+      linked.sim === "rust" && !linked.resident && linked.env === "cartpole" && linked.lanes === 64 && linked.id === "CartPole · 64 copies" &&
         /CubeCL CPU: not offered on this page; running Rust instead/.test(linked.status) && faults(rlog).length === 0,
       JSON.stringify(linked),
     );
@@ -917,20 +952,23 @@ try {
   // thread starved it past screenshot timeouts under CI's software rendering (runs 36770353623,
   // 36799088766, 36891500689, 36900514596).
   const drawing = await page.evaluate(() => window.__oniro.frames());
-  // The code section's top at the viewport's top leaves no part of the trainer stage showing.
-  await page.evaluate(() => document.getElementById("code").scrollIntoView({ block: "start", behavior: "instant" }));
+  // Too little page follows the trainer stage to scroll it off the top of a 900 px viewport, so
+  // the stage leaves through the bottom: its top goes just below the viewport.
+  await page.evaluate(() => {
+    const top = document.getElementById("oniro-frame").getBoundingClientRect().top;
+    window.scrollTo({ top: window.scrollY + top - window.innerHeight - 20, behavior: "instant" });
+  });
   // The frame in flight when the stage leaves the screen can take a software-rendered frame time
   // to finish and request the next one, which is the one that gets parked; wait for it.
   await page.waitForFunction(() => window.__oniro.frames().parked === 1, null, { timeout: 5000 }).catch(() => {});
-  const heldFrom = await page.evaluate(() => ({ ...window.__oniro.frames(), bottom: Math.round(document.getElementById("oniro-frame").getBoundingClientRect().bottom) }));
+  const heldFrom = await page.evaluate(() => ({ ...window.__oniro.frames(), below: Math.round(document.getElementById("oniro-frame").getBoundingClientRect().top - window.innerHeight) }));
   await page.waitForTimeout(1500);
   const heldTo = await page.evaluate(() => window.__oniro.frames());
-  await page.screenshot({ path: join(evidence, "07-code.png") });
   const resumed = await page.evaluate(() => !document.body.classList.contains("paused"));
   check("the page resumes once the trainer scrolls out of view", resumed);
   check(
     "the trainer stops drawing while it is off screen",
-    drawing.forwarded > 100 && heldFrom.bottom < 0 && heldFrom.parked === 1 && heldTo.parked === 1 && heldTo.forwarded === heldFrom.forwarded,
+    drawing.forwarded > 100 && heldFrom.below > 0 && heldFrom.parked === 1 && heldTo.parked === 1 && heldTo.forwarded === heldFrom.forwarded,
     JSON.stringify({ drawing, heldFrom, heldTo }),
   );
   // CI's software rendering draws a trainer frame in anywhere from 30 to 250 ms, so poll. The run
@@ -944,6 +982,7 @@ try {
   check("the trainer draws again once it is back on screen", woken.parked === 0 && woken.forwarded > heldTo.forwarded + 5, JSON.stringify(woken));
   await reveal(page, "#code");
   await page.waitForTimeout(300);
+  await page.screenshot({ path: join(evidence, "07-code.png") });
   // The code tabs and each radio group are one Tab stop whose choice the arrow keys move.
   const keyed = async (selector, key) => {
     await page.focus(selector);
@@ -957,9 +996,11 @@ try {
     shown: [...document.querySelectorAll("[data-panel]")].filter((p) => !p.hidden).map((p) => p.dataset.panel).join(),
   }));
   await keyed('[data-tab="python"]', "ArrowLeft");
+  const tabNames = await page.$$eval('[role="tab"]', (tabs) => tabs.map((t) => t.dataset.tab).join());
+  check("the code section shows Rust and Python only", tabNames === "rust,python", tabNames);
   check(
     "the arrow keys move between the code tabs",
-    tabKeys.selected === "python" && tabKeys.focused === "python" && tabKeys.stops === "-1,0,-1" && tabKeys.shown === "python",
+    tabKeys.selected === "python" && tabKeys.focused === "python" && tabKeys.stops === "-1,0" && tabKeys.shown === "python",
     JSON.stringify(tabKeys),
   );
   const viewBefore = await page.evaluate(() => window.__map.view);
@@ -981,16 +1022,38 @@ try {
   check("landing page has no console errors or failed requests", landingFaults.length === 0, landingFaults.join(" | "));
   const banner = await page.evaluate(() => ({ hidden: document.getElementById("demo-fault").hidden, text: document.getElementById("demo-fault").textContent }));
   check("no page section stopped", banner.hidden && banner.text === "", banner.text);
-  // The GPU playground's launch button waits for an adapter.
-  const gpuLaunch = await page.evaluate(async () => {
-    const adapter = "gpu" in navigator ? await navigator.gpu.requestAdapter().catch(() => null) : null;
-    const button = document.getElementById("gpu-launch");
-    return { adapter: Boolean(adapter), disabled: button.disabled, title: button.title, state: document.getElementById("gpu-state").textContent };
-  });
+  // The page offers no WebGPU playground. With only the Rust simulator offered it also never
+  // mentions WebGPU or asks for an adapter.
+  const noGpu = await page.evaluate(() => ({
+    elements: document.querySelectorAll("#gpu-launch, #gpu-state, [href*='oniro-gpu']").length,
+    text: /WebGPU/.test(document.body.innerText),
+    requests: window.__adapterRequests,
+    rustOnly: document.querySelectorAll("#lab-sim button").length === 1,
+  }));
   check(
-    "the WebGPU launch is enabled exactly when an adapter exists",
-    gpuLaunch.adapter ? !gpuLaunch.disabled : gpuLaunch.disabled && /^Needs WebGPU: /.test(gpuLaunch.title),
-    JSON.stringify(gpuLaunch),
+    "the page offers no WebGPU playground and names no WebGPU",
+    noGpu.elements === 0 && (!noGpu.rustOnly || (!noGpu.text && noGpu.requests === 0)),
+    JSON.stringify(noGpu),
+  );
+  const gpuBundle = await page.request.get(origin + BASE + "oniro-gpu/");
+  check("the site ships no Oniro WebGPU bundle", gpuBundle.status() === 404, String(gpuBundle.status()));
+  check("every heading fits on one line at 1440 px", ...(await oneLineHeadings(page)));
+  const axes = await page.evaluate(() =>
+    ["x", "y"].map((a) => {
+      const field = document.getElementById(`map-${a}`).closest(".field");
+      return ["lo", "hi", "out"].every((end) => field.contains(document.getElementById(`map-${a}-${end}`)));
+    }),
+  );
+  check("each map axis shows its range under its parameter", axes.every(Boolean), JSON.stringify(axes));
+  const picks = await page.evaluate(() => ({
+    cards: [...document.querySelectorAll("#train-preset [role=radio]")].map((b) => [b.firstChild.textContent, b.querySelector("small")?.textContent ?? ""]),
+    presets: window.__oniro.presets.length,
+    checked: document.querySelector("#train-preset [aria-checked=true]")?.firstChild.textContent,
+  }));
+  check(
+    "each training experiment is a card with its task described",
+    picks.cards.length === picks.presets && picks.cards.every(([label, note]) => / · /.test(label) && note.length > 20) && picks.checked === "PPO · CartPole",
+    JSON.stringify(picks),
   );
   const leftovers = await page.evaluate(() => ({
     stack: document.querySelectorAll(".stack, .layer").length,
@@ -1179,6 +1242,12 @@ try {
   await mobile.waitForTimeout(1500);
   const overflow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   check("mobile layout has no horizontal overflow", overflow <= 1, `${overflow}px`);
+  await mobile.setViewportSize({ width: 320, height: 640 });
+  await mobile.waitForTimeout(300);
+  const narrow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
+  check("a 320 px screen has no horizontal overflow", narrow <= 1, `${narrow}px`);
+  await mobile.setViewportSize({ width: 390, height: 844 });
+  await mobile.waitForTimeout(300);
   const phoneMap = await mobile.evaluate(() => ({ view: window.__map.view, terrain: document.getElementById("map-canvas").classList.contains("terrain") }));
   check("a phone opens the map flat", phoneMap.view === "flat" && !phoneMap.terrain, JSON.stringify(phoneMap));
   await mobile.screenshot({ path: join(evidence, "08-mobile.png") });
@@ -1191,15 +1260,7 @@ try {
   }));
   check("small screens wait for the Start button instead of loading the trainer", !mobileTrainer.running && mobileTrainer.poster, JSON.stringify(mobileTrainer));
   check("an idle trainer stage is compact on a phone", mobileTrainer.height > 200 && mobileTrainer.height <= 340, `${mobileTrainer.height} px`);
-  const noGpu = await mobile.evaluate(() => {
-    const button = document.getElementById("gpu-launch");
-    return { gpu: "gpu" in navigator, disabled: button.disabled, title: button.title, state: document.getElementById("gpu-state").textContent };
-  });
-  check(
-    "without WebGPU the GPU playground cannot be launched and says why",
-    !noGpu.gpu && noGpu.disabled && noGpu.title === "Needs WebGPU: WebGPU unavailable in this browser" && noGpu.state === "WebGPU unavailable in this browser",
-    JSON.stringify(noGpu),
-  );
+  check("every heading fits on one line at 390 px", ...(await oneLineHeadings(mobile)));
   await mobile.screenshot({ path: join(evidence, "08b-mobile-train.png") });
   check("mobile page has no errors", faults(mlog).length === 0, faults(mlog).join(" | "));
   await mobile.close();
@@ -1289,18 +1350,6 @@ try {
   const wasmMb = wasmFiles.length === 1 ? (await stat(join(siteDir, "oniro", wasmFiles[0]))).size / 2 ** 20 : 0;
   check("the trainer download matches the 8 MB the page quotes", wasmMb >= 7.5 && wasmMb < 8.5, `${wasmMb.toFixed(2)} MiB`);
 
-  // ------------------------------------------------------------ Oniro WebGPU playground
-  const gpu = await browser.newPage({ viewport: { width: 1440, height: 900 } });
-  const glog = watch(gpu, "oniro-gpu");
-  const gresp = await gpu.goto(origin + BASE + "oniro-gpu/", { waitUntil: "load" });
-  check("Oniro WebGPU playground responds 200", gresp?.status() === 200, String(gresp?.status()));
-  await gpu.waitForTimeout(8000);
-  await gpu.screenshot({ path: join(evidence, "10-oniro-gpu.png") });
-  // Without an adapter this page logs console errors by design; page errors and failed requests
-  // other than the root favicon are still faults.
-  const gfaults = glog.filter((l) => /^(pageerror|requestfailed|http [45])/.test(l) && !rootFavicon(l));
-  check("Oniro WebGPU page loads without page faults", gfaults.length === 0, gfaults.join(" | "));
-  await gpu.close();
 } catch (err) {
   check("check run completed", false, String(err?.stack ?? err));
 } finally {

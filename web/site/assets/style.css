@@ -123,9 +123,10 @@ code, pre, output { font-family: var(--mono); }
 }
 .kicker .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); animation: pulse 2s infinite; }
 @keyframes pulse { 50% { opacity: 0.35; } }
+/* Headings stay on one line: their size follows the viewport width (each fits at 320 px). */
 h1 {
   margin: 0;
-  font-size: clamp(34px, 5.2vw, 64px);
+  font-size: clamp(18px, calc((100vw - 40px) / 17), 64px);
   line-height: 1.05;
   letter-spacing: -0.03em;
   font-weight: 750;
@@ -181,7 +182,7 @@ h1 {
 .section { max-width: 1240px; margin: 0 auto; padding: 110px clamp(16px, 4vw, 40px) 30px; }
 .section-head { max-width: 760px; margin-bottom: 36px; }
 .eyebrow { margin: 0 0 8px; color: var(--orange); font: 13px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; }
-h2 { margin: 0 0 12px; font-size: clamp(28px, 3.6vw, 44px); line-height: 1.1; letter-spacing: -0.02em; }
+h2 { margin: 0 0 12px; font-size: clamp(18px, calc((100vw - 32px) / 15.5), 44px); line-height: 1.1; letter-spacing: -0.02em; }
 .section-head p { margin: 0; color: #c2cae6; }
 .section-head p + p { margin-top: 12px; }
 .section-head .try { color: var(--text); }
@@ -190,7 +191,7 @@ h2 { margin: 0 0 12px; font-size: clamp(28px, 3.6vw, 44px); line-height: 1.1; le
 h3 { margin: 0; font-size: 18px; }
 
 /* ------------------------------------------------------------ cards */
-.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(320px, 1fr)); gap: 20px; }
+.cards { display: grid; grid-template-columns: repeat(auto-fill, minmax(min(320px, 100%), 1fr)); gap: 20px; }
 .card {
   border: 1px solid var(--line);
   border-radius: var(--radius);
@@ -425,48 +426,39 @@ input[type="range"] { width: 100%; accent-color: var(--blue); }
 .obs { display: flex; flex-direction: column; gap: 4px; }
 .obs.frame { display: grid; grid-template-columns: repeat(var(--side), 1fr); gap: 2px; width: min(100%, 208px); aspect-ratio: 1; }
 .obs.frame i { border-radius: 2px; background: var(--cyan); }
-.bar { display: grid; grid-template-columns: 52px 1fr 64px; gap: 8px; align-items: center; font: 11px var(--mono); color: var(--muted); }
+.bar { display: grid; grid-template-columns: 64px 1fr 64px; gap: 8px; align-items: center; font: 11px var(--mono); color: var(--muted); }
 .bar .track { position: relative; height: 6px; border-radius: 3px; background: rgba(140, 160, 220, 0.12); }
 .bar .track::after { content: ""; position: absolute; left: 50%; top: -2px; bottom: -2px; width: 1px; background: var(--line-strong); }
 .bar .fill { position: absolute; top: 0; bottom: 0; border-radius: 3px; background: linear-gradient(90deg, var(--blue), var(--cyan)); }
 .bar .val { text-align: right; color: var(--text); font-variant-numeric: tabular-nums; }
 
 /* ------------------------------------------------------------ Oniro */
-.tiers { display: grid; grid-template-columns: repeat(auto-fit, minmax(320px, 1fr)); gap: 20px; }
-.tier {
-  position: relative;
-  padding: 24px;
+/* Experiment cards: one radio group, each choice an algorithm and task with a short note. */
+.picks { display: grid; grid-template-columns: repeat(auto-fit, minmax(230px, 1fr)); gap: 12px; }
+.picks button {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  padding: 14px 16px;
   border: 1px solid var(--line);
-  border-radius: var(--radius);
+  border-radius: 14px;
   background: var(--panel);
-  overflow: hidden;
+  color: var(--text);
+  font: 600 15px var(--mono);
+  text-align: left;
+  cursor: pointer;
+  transition: border-color 0.2s ease, box-shadow 0.2s ease;
 }
-.tier::before {
-  content: "";
-  position: absolute;
-  inset: -1px;
-  border-radius: inherit;
-  padding: 1px;
-  background: linear-gradient(135deg, rgba(91, 140, 255, 0.7), transparent 40%, transparent 60%, rgba(69, 214, 255, 0.5));
-  -webkit-mask: linear-gradient(#000 0 0) content-box, linear-gradient(#000 0 0);
-  -webkit-mask-composite: xor;
-  mask-composite: exclude;
-  pointer-events: none;
+.picks button small { color: var(--muted); font: 400 13px/1.45 var(--sans); }
+.picks button:hover { border-color: var(--line-strong); }
+.picks button[aria-checked="true"] {
+  border-color: var(--blue);
+  background: linear-gradient(135deg, rgba(91, 140, 255, 0.16), rgba(122, 91, 255, 0.08));
+  box-shadow: 0 0 0 1px var(--blue), 0 10px 30px rgba(91, 140, 255, 0.2);
 }
-.tier.gpu::before { background: linear-gradient(135deg, rgba(255, 138, 61, 0.8), transparent 40%, transparent 60%, rgba(179, 140, 255, 0.6)); }
-.tier header { display: flex; gap: 8px; flex-wrap: wrap; margin-bottom: 14px; }
-.tier h3 { font-size: 22px; margin-bottom: 6px; }
-.tier p { color: var(--muted); margin: 0 0 16px; }
-.chip { padding: 3px 10px; border-radius: 999px; background: rgba(91, 140, 255, 0.18); color: #bcd0ff; font: 12px var(--mono); }
-.chip.hot { background: rgba(255, 138, 61, 0.18); color: #ffc9a3; }
-.chip.dim { background: rgba(140, 160, 220, 0.08); color: var(--muted); }
-.chip.ok { color: var(--green); }
-.chip.warn { color: var(--orange); }
-.presets { display: flex; gap: 8px; flex-wrap: wrap; }
+.picks button:focus-visible { outline: 2px solid var(--cyan); outline-offset: 2px; }
 .train { display: grid; gap: 22px; }
-.train-bar { display: flex; justify-content: space-between; align-items: flex-start; gap: 16px; flex-wrap: wrap; }
-.train-bar .field { margin: 0; flex: 1 1 420px; }
-.train-bar .hint { min-height: 1.5em; }
+.train-note { max-width: 860px; margin: 0; color: var(--muted); font-size: 14px; }
 .solved { color: var(--green); font-weight: 600; white-space: nowrap; }
 .oniro-frame {
   border: 1px solid var(--line-strong);
@@ -476,7 +468,8 @@ input[type="range"] { width: 100%; accent-color: var(--blue); }
   box-shadow: 0 30px 80px rgba(0, 0, 0, 0.5), 0 0 0 1px rgba(91, 140, 255, 0.15);
 }
 .frame-bar { display: flex; justify-content: space-between; align-items: center; gap: 12px; padding: 10px 14px; border-bottom: 1px solid var(--line); font: 13px var(--mono); color: var(--muted); }
-.frame-actions { display: flex; gap: 12px; align-items: center; }
+.frame-actions { display: flex; flex: none; gap: 12px; align-items: center; white-space: nowrap; }
+@media (max-width: 720px) { .frame-actions .wide { display: none; } }
 .frame-body { position: relative; height: min(78vh, 820px); }
 .oniro-frame iframe { display: block; width: 100%; height: 100%; border: 0; background: #1b1b1f; }
 .oniro-frame iframe[hidden] { display: none; }
@@ -520,7 +513,7 @@ input[type="range"] { width: 100%; accent-color: var(--blue); }
 /* ---- reduced motion: no pulsing or lifting (after the rules it overrides) */
 @media (prefers-reduced-motion: reduce) {
   .kicker .dot { animation: none; }
-  .btn, .card { transition: none; }
+  .btn, .card, .picks button { transition: none; }
   .btn:hover, .card:hover { transform: none; }
 }
 

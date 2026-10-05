@@ -2,11 +2,11 @@
 set -euo pipefail
 
 # Build the public demo site: the gymnasium_rs page (web/site) plus Oniro's CPU
-# and WebGPU playgrounds, assembled into one static tree.
+# playground, assembled into one static tree.
 #
 #   web/build_site.sh --output DIR [--oniro-dir DIR] [--allow-oniro-mismatch]
 #
-# Layout of DIR:  /  (web/site)   /oniro/  (oniro_web)   /oniro-gpu/  (oniro_web_gpu)
+# Layout of DIR:  /  (web/site)   /oniro/  (oniro_web)
 #
 # Oniro's detached web crates resolve gymnasium_rs through ../../../gymnasium_rs,
 # so the Oniro checkout must sit beside a directory named gymnasium_rs that is
@@ -129,7 +129,6 @@ build_bundle() {
 }
 build_bundle "$WEB_DIR/site" "$staging/site" site
 build_bundle "$ONIRO_DIR/crates/oniro_web" "$staging/site/oniro" oniro_web
-build_bundle "$ONIRO_DIR/crates/oniro_web_gpu" "$staging/site/oniro-gpu" oniro_web_gpu
 
 printf '{"gymnasium_rs": "%s", "gymnasium_rs_dirty": %s, "oniro": "%s", "built": %s}\n' \
     "$gym_rev" "$gym_dirty" "$oniro_rev" "$built" > "$staging/site/build-info.json"
