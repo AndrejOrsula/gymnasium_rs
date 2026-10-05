@@ -16,8 +16,7 @@ is **pre-release**.
 | [gymnasium_cli](crates/gymnasium_cli) | gymnasium executable |
 | [gymnasium_py](crates/gymnasium_py) | gymnasium_rs Python extension/package |
 
-Core/sys feed envs and the facade; CLI/TUI/Python consume the facade. Training,
-replay policy and learning checkpoints belong to the separate Oniro repository.
+Core/sys feed envs and the facade; CLI/TUI/Python consume the facade.
 Generated artifacts follow the [generator guide](crates/gymnasium_sys/README.md). [web/](web/)
 holds the detached browser demo site (not a workspace member).
 
@@ -254,9 +253,6 @@ it after Docker returns; SIGKILL or host failure can leave its private directory
 behind. GUI mode accepts only `--restart no`. These credentials grant access to
 the selected X server, so only use GUI mode with trusted images and container
 users.
-
-Container smoke tests are not physical-GPU proof, and CubeCL CPU results are
-host-CPU evidence, never GPU evidence.
 
 The configured wheel matrix is manylinux_2_28_x86_64, Windows x86_64, macOS x86_64
 and macOS arm64. CI selects self-hosted OS/architecture runner labels;
