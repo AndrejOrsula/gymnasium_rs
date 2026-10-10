@@ -4,8 +4,7 @@
 //! pins, CI gates, release documents, generated-binding artifacts). It lives in the
 //! `gymnasium` facade crate deliberately: repository policy is a property of the
 //! released workspace product — the facade is its namesake crate — and the suite is
-//! pure `std` (no dev-dependencies), so policy verification no longer rebuilds the
-//! CLI adapter stack it previously lived in (`gymnasium_cli/tests/release_config.rs`)
+//! pure `std` (no dev-dependencies), so policy verification builds no adapter stack
 //! and is not coupled to any adapter crate's surface. Cargo has no workspace-level
 //! test target and adding a crate/xtask for this is out of policy, so the facade is
 //! the least-wrong single owner.

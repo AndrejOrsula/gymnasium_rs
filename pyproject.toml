@@ -4,6 +4,7 @@ requires = ["maturin>=1.1,<2.0"]
 
 [project]
 name = "gymnasium_rs"
+readme = "README.md"
 dynamic = ["version"]
 classifiers = [
   "Programming Language :: Python",
@@ -21,6 +22,34 @@ test = ["pytest"]
 [tool.maturin]
 # Preserve all workspace members so the committed Cargo.lock stays valid in sdists.
 sdist-generator = "git"
+# Keep the Git sdist to build inputs, runtime tests, and licenses.
+exclude = [
+  ".devcontainer/**",
+  ".docker/**",
+  ".dockerignore",
+  ".github/dependabot.yml",
+  ".github/scripts/cargo_test_hook.py",
+  ".github/scripts/check_feature_matrix.py",
+  ".github/scripts/check_release_artifacts.py",
+  ".github/scripts/check_release_version.py",
+  ".github/scripts/container_smoke.py",
+  ".github/scripts/run_resident_webgpu.mjs",
+  ".github/scripts/sdist_smoke.py",
+  ".github/scripts/test_*.py",
+  ".github/scripts/test_*.mjs",
+  ".github/scripts/verify_cargo_release.sh",
+  ".github/scripts/verify_pypi_release.py",
+  ".github/scripts/wait-for-crate.sh",
+  ".github/scripts/wheel_smoke.py",
+  ".github/workflows/**",
+  ".gitignore",
+  ".pre-commit-config.yaml",
+  "Dockerfile",
+  "clippy.toml",
+  "crates/gymnasium/tests/release_config/**",
+  "deny.toml",
+  "web/**",
+]
 features = ["python", "envs", "pyo3/extension-module"]
 manifest-path = "crates/gymnasium_py/Cargo.toml"
 python-source = "crates/gymnasium_py/python"

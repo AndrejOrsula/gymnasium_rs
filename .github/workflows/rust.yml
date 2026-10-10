@@ -336,6 +336,14 @@ jobs:
           cargo check --locked -p gymnasium_envs --no-default-features
           --features cubecl-wgpu --target wasm32-unknown-unknown
           --test resident_async_wasm
+      # Oniro's CPU browser crate builds the facade with dataset and envs; keep that
+      # profile warning-free on WASM, where dataset paths fail closed.
+      - name: Check the consumer dataset profile on WASM
+        env:
+          RUSTFLAGS: -D warnings
+        run: >-
+          cargo check --locked -p gymnasium --no-default-features
+          --features dataset,envs --target wasm32-unknown-unknown
 
   ## Generated gymnasium_sys provenance gate (see crates/gymnasium_sys/README.md).
   ## CI provisions a checkout of the exact pinned pyo3_bindgen revision; a missing pin,

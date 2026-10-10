@@ -60,6 +60,36 @@ jobs:
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
     timeout-minutes: 60
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
+    # Maturin --features replaces pyproject's feature list, so ABI3 entries repeat its base features.
+    strategy:
+      fail-fast: false
+      matrix:
+        include:
+          - python-version: "3.10"
+            python-tag: cp310
+            abi-tag: cp310
+            maturin-interpreter: python3.10
+            maturin-features: ""
+          - python-version: "3.11"
+            python-tag: cp311
+            abi-tag: abi3
+            maturin-interpreter: python3.11
+            maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
+          - python-version: "3.12"
+            python-tag: cp311
+            abi-tag: abi3
+            maturin-interpreter: python3.12
+            maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
+          - python-version: "3.13"
+            python-tag: cp311
+            abi-tag: abi3
+            maturin-interpreter: python3.13
+            maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
+          - python-version: "3.14"
+            python-tag: cp311
+            abi-tag: abi3
+            maturin-interpreter: python3.14
+            maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       # Self-hosted hosts run several runner instances and repositories under
@@ -86,7 +116,7 @@ jobs:
           save-if: ${{ github.event_name == 'push'}}
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: ${{ matrix.python-version }}
 
       - name: Create job-owned pytest virtual environment
         shell: bash
@@ -101,10 +131,11 @@ jobs:
       - name: Install Python test dependencies
         run: |
           "${PYTEST_PYTHON}" -m pip install "gymnasium>=1.3.0,<2.0" "numpy>=1.21.0" pytest maturin==1.13.1
-      - name: Build locked Python wheel
+      - name: Build locked ${{ matrix.python-tag }}-${{ matrix.abi-tag }} Python wheel
         run: >-
           "${PYTEST_PYTHON}" -m maturin build --release --locked
           --interpreter "${PYTEST_PYTHON}" --out dist
+          ${{ matrix.maturin-features }}
       - name: Install locked Python wheel
         run: >-
           "${PYTEST_PYTHON}" -m pip install --no-cache-dir --no-deps
@@ -186,36 +217,51 @@ jobs:
         # Linux aarch64 is a cross-build on self-hosted x86_64 runners.  It is not
         # in the release manifest until a native or emulated smoke runner is
         # provisioned; a built-but-unexecuted wheel cannot count as support.
-        target: [x86_64]
+        include:
+          - target: x86_64
+            python-version: "3.10"
+            python-tag: cp310
+            abi-tag: cp310
+            maturin-interpreter: python3.10
+            maturin-features: ""
+          - target: x86_64
+            python-version: "3.11"
+            python-tag: cp311
+            abi-tag: abi3
+            maturin-interpreter: python3.11
+            maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
+      - *rust-home
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: stable
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: ${{ matrix.python-version }}
       - name: Check release version against workspace manifests
         run: python .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
 
       - name: Assert native Linux x86_64 runner
         run: |
-          python -c "import platform, sys; actual = platform.machine().lower(); assert actual == 'x86_64', actual; assert sys.version_info[:2] == (3, 10), sys.version"
-      - name: Build wheels
+          python -c "import platform, sys; actual = platform.machine().lower(); assert actual == 'x86_64', actual; expected = tuple(map(int, '${{ matrix.python-version }}'.split('.'))); assert sys.version_info[:2] == expected, sys.version"
+      - name: Prepare runner-owned Linux wheel output directory
+        run: mkdir -p "dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}"
+      - name: Build ${{ matrix.python-tag }}-${{ matrix.abi-tag }} wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: v1.13.1
           target: ${{ matrix.target }}
-          args: --release --locked --compatibility pypi -i python3.10 --out dist
+          args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
           sccache: "true"
           manylinux: "2_28"
       - name: Install and smoke wheel (native Linux x86_64)
-        run: python .github/scripts/wheel_smoke.py --dist dist --version "${{ env.PACKAGE_VERSION }}" --target linux-x86_64
+        run: python .github/scripts/wheel_smoke.py --dist dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} --version "${{ env.PACKAGE_VERSION }}" --target linux-x86_64 --python-tag "${{ matrix.python-tag }}" --abi-tag "${{ matrix.abi-tag }}"
       - name: Upload wheels
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: release-artifacts-linux-x86_64
-          path: dist/*.whl
+          name: release-artifacts-linux-x86_64-${{ matrix.python-tag }}-${{ matrix.abi-tag }}
+          path: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}/*.whl
           if-no-files-found: error
 
   wheels_windows:
@@ -229,7 +275,19 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        target: [x64]
+        include:
+          - target: x64
+            python-version: "3.10"
+            python-tag: cp310
+            abi-tag: cp310
+            maturin-interpreter: python
+            maturin-features: ""
+          - target: x64
+            python-version: "3.11"
+            python-tag: cp311
+            abi-tag: abi3
+            maturin-interpreter: python
+            maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -237,27 +295,27 @@ jobs:
           toolchain: stable
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: ${{ matrix.python-version }}
           architecture: ${{ matrix.target }}
       - name: Check release version against workspace manifests
         run: python .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
 
       - name: Assert native Windows x86_64 runner
-        run: python -c "import platform, sys; actual = platform.machine().lower(); assert actual in {'amd64', 'x86_64'}, actual; assert sys.version_info[:2] == (3, 10), sys.version"
-      - name: Build wheels
+        run: python -c "import platform, sys; actual = platform.machine().lower(); assert actual in {'amd64', 'x86_64'}, actual; expected = tuple(map(int, '${{ matrix.python-version }}'.split('.'))); assert sys.version_info[:2] == expected, sys.version"
+      - name: Build ${{ matrix.python-tag }}-${{ matrix.abi-tag }} wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: v1.13.1
           target: ${{ matrix.target }}
-          args: --release --locked --compatibility pypi -i python --out dist
+          args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
           sccache: "true"
       - name: Install and smoke wheel (native Windows x86_64)
-        run: python .github/scripts/wheel_smoke.py --dist dist --version "${{ env.PACKAGE_VERSION }}" --target windows-x86_64
+        run: python .github/scripts/wheel_smoke.py --dist dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} --version "${{ env.PACKAGE_VERSION }}" --target windows-x86_64 --python-tag "${{ matrix.python-tag }}" --abi-tag "${{ matrix.abi-tag }}"
       - name: Upload wheels
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: release-artifacts-windows-x86_64
-          path: dist/*.whl
+          name: release-artifacts-windows-x86_64-${{ matrix.python-tag }}-${{ matrix.abi-tag }}
+          path: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}/*.whl
           if-no-files-found: error
 
   wheels_macos:
@@ -270,13 +328,43 @@ jobs:
       matrix:
         include:
           - target: x86_64
+            python-version: "3.10"
+            python-tag: cp310
+            abi-tag: cp310
+            maturin-interpreter: python
+            maturin-features: ""
             # The self-hosted macos/x64 label must be registered on a native Intel runner.
             runner: [self-hosted, macos, x64]
             runner_arch: x86_64
             smoke_target: macos-x86_64
             artifact: macos-x86_64
+          - target: x86_64
+            python-version: "3.11"
+            python-tag: cp311
+            abi-tag: abi3
+            maturin-interpreter: python
+            maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
+            runner: [self-hosted, macos, x64]
+            runner_arch: x86_64
+            smoke_target: macos-x86_64
+            artifact: macos-x86_64
           - target: aarch64
+            python-version: "3.10"
+            python-tag: cp310
+            abi-tag: cp310
+            maturin-interpreter: python
+            maturin-features: ""
             # The self-hosted macos/arm64 label must be registered on a native arm64 runner.
+            runner: [self-hosted, macos, arm64]
+            runner_arch: arm64
+            smoke_target: macos-aarch64
+            artifact: macos-aarch64
+          - target: aarch64
+            python-version: "3.11"
+            python-tag: cp311
+            abi-tag: abi3
+            maturin-interpreter: python
+            maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
             runner: [self-hosted, macos, arm64]
             runner_arch: arm64
             smoke_target: macos-aarch64
@@ -289,28 +377,28 @@ jobs:
           toolchain: stable
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
-          python-version: ${{ env.PYTHON_VERSION }}
+          python-version: ${{ matrix.python-version }}
       - name: Check release version against workspace manifests
         run: python .github/scripts/check_release_version.py --version "${{ env.PACKAGE_VERSION }}"
 
       - name: Assert native macOS ${{ matrix.runner_arch }} runner
         run: |
           test "$(uname -m)" = "${{ matrix.runner_arch }}"
-          python -c "import platform, sys; actual = platform.machine().lower(); expected = '${{ matrix.runner_arch }}'; assert actual == expected, (actual, expected); assert sys.version_info[:2] == (3, 10), sys.version"
-      - name: Build wheels
+          python -c "import platform, sys; actual = platform.machine().lower(); expected = '${{ matrix.runner_arch }}'; assert actual == expected, (actual, expected); version = tuple(map(int, '${{ matrix.python-version }}'.split('.'))); assert sys.version_info[:2] == version, sys.version"
+      - name: Build ${{ matrix.python-tag }}-${{ matrix.abi-tag }} wheel
         uses: PyO3/maturin-action@e83996d129638aa358a18fbd1dfb82f0b0fb5d3b # v1.51.0
         with:
           maturin-version: v1.13.1
           target: ${{ matrix.target }}
-          args: --release --locked --compatibility pypi -i python --out dist
+          args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
           sccache: "true"
       - name: Install and smoke wheel (native macOS ${{ matrix.smoke_target }})
-        run: python .github/scripts/wheel_smoke.py --dist dist --version "${{ env.PACKAGE_VERSION }}" --target "${{ matrix.smoke_target }}"
+        run: python .github/scripts/wheel_smoke.py --dist dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} --version "${{ env.PACKAGE_VERSION }}" --target "${{ matrix.smoke_target }}" --python-tag "${{ matrix.python-tag }}" --abi-tag "${{ matrix.abi-tag }}"
       - name: Upload wheels
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
-          name: release-artifacts-${{ matrix.artifact }}
-          path: dist/*.whl
+          name: release-artifacts-${{ matrix.artifact }}-${{ matrix.python-tag }}-${{ matrix.abi-tag }}
+          path: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}/*.whl
           if-no-files-found: error
 
   pypi_release:

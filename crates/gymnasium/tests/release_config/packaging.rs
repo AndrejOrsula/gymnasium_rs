@@ -232,6 +232,68 @@ fn python_project_metadata_matches_release_target() {
     );
 }
 
+#[test]
+fn source_artifacts_exclude_repository_policy_tests() {
+    let root = workspace_root();
+    let facade_manifest =
+        std::fs::read_to_string(root.join("crates/gymnasium/Cargo.toml")).unwrap();
+    let pyproject = std::fs::read_to_string(root.join("pyproject.toml")).unwrap();
+
+    assert!(
+        facade_manifest.contains("exclude = [\"tests/release_config/**\"]"),
+        "published gymnasium package should omit the repository-only release-policy suite"
+    );
+    assert!(
+        pyproject.contains("\"crates/gymnasium/tests/release_config/**\""),
+        "Git sdist should omit the repository-only release-policy suite"
+    );
+    for excluded in [
+        "\".devcontainer/**\"",
+        "\".docker/**\"",
+        "\".github/workflows/**\"",
+        "\"web/**\"",
+    ] {
+        assert!(
+            pyproject.contains(excluded),
+            "Git sdist should omit repository-only content matching {excluded}"
+        );
+    }
+}
+
+#[test]
+fn manifest_versions_match_release_target() {
+    let root = workspace_root();
+    let cargo_toml = std::fs::read_to_string(root.join("Cargo.toml")).unwrap();
+    let readme = std::fs::read_to_string(root.join("README.md")).expect("README.md should exist");
+
+    let release_version = "0.1.0";
+
+    assert_eq!(
+        quoted_value(&cargo_toml, "version"),
+        release_version,
+        "workspace package version should match the 0.1 release target"
+    );
+
+    for package in [
+        "gymnasium",
+        "gymnasium_core",
+        "gymnasium_envs",
+        "gymnasium_sys",
+    ] {
+        let dependency_version =
+            format!("{package} = {{ path = \"crates/{package}\", version = \"{release_version}\"");
+        assert!(
+            cargo_toml.contains(&dependency_version),
+            "workspace dependency {package} should require {release_version}"
+        );
+    }
+
+    assert!(
+        readme.contains("gymnasium = \"0.1\""),
+        "README install snippet should match the 0.1 release line"
+    );
+}
+
 /// Returns the lines of one `[section]` of a manifest, up to the next section header.
 fn manifest_section<'a>(manifest: &'a str, header: &str) -> Vec<&'a str> {
     manifest

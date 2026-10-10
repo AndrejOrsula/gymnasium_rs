@@ -20,7 +20,9 @@ from unittest.mock import patch
 
 from cargo_test_hook import isolated_environment
 from check_release_artifacts import (
+    EXPECTED_WHEEL_PROFILES,
     _target_for_platform,
+    validate_manifest,
     validate_sdist,
     validate_wheel,
 )
@@ -30,10 +32,12 @@ from check_release_version import (
     validate_release_version,
 )
 from sdist_smoke import run_sdist_smoke
+from wheel_smoke import _check_interpreter_profile
 
 VERSION = "0.1.0"
 ROOT_NAME = f"gymnasium_rs-{VERSION}"
 REQUIRED_SDIST_MEMBERS = (
+    f"{ROOT_NAME}/PKG-INFO",
     f"{ROOT_NAME}/Cargo.toml",
     f"{ROOT_NAME}/Cargo.lock",
     f"{ROOT_NAME}/pyproject.toml",
@@ -42,6 +46,14 @@ REQUIRED_SDIST_MEMBERS = (
 WHEEL_NAME = f"gymnasium_rs-{VERSION}-cp310-cp310-manylinux_2_28_x86_64.whl"
 WHEEL_INFO_DIR = f"gymnasium_rs-{VERSION}.dist-info"
 WHEEL_RECORD_NAME = f"{WHEEL_INFO_DIR}/RECORD"
+SDIST_PKG_INFO = (
+    b"Metadata-Version: 2.4\n"
+    b"Name: gymnasium_rs\n"
+    b"Version: 0.1.0\n"
+    b"Description-Content-Type: text/markdown; charset=UTF-8\n"
+    b"\n"
+    b"# Gymnasium RS\n\nRelease test description.\n"
+)
 
 
 def _regular(name: str, data: bytes = b"payload") -> tuple[tarfile.TarInfo, bytes]:
@@ -59,10 +71,14 @@ def _directory(name: str) -> tuple[tarfile.TarInfo, bytes]:
 def _write_sdist(
     path: Path,
     *extra: tuple[tarfile.TarInfo, bytes],
+    pkg_info: bytes = SDIST_PKG_INFO,
 ) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     entries = [_directory(ROOT_NAME)]
-    entries.extend(_regular(name) for name in REQUIRED_SDIST_MEMBERS)
+    entries.extend(
+        _regular(name, pkg_info if name.endswith("/PKG-INFO") else b"payload")
+        for name in REQUIRED_SDIST_MEMBERS
+    )
     entries.extend(extra)
     with tarfile.open(path, mode="w:gz") as archive:
         for info, data in entries:
@@ -94,9 +110,17 @@ def _copy_workspace_metadata(source_root: Path, destination: Path) -> Path:
 
 
 def _wheel_payloads() -> dict[str, bytes]:
+    return _wheel_payloads_for_profile(("cp310", "cp310"), "manylinux_2_28_x86_64")
+
+
+def _wheel_payloads_for_profile(
+    profile: tuple[str, str], platform_tag: str
+) -> dict[str, bytes]:
+    python_tag, abi_tag = profile
+    extension = ".pyd" if platform_tag == "win_amd64" else ".so"
     return {
         "gymnasium_rs/__init__.py": b"__version__ = '0.1.0'\n",
-        "gymnasium_rs/_gymnasium_rs.so": b"native extension\n",
+        f"gymnasium_rs/_gymnasium_rs{extension}": b"native extension\n",
         "gymnasium_rs/empty.dat": b"",
         f"{WHEEL_INFO_DIR}/METADATA": (
             b"Metadata-Version: 2.1\n"
@@ -104,12 +128,17 @@ def _wheel_payloads() -> dict[str, bytes]:
             b"Version: 0.1.0\n"
             b"Requires-Python: >=3.10\n"
             b"Requires-Dist: gymnasium>=1.3.0,<2.0\n"
+            b"Description-Content-Type: text/markdown; charset=UTF-8\n"
+            b"\n"
+            b"# Gymnasium RS\n\nRelease test description.\n"
         ),
         f"{WHEEL_INFO_DIR}/WHEEL": (
-            b"Wheel-Version: 1.0\n"
-            b"Generator: release-script-test\n"
-            b"Root-Is-Purelib: false\n"
-            b"Tag: cp310-cp310-manylinux_2_28_x86_64\n"
+            (
+                "Wheel-Version: 1.0\n"
+                "Generator: release-script-test\n"
+                "Root-Is-Purelib: false\n"
+                f"Tag: {python_tag}-{abi_tag}-{platform_tag}\n"
+            ).encode("utf-8")
         ),
         f"{WHEEL_INFO_DIR}/licenses/LICENSE-APACHE": b"Apache\n",
         f"{WHEEL_INFO_DIR}/licenses/LICENSE-MIT": b"MIT\n",
@@ -142,11 +171,16 @@ def _csv_bytes(rows: list[list[str]]) -> bytes:
 def _write_wheel(
     path: Path,
     *,
+    profile: tuple[str, str] = ("cp310", "cp310"),
+    platform_tag: str = "manylinux_2_28_x86_64",
     record_rows: list[list[str]] | None = None,
     record_bytes: bytes | None = None,
     algorithms: dict[str, str] | None = None,
+    metadata: bytes | None = None,
 ) -> None:
-    payloads = _wheel_payloads()
+    payloads = _wheel_payloads_for_profile(profile, platform_tag)
+    if metadata is not None:
+        payloads[f"{WHEEL_INFO_DIR}/METADATA"] = metadata
     if record_bytes is None:
         rows = (
             _wheel_record_rows(payloads, algorithms)
@@ -161,6 +195,165 @@ def _write_wheel(
 
 
 class ReleaseScriptTests(unittest.TestCase):
+    def test_wheel_accepts_cp311_stable_abi_profile(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            path = Path(temp) / (
+                f"gymnasium_rs-{VERSION}-cp311-abi3-manylinux_2_28_x86_64.whl"
+            )
+            _write_wheel(path, profile=("cp311", "abi3"))
+            self.assertEqual(
+                validate_wheel(path, VERSION, "linux-x86_64", "cp311", "abi3"),
+                "linux-x86_64",
+            )
+
+    def test_wheel_rejects_unsupported_profile_and_embedded_tag_mismatch(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            root = Path(temp)
+            unsupported = root / (
+                f"gymnasium_rs-{VERSION}-cp312-abi3-manylinux_2_28_x86_64.whl"
+            )
+            _write_wheel(unsupported, profile=("cp311", "abi3"))
+            with self.assertRaisesRegex(ValueError, "profile"):
+                validate_wheel(unsupported, VERSION)
+
+            mismatch = root / (
+                f"gymnasium_rs-{VERSION}-cp311-abi3-manylinux_2_28_x86_64.whl"
+            )
+            _write_wheel(mismatch, profile=("cp310", "cp310"))
+            with self.assertRaisesRegex(ValueError, "WHEEL Tag"):
+                validate_wheel(mismatch, VERSION)
+
+    def test_wheel_requires_markdown_description_header_and_body(self) -> None:
+        valid = _wheel_payloads()[f"{WHEEL_INFO_DIR}/METADATA"]
+        cases = {
+            "missing header with body spoof": (
+                valid.replace(
+                    b"Description-Content-Type: text/markdown; charset=UTF-8\n", b""
+                ).replace(
+                    b"# Gymnasium RS",
+                    b"Description-Content-Type: text/markdown\n# Gymnasium RS",
+                ),
+                "Description-Content-Type",
+            ),
+            "non-markdown": (
+                valid.replace(b"text/markdown", b"text/plain"),
+                "text/markdown",
+            ),
+            "empty body": (
+                valid.split(b"\n\n", 1)[0] + b"\n\n  \n",
+                "description body is empty",
+            ),
+        }
+        for case, (metadata, error) in cases.items():
+            with (
+                self.subTest(case=case),
+                tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_release_test_"
+                ) as temp,
+            ):
+                path = Path(temp) / WHEEL_NAME
+                _write_wheel(path, metadata=metadata)
+                with self.assertRaisesRegex(ValueError, error):
+                    validate_wheel(path, VERSION)
+
+    def test_wheel_smoke_checks_profile_interpreter_compatibility(self) -> None:
+        with patch("wheel_smoke.sys.version_info", (3, 11, 0)):
+            _check_interpreter_profile("cp311", "abi3")
+            with self.assertRaisesRegex(ValueError, "requires CPython 3.10"):
+                _check_interpreter_profile("cp310", "cp310")
+        with patch("wheel_smoke.sys.version_info", (3, 10, 0)):
+            with self.assertRaisesRegex(ValueError, "3.11 or newer"):
+                _check_interpreter_profile("cp311", "abi3")
+        with self.assertRaisesRegex(ValueError, "wheel profile"):
+            _check_interpreter_profile("cp312", "abi3")
+
+    def test_wheel_smoke_rejects_free_threaded_cpython_abi3_build(self) -> None:
+        with (
+            patch("wheel_smoke.sys.version_info", (3, 13, 0)),
+            patch("wheel_smoke.sysconfig.get_config_var", return_value=1) as config_var,
+            patch(
+                "wheel_smoke.sys._is_gil_enabled", return_value=True, create=True
+            ) as gil_enabled,
+        ):
+            self.assertTrue(gil_enabled())
+            with self.assertRaisesRegex(ValueError, "free-threaded CPython"):
+                _check_interpreter_profile("cp311", "abi3")
+        config_var.assert_called_once_with("Py_GIL_DISABLED")
+
+        with (
+            patch("wheel_smoke.sys.version_info", (3, 13, 0)),
+            patch("wheel_smoke.sysconfig.get_config_var", return_value=0),
+        ):
+            _check_interpreter_profile("cp311", "abi3")
+
+    def test_release_manifest_requires_every_platform_profile_pair(self) -> None:
+        platform_tags = {
+            "linux-x86_64": "manylinux_2_28_x86_64",
+            "windows-x86_64": "win_amd64",
+            "macos-x86_64": "macosx_10_12_x86_64",
+            "macos-aarch64": "macosx_11_0_arm64",
+        }
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            root = Path(temp)
+            _write_sdist(root / f"{ROOT_NAME}.tar.gz")
+            for target, platform_tag in platform_tags.items():
+                for profile in EXPECTED_WHEEL_PROFILES:
+                    python_tag, abi_tag = profile
+                    filename = (
+                        f"gymnasium_rs-{VERSION}-{python_tag}-{abi_tag}-"
+                        f"{platform_tag}.whl"
+                    )
+                    _write_wheel(
+                        root / filename, profile=profile, platform_tag=platform_tag
+                    )
+            validate_manifest(root, VERSION)
+
+    def test_release_manifest_rejects_missing_and_duplicate_profiles(self) -> None:
+        platform_tags = {
+            "linux-x86_64": "manylinux_2_28_x86_64",
+            "windows-x86_64": "win_amd64",
+            "macos-x86_64": "macosx_10_12_x86_64",
+            "macos-aarch64": "macosx_11_0_arm64",
+        }
+        for duplicate in (False, True):
+            with (
+                self.subTest(duplicate=duplicate),
+                tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_release_test_"
+                ) as temp,
+            ):
+                root = Path(temp)
+                _write_sdist(root / f"{ROOT_NAME}.tar.gz")
+                for target, platform_tag in platform_tags.items():
+                    profiles = (
+                        EXPECTED_WHEEL_PROFILES if duplicate else (("cp310", "cp310"),)
+                    )
+                    for profile in profiles:
+                        wheel_profile = profile
+                        wheel_platform_tag = platform_tag
+                        if (
+                            duplicate
+                            and target == "macos-x86_64"
+                            and profile == ("cp311", "abi3")
+                        ):
+                            wheel_profile = ("cp310", "cp310")
+                            wheel_platform_tag = "macosx_14_0_x86_64"
+                        python_tag, abi_tag = wheel_profile
+                        filename = (
+                            f"gymnasium_rs-{VERSION}-{python_tag}-{abi_tag}-"
+                            f"{wheel_platform_tag}.whl"
+                        )
+                        _write_wheel(
+                            root / filename,
+                            profile=wheel_profile,
+                            platform_tag=wheel_platform_tag,
+                        )
+                expected_error = (
+                    "incomplete or duplicated" if duplicate else "needs 8 wheels"
+                )
+                with self.assertRaisesRegex(ValueError, expected_error):
+                    validate_manifest(root, VERSION)
+
     def test_publication_rejects_workspace_patches(self) -> None:
         with tempfile.TemporaryDirectory() as temp:
             root = Path(temp)
@@ -225,6 +418,27 @@ class ReleaseScriptTests(unittest.TestCase):
             "manylinux_2_35_x86_64",
             "manylinux2014_x86_64",
             "musllinux_1_2_x86_64",
+        ):
+            with self.subTest(platform_tag=platform_tag):
+                with self.assertRaises(ValueError):
+                    _target_for_platform(platform_tag)
+
+    def test_macos_wheel_platform_requires_full_ascii_version_and_arch(self) -> None:
+        for platform_tag, target in (
+            ("macosx_10_12_x86_64", "macos-x86_64"),
+            ("macosx_11_0_arm64", "macos-aarch64"),
+            ("macosx_14_0_x86_64", "macos-x86_64"),
+            ("macosx_14_0_arm64", "macos-aarch64"),
+        ):
+            with self.subTest(platform_tag=platform_tag):
+                self.assertEqual(_target_for_platform(platform_tag), target)
+
+        for platform_tag in (
+            "macosx_bad_x86_64",
+            "macosx_13_x86_64",
+            "macosx_13_0_extra_x86_64",
+            "macosx_١٣_0_x86_64",
+            "macosx_13_0_",
         ):
             with self.subTest(platform_tag=platform_tag):
                 with self.assertRaises(ValueError):
@@ -343,6 +557,84 @@ class ReleaseScriptTests(unittest.TestCase):
         with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
             path = Path(temp) / f"{ROOT_NAME}.tar.gz"
             _write_sdist(path)
+            validate_sdist(path, VERSION)
+
+    def test_sdist_requires_markdown_description_header_and_body(self) -> None:
+        cases = {
+            "missing header with body spoof": (
+                SDIST_PKG_INFO.replace(
+                    b"Description-Content-Type: text/markdown; charset=UTF-8\n", b""
+                ).replace(
+                    b"# Gymnasium RS",
+                    b"Description-Content-Type: text/markdown\n# Gymnasium RS",
+                ),
+                "Description-Content-Type",
+            ),
+            "non-markdown": (
+                SDIST_PKG_INFO.replace(b"text/markdown", b"text/html"),
+                "text/markdown",
+            ),
+            "empty body": (
+                SDIST_PKG_INFO.split(b"\n\n", 1)[0] + b"\n\n  \n",
+                "description body is empty",
+            ),
+        }
+        for case, (pkg_info, error) in cases.items():
+            with (
+                self.subTest(case=case),
+                tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_release_test_"
+                ) as temp,
+            ):
+                path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+                _write_sdist(path, pkg_info=pkg_info)
+                with self.assertRaisesRegex(ValueError, error):
+                    validate_sdist(path, VERSION)
+
+    def test_sdist_rejects_unapproved_source_paths(self) -> None:
+        for name in (
+            f"{ROOT_NAME}/deny.toml",
+            f"{ROOT_NAME}/.github/workflows/python.yml",
+            f"{ROOT_NAME}/web/site/index.html",
+            f"{ROOT_NAME}/crates/gymnasium/tests/release_config/ci_gates.rs",
+        ):
+            with (
+                self.subTest(name=name),
+                tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_release_test_"
+                ) as temp,
+            ):
+                path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+                _write_sdist(path, _regular(name))
+                with self.assertRaisesRegex(ValueError, "unapproved source path"):
+                    validate_sdist(path, VERSION)
+
+    def test_sdist_rejects_private_route_identifiers_in_allowed_source(self) -> None:
+        path_name = f"{ROOT_NAME}/crates/gymnasium_core/src/lib.rs"
+        for identifier in (b"PYO3_BINDGEN_CHECKOUT_TOKEN",):
+            with (
+                self.subTest(identifier=identifier),
+                tempfile.TemporaryDirectory(
+                    prefix="gymnasium_rs_release_test_"
+                ) as temp,
+            ):
+                path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+                _write_sdist(path, _regular(path_name, b"source " + identifier))
+                with self.assertRaisesRegex(
+                    ValueError, "private repository or credential identifier"
+                ):
+                    validate_sdist(path, VERSION)
+
+    def test_sdist_allows_unrelated_private_word_in_source(self) -> None:
+        with tempfile.TemporaryDirectory(prefix="gymnasium_rs_release_test_") as temp:
+            path = Path(temp) / f"{ROOT_NAME}.tar.gz"
+            _write_sdist(
+                path,
+                _regular(
+                    f"{ROOT_NAME}/crates/gymnasium_core/src/lib.rs",
+                    b"fn _private_copy() {} // private helper\n",
+                ),
+            )
             validate_sdist(path, VERSION)
 
     def test_sdist_rejects_absolute_and_traversal_paths(self) -> None:

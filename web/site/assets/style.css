@@ -123,10 +123,10 @@ code, pre, output { font-family: var(--mono); }
 }
 .kicker .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--green); box-shadow: 0 0 10px var(--green); animation: pulse 2s infinite; }
 @keyframes pulse { 50% { opacity: 0.35; } }
-/* Headings stay on one line: their size follows the viewport width (each fits at 320 px). */
+/* Headings stay on one line: short copy fits the available width at 320 px and up. */
 h1 {
   margin: 0;
-  font-size: clamp(18px, calc((100vw - 40px) / 17), 64px);
+  font-size: clamp(20px, calc((100vw - 40px) / 17), 64px);
   line-height: 1.05;
   letter-spacing: -0.03em;
   font-weight: 750;
@@ -182,7 +182,7 @@ h1 {
 .section { max-width: 1240px; margin: 0 auto; padding: 110px clamp(16px, 4vw, 40px) 30px; }
 .section-head { max-width: 760px; margin-bottom: 36px; }
 .eyebrow { margin: 0 0 8px; color: var(--orange); font: 13px var(--mono); letter-spacing: 0.1em; text-transform: uppercase; }
-h2 { margin: 0 0 12px; font-size: clamp(18px, calc((100vw - 32px) / 15.5), 44px); line-height: 1.1; letter-spacing: -0.02em; }
+h2 { margin: 0 0 12px; font-size: clamp(18px, calc((100vw - 32px) / 19), 40px); line-height: 1.1; letter-spacing: -0.02em; }
 .section-head p { margin: 0; color: #c2cae6; }
 .section-head p + p { margin-top: 12px; }
 .section-head .try { color: var(--text); }

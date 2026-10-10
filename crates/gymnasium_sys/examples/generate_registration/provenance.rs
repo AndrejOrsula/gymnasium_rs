@@ -5,8 +5,9 @@
 //! content, the pinned Gymnasium package version, and the pinned
 //! `pyo3_bindgen` generator revision. A missing or unattributable input is a
 //! hard failure, never a skip, and the active generator state is validated
-//! against the committed pin instead of being trusted: byte equality alone
-//! cannot prove which generator produced the committed artifact.
+//! against the committed pin instead of being trusted: byte
+//! equality alone cannot prove which generator produced the committed
+//! artifact.
 //!
 //! Gymnasium compatibility policy: generation-time provenance is exact-pin.
 //! The committed artifacts are a function of the installed Gymnasium

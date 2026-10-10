@@ -15,8 +15,14 @@ PYO3_BINDGEN_MANIFEST_DIR to its Cargo.toml. The ambient sibling is discovery
 convenience, never provenance evidence when dirty or mismatched. A prebuilt
 PYO3_BINDGEN_BIN must declare its build revision through PYO3_BINDGEN_BIN_REVISION.
 
-`generate_registration --check` and the requested GYMNASIUM_RS_CHECK_GENERATED_SYS
-test use the same engine, which checks:
+Run both verification entries from the repository root:
+
+```bash
+cargo run --locked -p gymnasium_sys --example generate_registration --features python -- --check
+env GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test --locked -p gymnasium_sys --features python
+```
+
+Both entries use the same engine, which checks:
 
 1. Exact generator revision, including dirty-checkout fingerprinting.
 1. Exact installed Gymnasium package and report version.

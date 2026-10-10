@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Install one native wheel in a clean venv and exercise PointMass."""
+"""Install one release wheel profile in a clean venv and exercise PointMass."""
 
 from __future__ import annotations
 
@@ -7,11 +7,16 @@ import argparse
 import os
 import subprocess
 import sys
+import sysconfig
 import tempfile
 from pathlib import Path
 
 sys.dont_write_bytecode = True
-from check_release_artifacts import EXPECTED_WHEEL_TARGETS, validate_wheel  # noqa: E402
+from check_release_artifacts import (  # noqa: E402
+    EXPECTED_WHEEL_PROFILES,
+    EXPECTED_WHEEL_TARGETS,
+    validate_wheel,
+)
 
 SMOKE = r"""
 import gymnasium_rs
@@ -85,22 +90,53 @@ def _run(command: list[str], *, cwd: Path, env: dict[str, str]) -> None:
     subprocess.run(command, cwd=cwd, env=env, check=True)
 
 
+def _check_interpreter_profile(python_tag: str, abi_tag: str) -> None:
+    if (python_tag, abi_tag) not in EXPECTED_WHEEL_PROFILES:
+        raise ValueError(
+            f"wheel profile must be one of {EXPECTED_WHEEL_PROFILES}, "
+            f"got {python_tag}-{abi_tag}"
+        )
+    if sys.implementation.name != "cpython":
+        raise ValueError("wheel smoke requires a CPython interpreter")
+    gil_disabled = sysconfig.get_config_var("Py_GIL_DISABLED")
+    if gil_disabled not in (None, 0, False, "", "0"):
+        raise ValueError("wheel smoke does not support free-threaded CPython")
+    version = sys.version_info[:2]
+    if (python_tag, abi_tag) == ("cp310", "cp310") and version != (3, 10):
+        raise ValueError(f"cp310-cp310 smoke requires CPython 3.10, got {version}")
+    if (python_tag, abi_tag) == ("cp311", "abi3") and version < (3, 11):
+        raise ValueError(
+            f"cp311-abi3 smoke requires CPython 3.11 or newer, got {version}"
+        )
+
+
 def main(argv: list[str] | None = None) -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--dist", type=Path, required=True)
     parser.add_argument("--version", required=True)
     parser.add_argument("--target", choices=EXPECTED_WHEEL_TARGETS, required=True)
+    parser.add_argument("--python-tag", required=True)
+    parser.add_argument("--abi-tag", required=True)
     args = parser.parse_args(argv)
 
     try:
+        _check_interpreter_profile(args.python_tag, args.abi_tag)
         wheels = sorted(path for path in args.dist.iterdir() if path.suffix == ".whl")
         if len(wheels) != 1:
             raise ValueError(
                 f"wheel smoke needs exactly one wheel, found {len(wheels)}"
             )
         wheel = wheels[0].resolve()
-        detected = validate_wheel(wheel, args.version, args.target)
-        print(f"validated {wheel.name} for {detected}")
+        detected = validate_wheel(
+            wheel,
+            args.version,
+            args.target,
+            args.python_tag,
+            args.abi_tag,
+        )
+        print(
+            f"validated {wheel.name} for {detected} ({args.python_tag}-{args.abi_tag})"
+        )
 
         with tempfile.TemporaryDirectory(prefix="gymnasium_rs_wheel_smoke_") as temp:
             root = Path(temp)

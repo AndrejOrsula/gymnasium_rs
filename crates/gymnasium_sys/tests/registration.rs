@@ -50,8 +50,8 @@ fn generated_registration_bindings_run() -> pyo3::PyResult<()> {
 }
 
 /// The requested drift gate delegates to the one provenance implementation
-/// shared with `generate_registration --check`. Once requested via
-/// `GYMNASIUM_RS_CHECK_GENERATED_SYS`, every missing input (generator
+/// shared with `generate_registration --check`. Once requested
+/// via `GYMNASIUM_RS_CHECK_GENERATED_SYS`, every missing input (generator
 /// checkout/binary, revision pin, Python Gymnasium) fails the test; nothing
 /// skips. The environment variable is only the request gate for otherwise
 /// hermetic local `cargo test` runs; CI always sets it with a provisioned

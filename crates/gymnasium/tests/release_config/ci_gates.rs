@@ -524,6 +524,12 @@ fn python_pytest_uses_one_owned_venv_for_candidate_wheel_testing() {
         "if: ${{ always() }}",
         "\"${RUNNER_TEMP}\"/gymnasium-rs-pytest-venv.*)",
         "rm -rf -- \"${venv_dir}\"",
+        "python-version: \"3.10\"\n            python-tag: cp310\n            abi-tag: cp310",
+        "python-version: \"3.11\"\n            python-tag: cp311\n            abi-tag: abi3",
+        "python-version: \"3.12\"\n            python-tag: cp311\n            abi-tag: abi3",
+        "python-version: \"3.13\"\n            python-tag: cp311\n            abi-tag: abi3",
+        "python-version: \"3.14\"\n            python-tag: cp311\n            abi-tag: abi3",
+        "maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311",
     ] {
         assert!(
             pytest.contains(required),
@@ -541,7 +547,7 @@ fn python_pytest_uses_one_owned_venv_for_candidate_wheel_testing() {
         .find("Install Python test dependencies")
         .expect("pytest should install dependencies");
     let build = pytest
-        .find("Build locked Python wheel")
+        .find("Build locked ${{ matrix.python-tag }}-${{ matrix.abi-tag }} Python wheel")
         .expect("pytest should build the locked wheel");
     let install = pytest
         .find("Install locked Python wheel")
@@ -564,6 +570,46 @@ fn python_pytest_uses_one_owned_venv_for_candidate_wheel_testing() {
     assert!(
         !pytest.contains("run: python -m pip install") && !pytest.contains("run: pytest\n"),
         "pytest must not fall back to the self-hosted runner's Python or pytest executable"
+    );
+    assert!(
+        !pytest.contains("3.15")
+            && !pytest.to_ascii_lowercase().contains("free-thread")
+            && !pytest.to_ascii_lowercase().contains("freethread")
+            && !pytest.contains("maturin-features: --features pyo3/abi3-py311"),
+        "Python wheel CI must not imply untested newer or free-threaded interpreter support"
+    );
+}
+
+#[test]
+fn linux_wheel_job_uses_private_rust_home_and_runner_owned_output_parent() {
+    let root = workspace_root();
+    let workflow = std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let linux = job_block(&workflow, "wheels_linux");
+
+    let rust_home = linux
+        .find("      - *rust-home")
+        .expect("Linux wheel builds must use runner-private Rust home");
+    let toolchain = linux
+        .find("uses: dtolnay/rust-toolchain@")
+        .expect("Linux wheel builds must install the pinned toolchain");
+    assert!(
+        rust_home < toolchain,
+        "runner-private Rust home must be configured before rustup runs"
+    );
+
+    let output = linux
+        .find("name: Prepare runner-owned Linux wheel output directory")
+        .expect("Linux wheel output parent must be created by the runner");
+    let build = linux
+        .find("name: Build ${{ matrix.python-tag }}-${{ matrix.abi-tag }} wheel")
+        .expect("Linux wheel action must follow output preparation");
+    assert!(
+        output < build,
+        "owned output path must precede the Docker build"
+    );
+    assert!(
+        linux.contains("run: mkdir -p \"dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}\""),
+        "Linux wheel output parent must exist before the container creates files"
     );
 }
 
@@ -637,7 +683,7 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
         "--target windows-x86_64",
         "Install and smoke wheel (native macOS",
         "--target \"${{ matrix.smoke_target }}\"",
-        "target: [x86_64]",
+        "target: x86_64",
         "runner: [self-hosted, macos, x64]",
         "runner: [self-hosted, macos, arm64]",
         "runner_arch: x86_64",
@@ -649,14 +695,42 @@ fn release_publication_fails_closed_and_verifies_every_registry_result() {
         "self-hosted macos/x64 label must be registered on a native Intel runner",
         "self-hosted macos/arm64 label must be registered on a native arm64 runner",
         "maturin-version: v1.13.1",
-        "--release --locked --compatibility pypi -i python3.10 --out dist",
-        "--release --locked --compatibility pypi -i python --out dist",
+        "maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311",
+        "--release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}",
+        "--python-tag \"${{ matrix.python-tag }}\" --abi-tag \"${{ matrix.abi-tag }}\"",
+        "release-artifacts-linux-x86_64-${{ matrix.python-tag }}-${{ matrix.abi-tag }}",
+        "release-artifacts-windows-x86_64-${{ matrix.python-tag }}-${{ matrix.abi-tag }}",
+        "release-artifacts-${{ matrix.artifact }}-${{ matrix.python-tag }}-${{ matrix.abi-tag }}",
         "manylinux: \"2_28\"",
         "Test release checkers",
     ] {
         assert!(
             python_workflow.contains(required),
             "Python release workflow must build, smoke, and verify exact artifacts: {required}"
+        );
+    }
+    for (job, platform) in [
+        ("wheels_linux", "linux-x86_64"),
+        ("wheels_windows", "windows-x86_64"),
+        ("wheels_macos", "macos-x86_64/macOS-aarch64"),
+    ] {
+        let block = job_block(&python_workflow, job);
+        for (python_tag, abi_tag, python_version) in
+            [("cp310", "cp310", "3.10"), ("cp311", "abi3", "3.11")]
+        {
+            let profile = format!(
+                "python-version: \"{python_version}\"\n            python-tag: {python_tag}\n            abi-tag: {abi_tag}"
+            );
+            assert!(
+                block.contains(&profile),
+                "{job} must build the {python_tag}-{abi_tag} wheel for {platform}"
+            );
+        }
+        assert!(
+            !block.contains("3.15")
+                && !block.to_ascii_lowercase().contains("freethread")
+                && !block.contains("maturin-features: --features pyo3/abi3-py311"),
+            "{job} must not advertise untested Python wheel profiles"
         );
     }
     assert!(

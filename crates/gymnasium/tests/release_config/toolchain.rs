@@ -4,6 +4,17 @@
 
 use crate::{docker_arg, quoted_value, workspace_root};
 
+fn assert_workflow_runs_on_default_branch(name: &str, workflow: &str) {
+    assert!(
+        workflow.contains("push:") && workflow.contains("branches:"),
+        "{name} workflow should define an explicit push branch gate"
+    );
+    assert!(
+        workflow.lines().any(|line| line.trim() == "- dev"),
+        "{name} workflow should run on the repository default branch `dev`"
+    );
+}
+
 #[test]
 fn docker_defaults_follow_workspace_release_policy() {
     let root = workspace_root();
@@ -35,6 +46,87 @@ fn docker_defaults_follow_workspace_release_policy() {
         ci_gymnasium,
         "Docker Gymnasium default should match the GitHub Actions Python smoke"
     );
+}
+
+#[test]
+fn github_action_pins_track_current_release_gate_lines() {
+    let root = workspace_root();
+    let rust_workflow = std::fs::read_to_string(root.join(".github/workflows/rust.yml")).unwrap();
+    let python_workflow =
+        std::fs::read_to_string(root.join(".github/workflows/python.yml")).unwrap();
+    let pre_commit_workflow =
+        std::fs::read_to_string(root.join(".github/workflows/pre-commit.yml")).unwrap();
+    let docker_workflow =
+        std::fs::read_to_string(root.join(".github/workflows/docker.yml")).unwrap();
+    let dependabot_workflow =
+        std::fs::read_to_string(root.join(".github/workflows/dependabot.yml")).unwrap();
+
+    let setup_python_pins = [&rust_workflow, &python_workflow, &pre_commit_workflow]
+        .into_iter()
+        .map(|workflow| {
+            workflow
+                .matches("actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97")
+                .count()
+        })
+        .sum::<usize>();
+    assert_eq!(
+        setup_python_pins, 9,
+        "all Python setup steps should use the current release-gate major"
+    );
+
+    for workflow in [&rust_workflow, &python_workflow, &pre_commit_workflow] {
+        assert!(
+            !workflow.contains("actions/setup-python@v6"),
+            "stale setup-python v6 pins should not remain in checked-in workflows"
+        );
+    }
+    assert!(
+        python_workflow.contains("dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87"),
+        "Python Rust-dependent jobs should use the repository's pinned stable toolchain action"
+    );
+    for (name, workflow) in [
+        ("Rust", &rust_workflow),
+        ("Python", &python_workflow),
+        ("pre-commit", &pre_commit_workflow),
+        ("Docker", &docker_workflow),
+    ] {
+        assert_workflow_runs_on_default_branch(name, workflow);
+    }
+
+    assert!(
+        docker_workflow
+            .contains("docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7",),
+        "Docker workflow should use the current build-push-action major"
+    );
+    assert!(
+        !docker_workflow.contains("docker/build-push-action@v6"),
+        "stale docker/build-push-action v6 pin should not remain"
+    );
+
+    let workflows = [
+        rust_workflow.as_str(),
+        python_workflow.as_str(),
+        pre_commit_workflow.as_str(),
+        docker_workflow.as_str(),
+        dependabot_workflow.as_str(),
+    ];
+    for workflow in workflows {
+        for line in workflow.lines().filter(|line| line.contains("uses:")) {
+            let reference = line
+                .split_once("@")
+                .and_then(|(_, value)| value.split_whitespace().next())
+                .expect("workflow action should have an @ reference");
+            assert_eq!(
+                reference.len(),
+                40,
+                "workflow actions must use immutable commit refs: {line}"
+            );
+            assert!(
+                reference.bytes().all(|byte| byte.is_ascii_hexdigit()),
+                "workflow action ref must be a hexadecimal commit: {line}"
+            );
+        }
+    }
 }
 
 #[test]

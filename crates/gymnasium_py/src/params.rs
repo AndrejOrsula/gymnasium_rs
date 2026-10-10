@@ -83,7 +83,8 @@ fn parameter_name_from_py(
     let value = value
         .cast::<PyString>()
         .map_err(|_| PyTypeError::new_err("parameter names must be strings"))?;
-    let code_points = unsafe { pyo3::ffi::PyUnicode_GET_LENGTH(value.as_ptr()) as usize };
+    let code_points = unsafe { pyo3::ffi::PyUnicode_GetLength(value.as_ptr()) };
+    let code_points = usize::try_from(code_points).map_err(|_| PyErr::fetch(value.py()))?;
     let remaining = budget.remaining_string_bytes();
     let limit = budget.limits().max_string_bytes();
     if code_points > remaining {
@@ -125,7 +126,8 @@ pub(crate) fn tag_from_py(value: &Bound<'_, PyAny>) -> PyResult<String> {
     let tag = value.cast::<PyString>()?;
     // `PyAnyMethods::len()` dispatches the Python `__len__` hook, so use the
     // CPython Unicode length primitive for a string-subclass-safe bound.
-    let code_points = unsafe { pyo3::ffi::PyUnicode_GET_LENGTH(tag.as_ptr()) as usize };
+    let code_points = unsafe { pyo3::ffi::PyUnicode_GetLength(tag.as_ptr()) };
+    let code_points = usize::try_from(code_points).map_err(|_| PyErr::fetch(tag.py()))?;
     if code_points > PYTHON_CONVERSION_MAX_STRING_BYTES {
         return Err(pyo3::exceptions::PyValueError::new_err(format!(
             "Python reset tag string byte budget exceeded: observed at least {code_points}, \

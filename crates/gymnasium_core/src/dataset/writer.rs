@@ -369,6 +369,14 @@ fn normalized_absolute_path(path: &Path) -> GymnasiumResult<PathBuf> {
 
 #[derive(Clone, Debug, Eq, PartialEq)]
 enum PathIdentity {
+    // Targets without a filesystem identity fail closed before constructing this.
+    #[cfg_attr(
+        all(not(unix), not(windows)),
+        expect(
+            dead_code,
+            reason = "existing identities are unavailable on this target"
+        )
+    )]
     Existing(ExistingPathIdentity),
     Missing(MissingPathIdentity),
 }
@@ -398,7 +406,9 @@ enum ParentIdentity {
     Filesystem((u64, u64)),
     #[cfg(windows)]
     Canonical(PathBuf),
+    // `parent_identity` fails closed on these targets, so this is never constructed.
     #[cfg(all(not(unix), not(windows)))]
+    #[expect(dead_code, reason = "parent identities are unavailable on this target")]
     Unsupported,
 }
 

@@ -1,13 +1,6 @@
-//! The FIRST of the pixel wedge's two compounding factors: rendering the observation. The
-//! resident env rasterizes all N lanes' images in one on-device launch (state stays resident,
-//! no host round-trip); a CPU pixel env rasterizes them serially. Swept over N — like the env
-//! step, GPU-parallel rendering pulls away from CPU-serial rendering as N grows. Under CubeCL CPU
-//! the "device" is the host's own threads, so that sweep is host-CPU evidence, never GPU
-//! evidence.
-//!
-//! The SECOND factor — the Conv2d update over the `[batch, C, H, W]` image batch — is already
-//! measured GPU-favorable (11-19x, oniro `examples/pixel_update_scaling`). A pixel training
-//! iteration does BOTH, so the GPU wins compound: it renders faster AND updates faster.
+//! Compare resident batch rasterization with serial host rasterization over lane counts. CubeCL
+//! CPU results are host evidence, never GPU evidence. Training updates are outside this
+//! measurement.
 //!
 //! # What each timed region contains (measurement contract)
 //!

@@ -94,19 +94,13 @@ from that scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
 | ratatui (CLI) | Headless and interactive `view` |
 | cubecl-wgpu, cubecl-cpu (CLI) | `view --resident` on WGPU or CubeCL CPU (`--runtime`) |
 
-`.github/scripts/check_feature_matrix.py` checks every crate's feature
-profiles, including combinations declared under `[package.metadata.feature-matrix]`.
-
 PythonEnv handles Box action spaces. PythonDiscreteActionEnv,
 PythonMultiBinaryActionEnv and PythonMultiDiscreteActionEnv provide the matching
 integer action adapters; Discrete/MultiDiscrete require non-negative values.
-Object/NumPy conversion has finite depth/element/string budgets and rejects
-cycles; vector reset parameters share one budget across lanes and fail before
-changing any lane. Arbitrary Python provider callbacks can still allocate before
-admission, so these limits are not a provider-side peak-memory guarantee.
-Same-step terminal `final_obs` uses a one-dimensional object array with one
-original observation array per completed lane, preserving its numeric dtype even
-when every lane finishes together.
+Object/NumPy conversion budgets are documented in rustdoc and are not a
+provider-side peak-memory guarantee. Same-step terminal `final_obs` is a
+one-dimensional object array with one observation array per completed lane,
+keeping its numeric dtype even when every lane finishes together.
 
 ## Parameters and wrappers
 
@@ -150,9 +144,8 @@ cargo run --locked -p gymnasium_cli -- list
 cargo run --locked -p gymnasium_cli --features ratatui,dataset,arrow -- --help
 ```
 
-After publication, install with `cargo install --locked gymnasium_cli` and select
-the required optional features (`record` needs `dataset`, `dataset inspect` needs
-`arrow`, `view` needs `ratatui`). Commands include:
+After publication, install with `cargo install --locked gymnasium_cli` and the
+CLI features from the table above. Commands include:
 
 ```bash
 gymnasium params rs/classic_control/cart_pole
@@ -163,30 +156,19 @@ gymnasium dataset inspect rollout.arrow
 gymnasium view rs/classic_control/pendulum --interactive --count 4
 ```
 
-Native check, rollout, record and headless/live view cover both action families.
-Recording stores integer discrete actions and f32 continuous actions. --param
-is accepted for native IDs by check/rollout/record/host view; Python-hosted
-check/rollout and `view --resident` reject it. Construction overrides are stored as env_params;
-dataset inspect and Arrow watch summaries display that tag. JSONL watch's
-per-frame UI does not yet display parameter metadata.
+Native check, rollout, record and view cover both action families; recordings
+store integer discrete and f32 continuous actions. `--param` applies to native
+IDs (not `view --resident`) and is stored as `env_params`, which dataset inspect and Arrow watch
+summaries display; JSONL watch does not yet show it.
 
 TUI defaults to a backend-independent widget layer; envs adds native adapters,
 runner adds Crossterm, and graphics adds experimental ratatui-image protocol
-infrastructure. CLI ratatui enables envs/runner, not graphics. Scene rendering
-uses Braille and truecolor by default. Any RGB or grayscale image renders through
-`ImageWidget` with half blocks, Braille or ASCII, in truecolor, 256-colour,
-16-colour or monochrome; `PixelMode::Auto` picks half blocks, or Braille without
-colour, and `ColorMode::detect()` reads `COLORTERM`, `TERM` and `NO_COLOR`.
-Graphics-protocol tiles fall back to it when the protocol fails;
-`SceneWidget::pixel_mode` applies the same pixel choice to vector scenes. `view`
-and `watch` switch these with `--render scene|rgb`,
-`--pixels auto|half-block|braille|ascii` and
-`--color auto|truecolor|indexed|ansi16|mono`; `auto` colour is detected only in
-interactive runs (`watch` always is), so live views follow the terminal while
-headless output is deterministic. Headless host `view` prints text previews unless one of these
-flags is given, `auto` included. `view --count`, `--width`
-and `--height` are each capped at 1,024. No production application opts into
-terminal protocols; kitty/sixel/iTerm2 support is unclaimed.
+infrastructure with no production consumer (kitty/sixel/iTerm2 support is
+unclaimed). CLI ratatui enables envs/runner, not graphics. `ImageWidget` renders
+RGB or grayscale images with half blocks, Braille or ASCII from truecolor down to
+monochrome; `view` and `watch` select this with `--render`, `--pixels` and
+`--color` (see `--help`). `auto` colour is detected only in interactive runs, so
+headless output is deterministic.
 
 ```bash
 cargo run --locked -p gymnasium_tui --features envs,runner --example dashboard
@@ -198,47 +180,40 @@ cargo run --locked -p gymnasium_cli --features ratatui -- view rs/classic_contro
 
 Host batch environments (`HostBatchEnv`, returned by `NativeEnvCatalog::make_batch` as `AnyNativeBatchEnv`)
 step every lane of a native row in one call and match catalog vector workers bit
-for bit. Resident CartPole, Flappy, Pendulum, MountainCar, MountainCarContinuous,
-Acrobot and PointMass keep their state on the device and run the same kernels on
-WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native only; its LLVM bundle is
-fetched at build time; binaries linked by mold 1.0.3 crash in its JIT, so link
-CubeCL CPU builds without mold, e.g. clang with its default `ld`). Resident view uses host readback for
-display, and `view --resident --runtime cpu` runs it on CubeCL CPU. Live viewing
-of opaque render output remains unsupported.
+for bit. Every host-catalog environment also has a resident form that keeps state
+on the device and runs the same kernels on WGPU (`cubecl-wgpu`) or CubeCL CPU
+(`cubecl-cpu`, native only; its LLVM bundle is fetched at build time, and binaries
+linked by mold 1.0.3 crash in its JIT, so use e.g. clang with its default `ld`).
+`view --resident` displays through host readback; `--runtime cpu` selects CubeCL
+CPU. Live viewing of opaque render output remains unsupported.
 WgpuHostCartPoleVectorEnv (and `CpuHostCartPoleVectorEnv` on CubeCL CPU) keeps
 host state and transfers physics columns each step; it is distinct from resident
 environments.
 
-Browser callers must not block on a device read: use `step_device_async`, or the
-`unsafe` `step_device_unchecked` with an asynchronous read; the checked doors
-validate actions before any state change. ProviderUnknown/Poisoned resident failures
-require reconstruction. `set_lanes_params` validates a batch before replacing
-the full parameter buffer once.
+Browser callers must not block on a device read; use `step_device_async` (the
+resident rustdoc owns the checked and unchecked step contracts).
+ProviderUnknown/Poisoned resident failures require reconstruction.
 
 ## Datasets and resource limits
 
-watch requires CLI ratatui,dataset; Arrow summaries additionally require arrow.
-It reads completed files offline, lazily indexes records and decodes at most one
-trajectory episode. No growing-file follow mode or Arrow replay controls exist.
-Dataset inspect is Arrow-only. Tuple/Dict spaces are flattened homogeneous
-tensors; experimental Arrow stores tensor/info payloads as JSON in Utf8 columns.
+`watch` reads completed files offline, lazily indexes records and decodes at
+most one trajectory episode; there is no growing-file follow mode or Arrow replay
+control. Tuple/Dict spaces are flattened homogeneous tensors; experimental Arrow
+stores tensor/info payloads as JSON in Utf8 columns.
 
-DatasetLimits are documented at their API owner and watch/record --help owns
-the option/default list. `gymnasium record` admits what its recording caps
-admit, so reading a large recording back needs matching `watch` limits.
-Materialized collections retain all trajectories; none of the limits is a
-total-process-memory guarantee.
+DatasetLimits are documented at their API owner and `watch`/`record --help` own
+the options and defaults; reading a large recording back needs matching `watch`
+limits. None of the limits is a total-process-memory guarantee.
 
-Path-based create writers require a trusted, stable, pre-existing real parent.
-They reject aliases and symlink/reparse paths, stage beside the destination, sync,
-verify the target and replace it. Windows claims no observer/crash atomicity or
-parent-directory durability. append is non-transactional; multi-output errors
-identify published and failed paths.
+Path-based create writers require a trusted, stable, pre-existing real parent
+(no aliases or symlinks) and stage, sync and verify before replacing the target;
+Windows claims no crash atomicity. `append` is non-transactional and takes no
+interprocess lock.
 
 ## Operations and release limits
 
-Libraries emit tracing without subscribers; the CLI filters on stderr through
-RUST_LOG, and mandatory errors remain visible with telemetry disabled.
+The CLI logs to stderr filtered by RUST_LOG; mandatory errors remain visible with
+telemetry disabled.
 
 Dockerfile builds the locked checkout with digest-pinned bases and installs its
 wheel. [Build](.docker/build.bash), [run](.docker/run.bash),
@@ -247,16 +222,16 @@ helpers are for trusted development, with host/device access opt-in. The
 [host installer](.docker/host/install_docker.bash) requires explicit
 `DOCKER_INSTALL_ALLOW_SUDO=true` before elevated installation steps.
 
-`ENABLE_GUI=true` requires `DISPLAY`, Python 3.10 or newer and a local Linux
-Docker daemon. Each launch mounts its own Xauthority file read-only and removes
-it after Docker returns; SIGKILL or host failure can leave its private directory
-behind. GUI mode accepts only `--restart no`. These credentials grant access to
-the selected X server, so only use GUI mode with trusted images and container
-users.
+`ENABLE_GUI=true` requires `DISPLAY` and Python 3.10 or newer, mounts a
+per-launch Xauthority file read-only and accepts only `--restart no`. These
+credentials grant access to the selected X server, so only use GUI mode with
+trusted images and container users.
 
 The configured wheel matrix is manylinux_2_28_x86_64, Windows x86_64, macOS x86_64
-and macOS arm64. CI selects self-hosted OS/architecture runner labels;
-Windows/macOS validation is deferred.
+and macOS arm64, each with `cp310-cp310` for CPython 3.10 and `cp311-abi3` for
+GIL-enabled CPython 3.11 and newer. CI tests CPython 3.10–3.14. PyPy and
+free-threaded CPython wheels are not provided. CI selects self-hosted
+OS/architecture runner labels; Windows/macOS validation is deferred.
 Cross-built Linux arm64 is not claimed. Rust/dataset/PTY evidence is Linux-only.
 
 ## Known limits
@@ -272,7 +247,6 @@ Cross-built Linux arm64 is not claimed. Rust/dataset/PTY evidence is Linux-only.
   stepping and cannot be pickled; vector observation batches are capped at
   1,000,000 elements.
 - `rgb_array` frames are rasterized scenes, not Gymnasium's pygame pixels.
-- Wheels are built for CPython 3.10 only.
 
 ## License
 

@@ -1246,6 +1246,7 @@ try {
   await mobile.waitForTimeout(300);
   const narrow = await mobile.evaluate(() => document.documentElement.scrollWidth - window.innerWidth);
   check("a 320 px screen has no horizontal overflow", narrow <= 1, `${narrow}px`);
+  check("every heading fits on one line at 320 px", ...(await oneLineHeadings(mobile)));
   await mobile.setViewportSize({ width: 390, height: 844 });
   await mobile.waitForTimeout(300);
   const phoneMap = await mobile.evaluate(() => ({ view: window.__map.view, terrain: document.getElementById("map-canvas").classList.contains("terrain") }));

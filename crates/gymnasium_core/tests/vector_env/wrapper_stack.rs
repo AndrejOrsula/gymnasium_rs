@@ -134,9 +134,7 @@ fn vector_wrapper_stack_records_raw_returns_while_emitting_normalized_rewards() 
 /// observations, and emitted `"episode"` payloads.
 ///
 /// Every stateful wrapper of the stack exposes a `state()`/`set_state()` pair, so the snapshot
-/// point no longer needs to be a reset boundary (the historical `CHECKPOINT-01` limitation, when
-/// `VectorRecordEpisodeStatistics` had no snapshot door and only reset-boundary resume was
-/// bit-restorable).
+/// point need not be a reset boundary.
 ///
 /// The restore target's underlying environment is positioned by stepping the INNER vector env
 /// directly, before the wrappers are attached. Every wrapper of the restored stack therefore holds

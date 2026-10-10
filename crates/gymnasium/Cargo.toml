@@ -10,6 +10,7 @@ readme.workspace = true
 repository.workspace = true
 rust-version.workspace = true
 version.workspace = true
+exclude = ["tests/release_config/**"]
 
 [dependencies]
 gymnasium_core = { workspace = true, default-features = false }

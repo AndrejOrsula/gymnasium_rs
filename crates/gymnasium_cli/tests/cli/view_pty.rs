@@ -335,6 +335,8 @@ impl PtyHarness {
         let mut command = CommandBuilder::new(crate::gymnasium_binary_path());
         command.args(args);
         command.env("TERM", "xterm-256color");
+        // Crossterm honors NO_COLOR even when the test selects a color mode explicitly.
+        command.env_remove("NO_COLOR");
         command.env_remove("GYMNASIUM_TUI_TEST_FAIL_AT");
         if let Some(stage) = failure_stage {
             command.env("GYMNASIUM_TUI_TEST_FAIL_AT", stage);
