@@ -62,7 +62,7 @@ impl ActionDomain {
                         && action[0] < *n as f32)
                 {
                     return Err(GymnasiumError::ValueError(
-                        "pretrained discrete action is outside its action space".to_owned(),
+                        "RL policy discrete action is outside its action space".to_owned(),
                     ));
                 }
                 action[0] += *start as f32;
@@ -75,7 +75,7 @@ impl ActionDomain {
                         .any(|value| !(value.is_finite() && (-1.0..=1.0).contains(value)))
                 {
                     return Err(GymnasiumError::ValueError(
-                        "pretrained continuous action is outside its action space".to_owned(),
+                        "RL policy continuous action is outside its action space".to_owned(),
                     ));
                 }
                 for ((value, low), high) in action.iter_mut().zip(low).zip(high) {
@@ -756,7 +756,7 @@ impl Swarm {
                 let chose = policy.act(obs, pretrained_scratch, action);
                 if !chose {
                     return Err(GymnasiumError::ValueError(format!(
-                        "pretrained policy refused observation for environment {short_name:?}"
+                        "RL policy refused observation for environment {short_name:?}"
                     )));
                 }
                 domain.map_pretrained(action)?;
@@ -771,7 +771,7 @@ impl Swarm {
         if matches!(policy, Policy::Pretrained) {
             let Some(policy) = crate::pretrained::for_env(self.short_name) else {
                 return Err(GymnasiumError::ValueError(format!(
-                    "no pretrained policy for environment {:?}",
+                    "no RL policy for environment {:?}",
                     self.short_name
                 )));
             };
@@ -790,7 +790,7 @@ impl Swarm {
                 };
             if !compatible {
                 return Err(GymnasiumError::ValueError(format!(
-                    "pretrained policy dimensions do not match environment {:?}",
+                    "RL policy dimensions do not match environment {:?}",
                     self.short_name
                 )));
             }
@@ -1258,7 +1258,7 @@ mod tests {
             let mut unsupported = Swarm::new(short, 2, 7).unwrap();
             let before = unsupported.observation(0).unwrap().to_vec();
             let error = unsupported.step(&Policy::Pretrained).unwrap_err();
-            assert!(error.to_string().contains("no pretrained policy"));
+            assert!(error.to_string().contains("no RL policy"));
             assert_eq!(unsupported.total_steps(), 0);
             assert_eq!(unsupported.observation(0).unwrap(), before.as_slice());
         }

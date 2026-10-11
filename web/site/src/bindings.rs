@@ -36,10 +36,10 @@ pub fn pretrained_info(env: &str) -> Option<String> {
 fn parse_policy(env: &str, policy: &str, action: &[f32]) -> Result<Policy, JsError> {
     match policy {
         "random" => Ok(Policy::Random),
-        "controller" => Ok(Policy::Controller),
-        "pretrained" if crate::pretrained::for_env(env).is_some() => Ok(Policy::Pretrained),
-        "pretrained" => Err(JsError::new(&format!(
-            "no pretrained policy for environment {env:?}"
+        "heuristic" => Ok(Policy::Controller),
+        "rl" if crate::pretrained::for_env(env).is_some() => Ok(Policy::Pretrained),
+        "rl" => Err(JsError::new(&format!(
+            "no RL policy for environment {env:?}"
         ))),
         "manual" => Ok(Policy::Manual(action.to_vec())),
         other => Err(JsError::new(&format!("unknown policy {other:?}"))),
@@ -128,9 +128,10 @@ impl WebSwarm {
         self.swarm().adapter_label().to_owned()
     }
 
-    /// Step every lane `repeat` times on the host batch. `policy` is `"random"`, `"controller"`,
-    /// `"pretrained"` or `"manual"`; a manual step applies `action` to every lane. A resident
-    /// swarm refuses; it steps through `stepAsync`.
+    /// Step every lane `repeat` times on the host batch. `policy` is `"random"`, `"heuristic"`
+    /// (the hand-written controller), `"rl"` (the shipped Oniro policy) or `"manual"`; a manual
+    /// step applies `action` to every lane. A resident swarm refuses; it steps through
+    /// `stepAsync`.
     pub fn step(&mut self, policy: &str, action: &[f32], repeat: u32) -> Result<(), JsError> {
         let mut swarm = self.swarm_mut();
         let policy = parse_policy(swarm.short_name(), policy, action)?;

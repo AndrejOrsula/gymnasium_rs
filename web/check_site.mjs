@@ -38,7 +38,7 @@ const BASE = "/gymnasium_rs/";
 // The lab's largest swarm, 16,384 copies, must keep at least this frame rate in software
 // rendering (a smoke bound, not a benchmark).
 const LAB_MAX_FRAME_MS = 500;
-// A shipped Pretrained policy's 16,384-copy frame interval, as a multiple of the Controller's on
+// A shipped RL policy's 16,384-environment frame interval, as a multiple of the Heuristic's on
 // the same page.
 const PRETRAINED_MAX_FRAME_RATIO = 1.25;
 
@@ -199,7 +199,7 @@ async function checkCubeclSimulators(page, log) {
   try {
     const wpage = await webgpu.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const wlog = watch(wpage, "lab-webgpu");
-    await wpage.goto(origin + BASE + "#lab?env=cartpole&lanes=64&policy=controller&spread=50&sim=cubecl-cpu", { waitUntil: "load" });
+    await wpage.goto(origin + BASE + "#lab?env=cartpole&lanes=64&policy=heuristic&spread=50&sim=cubecl-cpu", { waitUntil: "load" });
     await wpage.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
     await wpage.waitForFunction(() => window.__lab.resident || (window.__lab.adapters && window.__lab.swarm), null, { timeout: 30000 }).catch(() => {});
     const linked = await wpage.evaluate(() => ({ sim: window.__lab.sim, resident: window.__lab.resident, adapters: window.__lab.adapters, status: document.getElementById("lab-status").textContent }));
@@ -352,19 +352,19 @@ try {
   // Budgets bind only shipped policies; with none shipped they are reported as not applicable.
   const budgetNote = pretrainedCosts.length === 0 ? " (n/a: none shipped)" : "";
   check(
-    "pretrained policy artifacts stay within 16 KiB each" + budgetNote,
+    "RL policy artifacts stay within 16 KiB each" + budgetNote,
     pretrainedCosts.every(({ bytes }) => Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 16 * 1024),
     JSON.stringify(pretrainedCosts),
   );
   check(
-    "pretrained policy artifacts stay within 64 KiB total" + budgetNote,
+    "RL policy artifacts stay within 64 KiB total" + budgetNote,
     Number.isSafeInteger(pretrainedTotalBytes) && pretrainedTotalBytes <= 64 * 1024,
     `${pretrainedTotalBytes} bytes across ${pretrainedCosts.length} policies`,
   );
   const labEnv = await page.evaluate(() => window.__lab.env);
-  const pretrainedOption = await page.locator('#lab-policy button[data-value="pretrained"]').count();
+  const pretrainedOption = await page.locator('#lab-policy button[data-value="rl"]').count();
   check(
-    "the lab offers Pretrained exactly when its environment ships a policy",
+    "the lab offers RL policy exactly when its environment ships one",
     pretrainedOption === (labEnv in (pretrainedPolicies ?? {}) ? 1 : 0),
     `${labEnv}: ${pretrainedEntries.length} policies shipped; ${pretrainedOption} option(s)`,
   );
@@ -384,9 +384,9 @@ try {
   await page.mouse.move(720, 450);
   const cleared = { hint: await page.textContent("#hero-hint"), outline: await painted(page, "#wall-fx") };
   check(
-    "pointing at a wall cell reads that copy's physics",
+    "pointing at a wall cell reads that environment's physics",
     /^Each visit draws a new wall, .+ Point at one to read it\.$/.test(idleHint) &&
-      /^(CartPole|MountainCar|Acrobot|Pendulum|Flappy|PointMass), copy \d+ of \d+ · \w+ \S+ · \w+ \S+$/.test(pointed.hint) &&
+      /^(CartPole|MountainCar|Acrobot|Pendulum|Flappy|PointMass), environment \d+ of \d+ · \w+ \S+ · \w+ \S+$/.test(pointed.hint) &&
       pointed.outline > 200 &&
       cleared.hint === idleHint &&
       cleared.outline === 0,
@@ -420,9 +420,18 @@ try {
   check("six catalog cards paint", cardPixels.length === 6 && cardPixels.every((n) => n > 500), cardPixels.join(","));
   const ids = await page.$$eval(".card .id", (els) => els.map((e) => e.textContent));
   check("cards show canonical ids", ids.length === 6 && ids.every((id) => id.startsWith("rs/classic_control/")), ids.join(" "));
+  // A card's button names who acts and cycles through the policies its environment offers.
+  const cartpoleToggle = page.locator(".card", { has: page.locator("h3", { hasText: /^CartPole$/ }) }).locator(".toggle");
+  const toggleLabels = [await cartpoleToggle.textContent()];
+  for (let i = 0; i < 3; i++) {
+    await cartpoleToggle.click();
+    toggleLabels.push(await cartpoleToggle.textContent());
+  }
+  const cycle = "cartpole" in (pretrainedPolicies ?? {}) ? "heuristic,RL policy,random,heuristic" : "heuristic,random,heuristic,random";
+  check("a card's button cycles through the named policies", toggleLabels.join() === cycle, toggleLabels.join());
   await page.screenshot({ path: join(evidence, "02-arcade.png") });
 
-  // ------------------------------------------------------------ swarm lab
+  // ------------------------------------------------------------ vector lab
   await reveal(page, "#lab");
   await page.waitForTimeout(1500);
   const labDefault = await page.evaluate(() => [
@@ -437,7 +446,7 @@ try {
   const variation = await page.evaluate(() => [window.__lab.appliedSpread, document.getElementById("lab-spread").value, document.getElementById("lab-spread-out").textContent]);
   check(
     "the lab opens on 256 Pendulums at 50% variation in a full 16 × 16 grid, set by a 1 to 16,384 slider",
-    labDefault[0] === "pendulum" && /Pendulum · 256 copies/.test(labDefault[1]) && /^16 × 16 grid/.test(labDefault[2]) && lanesSlider.join() === "range,0,14,8,256,256 copies" &&
+    labDefault[0] === "pendulum" && /Pendulum · 256 environments/.test(labDefault[1]) && /^16 × 16 grid/.test(labDefault[2]) && lanesSlider.join() === "range,0,14,8,256,256 environments" &&
       variation.join() === "0.5,50,50%",
     `${labDefault.join(" | ")}; ${lanesSlider.join()}; variation ${variation.join()}`,
   );
@@ -491,14 +500,14 @@ try {
     return { text, tiles: m ? Number(m[1]) * Number(m[2]) : 0 };
   };
   const grid64 = await gridOf();
-  check("the grid shows every copy in a full grid", grid64.tiles === 64, grid64.text);
+  check("the grid shows every environment in a full grid", grid64.tiles === 64, grid64.text);
   await setLanes(page, 1024);
   await page.click("#lab-view >> text=Overlay");
   await page.selectOption("#lab-env", "acrobot");
   await page.waitForTimeout(2000);
   const rate = await page.textContent("#lab-rate");
   const overlayPixels = await painted(page, "#lab-canvas");
-  check("overlay draws a 1,024-copy swarm", /overlaying 1,024 copies/.test(rate) && overlayPixels > 10000, `${rate}; ${overlayPixels} px`);
+  check("overlay draws 1,024 environments", /overlaying 1,024 environments/.test(rate) && overlayPixels > 10000, `${rate}; ${overlayPixels} px`);
   await page.locator(".lab").screenshot({ path: join(evidence, "04-lab-ghost.png") });
   await page.click("#lab-view >> text=Long exposure");
   await page.waitForTimeout(2000);
@@ -531,7 +540,7 @@ try {
         requestAnimationFrame(tick);
       }),
   );
-  check("16,384 copies run in a full grid", gridMax.tiles === 16384 && bigPixels > 20000 && frameMs < LAB_MAX_FRAME_MS, `${gridMax.text}; ${bigPixels} px; ${frameMs.toFixed(0)} ms/frame`);
+  check("16,384 environments run in a full grid", gridMax.tiles === 16384 && bigPixels > 20000 && frameMs < LAB_MAX_FRAME_MS, `${gridMax.text}; ${bigPixels} px; ${frameMs.toFixed(0)} ms/frame`);
   await page.locator(".lab").screenshot({ path: join(evidence, "04c-lab-16384.png") });
   await setLanes(page, 16);
   await page.click("#lab-view >> text=Grid");
@@ -548,7 +557,7 @@ try {
   const manualHeld = await page.evaluate(() => window.__lab.keys.has("ArrowRight"));
   await page.keyboard.up("ArrowRight");
   const manualAfter = await page.evaluate(() => Array.from(window.__lab.swarm.observation(0)).join());
-  check("manual policy steps the copies without errors", manualHeld && manualAfter !== manualBefore && faults(log).length === 0, `held ${manualHeld}; ${faults(log).join(" | ")}`);
+  check("manual policy steps the environments without errors", manualHeld && manualAfter !== manualBefore && faults(log).length === 0, `held ${manualHeld}; ${faults(log).join(" | ")}`);
   // Keys the environment does not use stay with the page (Pendulum uses only left and right).
   const claimed = await page.evaluate(() =>
     ["ArrowUp", "ArrowRight"].map((key) => {
@@ -594,7 +603,7 @@ try {
   const flat = await lengths();
   await page.locator("#lab-spread").fill("60");
   const varied = await lengths();
-  check("the variation slider redraws the copies", flat === 1 && varied > 1, `${flat} distinct lengths at 0%, ${varied} at 60%`);
+  check("the variation slider redraws the environments", flat === 1 && varied > 1, `${flat} distinct lengths at 0%, ${varied} at 60%`);
   // Paused, the lab holds still; "Step once" advances every copy by exactly one step and copy 1's
   // last transition says what that step was. Pause and Step once act on the next frame, which
   // software rendering can delay past any fixed wait, so each waits for its effect.
@@ -625,7 +634,7 @@ try {
   );
 
   // ------------------------------------------------------------ lab simulators
-  await page.click("#lab-policy >> text=Controller");
+  await page.click("#lab-policy >> text=Heuristic");
   // app.js's CUBECL_OFFERED decides whether the page offers the CubeCL simulators. Without them
   // the choice is hidden, no adapter is probed, and a share link naming one opens on Rust and
   // says so.
@@ -638,12 +647,12 @@ try {
     check("the lab offers only the Rust simulator and hides the choice", simOffer.sims[0] === "rust" && simOffer.hidden && simOffer.probing === null, JSON.stringify(simOffer));
     const rpage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
     const rlog = watch(rpage, "lab-cubecl-link");
-    await rpage.goto(origin + BASE + "#lab?env=cartpole&lanes=64&policy=controller&spread=50&sim=cubecl-cpu", { waitUntil: "load" });
+    await rpage.goto(origin + BASE + "#lab?env=cartpole&lanes=64&policy=heuristic&spread=50&sim=cubecl-cpu", { waitUntil: "load" });
     await rpage.waitForFunction(() => window.__demoReady === true && window.__lab.swarm, null, { timeout: 30000 });
     const linked = await rpage.evaluate(() => ({ sim: window.__lab.sim, resident: window.__lab.resident, env: window.__lab.env, lanes: window.__lab.lanes, id: document.getElementById("lab-id").textContent, status: document.getElementById("lab-status").textContent }));
     check(
       "a share link naming a CubeCL simulator opens the lab on Rust and says so",
-      linked.sim === "rust" && !linked.resident && linked.env === "cartpole" && linked.lanes === 64 && linked.id === "CartPole · 64 copies" &&
+      linked.sim === "rust" && !linked.resident && linked.env === "cartpole" && linked.lanes === 64 && linked.id === "CartPole · 64 environments" &&
         /CubeCL CPU: not offered on this page; running Rust instead/.test(linked.status) && faults(rlog).length === 0,
       JSON.stringify(linked),
     );
@@ -748,7 +757,7 @@ try {
   await page.selectOption("#map-y", "goal_position");
   await page.waitForFunction(() => /y=goal_position/.test(location.hash), null, { timeout: 5000 }).catch(() => {});
   const mapLink = await page.evaluate(() => location.href);
-  check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=default&policy=controller&view=flat&cells=64$/.test(mapLink), mapLink);
+  check("map changes are mirrored into a share link", /#map\?env=mountaincar&x=force&y=goal_position&range=default&policy=heuristic&view=flat&cells=64$/.test(mapLink), mapLink);
   // "Watch in the lab" puts every lab copy on the shown cell's physics.
   const shown = await page.evaluate(() => (window.__map.pinned = 3 * window.__map.cells + 27));
   await page.waitForTimeout(100);
@@ -771,8 +780,8 @@ try {
     };
   });
   check(
-    "Watch in the lab puts every copy on the shown cell's physics",
-    watched.env === "mountaincar" && watched.policy === "controller" && watched.spread === 0 && watched.overrides.force === cell.force && watched.overrides.goal_position === cell.goal &&
+    "Watch in the lab puts every environment on the shown cell's physics",
+    watched.env === "mountaincar" && watched.policy === "heuristic" && watched.spread === 0 && watched.overrides.force === cell.force && watched.overrides.goal_position === cell.goal &&
       watched.uniform && watched.error === null && watched.notice === null && /^#lab\?env=mountaincar&/.test(watched.link),
     JSON.stringify({ cell, watched }),
   );
@@ -1134,7 +1143,7 @@ try {
   }));
   check(
     "a lab link restores its setup",
-    labState.env === "acrobot" && /256 copies/.test(labState.id) && labState.speed === "4× real time" && labState.spread === "50%" &&
+    labState.env === "acrobot" && /256 environments/.test(labState.id) && labState.speed === "4× real time" && labState.spread === "50%" &&
       labState.view === "Overlay" && labState.policy === "Random" && labState.gravity === "12",
     JSON.stringify(labState),
   );
@@ -1206,9 +1215,9 @@ try {
   await restored.waitForTimeout(500);
   const rehashed = await restored.evaluate(() => [window.__lab.env, window.__lab.lanes, window.__lab.policy]);
   check("a hand-edited link is restored in place", rehashed.join("|") === "cartpole|64|random", rehashed.join("|"));
-  // Without a shipped CartPole policy, a pretrained link must fall back to the controller.
+  // Without a shipped CartPole policy, an RL policy link must fall back to the heuristic.
   if (!("cartpole" in (pretrainedPolicies ?? {}))) {
-    await restored.goto(origin + BASE + "?visit=8#lab?env=cartpole&lanes=64&policy=pretrained", { waitUntil: "load" });
+    await restored.goto(origin + BASE + "?visit=8#lab?env=cartpole&lanes=64&policy=rl", { waitUntil: "load" });
     await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
     await restored.waitForTimeout(500);
     const unavailablePretrained = await restored.evaluate(() => ({
@@ -1216,8 +1225,8 @@ try {
       selected: document.querySelector("#lab-policy [aria-checked=true]")?.dataset.value,
     }));
     check(
-      "a link requesting unavailable pretrained policy opens on Controller",
-      unavailablePretrained.policy === "controller" && unavailablePretrained.selected === "controller",
+      "a link requesting an unavailable RL policy opens on Heuristic",
+      unavailablePretrained.policy === "heuristic" && unavailablePretrained.selected === "heuristic",
       JSON.stringify(unavailablePretrained),
     );
   }
@@ -1229,11 +1238,11 @@ try {
     oddLanes.push(await restored.evaluate(() => [window.__lab.lanes, document.getElementById("lab-lanes").value].join("/")));
   }
   check("a link's unusable lane count keeps the current one", oddLanes.every((v) => v === "64/6"), oddLanes.join(" "));
-  // Each shipped policy is offered for its environment and drives the lab's largest swarm about as
-  // fast as the Controller does on the same freshly linked page. Software rendering of that page
+  // Each shipped policy is offered for its environment and drives the lab's largest batch about as
+  // fast as the Heuristic does on the same freshly linked page. Software rendering of that page
   // takes about a second per frame whatever the policy (CI's browser container, 2026-10-11), so the
-  // bound is relative; the warmed full-grid check above keeps LAB_MAX_FRAME_MS. Two Controller
-  // runs bracket the Pretrained one to cancel drift.
+  // bound is relative; the warmed full-grid check above keeps LAB_MAX_FRAME_MS. Two Heuristic
+  // runs bracket the RL policy one to cancel drift.
   const linkedSwarm = async (env, policy, visit) => {
     await restored.goto(origin + BASE + `?visit=${visit}#lab?env=${env}&lanes=16384&policy=${policy}&view=grid`, { waitUntil: "load" });
     await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
@@ -1261,37 +1270,51 @@ try {
     return { state, frameMs };
   };
   for (const env of Object.keys(pretrainedPolicies ?? {})) {
-    const before = await linkedSwarm(env, "controller", 16);
-    const { state: shipped, frameMs: pretrainedFrameMs } = await linkedSwarm(env, "pretrained", 16);
+    const before = await linkedSwarm(env, "heuristic", 16);
+    const { state: shipped, frameMs: pretrainedFrameMs } = await linkedSwarm(env, "rl", 16);
     await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`) });
-    const after = await linkedSwarm(env, "controller", 16);
+    const after = await linkedSwarm(env, "heuristic", 16);
     const controllerFrameMs = (before.frameMs + after.frameMs) / 2;
     check(
-      `16,384 copies of ${env} run the shipped Pretrained policy`,
+      `16,384 ${env} environments run the shipped RL policy`,
       shipped.env === env &&
         shipped.lanes === 16384 &&
-        shipped.policy === "pretrained" &&
-        shipped.selected === "pretrained" &&
+        shipped.policy === "rl" &&
+        shipped.selected === "rl" &&
         shipped.steps > 0 &&
-        before.state.policy === "controller" &&
-        after.state.policy === "controller" &&
+        before.state.policy === "heuristic" &&
+        after.state.policy === "heuristic" &&
         pretrainedFrameMs <= PRETRAINED_MAX_FRAME_RATIO * controllerFrameMs,
-      `${JSON.stringify(shipped)}; ${pretrainedFrameMs.toFixed(0)} ms/frame, Controller ${before.frameMs.toFixed(0)} and ${after.frameMs.toFixed(0)}`,
+      `${JSON.stringify(shipped)}; ${pretrainedFrameMs.toFixed(0)} ms/frame, Heuristic ${before.frameMs.toFixed(0)} and ${after.frameMs.toFixed(0)}`,
     );
+  }
+  // A link from before the rename names the RL policy `pretrained`.
+  const firstShipped = Object.keys(pretrainedPolicies ?? {})[0];
+  if (firstShipped) {
+    await restored.goto(origin + BASE + `?visit=18#lab?env=${firstShipped}&lanes=16&policy=pretrained`, { waitUntil: "load" });
+    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    const legacy = await restored.evaluate(() => ({
+      policy: window.__lab.policy,
+      selected: document.querySelector("#lab-policy [aria-checked=true]")?.textContent,
+    }));
+    check("a link naming the old pretrained policy opens on RL policy", legacy.policy === "rl" && legacy.selected === "RL policy", JSON.stringify(legacy));
   }
   // An environment without a policy says which ones have one instead of silently dropping the choice.
   const unshipped = ["pendulum", "mountaincar", "pointmass", "flappy"].find((env) => !(env in (pretrainedPolicies ?? {})));
   if (Object.keys(pretrainedPolicies ?? {}).length && unshipped) {
+    // A link from before the rename names the heuristic `controller`.
     await restored.goto(origin + BASE + `?visit=17#lab?env=${unshipped}&lanes=16&policy=controller`, { waitUntil: "load" });
     await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
     const missing = await restored.evaluate(() => ({
       env: window.__lab.env,
+      policy: window.__lab.policy,
       offered: [...document.querySelectorAll("#lab-policy [role=radio]")].map((b) => b.textContent.trim()),
       hint: document.getElementById("lab-policy-hint").textContent,
     }));
     check(
-      "an environment without a pretrained policy says which ones have one",
-      missing.env === unshipped && !missing.offered.includes("Pretrained") && /A pretrained policy ships for .+, not this environment\.$/.test(missing.hint),
+      "an environment without an RL policy says which ones have one",
+      missing.env === unshipped && missing.policy === "heuristic" && missing.offered.join() === "Heuristic,Random,You" &&
+        /An RL policy ships for .+, not this environment\.$/.test(missing.hint),
       JSON.stringify(missing),
     );
     await restored.locator(".lab").screenshot({ path: join(evidence, `04e-lab-no-pretrained-${unshipped}.png`) });
@@ -1335,7 +1358,7 @@ try {
   );
   check(
     "a written field reads as uniform while the others still vary",
-    !/varies/.test(rows.gravity ?? "varies") && /copy 1, varies$/.test(rows.force_mag ?? ""),
+    !/varies/.test(rows.gravity ?? "varies") && /environment 1, varies$/.test(rows.force_mag ?? ""),
     JSON.stringify({ gravity: rows.gravity, force_mag: rows.force_mag }),
   );
   await restored.goto(origin + BASE + "?visit=5#map?env=__proto__&x=constructor", { waitUntil: "load" });
@@ -1389,7 +1412,7 @@ try {
   await touchPage.goto(origin + BASE + "#map", { waitUntil: "load" });
   await touchPage.waitForFunction(() => window.__demoReady === true && window.__map.view === "flat", null, { timeout: 30000 });
   const touchHint = await touchPage.textContent("#hero-hint");
-  check("a touch screen is not asked to point at the wall", touchHint === "Each visit draws a new wall, and every copy on it runs its own physics.", touchHint);
+  check("a touch screen is not asked to point at the wall", touchHint === "Each visit draws a new wall, and every environment on it runs its own physics.", touchHint);
   const cdp = await touchContext.newCDPSession(touchPage);
   const touchAt = (type, points) =>
     cdp.send("Input.dispatchTouchEvent", { type, touchPoints: points.map(([x, y], id) => ({ x, y, id, radiusX: 4, radiusY: 4, force: 1 })) });

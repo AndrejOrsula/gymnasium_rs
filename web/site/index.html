@@ -37,8 +37,8 @@
         <span>gymnasium<span class="accent">_rs</span></span>
     </a>
     <nav aria-label="Sections">
-        <a href="#arcade">Arcade</a>
-        <a href="#lab">Swarm lab</a>
+        <a href="#arcade">Catalog</a>
+        <a href="#lab">Vector lab</a>
         <a href="#map">Robustness map</a>
         <a href="#train">Train</a>
         <a href="#code">Code</a>
@@ -60,7 +60,7 @@
             <p class="lede">Every simulation on this page is a gymnasium_rs environment running in
                 WebAssembly on your machine, including the agent that learns below. No server, no video.</p>
             <div class="cta-row">
-                <a class="btn primary" href="#lab">Open the swarm lab</a>
+                <a class="btn primary" href="#lab">Open the vector lab</a>
                 <a class="btn ghost" href="#train">Train an agent with Oniro &rarr;</a>
             </div>
             <p class="still-url" aria-hidden="true">andrejorsula.github.io/gymnasium_rs</p>
@@ -69,7 +69,7 @@
                 <div><dt>steps simulated here</dt><dd id="stat-steps">&ndash;</dd></div>
                 <div><dt>steps / second</dt><dd id="stat-sps">&ndash;</dd></div>
             </dl>
-            <p class="hero-hint" id="hero-hint">Each visit draws a new wall, and every copy on it runs its own physics.</p>
+            <p class="hero-hint" id="hero-hint">Each visit draws a new wall, and every environment on it runs its own physics.</p>
         </div>
         <p class="boot" id="boot">Loading the WebAssembly environment catalog&hellip;</p>
     </section>
@@ -77,29 +77,30 @@
     <section id="arcade" class="section">
         <div class="section-head">
             <p class="eyebrow">01 &middot; The catalog</p>
-            <h2>Six worlds, one contract.</h2>
+            <h2>Six environments, one API.</h2>
             <p>Each card runs one environment from the Rust catalog, driven by a small hand-written
-                controller, not a learned policy.</p>
-            <p class="try"><b>Try</b> Press a card's <i>controller</i> button to switch it to random
+                heuristic, not a learned policy.</p>
+            <p class="try"><b>Try</b> Press a card's <i>heuristic</i> button to switch it to random
                 actions and see how hard the task is. Where an environment ships one, the button
-                also offers a tiny pretrained policy.</p>
+                also offers a tiny RL policy trained with Oniro.</p>
         </div>
         <div class="cards" id="cards"></div>
     </section>
 
     <section id="lab" class="section">
         <div class="section-head">
-            <p class="eyebrow">02 &middot; Swarm lab</p>
-            <h2>Thousands of worlds.</h2>
-            <p>Up to 16,384 copies of one environment, each with its own gravity, masses and lengths,
-                all driven by one controller tuned for the default physics.</p>
+            <p class="eyebrow">02 &middot; Vector lab</p>
+            <h2>Thousands of environments at once.</h2>
+            <p>Up to 16,384 instances of one environment, stepped together as one vector environment,
+                each with its own gravity, masses and lengths. The heuristic was tuned only for the
+                default physics.</p>
             <p class="try"><b>Try</b> Press <i>New random physics</i>, or set <i>Who acts</i> to
-                <i>You</i> and steer every copy yourself.</p>
+                <i>You</i> and steer every environment yourself.</p>
         </div>
         <div class="lab">
             <div class="lab-stage">
                 <canvas id="lab-glow" class="lab-glow" aria-hidden="true"></canvas>
-                <canvas id="lab-canvas" tabindex="0" aria-label="Swarm lab environment view"></canvas>
+                <canvas id="lab-canvas" tabindex="0" aria-label="Vector lab view"></canvas>
                 <p class="sr-only" id="lab-status" role="status"></p>
                 <div class="lab-hud">
                     <span id="lab-id">&ndash;</span>
@@ -138,15 +139,15 @@
                 <div class="field">
                     <div class="row-between">Physics variation <output id="lab-spread-out">50%</output></div>
                     <input id="lab-spread" type="range" min="0" max="100" step="1" value="50" aria-label="Physics variation" />
-                    <p class="hint">How far each copy's physics may differ from the defaults: 0% makes identical
-                        copies, 100% uses the environment's full randomization range.</p>
+                    <p class="hint">How far each environment's physics may differ from the defaults (domain
+                        randomization): 0% keeps them identical, 100% uses the full randomization range.</p>
                     <div class="btn-row">
                         <button class="btn small primary" id="lab-randomize" type="button">New random physics</button>
                         <button class="btn small ghost" id="lab-defaults" type="button">All defaults</button>
                     </div>
                 </div>
                 <details class="params">
-                    <summary>Physics parameters <span class="muted">(set for every copy)</span></summary>
+                    <summary>Physics parameters <span class="muted">(set for every environment)</span></summary>
                     <div id="lab-params"></div>
                 </details>
                 <div class="lab-stats">
@@ -154,10 +155,10 @@
                     <div><span class="muted">mean return, last 128</span><b id="lab-mean">&ndash;</b></div>
                 </div>
                 <canvas id="lab-spark" class="spark" role="img" aria-label="Returns of recently finished episodes"></canvas>
-                <p class="hint">What copy 1 observes right now:</p>
-                <div class="obs" id="lab-obs" role="group" aria-label="Observation of copy 1"></div>
+                <p class="hint">What environment 1 observes right now:</p>
+                <div class="obs" id="lab-obs" role="group" aria-label="Observation of environment 1"></div>
                 <p class="hint">Its last step:</p>
-                <p class="transition" id="lab-transition">Copy 1 has not stepped yet.</p>
+                <p class="transition" id="lab-transition">Environment 1 has not stepped yet.</p>
                 <button class="btn small ghost share" id="lab-share" type="button" data-share="lab">Copy link to this setup</button>
             </aside>
         </div>
@@ -166,10 +167,11 @@
     <section id="map" class="section">
         <div class="section-head">
             <p class="eyebrow">03 &middot; Robustness map</p>
-            <h2>Test the controller.</h2>
+            <h2>Test the heuristic.</h2>
             <p>Up to 16,384 environments on a grid, 64 &times; 64 by default. Each cell sets two
-                physics parameters and scores the controller by its mean episode return: high, bright
-                cells succeed; low, dark cells fail. The beacon marks the default physics.</p>
+                physics parameters and scores the chosen policy by its mean episode return: high,
+                bright cells succeed; low, dark cells fail. The beacon marks the default physics the
+                heuristic was tuned for.</p>
             <p class="try"><b>Try</b> Hover or tap a cell to watch that environment, then press
                 <i>Watch in the lab</i>; in 3D terrain, drag to orbit.</p>
         </div>

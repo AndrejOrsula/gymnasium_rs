@@ -22,11 +22,19 @@ const isLanes = (n) => Number.isInteger(n) && n >= 1 && n <= 2 ** LANE_EXP_MAX &
 const GHOST_DRAW_MAX = 1024;
 // Real-time lab stepping stops after this much of a frame and falls behind real time instead.
 const REALTIME_BUDGET_MS = 12;
+// Who acts: wire values (share links, the bridge's `step`) and the labels shown for them.
+const POLICY_LABELS = { heuristic: "Heuristic", rl: "RL policy", random: "Random", manual: "You" };
 const POLICY_HINTS = {
-  controller: "A small hand-written control law for each environment \u2014 not a trained agent.",
+  heuristic: "A small hand-written control law for each environment, not a learned policy.",
+  rl: "A tiny neural-network policy trained with reinforcement learning in Oniro.",
   random: "Uniformly random actions: a baseline for how hard the task is.",
-  manual: "Arrow keys (or the buttons on the stage) drive every copy at once.",
+  manual: "Arrow keys (or the buttons on the stage) drive every environment at once.",
 };
+// Share links from before the rename name the heuristic `controller` and the RL policy `pretrained`.
+const LEGACY_POLICIES = { controller: "heuristic", pretrained: "rl" };
+const policyFromLink = (value) => (Object.hasOwn(LEGACY_POLICIES, value) ? LEGACY_POLICIES[value] : value);
+// Oniro's algorithm family as the manifest names it, e.g. `ppo`.
+const FAMILY_LABELS = { ppo: "PPO", reinforce: "REINFORCE", sac: "SAC", dqn: "DQN" };
 
 // The bridge returns JSON only for environments with a shipped policy. Invalid metadata stays
 // unavailable until the artifact can be described completely.
@@ -45,9 +53,10 @@ function readPretrainedInfo(id) {
     const bytes = get(cost, "bytes", "file_bytes", "fileBytes");
     const commit = get(provenance, "oniro_commit", "oniroCommit");
     if (heldOutReturn === undefined || parameters === undefined || bytes === undefined) return null;
-    return { heldOutReturn, parameters, bytes, commit: commit == null ? null : String(commit), manifest: info };
+    const family = typeof info.family === "string" ? info.family : null;
+    return { heldOutReturn, parameters, bytes, family, commit: commit == null ? null : String(commit), manifest: info };
   } catch (err) {
-    console.warn(`Ignoring pretrained metadata for ${id}:`, err);
+    console.warn(`Ignoring RL policy metadata for ${id}:`, err);
     return null;
   }
 }
@@ -60,11 +69,12 @@ function formatPretrainedInfo(info) {
   const paramsText = Number.isFinite(params) ? Math.trunc(params).toLocaleString("en-US") : String(info.parameters);
   const bytesText = Number.isFinite(bytes) ? Math.trunc(bytes).toLocaleString("en-US") : String(info.bytes);
   const commitText = info.commit ? info.commit.slice(0, 7) : "commit not recorded";
-  return `Pretrained policy · held-out return ${returnText} · ${paramsText} parameters · ${bytesText} bytes · Oniro ${commitText}.`;
+  const family = info.family ? `${FAMILY_LABELS[info.family] ?? info.family.toUpperCase()}, ` : "";
+  return `RL policy (${family}trained with Oniro) · held-out return ${returnText} · ${paramsText} parameters · ${bytesText} bytes · Oniro ${commitText}.`;
 }
 const VIEW_HINTS = {
-  grid: "Every copy in its own tile.",
-  ghost: "All copies drawn on top of each other in one frame.",
+  grid: "Every environment in its own tile.",
+  ghost: "All environments drawn on top of each other in one frame.",
   trails: "The overlay with fading trails of the past second.",
 };
 // Who steps the lab: the native Rust environments compiled into this page, or their CubeCL
@@ -533,7 +543,7 @@ function makeWall() {
     const id = ids[cell.env];
     const swarm = layout.swarms[cell.env];
     const values = ENV_INFO[id].map.map((name) => `${name} ${formatParam(swarm.laneParam(cell.lane, name))}`);
-    hint.textContent = [`${ENV_INFO[id].title}, copy ${cell.lane + 1} of ${swarm.lanes()}`, ...values].join(" · ");
+    hint.textContent = [`${ENV_INFO[id].title}, environment ${cell.lane + 1} of ${swarm.lanes()}`, ...values].join(" · ");
   }
 
   function build() {
@@ -593,7 +603,7 @@ function makeWall() {
     const cellH = h / layout.rows;
     const packed = layout.swarms.map((swarm, index) => {
       if (!swarm) return null;
-      stepSwarm(swarm, "controller", NO_ACTION, 1);
+      stepSwarm(swarm, "heuristic", NO_ACTION, 1);
       const buf = (layout.scenes[index] = swarm.scenesInto(swarm.lanes(), layout.scenes[index]));
       // Offsets of each lane's scene in the packed buffer.
       const offsets = [];
@@ -635,7 +645,7 @@ function makeCards() {
         <span class="card-return" title="Current episode return">0</span></div>
       <div class="card-body">
         <div class="row-between"><h3>${info.title}</h3>
-          <button class="toggle" type="button" aria-pressed="false" title="Switch between the controller and random actions">controller</button></div>
+          <button class="toggle" type="button" aria-pressed="false" title="Switch between the heuristic and random actions">heuristic</button></div>
         <code class="id"></code>
         <p>${info.blurb}</p>
         <div class="tags"><span>${info.action}</span><span>obs ${info.obs}</span><span class="fps"></span></div>
@@ -654,18 +664,18 @@ function makeCards() {
       returnEl: el.querySelector(".card-return"),
       aspect: swarm.aspectRatio(),
       fps: swarm.renderFps() || 50,
-      policy: "controller",
+      policy: "heuristic",
       visible: false,
       acc: 0,
       smoother: new Smoother(),
-      policies: pretrained ? ["controller", "random", "pretrained"] : ["controller", "random"],
+      policies: pretrained ? ["heuristic", "rl", "random"] : ["heuristic", "random"],
     };
     const toggle = el.querySelector(".toggle");
     toggle.addEventListener("click", () => {
       state.policy = state.policies[(state.policies.indexOf(state.policy) + 1) % state.policies.length];
-      toggle.textContent = state.policy;
-      toggle.setAttribute("aria-pressed", String(state.policy !== "controller"));
-      if (pretrained) toggle.title = state.policy === "pretrained" ? formatPretrainedInfo(pretrained) : "Switch between the controller, random, and pretrained actions";
+      toggle.textContent = state.policy === "rl" ? POLICY_LABELS.rl : state.policy;
+      toggle.setAttribute("aria-pressed", String(state.policy !== "heuristic"));
+      if (pretrained) toggle.title = state.policy === "rl" ? formatPretrainedInfo(pretrained) : "Switch between the heuristic, the RL policy and random actions";
       swarm.reset();
       state.smoother.clear();
     });
@@ -696,7 +706,7 @@ function makeCards() {
   };
 }
 
-// ---------------------------------------------------------------- swarm lab
+// ---------------------------------------------------------------- vector lab
 
 const KEYMAP = {
   cartpole: { discrete: { ArrowLeft: 0, ArrowRight: 1 }, idle: "alternate", hint: "← / → push the cart" },
@@ -744,7 +754,7 @@ const lab = {
   // half the randomization range around the defaults.
   env: "pendulum",
   lanes: 256,
-  policy: "controller",
+  policy: "heuristic",
   view: "grid",
   sim: "rust",
   speed: 1,
@@ -910,7 +920,7 @@ const lab = {
   showLanes(n) {
     const input = document.getElementById("lab-lanes");
     input.value = String(Math.log2(n));
-    input.setAttribute("aria-valuetext", `${n.toLocaleString("en-US")} ${n > 1 ? "copies" : "copy"}`);
+    input.setAttribute("aria-valuetext", `${n.toLocaleString("en-US")} ${n > 1 ? "environments" : "environment"}`);
     document.getElementById("lab-lanes-out").textContent = n.toLocaleString("en-US");
   },
 
@@ -956,7 +966,8 @@ const lab = {
     if (isEnv(state.env)) this.env = state.env;
     const lanes = Number(state.lanes);
     if (isLanes(lanes)) this.lanes = lanes;
-    if (["controller", "random", "manual", "pretrained"].includes(state.policy)) this.policy = state.policy;
+    const policy = policyFromLink(state.policy);
+    if (["heuristic", "random", "manual", "rl"].includes(policy)) this.policy = policy;
     this.updatePolicyChoices();
     if (["grid", "ghost", "trails"].includes(state.view)) this.view = state.view;
     // A link without `sim` is a Rust one: `state()` names only the CubeCL simulators. A link
@@ -1060,9 +1071,9 @@ const lab = {
   },
 
   showId() {
-    const copies = `${this.lanes.toLocaleString("en-US")} ${this.lanes > 1 ? "copies" : "copy"}`;
+    const count = `${this.lanes.toLocaleString("en-US")} ${this.lanes > 1 ? "environments" : "environment"}`;
     const sim = SIMULATORS.length > 1 ? ` · ${SIM_LABEL[this.sim]}` : "";
-    document.getElementById("lab-id").textContent = `${ENV_INFO[this.env].title} · ${copies}${sim}`;
+    document.getElementById("lab-id").textContent = `${ENV_INFO[this.env].title} · ${count}${sim}`;
   },
 
   // The simulator's description and, for CubeCL, the adapter it runs on. A software adapter is
@@ -1187,7 +1198,7 @@ const lab = {
 
   showHints() {
     let policyHint = POLICY_HINTS[this.policy];
-    if (this.policy === "pretrained") {
+    if (this.policy === "rl") {
       const info = PRETRAINED.get(this.env);
       if (info) {
         policyHint = formatPretrainedInfo(info);
@@ -1197,7 +1208,7 @@ const lab = {
       // Say why the choice is missing rather than leaving a visitor to look for it.
       const titles = [...PRETRAINED.keys()].map((id) => ENV_INFO[id].title);
       const list = new Intl.ListFormat("en", { type: "conjunction" }).format(titles);
-      policyHint += ` A pretrained policy ships for ${list}, not this environment.`;
+      policyHint += ` An RL policy ships for ${list}, not this environment.`;
     }
     document.getElementById("lab-policy-hint").textContent = policyHint;
     document.getElementById("lab-view-hint").textContent = VIEW_HINTS[this.view];
@@ -1205,7 +1216,7 @@ const lab = {
 
   updatePolicyChoices() {
     const hasPretrained = PRETRAINED.has(this.env);
-    if (this.policy === "pretrained" && !hasPretrained) this.policy = "controller";
+    if (this.policy === "rl" && !hasPretrained) this.policy = "heuristic";
     // `segmented` appends buttons, so rebuild only when the choices change, from an empty host.
     if (this.policySeg && this.policyOffersPretrained === hasPretrained) {
       this.policySeg.set(this.policy);
@@ -1213,8 +1224,7 @@ const lab = {
     }
     this.policyOffersPretrained = hasPretrained;
     document.getElementById("lab-policy").replaceChildren();
-    const options = [["controller", "Controller"], ["random", "Random"], ["manual", "You"]];
-    if (hasPretrained) options.push(["pretrained", "Pretrained"]);
+    const options = (hasPretrained ? ["heuristic", "rl", "random", "manual"] : ["heuristic", "random", "manual"]).map((v) => [v, POLICY_LABELS[v]]);
     this.policySeg = segmented("lab-policy", options, this.policy, (v) => {
       this.policy = v;
       this.showKeys();
@@ -1329,7 +1339,7 @@ const lab = {
         out.textContent = f.kind === "bool" ? (v >= 0.5 ? "on" : "off") : formatParam(v);
         if (f.kind !== "bool" && dynamic && (v < reach[0] || v > reach[1])) out.textContent += " · beyond slider";
         // A field written explicitly is uniform again; the others still vary per copy.
-        if (randomized && dynamic && f.kind === "f64" && !Object.hasOwn(this.overrides, f.name)) out.textContent += " · copy 1, varies";
+        if (randomized && dynamic && f.kind === "f64" && !Object.hasOwn(this.overrides, f.name)) out.textContent += " · environment 1, varies";
       };
       if (!dynamic) {
         row.classList.add("static");
@@ -1453,7 +1463,7 @@ const lab = {
         const box = letterbox((i % cols) * tileW, Math.floor(i / cols) * tileH, tileW, tileH, aspect, lanes > 1 ? gap + tileW * 0.04 : 16);
         off = paintScene(ctx, buf, off, box, 1);
       }
-      rate = lanes > 1 ? `${cols} × ${rows} grid` : "one copy";
+      rate = lanes > 1 ? `${cols} × ${rows} grid` : "one environment";
     } else {
       const shown = Math.min(lanes, GHOST_DRAW_MAX);
       const buf = this.smoother.frame(this.swarm, shown, done, this.acc, smooth);
@@ -1466,7 +1476,7 @@ const lab = {
       for (let i = 0; i < shown; i++) off = paintScene(ctx, buf, off, box, alpha);
       ctx.globalCompositeOperation = "source-over";
       const verb = trails ? "exposing" : "overlaying";
-      rate = lanes > shown ? `${verb} ${shown.toLocaleString("en-US")} of ${lanes.toLocaleString("en-US")} copies` : `${verb} ${lanes.toLocaleString("en-US")} copies`;
+      rate = lanes > shown ? `${verb} ${shown.toLocaleString("en-US")} of ${lanes.toLocaleString("en-US")} environments` : `${verb} ${lanes.toLocaleString("en-US")} environments`;
     }
     if (this.error) {
       rate += " · stopped";
@@ -1526,7 +1536,7 @@ const lab = {
   // reset's; a CubeCL swarm shows the final one and restarts on the next step.
   renderTransition() {
     const t = this.swarm.lastTransition(0);
-    let text = "Copy 1 has not stepped yet.";
+    let text = "Environment 1 has not stepped yet.";
     if (t.length) {
       const [reward, terminated, truncated, step] = t;
       const action = Array.from(t.slice(4), (v) => (this.swarm.discreteActions() ? String(v) : v.toFixed(2)));
@@ -1774,7 +1784,7 @@ const map = {
   x: null,
   y: null,
   range: "default",
-  policy: "controller",
+  policy: "heuristic",
   cells: MAP_DEFAULT_CELLS,
   // Custom sweep ends by field name, used while the range is "custom".
   limits: {},
@@ -1869,7 +1879,7 @@ const map = {
         });
       });
     }
-    this.policySeg = segmented("map-policy", [["controller", "Controller"], ["random", "Random"]], this.policy, (v) => {
+    this.policySeg = segmented("map-policy", ["heuristic", "random"].map((v) => [v, POLICY_LABELS[v]]), this.policy, (v) => {
       this.policy = v;
       this.rebuild();
       share.touch("map");
@@ -2175,7 +2185,8 @@ const map = {
   apply(state) {
     if (isEnv(state.env)) this.env = state.env;
     if (["default", "custom"].includes(state.range)) this.range = state.range;
-    if (["controller", "random"].includes(state.policy)) this.policy = state.policy;
+    const policy = policyFromLink(state.policy);
+    if (["heuristic", "random"].includes(policy)) this.policy = policy;
     if (["terrain", "flat"].includes(state.view)) this.setView(state.view);
     const n = state.cells === undefined ? MAP_LEGACY_CELLS : Number(state.cells);
     this.cells = Number.isInteger(n) && n >= MAP_MIN_CELLS && n <= MAP_MAX_CELLS ? n : MAP_DEFAULT_CELLS;
@@ -2263,7 +2274,7 @@ const map = {
         ctx.fillRect(px + gap, py + gap, cell - 2 * gap, cell - 2 * gap);
       }
     }
-    // Defaults marker: where the controller was tuned.
+    // Defaults marker: where the heuristic was tuned.
     const tx = paramSlider.axisT(this.xf, this.xb, this.xf.default);
     const ty = paramSlider.axisT(this.yf, this.yb, this.yf.default);
     if (tx >= 0 && tx <= 1 && ty >= 0 && ty <= 1) {
