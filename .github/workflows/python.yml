@@ -22,6 +22,8 @@ concurrency:
 
 env:
   CARGO_TERM_COLOR: always
+  # No Actions caches; rust-cache used to set this.
+  CARGO_INCREMENTAL: "0"
   PYTHON_VERSION: "3.10"
   PACKAGE_NAME: gymnasium_rs
   PACKAGE_VERSION: "0.1.0"
@@ -110,9 +112,6 @@ jobs:
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
         with:
           toolchain: stable
-      - uses: Swatinem/rust-cache@6323deb102c322ba6fcbdcafc7e3dddab59af2b6 # v2
-        with:
-          save-if: ${{ github.event_name == 'push'}}
       - uses: actions/setup-python@5fda3b95a4ea91299a34e894583c3862153e4b97 # v7
         with:
           python-version: ${{ matrix.python-version }}
@@ -171,6 +170,9 @@ jobs:
       - pytest
       - release_credentials
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    env:
+      RETAIN_DIST: dist
+      RETAIN_PATTERN: "*.tar.gz"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - *rust-home
@@ -197,7 +199,39 @@ jobs:
         run: python .github/scripts/check_release_artifacts.py --dist dist --version "${{ env.PACKAGE_VERSION }}" --mode sdist
       - name: Build and smoke-test sdist
         run: python .github/scripts/sdist_smoke.py --dist dist --version "${{ env.PACKAGE_VERSION }}"
+      - &retain-outputs
+        name: Retain smoked outputs on this runner
+        # No Actions storage: copy the job's outputs beside the checkout,
+        # outside its cleanup, and log their SHA-256. The job sets RETAIN_DIST
+        # and RETAIN_PATTERN.
+        shell: python
+        run: |
+          import glob, hashlib, os, shutil, sys
+          env = os.environ
+          files = sorted(glob.glob(os.path.join(env["RETAIN_DIST"], env["RETAIN_PATTERN"])))
+          if not files:
+              sys.exit("error: no release outputs to retain")
+          run = f"{env['GITHUB_RUN_ID']}-{env['GITHUB_RUN_ATTEMPT']}"
+          out = os.path.join(env["RUNNER_WORKSPACE"], "release-outputs", run)
+          os.makedirs(out, exist_ok=True)
+          lines = [f"Retained on {env.get('RUNNER_NAME', 'unknown runner')} in {out}:"]
+          for source in files:
+              target = os.path.join(out, os.path.basename(source))
+              if os.path.exists(target):
+                  sys.exit(f"error: refusing to overwrite {target}")
+              shutil.copyfile(source, target)
+              digests = []
+              for path in (source, target):
+                  with open(path, "rb") as handle:
+                      digests.append(hashlib.sha256(handle.read()).hexdigest())
+              if digests[0] != digests[1]:
+                  sys.exit(f"error: retained copy differs from {source}")
+              lines.append(f"{digests[1]}  {os.path.basename(target)}")
+          print("\n".join(lines))
+          with open(env["GITHUB_STEP_SUMMARY"], "a", encoding="utf-8") as summary:
+              summary.write("```\n" + "\n".join(lines) + "\n```\n")
       - name: Upload sdist
+        if: ${{ github.event_name == 'release' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: release-artifacts-sdist
@@ -210,6 +244,9 @@ jobs:
       - pytest
       - release_credentials
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
+    env:
+      RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
+      RETAIN_PATTERN: "*.whl"
     strategy:
       fail-fast: false
       matrix:
@@ -252,11 +289,12 @@ jobs:
           maturin-version: v1.13.1
           target: ${{ matrix.target }}
           args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
-          sccache: "true"
           manylinux: "2_28"
       - name: Install and smoke wheel (native Linux x86_64)
         run: python .github/scripts/wheel_smoke.py --dist dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} --version "${{ env.PACKAGE_VERSION }}" --target linux-x86_64 --python-tag "${{ matrix.python-tag }}" --abi-tag "${{ matrix.abi-tag }}"
+      - *retain-outputs
       - name: Upload wheels
+        if: ${{ github.event_name == 'release' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: release-artifacts-linux-x86_64-${{ matrix.python-tag }}-${{ matrix.abi-tag }}
@@ -271,6 +309,9 @@ jobs:
       - pytest
       - release_credentials
     runs-on: [self-hosted, windows, x64]
+    env:
+      RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
+      RETAIN_PATTERN: "*.whl"
     strategy:
       fail-fast: false
       matrix:
@@ -307,10 +348,11 @@ jobs:
           maturin-version: v1.13.1
           target: ${{ matrix.target }}
           args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
-          sccache: "true"
       - name: Install and smoke wheel (native Windows x86_64)
         run: python .github/scripts/wheel_smoke.py --dist dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} --version "${{ env.PACKAGE_VERSION }}" --target windows-x86_64 --python-tag "${{ matrix.python-tag }}" --abi-tag "${{ matrix.abi-tag }}"
+      - *retain-outputs
       - name: Upload wheels
+        if: ${{ github.event_name == 'release' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: release-artifacts-windows-x86_64-${{ matrix.python-tag }}-${{ matrix.abi-tag }}
@@ -369,6 +411,9 @@ jobs:
             smoke_target: macos-aarch64
             artifact: macos-aarch64
     runs-on: ${{ matrix.runner }}
+    env:
+      RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}
+      RETAIN_PATTERN: "*.whl"
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
       - uses: dtolnay/rust-toolchain@6bed0761d98439e5a578e2877258200ad565ba87 # stable
@@ -390,10 +435,11 @@ jobs:
           maturin-version: v1.13.1
           target: ${{ matrix.target }}
           args: --release --locked --compatibility pypi -i ${{ matrix.maturin-interpreter }} --out dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} ${{ matrix.maturin-features }}
-          sccache: "true"
       - name: Install and smoke wheel (native macOS ${{ matrix.smoke_target }})
         run: python .github/scripts/wheel_smoke.py --dist dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }} --version "${{ env.PACKAGE_VERSION }}" --target "${{ matrix.smoke_target }}" --python-tag "${{ matrix.python-tag }}" --abi-tag "${{ matrix.abi-tag }}"
+      - *retain-outputs
       - name: Upload wheels
+        if: ${{ github.event_name == 'release' }}
         uses: actions/upload-artifact@043fb46d1a93c77aae656e7c1c64a875d1fc6a0a # v7
         with:
           name: release-artifacts-${{ matrix.artifact }}-${{ matrix.python-tag }}-${{ matrix.abi-tag }}

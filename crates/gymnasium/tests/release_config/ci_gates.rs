@@ -481,11 +481,6 @@ fn python_rust_jobs_provision_stable_toolchain_before_cargo_use() {
         );
     }
 
-    let pytest = job_block(&workflow, "pytest");
-    assert!(
-        pytest.find(TOOLCHAIN).unwrap() < pytest.find("Swatinem/rust-cache@").unwrap(),
-        "pytest must provision Rust before the Cargo cache"
-    );
     let sdist = job_block(&workflow, "wheels_sdist");
     assert!(
         sdist.find(TOOLCHAIN).unwrap()
@@ -1271,4 +1266,128 @@ fn dependabot_remains_read_only_until_required_checks_are_established() {
         active.contains("$GITHUB_STEP_SUMMARY"),
         "manual-review disposition must be visible in the job summary"
     );
+}
+
+#[test]
+fn workflows_write_no_actions_storage() {
+    // CI keeps no caches, build records or non-release artifacts.
+    let root = workspace_root();
+    let workflows = root.join(".github/workflows");
+    let mut entries: Vec<_> = std::fs::read_dir(&workflows)
+        .unwrap()
+        .map(|entry| entry.unwrap().path())
+        .filter(|path| path.extension().is_some_and(|ext| ext == "yml"))
+        .collect();
+    entries.sort();
+    assert!(entries.len() >= 6, "every workflow should be scanned");
+    for path in &entries {
+        let workflow = std::fs::read_to_string(path).unwrap();
+        let name = path.file_name().unwrap().to_string_lossy();
+        for forbidden in [
+            "actions/cache@",
+            "actions/cache/",
+            "Swatinem/rust-cache@",
+            "pre-commit/action@",
+            "sccache:",
+            "cache-to:",
+            "cache-from:",
+            "upload-pages-artifact@",
+            "pre-commit-ci/lite-action@",
+        ] {
+            assert!(
+                !workflow.contains(forbidden),
+                "{name} must not write GitHub Actions storage: {forbidden}"
+            );
+        }
+        let lines: Vec<&str> = workflow.lines().collect();
+        for (index, line) in lines.iter().enumerate() {
+            let input = line.trim_start();
+            assert!(
+                !input.starts_with("cache:") && !input.starts_with("cache-dependency-path:"),
+                "{name} must not enable an action's dependency cache (line {})",
+                index + 1
+            );
+            if line.contains("actions/upload-artifact@") {
+                assert!(
+                    index > 0
+                        && lines[index - 1].trim() == "if: ${{ github.event_name == 'release' }}",
+                    "{name} may upload artifacts only on release events (line {})",
+                    index + 1
+                );
+            }
+            if line.contains("actions/setup-node@") {
+                assert!(
+                    workflow.contains("package-manager-cache: false"),
+                    "{name} must disable setup-node's automatic cache"
+                );
+            }
+            if line.contains("docker/build-push-action@") {
+                assert!(
+                    workflow.contains("DOCKER_BUILD_RECORD_UPLOAD: \"false\""),
+                    "{name} must not upload Docker build records as artifacts"
+                );
+            }
+        }
+    }
+
+    let python = std::fs::read_to_string(workflows.join("python.yml")).unwrap();
+    let sdist = job_block(&python, "wheels_sdist");
+    for required in [
+        "      - &retain-outputs\n",
+        "        shell: python\n",
+        "os.environ",
+        "\"RUNNER_WORKSPACE\"], \"release-outputs\"",
+        "refusing to overwrite",
+        "hashlib.sha256",
+    ] {
+        assert!(
+            sdist.contains(required),
+            "the retention step must keep hashed outputs beside the checkout: {required}"
+        );
+    }
+    for (job, dist, pattern, marker) in [
+        (
+            "wheels_sdist",
+            "RETAIN_DIST: dist\n",
+            "RETAIN_PATTERN: \"*.tar.gz\"\n",
+            "      - &retain-outputs\n",
+        ),
+        (
+            "wheels_linux",
+            "RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}\n",
+            "RETAIN_PATTERN: \"*.whl\"\n",
+            "      - *retain-outputs\n",
+        ),
+        (
+            "wheels_windows",
+            "RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}\n",
+            "RETAIN_PATTERN: \"*.whl\"\n",
+            "      - *retain-outputs\n",
+        ),
+        (
+            "wheels_macos",
+            "RETAIN_DIST: dist/${{ matrix.python-tag }}-${{ matrix.abi-tag }}\n",
+            "RETAIN_PATTERN: \"*.whl\"\n",
+            "      - *retain-outputs\n",
+        ),
+    ] {
+        let block = job_block(&python, job);
+        assert!(
+            block.contains(dist) && block.contains(pattern),
+            "{job} must name the outputs it retains"
+        );
+        let retain = block
+            .find(marker)
+            .unwrap_or_else(|| panic!("{job} must keep its outputs on the runner"));
+        let smoke = block
+            .find("_smoke.py --dist")
+            .unwrap_or_else(|| panic!("{job} must smoke its outputs"));
+        let upload = block
+            .find("actions/upload-artifact@")
+            .unwrap_or_else(|| panic!("{job} must keep its release upload"));
+        assert!(
+            smoke < retain && retain < upload,
+            "{job} must retain only smoked outputs, before the release-only upload"
+        );
+    }
 }

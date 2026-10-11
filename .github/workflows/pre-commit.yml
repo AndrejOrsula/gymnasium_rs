@@ -27,9 +27,11 @@ jobs:
         with:
           python-version: ${{ env.PYTHON_VERSION }}
 
-      ## Run pre-commit and try to apply fixes
+      ## Run pre-commit. pre-commit/action would keep its environments in an
+      ## Actions cache, and pre-commit-ci/lite-action uploads fixes as an
+      ## artifact; the runner's home keeps the environments, and the diff shows
+      ## any fix.
+      - name: Install pre-commit
+        run: python -m pip install pre-commit
       - name: Run pre-commit
-        uses: pre-commit/action@2c7b3805fd2a0fd8c1884dcaebf91fc102a13ecd # v3.0.1
-      - name: Apply fixes from pre-commit
-        uses: pre-commit-ci/lite-action@5d6cc0eb514c891a40562a58a8e71576c5c7fb43 # v1.1.0
-        if: always()
+        run: pre-commit run --show-diff-on-failure --color=always --all-files

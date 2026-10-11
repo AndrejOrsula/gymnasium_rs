@@ -16,6 +16,8 @@ concurrency:
 
 env:
   PACKAGE_VERSION: "0.1.0"
+  # Keep build-push-action from uploading each build record as an Actions artifact.
+  DOCKER_BUILD_RECORD_UPLOAD: "false"
 
 jobs:
   # GHCR is the required release container target.
