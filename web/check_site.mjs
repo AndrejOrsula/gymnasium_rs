@@ -38,6 +38,9 @@ const BASE = "/gymnasium_rs/";
 // The lab's largest swarm, 16,384 copies, must keep at least this frame rate in software
 // rendering (a smoke bound, not a benchmark).
 const LAB_MAX_FRAME_MS = 500;
+// A shipped Pretrained policy's 16,384-copy frame interval, as a multiple of the Controller's on
+// the same page.
+const PRETRAINED_MAX_FRAME_RATIO = 1.25;
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -1226,21 +1229,24 @@ try {
     oddLanes.push(await restored.evaluate(() => [window.__lab.lanes, document.getElementById("lab-lanes").value].join("/")));
   }
   check("a link's unusable lane count keeps the current one", oddLanes.every((v) => v === "64/6"), oddLanes.join(" "));
-  // Each shipped policy is offered for its environment and drives the lab's largest swarm within
-  // the same software-rendering frame bound as the default policy.
-  for (const env of Object.keys(pretrainedPolicies ?? {})) {
-    await restored.goto(origin + BASE + `?visit=16#lab?env=${env}&lanes=16384&policy=pretrained&view=grid`, { waitUntil: "load" });
+  // Each shipped policy is offered for its environment and drives the lab's largest swarm about as
+  // fast as the Controller does on the same freshly linked page. Software rendering of that page
+  // takes about a second per frame whatever the policy (CI's browser container, 2026-10-11), so the
+  // bound is relative; the warmed full-grid check above keeps LAB_MAX_FRAME_MS. Two Controller
+  // runs bracket the Pretrained one to cancel drift.
+  const linkedSwarm = async (env, policy, visit) => {
+    await restored.goto(origin + BASE + `?visit=${visit}#lab?env=${env}&lanes=16384&policy=${policy}&view=grid`, { waitUntil: "load" });
     await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
     await restored.waitForFunction(() => window.__lab.swarm.totalSteps() > 0, null, { timeout: 30000 }).catch(() => {});
     await restored.waitForTimeout(1500);
-    const shipped = await restored.evaluate(() => ({
+    const state = await restored.evaluate(() => ({
       env: window.__lab.env,
       lanes: window.__lab.lanes,
       policy: window.__lab.policy,
       selected: document.querySelector("#lab-policy [aria-checked=true]")?.dataset.value,
       steps: window.__lab.swarm.totalSteps(),
     }));
-    const pretrainedFrameMs = await restored.evaluate(
+    const frameMs = await restored.evaluate(
       () =>
         new Promise((done) => {
           const stamps = [];
@@ -1252,6 +1258,14 @@ try {
           requestAnimationFrame(tick);
         }),
     );
+    return { state, frameMs };
+  };
+  for (const env of Object.keys(pretrainedPolicies ?? {})) {
+    const before = await linkedSwarm(env, "controller", 16);
+    const { state: shipped, frameMs: pretrainedFrameMs } = await linkedSwarm(env, "pretrained", 16);
+    await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`) });
+    const after = await linkedSwarm(env, "controller", 16);
+    const controllerFrameMs = (before.frameMs + after.frameMs) / 2;
     check(
       `16,384 copies of ${env} run the shipped Pretrained policy`,
       shipped.env === env &&
@@ -1259,10 +1273,11 @@ try {
         shipped.policy === "pretrained" &&
         shipped.selected === "pretrained" &&
         shipped.steps > 0 &&
-        pretrainedFrameMs < LAB_MAX_FRAME_MS,
-      `${JSON.stringify(shipped)}; ${pretrainedFrameMs.toFixed(0)} ms/frame`,
+        before.state.policy === "controller" &&
+        after.state.policy === "controller" &&
+        pretrainedFrameMs <= PRETRAINED_MAX_FRAME_RATIO * controllerFrameMs,
+      `${JSON.stringify(shipped)}; ${pretrainedFrameMs.toFixed(0)} ms/frame, Controller ${before.frameMs.toFixed(0)} and ${after.frameMs.toFixed(0)}`,
     );
-    await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`) });
   }
   // An environment without a policy says which ones have one instead of silently dropping the choice.
   const unshipped = ["pendulum", "mountaincar", "pointmass", "flappy"].find((env) => !(env in (pretrainedPolicies ?? {})));
