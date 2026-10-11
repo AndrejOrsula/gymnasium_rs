@@ -30,8 +30,8 @@
     ],
     "gymnasium_commit": "f341858241513f2fe429d40383f002caba60658c",
     "held_out_return": -78.8,
-    "note": "Width-8 PPO actor, recommended trial 1 of an 8-trial CPU tier study (2026-10-11), trained by Oniro 795a662 with the policy-export change that Oniro 3e11318 adopted, and exported by oniro export-policy at 3e11318, which reproduces the weights byte for byte. held_out_return is the IQM across held-out seeds of 10-episode greedy means. This site also checked gate seeds 0 to 9 against solve_bar.",
-    "oniro_commit": "3e11318b180cf5f3d6e3d4d1d647eacc317c2322",
+    "note": "held-out evaluation values supplied by the caller",
+    "oniro_commit": "295ea5d7b3ad5807a8fba126642bd0eecab02365",
     "report_sha256": "f6907f4f83f54d41c7bbc6e873a5b8e65a27d7e44238e6000f0638d9d359d029",
     "solve_bar": -100.0
   },

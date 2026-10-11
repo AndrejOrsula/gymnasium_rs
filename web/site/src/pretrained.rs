@@ -229,6 +229,7 @@ pub(crate) fn for_env(short_name: &str) -> Option<&'static PretrainedPolicy> {
 mod artifact_validation;
 
 #[cfg(test)]
+#[allow(clippy::float_cmp)] // Producer outputs and exact arithmetic must reproduce bit for bit.
 mod tests {
     use super::{
         ActionRule, Activation, DenseLayer, ObsNorm, PretrainedPolicy, artifact_validation,

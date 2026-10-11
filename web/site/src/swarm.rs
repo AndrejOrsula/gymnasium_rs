@@ -1212,6 +1212,7 @@ fn asynchronous() -> GymnasiumError {
 }
 
 #[cfg(test)]
+#[allow(clippy::float_cmp)] // Mapped actions and packed values are exact by construction.
 mod tests {
     use super::*;
     use crate::pack_scene;
