@@ -140,9 +140,8 @@ env = Env()
 }
 
 /// Regression test: the configured seed must apply to the FIRST `reset()` only
-/// (matching Python Gymnasium), not to every reset. Previously every adapter
-/// passed `cfg.seed` unconditionally on every reset, so a seeded env replayed
-/// the exact same episode forever. This is the object-observation-backend twin
+/// (matching Python Gymnasium), not to every reset, so a seeded env does not
+/// replay the same episode forever. This is the object-observation-backend twin
 /// of `python_numpy_python_envs_apply_configured_seed_only_on_first_reset`.
 #[cfg(all(feature = "python", not(feature = "numpy")))]
 #[test]

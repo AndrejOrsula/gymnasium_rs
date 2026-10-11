@@ -381,7 +381,7 @@ mod tests {
         assert!(params.validate().is_err());
     }
 
-    /// The exact `f32` values the resident kernel used to bake as literals. If a default moves,
+    /// Pins the exact `f32` device values of the defaults. If a default moves,
     /// this fails before any GPU agreement test does, and says which number moved.
     #[test]
     fn the_f32_casts_equal_the_literals_the_resident_kernel_baked() {

@@ -709,7 +709,7 @@ fn vector_normalize_reward_rejects_established_width_drift_before_provider_reset
     );
 }
 
-// --- Additional coverage ------------------------------------------------------------------
+// --- SameStep and terminal coverage ------------------------------------------------------
 
 #[test]
 fn vector_normalize_reward_counts_the_real_terminal_reward_of_a_same_step_autoreset_lane() {

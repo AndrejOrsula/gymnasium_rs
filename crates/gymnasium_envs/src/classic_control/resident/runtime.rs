@@ -170,8 +170,8 @@ pub(crate) fn cube_grid(num_cubes: u32) -> CubeCount {
 ///
 /// `block` is the GPU block. The ONE dimensioning shared by every resident-env kernel launch
 /// (autoreset step, obs/pixel pack, render) AND by
-/// [`super::super::cart_pole_cubecl`]'s `cubecl-cpu`/wgpu host-state `CartPolePhysics` backends,
-/// which previously inlined this same `clamp`/`div_ceil` pair. `count` is `num_envs` for a
+/// [`super::super::cart_pole_cubecl`]'s `cubecl-cpu`/wgpu host-state `CartPolePhysics` backends.
+/// `count` is `num_envs` for a
 /// per-lane launch, or the element count (`N·OBS_DIM`, `N·C·H·W`) for a per-element pack/render
 /// launch.
 ///

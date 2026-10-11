@@ -567,8 +567,7 @@ mod tests {
     use super::wrap;
     use std::f64::consts::PI;
 
-    /// `wrap`'s doc contract has two halves that mutation testing (2026-08-19)
-    /// showed nothing exercised: the interval is CLOSED, so both endpoints
+    /// `wrap`'s doc contract has two halves: the interval is CLOSED, so both endpoints
     /// survive untouched, and wrapping is repeated additive shifts rather than a
     /// modulo, so it matches Gymnasium bit for bit.
     #[test]

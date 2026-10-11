@@ -434,7 +434,7 @@ mod tests {
         assert_eq!(restored, params);
     }
 
-    /// The exact `f32` values the CubeCL kernels used to bake as literals, including the two
+    /// Pins the exact `f32` device values of the defaults, including the two
     /// derived quantities. If a default moves, this fails before any GPU agreement test does,
     /// and says which number moved.
     #[test]

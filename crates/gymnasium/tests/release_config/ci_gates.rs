@@ -207,10 +207,8 @@ fn rust_ci_provisions_the_pinned_generator_and_requests_the_provenance_gate() {
         );
     }
 
-    // The gate is its own job rather than trailing steps in the toolchain matrix, so one
-    // expected provenance failure no longer reds every toolchain job and those jobs stay
-    // eligible as required status checks. The release must still wait for it, or
-    // publishing would stop requiring the generated bindings to be current.
+    // A separate job keeps toolchain jobs eligible as required status checks; the release
+    // must still wait for it so publishing requires current generated bindings.
     assert!(
         workflow.contains("\n  provenance:"),
         "the provenance gate should be its own job, not steps inside the toolchain matrix"

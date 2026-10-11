@@ -1,11 +1,8 @@
 //! Failure-injection coverage for the unified provenance gate.
 //!
 //! Every missing or unattributable provenance input must be a hard failure.
-//! Before this gate existed, a missing generator-revision pin and an
-//! unresolvable generator revision were "skipped with a warning" and the
-//! drift test skipped when its request variable or Python Gymnasium was
-//! absent; these tests pin the fail-instead-of-skip contract without
-//! requiring Python, Gymnasium, or a generator build.
+//! These tests pin the fail-instead-of-skip contract without requiring
+//! Python, Gymnasium, or a generator build.
 
 // The shared module is compiled per target; each target uses a subset.
 #[allow(dead_code)]

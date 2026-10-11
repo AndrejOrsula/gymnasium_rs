@@ -1,9 +1,5 @@
-//! The one owner of every classic-control environment's visual form.
-//!
-//! Before this module the same numbers lived in three places: the physics constants in each
-//! environment, the normalization ranges in `scene.rs`, and the glyph-strip widths in the text
-//! renderers. Nothing forced them to agree, so a pole drawn half as long as the pole being
-//! simulated was a silent, plausible-looking picture.
+//! The one owner of every classic-control environment's visual form, so scenes and glyph strips
+//! cannot drift from the simulated geometry.
 //!
 //! Every function here takes a STATE and that environment's PARAMETERS, and every drawing range
 //! is derived from the parameters rather than from a literal. Two consequences follow, and they
@@ -44,9 +40,8 @@ pub(super) const PIVOT_DARK: [u8; 4] = [50, 50, 50, 255];
 
 /// Strip widths for the environments that already published one.
 ///
-/// CartPole and MountainCar shipped glyph strips before this module existed, at two different
-/// widths and with their own background characters. Those are byte-stable published output, so
-/// the owner reproduces each exactly rather than unifying them.
+/// CartPole and MountainCar strips keep their own widths and background characters because
+/// they are byte-stable published output.
 const CART_POLE_STRIP_WIDTH: usize = 33;
 /// See [`CART_POLE_STRIP_WIDTH`].
 const MOUNTAIN_CAR_STRIP_WIDTH: usize = 41;

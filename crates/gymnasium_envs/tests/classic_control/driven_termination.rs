@@ -211,10 +211,7 @@ fn cart_pole_constant_push_drives_default_reset_to_failure_boundary() {
 fn mountain_car_left_wall_stops_the_car_instead_of_letting_it_push_through() {
     // MountainCar clamps position into `[MIN_POSITION, MAX_POSITION]` and then
     // zeroes the velocity if the car is sitting on the left wall still moving
-    // into it, matching upstream Gymnasium. Nothing exercised that branch:
-    // mutation testing (2026-08-19) inverted the `velocity < 0.0` guard and the
-    // whole workspace suite stayed green, so the car could have kept
-    // accumulating inward momentum against the wall undetected.
+    // into it, matching upstream Gymnasium; this pins the `velocity < 0.0` guard.
     //
     // `MIN_POSITION` is private, so the boundary is restated here the same way
     // the CartPole companions restate their thresholds.
@@ -248,9 +245,7 @@ fn mountain_car_left_wall_stops_the_car_instead_of_letting_it_push_through() {
 fn cart_pole_terminates_when_the_cart_leaves_the_track_on_the_negative_side() {
     // Termination is `|x|` exceedance OR `|theta|` exceedance, but every drive
     // above topples the pole first, so only the POSITIVE `x` bound is ever
-    // reached. Mutation testing (2026-08-19) showed `next.x < -X_THRESHOLD`
-    // could be disabled with the whole workspace suite still green, while the
-    // positive mirror was caught — so this pins the untested half.
+    // reached; this pins the `next.x < -X_THRESHOLD` half.
     //
     // The pole is left upright and the cart injected just inside the negative
     // bound with leftward velocity, so a single step crosses it on position
@@ -290,11 +285,8 @@ fn cart_pole_sutton_barto_regime_pays_zero_until_the_terminating_step() {
     // including the first terminal one). This pins the other regime, whose
     // values are inverted relative to it: upstream Gymnasium's
     // `sutton_barto_reward` pays 0.0 while balancing and -1.0 on the step that
-    // terminates, so the sign carries the entire learning signal.
-    //
-    // Only the declared reward RANGE was previously asserted, and that range
-    // spans both signs, so flipping -1.0 to 1.0 passed the whole workspace
-    // suite. Mutation testing surfaced it (2026-08-19).
+    // terminates, so the sign carries the entire learning signal. The declared
+    // reward range spans both signs and cannot catch a flipped value.
     let mut env = CartPoleEnv::new(
         CartPoleConfig::default()
             .with_seed(0)

@@ -412,7 +412,7 @@ pub trait Space<A: DType, T: TensorLike<A>> {
     /// this space's fixed sample shape, which may differ from its declared capacity.
     ///
     /// The default materializes a tensor with [`Space::fixed_tensor_shape`] and defers to
-    /// [`Space::check`], which is exactly what batched validation did previously. Spaces
+    /// [`Space::check`]. Spaces
     /// whose membership test reads only values override this to skip that copy. An
     /// override must agree with [`Space::check`] on validity for such a run; it need not
     /// reproduce the same issue. Direct calls on spaces without a fixed shape retain the

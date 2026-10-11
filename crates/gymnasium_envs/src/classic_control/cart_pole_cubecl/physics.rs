@@ -73,8 +73,8 @@ pub trait CartPolePhysics {
 
     /// Advance every lane one Euler step under an explicit parameter set.
     ///
-    /// This is the door [`super::CartPoleCubeVectorEnv`] uses, because its configuration now carries a
-    /// full [`CartPoleParams`] rather than the compile-time constants the kernels used to bake.
+    /// This is the door [`super::CartPoleCubeVectorEnv`] uses, because its configuration carries a
+    /// full [`CartPoleParams`].
     /// Both built-in backends override it and upload the parameters alongside the state.
     ///
     /// The default implementation is for a provider that predates parameters. It delegates to

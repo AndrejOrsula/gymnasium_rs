@@ -1,10 +1,9 @@
 //! The resident door bodies every family shares, written once.
 //!
-//! Each resident environment used to carry its own copy of the same plumbing: the parameter
-//! setters, the all-lanes reset launch, the typed output lease, the checked/unchecked step doors
-//! and the per-lane scene decode. Only the kernel launch, the observation producer and a few
-//! labels differ between families, so [`ResidentFamily`] names exactly those and the free
-//! functions here hold the bodies.
+//! The free functions here hold the parameter setters, the all-lanes reset launch, the typed
+//! output lease, the checked/unchecked step doors and the per-lane scene decode. Only the kernel
+//! launch, the observation producer and a few labels differ between families, so
+//! [`ResidentFamily`] names exactly those.
 //!
 //! Nothing here is public. Every public method stays on its concrete type, inherent or in a
 //! public trait impl, as a one-line delegate: the public traits gain no supertrait, and each

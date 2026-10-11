@@ -256,12 +256,10 @@ fn cart_pole_reward_range_covers_both_reward_configurations() {
 
 #[test]
 fn every_native_spec_reward_range_bounds_the_rewards_the_env_actually_emits() {
-    // The CartPole companion above pinned only CartPole. Every other native env
-    // declared a reward range that nothing compared against a real reward, so
-    // mutation testing (2026-08-19) could rewrite Pendulum's computed
-    // `min_reward` arithmetic and MountainCar's `-1.0` bounds with the suite
-    // still green. A wrong declared range is not cosmetic: it is the contract
-    // consumers clip and normalize against.
+    // The CartPole companion above pins only CartPole; this compares every other
+    // native env's declared reward range (e.g. Pendulum's computed `min_reward`,
+    // MountainCar's `-1.0`) with real rewards. The declared range is the
+    // contract consumers clip and normalize against.
     //
     // Each env is driven with a fixed action so the check stays deterministic;
     // the point is that emitted rewards honour the declared metadata, not that

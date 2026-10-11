@@ -92,11 +92,10 @@ jobs:
             maturin-features: --features python,envs,pyo3/extension-module,pyo3/abi3-py311
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # Self-hosted hosts run several runner instances and repositories under
-      # one account, and the shared ~/.cargo/bin/rustup is unusable on several
-      # of them: rust-toolchain fails to install over it with "Permission
-      # denied" (several runners, October 2). Keep Rust per runner instance
-      # and repository, as pages.yml does; no host state changes.
+      # Self-hosted hosts share one account across runner instances and
+      # repositories, and rust-toolchain cannot install over the shared
+      # ~/.cargo/bin/rustup. Keep Rust per runner instance and repository, as
+      # pages.yml does; no host state changes.
       - &rust-home
         name: Use runner-private Rust home
         run: |

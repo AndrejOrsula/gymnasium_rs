@@ -305,7 +305,7 @@ impl<R: CubeClBackend> ResidentFlappy<R> {
 
     /// Fallible constructor that gives every lane an explicit parameter set.
     ///
-    /// [`FlappyParams`] is the one owner of the numbers this kernel used to bake, shared with the
+    /// [`FlappyParams`] is the one owner of this kernel's numbers, shared with the
     /// host twin [`super::flappy::FlappyEnv`] and cast once to `f32` for the device.
     pub fn try_new_with_params_on(
         num_envs: usize,

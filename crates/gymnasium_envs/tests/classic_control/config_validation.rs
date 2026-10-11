@@ -111,8 +111,8 @@ fn cart_pole_refuses_an_initial_velocity_beyond_the_f32_observation_range() {
 
 #[test]
 fn native_config_validation_rejects_invalid_values_before_construction() {
-    // Non-finite reset bounds previously survived construction and panicked inside
-    // reset()'s random_range; they must fail at the owning interface, Env::new.
+    // Non-finite reset bounds must fail at the owning interface, Env::new, not panic
+    // inside reset()'s random_range.
     assert!(CartPoleEnv::new(CartPoleConfig::default().with_reset_bounds(f64::NAN, 0.05)).is_err());
     assert!(
         CartPoleEnv::new(CartPoleConfig::default().with_reset_bounds(-0.05, f64::INFINITY))

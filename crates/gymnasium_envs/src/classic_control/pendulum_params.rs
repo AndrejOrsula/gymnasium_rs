@@ -1,9 +1,5 @@
-//! The one owner of Pendulum's physics, reset distribution, and declared bounds.
-//!
-//! Before this module the same numbers lived in three places: private `const` items in the host
-//! environment, `f32` literals baked into the resident kernel, and normalization ranges in the
-//! scene renderer. Nothing forced them to agree. They now have a single owner, and every consumer
-//! reads it.
+//! The one owner of Pendulum's physics, reset distribution, and declared bounds; the host
+//! environment, resident kernel and scene renderer all read it.
 //!
 //! # What is `Dynamic` and what is `Static`
 //!
@@ -333,7 +329,7 @@ mod tests {
         }
     }
 
-    /// The exact `f32` values the resident kernel used to bake as literals. If a default moves,
+    /// Pins the exact `f32` device values of the defaults. If a default moves,
     /// this fails before any GPU agreement test does, and says which number moved.
     #[test]
     fn the_f32_casts_equal_the_literals_the_resident_kernel_baked() {

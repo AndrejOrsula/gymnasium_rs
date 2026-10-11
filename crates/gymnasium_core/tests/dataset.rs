@@ -1751,7 +1751,7 @@ fn arrow_ipc_summary_rejects_unsupported_dataset_schema_version() {
 ///
 /// The payload assertions pin the **opaque-interchange terminology**: every tensor payload
 /// (`*_shape`/`*_values` pair) and info payload column is JSON text in a `Utf8` column — not a
-/// typed Arrow list/struct column — which is this roadmap's intentional limit.
+/// typed Arrow list/struct column.
 #[test]
 #[cfg(feature = "arrow")]
 fn arrow_schema_pins_exact_column_names_types_nullability_and_metadata_keys() {

@@ -12,11 +12,8 @@ use super::limits::PythonConversionBudget;
 
 /// The NumPy entry points this module calls, resolved once per interpreter.
 ///
-/// Every array construction previously re-imported `numpy` and re-read its
-/// constructor plus its dtype attribute. These are stable module attributes, so
-/// they are resolved on first use and reused afterwards; the same objects are
-/// passed to the same calls, so array construction and dtype identity are
-/// unchanged.
+/// These are stable module attributes, so they are resolved on first use and
+/// reused for every array construction and dtype lookup.
 #[cfg(feature = "envs")]
 struct NumpyApi {
     ndarray: Py<PyAny>,

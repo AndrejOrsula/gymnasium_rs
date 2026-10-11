@@ -2,9 +2,7 @@
 //!
 //! Its consumers are the host environment in `super::flappy`, the kernel wrapper in
 //! `super::flappy_cubecl`, and the parity test that pins the kernel's baked literals against
-//! these defaults. It exists for the same reason every other params owner
-//! does: the numbers were previously `f32` literals repeated across the step kernel, the render
-//! kernel, and the host-side draw oracle in the tests, with nothing forcing them to agree.
+//! these defaults.
 //!
 //! # What is `Dynamic` and what is a constant
 //!

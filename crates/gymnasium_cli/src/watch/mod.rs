@@ -2,9 +2,8 @@
 //!
 //! `watch` is deliberately **completed-file and offline**: it lazily indexes a completed file,
 //! decodes at most one episode on demand, and has **no follow/live-file mode** — it never tails
-//! a file that a trainer is still appending to. A streaming follow mode is deliberately out of
-//! scope until a real consumer needs it. Unsupported inputs fail with explicit errors (format
-//! guidance, bounded-row/series rejections below), never by silently degrading.
+//! a file that a trainer is still appending to. Unsupported inputs fail with explicit errors
+//! (format guidance, bounded-row/series rejections below), never by silently degrading.
 //!
 //! Every watch path has a finite admission budget. Trajectory playback forwards the configured
 //! structural limits to `JsonlTrajectoryReader`; a physical preflight narrows row admission when

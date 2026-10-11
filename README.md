@@ -183,7 +183,8 @@ step every lane of a native row in one call and match catalog vector workers bit
 for bit. Every host-catalog environment also has a resident form that keeps state
 on the device and runs the same kernels on WGPU (`cubecl-wgpu`) or CubeCL CPU
 (`cubecl-cpu`, native only; its LLVM bundle is fetched at build time, and binaries
-linked by mold 1.0.3 crash in its JIT, so use e.g. clang with its default `ld`).
+linked by mold 1.0.3 crash in its JIT, so set e.g.
+`CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang` in a separate target directory).
 `view --resident` displays through host readback; `--runtime cpu` selects CubeCL
 CPU. Live viewing of opaque render output remains unsupported.
 WgpuHostCartPoleVectorEnv (and `CpuHostCartPoleVectorEnv` on CubeCL CPU) keeps
@@ -247,6 +248,16 @@ Cross-built Linux arm64 is not claimed. Rust/dataset/PTY evidence is Linux-only.
   stepping and cannot be pickled; vector observation batches are capped at
   1,000,000 elements.
 - `rgb_array` frames are rasterized scenes, not Gymnasium's pygame pixels.
+- Native options intentionally differ from references: no CartPole
+  semi-implicit Euler, Acrobot torque noise or `nips` mode; PointMass has no
+  terminal goal; MountainCar goal/reset bounds keep the default track; Pendulum
+  reset velocity bounds stay narrower than configurable max speed.
+- Catalog scalar and host-batch continuous actions clip finite out-of-bounds
+  values and charge raw-action cost; SyncVectorEnv and resident admission are strict.
+- Ragged Text batches and heterogeneous Tuple/Dict tensors are unsupported;
+  `record --num-envs` has no upper cap.
+- The TUI runner does not restore raw mode after SIGTERM/SIGHUP; debug stderr
+  tracing can draw over it.
 
 ## License
 

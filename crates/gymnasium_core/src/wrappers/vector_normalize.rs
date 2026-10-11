@@ -1334,8 +1334,8 @@ mod tests {
 
     /// End to end through `WrappedVectorEnv` + `SyncVectorEnv`: normalized observations that
     /// leave the inner env's tight bounds are accepted, because the post-wrap validation proves
-    /// them against the wrapper-declared (unbounded) space. This is the exact failure mode that
-    /// previously forced consumers to hoist observation normalization out of the wrapper stack.
+    /// them against the wrapper-declared (unbounded) space, so consumers can keep observation
+    /// normalization inside the wrapper stack.
     #[test]
     fn normalized_observations_may_leave_the_inner_envs_bounds() {
         use crate::env::VectorResetOptions;

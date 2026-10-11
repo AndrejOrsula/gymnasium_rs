@@ -39,11 +39,10 @@ jobs:
     if: ${{ github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7
-      # Self-hosted hosts run several runner instances and repositories under
-      # one account, and the shared ~/.cargo/bin/rustup is unusable on several
-      # of them: rust-toolchain fails to install over it with "Permission
-      # denied" (several runners, October 2). Keep Rust per runner instance and
-      # repository, as pages.yml does; no host state changes.
+      # Self-hosted hosts share one account across runner instances and
+      # repositories, and rust-toolchain cannot install over the shared
+      # ~/.cargo/bin/rustup. Keep Rust per runner instance and repository, as
+      # pages.yml does; no host state changes.
       - &rust-home
         name: Use runner-private Rust home
         run: |
@@ -350,13 +349,8 @@ jobs:
   ## inaccessible generator repository, or absent Gymnasium fails these steps rather than
   ## skipping.
   ##
-  ## This is deliberately its own job. It fails closed whenever the pinned generator
-  ## cannot be provisioned. While it lived inside the `cargo` matrix that failure made
-  ## all three toolchain jobs red. That cost more than tidiness: a permanently red job
-  ## cannot be adopted as a required status check, so nothing could gate merges on the
-  ## build actually passing. Separating it lets each toolchain job report its own result
-  ## honestly while this gate keeps failing closed, and stops the identical check running
-  ## three times over. `publish` requires this job, so provenance still gates a release.
+  ## A separate job keeps a provisioning failure from turning every toolchain job red, so
+  ## those jobs stay eligible as required status checks; `publish` requires this job.
   provenance:
     needs: rustfmt
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
@@ -509,8 +503,7 @@ jobs:
       - wasm
       - deny
       - release_credentials
-      # Provenance moved out of the `cargo` matrix; keep it blocking a release, or
-      # publishing would no longer require the generated bindings to be current.
+      # Publishing requires current generated bindings.
       - provenance
     runs-on: [self-hosted, Linux, X64, ubuntu-latest]
     env:

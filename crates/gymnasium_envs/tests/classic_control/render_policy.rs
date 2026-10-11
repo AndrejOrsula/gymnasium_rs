@@ -407,13 +407,6 @@ fn unknown_render_modes_are_rejected_before_construction_with_exact_diagnostics(
 
 #[test]
 fn every_classic_control_env_renders_its_own_labelled_text() {
-    // Only CartPole's text render was previously asserted, and it was pinned
-    // indirectly through the CLI's rendered-output digest rather than here.
-    // Mutation testing (2026-08-19) replaced
-    // `MountainCarContinuousEnv::render_text` with an empty string and the
-    // whole workspace suite stayed green, so five of the six catalog envs could
-    // have rendered nothing at all without a failure.
-    //
     // Each env is checked for its own label and for a numeric field, so an empty
     // string, a constant, or another env's output all fail.
     let catalog = NativeEnvCatalog::new().unwrap();
