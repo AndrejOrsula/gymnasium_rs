@@ -639,7 +639,7 @@ mod tests {
         assert_eq!(f64::from(held_out_return), policy.held_out_return);
     }
 
-    /// The selection rule for tuned pretrained policies: every gate seed 0 to 9 and every
+    /// The selection rule for pretrained policies: every gate seed 0 to 9 and every
     /// held-out seed reaches the solve bar in one greedy episode.
     #[test]
     fn shipped_policies_fit_budgets_and_solve_their_held_out_seeds() {

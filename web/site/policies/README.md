@@ -1,14 +1,12 @@
 # Shipped policies
 
 The manifest schema below is a draft. Oniro owns the artifact contract and
-produces it with `oniro export-policy`, which is still in review. Update this
+produces it with `oniro export-policy` (adopted in Oniro `3e11318`). Update this
 reader when that schema settles.
 
-Shipped policies (2026-10-11): `cartpole` (REINFORCE, width 8, 58 parameters) and
-`acrobot` (PPO, width 8, 83 parameters). Each is the smallest tier from a local
-CPU tier study that clears its solve bar on its held-out seeds and on gate seeds
-0 to 9 in this site's own environments. The manifest's `provenance` records the
-details.
+Shipped policies: `cartpole` (REINFORCE, width 8, 58 parameters) and `acrobot`
+(PPO, width 8, 83 parameters). Each manifest's `provenance` records its selection
+and held-out evaluation.
 
 Each `<name>.policy.json` file in this directory is validated by `build.rs` and
 compiled into the site with the adjacent `<name>.safetensors` file. An absent or
@@ -41,3 +39,11 @@ The manifest uses `schema: "oniro.policy/0-draft"` and these fields:
 
 Manifests are public build inputs. Keep provenance factual, avoid private
 repository names or paths, and do not include credentials or local machine data.
+
+`../tests/fixtures/oniro_policy_export/` holds Oniro `3e11318`'s golden fixtures
+(`crates/oniro/tests/fixtures/policy_export/`): byte-identical weights, and JSON
+that differs only by the final newline this repository's end-of-file hook adds.
+Each directory holds a manifest, its weights and `golden.json` (one observation,
+the actor's raw output and its greedy action). The weights are seeded and
+untrained, so they are not shippable; `pretrained.rs` uses them to check that
+this reader validates Oniro's artifacts and reproduces the producer's outputs.

@@ -161,14 +161,11 @@ store integer discrete and f32 continuous actions. `--param` applies to native
 IDs (not `view --resident`) and is stored as `env_params`, which dataset inspect and Arrow watch
 summaries display; JSONL watch does not yet show it.
 
-TUI defaults to a backend-independent widget layer; envs adds native adapters,
-runner adds Crossterm, and graphics adds experimental ratatui-image protocol
-infrastructure with no production consumer (kitty/sixel/iTerm2 support is
-unclaimed). CLI ratatui enables envs/runner, not graphics. `ImageWidget` renders
-RGB or grayscale images with half blocks, Braille or ASCII from truecolor down to
-monochrome; `view` and `watch` select this with `--render`, `--pixels` and
-`--color` (see `--help`). `auto` colour is detected only in interactive runs, so
-headless output is deterministic.
+CLI ratatui enables the TUI's native adapters and Crossterm runner, not its
+experimental `graphics` terminal-image protocols (kitty/sixel/iTerm2 support is
+unclaimed). `view` and `watch` choose cell rendering with `--render`, `--pixels`
+and `--color` (see `--help`); `auto` colour is detected only in interactive runs,
+so headless output is deterministic.
 
 ```bash
 cargo run --locked -p gymnasium_tui --features envs,runner --example dashboard
@@ -178,28 +175,22 @@ cargo run --locked -p gymnasium_cli --features ratatui -- view rs/classic_contro
 
 ## Batch and resident environments
 
-Host batch environments (`HostBatchEnv`, returned by `NativeEnvCatalog::make_batch` as `AnyNativeBatchEnv`)
-step every lane of a native row in one call and match catalog vector workers bit
-for bit. Every host-catalog environment also has a resident form that keeps state
-on the device and runs the same kernels on WGPU (`cubecl-wgpu`) or CubeCL CPU
-(`cubecl-cpu`, native only; its LLVM bundle is fetched at build time, and binaries
-linked by mold 1.0.3 crash in its JIT, so set e.g.
-`CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang` in a separate target directory).
-`view --resident` displays through host readback; `--runtime cpu` selects CubeCL
-CPU. Live viewing of opaque render output remains unsupported.
-WgpuHostCartPoleVectorEnv (and `CpuHostCartPoleVectorEnv` on CubeCL CPU) keeps
-host state and transfers physics columns each step; it is distinct from resident
-environments.
-
-Browser callers must not block on a device read; use `step_device_async` (the
-resident rustdoc owns the checked and unchecked step contracts).
-ProviderUnknown/Poisoned resident failures require reconstruction.
+`NativeEnvCatalog::make_batch` returns host batch environments that step every
+lane in one call and match catalog vector workers bit for bit. Every host-catalog
+environment also has a resident form that keeps state on the device and runs the
+same kernels on WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native only).
+CubeCL CPU fetches an LLVM bundle at build time, and binaries linked by mold
+1.0.3 crash in its JIT, so set e.g.
+`CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang` in a separate target directory.
+`view --resident` displays through host readback; live viewing of opaque render
+output is unsupported. `WgpuHostCartPoleVectorEnv` and `CpuHostCartPoleVectorEnv`
+keep host state and transfer physics columns each step; they are not resident.
+Browser callers must not block on a device read; use `step_device_async`.
 
 ## Datasets and resource limits
 
-`watch` reads completed files offline, lazily indexes records and decodes at
-most one trajectory episode; there is no growing-file follow mode or Arrow replay
-control. Tuple/Dict spaces are flattened homogeneous tensors; experimental Arrow
+`watch` reads completed files offline; there is no growing-file follow mode or
+Arrow replay control. Tuple/Dict spaces are flattened homogeneous tensors; experimental Arrow
 stores tensor/info payloads as JSON in Utf8 columns.
 
 DatasetLimits are documented at their API owner and `watch`/`record --help` own
@@ -237,11 +228,10 @@ Cross-built Linux arm64 is not claimed. Rust/dataset/PTY evidence is Linux-only.
 
 ## Known limits
 
-- Native environments are classic control plus PointMass and Flappy; Box2D,
-  MuJoCo, toy_text and Atari are reachable only through the Python adapter.
+- Box2D, MuJoCo, toy_text and Atari are reachable only through the Python adapter.
 - Vector environments are synchronous; `make` applies only TimeLimit (no
   OrderEnforcing or PassiveEnvChecker).
-- Discrete spaces have shape `[1]` and non-negative values; Text is ASCII
+- Rust Discrete spaces have shape `[1]` and non-negative values; Text is ASCII
   alphanumeric with `min_len >= 1`.
 - Rewards are f32 (Python vector rewards are float32). Python-hosted environments
   need Box observation spaces, stay on their creating thread, hold the GIL while

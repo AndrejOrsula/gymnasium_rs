@@ -10,8 +10,8 @@ pyproject.toml's wider runtime compatibility range is a separate contract.
 
 ## Verification and generator selection
 
-Point PYO3_BINDGEN_MANIFEST_DIR at a clean checkout of the committed generator
-revision (a dirty or mismatched sibling is never evidence); a prebuilt
+Point PYO3_BINDGEN_MANIFEST_DIR at the Cargo.toml of a clean checkout of the
+committed generator revision (a dirty or mismatched sibling is never evidence); a prebuilt
 PYO3_BINDGEN_BIN must declare PYO3_BINDGEN_BIN_REVISION.
 
 Run both verification entries from the repository root:
