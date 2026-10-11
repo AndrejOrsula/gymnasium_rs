@@ -342,6 +342,29 @@ try {
   check("hero wall paints scenes", wallPixels > 20000, `${wallPixels} px`);
   const info = await page.textContent("#build-info");
   check("build info is shown", /Built from|Local build/.test(info), info.trim());
+  const pretrainedPolicies = await page.evaluate(() => window.__lab.pretrainedPolicies());
+  const pretrainedEntries = Object.entries(pretrainedPolicies ?? {});
+  const pretrainedCosts = pretrainedEntries.map(([env, record]) => ({ env, bytes: Number(record?.cost?.bytes) }));
+  const pretrainedTotalBytes = pretrainedCosts.reduce((sum, item) => sum + item.bytes, 0);
+  // Budgets bind only shipped policies; with none shipped they are reported as not applicable.
+  const budgetNote = pretrainedCosts.length === 0 ? " (n/a: none shipped)" : "";
+  check(
+    "pretrained policy artifacts stay within 16 KiB each" + budgetNote,
+    pretrainedCosts.every(({ bytes }) => Number.isSafeInteger(bytes) && bytes >= 0 && bytes <= 16 * 1024),
+    JSON.stringify(pretrainedCosts),
+  );
+  check(
+    "pretrained policy artifacts stay within 64 KiB total" + budgetNote,
+    Number.isSafeInteger(pretrainedTotalBytes) && pretrainedTotalBytes <= 64 * 1024,
+    `${pretrainedTotalBytes} bytes across ${pretrainedCosts.length} policies`,
+  );
+  const labEnv = await page.evaluate(() => window.__lab.env);
+  const pretrainedOption = await page.locator('#lab-policy button[data-value="pretrained"]').count();
+  check(
+    "the lab offers Pretrained exactly when its environment ships a policy",
+    pretrainedOption === (labEnv in (pretrainedPolicies ?? {}) ? 1 : 0),
+    `${labEnv}: ${pretrainedEntries.length} policies shipped; ${pretrainedOption} option(s)`,
+  );
   // web/build_site.sh publishes the build date only with SHOW_BUILD_DATE=1.
   const built = (await (await page.request.get(origin + BASE + "build-info.json")).json()).built;
   check(
@@ -1174,6 +1197,21 @@ try {
   await restored.waitForTimeout(500);
   const rehashed = await restored.evaluate(() => [window.__lab.env, window.__lab.lanes, window.__lab.policy]);
   check("a hand-edited link is restored in place", rehashed.join("|") === "cartpole|64|random", rehashed.join("|"));
+  // Without a shipped CartPole policy, a pretrained link must fall back to the controller.
+  if (!("cartpole" in (pretrainedPolicies ?? {}))) {
+    await restored.goto(origin + BASE + "?visit=8#lab?env=cartpole&lanes=64&policy=pretrained", { waitUntil: "load" });
+    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    await restored.waitForTimeout(500);
+    const unavailablePretrained = await restored.evaluate(() => ({
+      policy: window.__lab.policy,
+      selected: document.querySelector("#lab-policy [aria-checked=true]")?.dataset.value,
+    }));
+    check(
+      "a link requesting unavailable pretrained policy opens on Controller",
+      unavailablePretrained.policy === "controller" && unavailablePretrained.selected === "controller",
+      JSON.stringify(unavailablePretrained),
+    );
+  }
   // Lane counts the slider cannot show (not a power of two, or past 16,384) are ignored.
   const oddLanes = [];
   for (const lanes of ["100", "32768", "0"]) {
@@ -1182,6 +1220,43 @@ try {
     oddLanes.push(await restored.evaluate(() => [window.__lab.lanes, document.getElementById("lab-lanes").value].join("/")));
   }
   check("a link's unusable lane count keeps the current one", oddLanes.every((v) => v === "64/6"), oddLanes.join(" "));
+  // Each shipped policy is offered for its environment and drives the lab's largest swarm within
+  // the same software-rendering frame bound as the default policy.
+  for (const env of Object.keys(pretrainedPolicies ?? {})) {
+    await restored.goto(origin + BASE + `?visit=16#lab?env=${env}&lanes=16384&policy=pretrained&view=grid`, { waitUntil: "load" });
+    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    await restored.waitForFunction(() => window.__lab.swarm.totalSteps() > 0, null, { timeout: 30000 }).catch(() => {});
+    await restored.waitForTimeout(1500);
+    const shipped = await restored.evaluate(() => ({
+      env: window.__lab.env,
+      lanes: window.__lab.lanes,
+      policy: window.__lab.policy,
+      selected: document.querySelector("#lab-policy [aria-checked=true]")?.dataset.value,
+      steps: window.__lab.swarm.totalSteps(),
+    }));
+    const pretrainedFrameMs = await restored.evaluate(
+      () =>
+        new Promise((done) => {
+          const stamps = [];
+          const tick = (t) => {
+            stamps.push(t);
+            if (stamps.length < 31) requestAnimationFrame(tick);
+            else done((stamps[30] - stamps[0]) / 30);
+          };
+          requestAnimationFrame(tick);
+        }),
+    );
+    check(
+      `16,384 copies of ${env} run the shipped Pretrained policy`,
+      shipped.env === env &&
+        shipped.lanes === 16384 &&
+        shipped.policy === "pretrained" &&
+        shipped.selected === "pretrained" &&
+        shipped.steps > 0 &&
+        pretrainedFrameMs < LAB_MAX_FRAME_MS,
+      `${JSON.stringify(shipped)}; ${pretrainedFrameMs.toFixed(0)} ms/frame`,
+    );
+  }
   // Unknown names and refused values are skipped; the rest of the link applies and the lab runs.
   await restored.goto(origin + BASE + "?visit=4#lab?env=constructor&lanes=16&policy=random&p.gravity=abc&p.nope=1&p.reset_theta_bound=1.5", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });

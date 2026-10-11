@@ -27,6 +27,41 @@ const POLICY_HINTS = {
   random: "Uniformly random actions: a baseline for how hard the task is.",
   manual: "Arrow keys (or the buttons on the stage) drive every copy at once.",
 };
+
+// The bridge returns JSON only for environments with a shipped policy. Invalid metadata stays
+// unavailable until the artifact can be described completely.
+const PRETRAINED = new Map();
+function readPretrainedInfo(id) {
+  if (typeof wasm.pretrainedInfo !== "function") return null;
+  try {
+    const raw = wasm.pretrainedInfo(id);
+    if (raw == null) return null;
+    const info = typeof raw === "string" ? JSON.parse(raw) : raw;
+    const provenance = info.provenance || info;
+    const cost = info.cost || info;
+    const get = (source, ...keys) => keys.map((key) => source[key]).find((value) => value !== undefined && value !== null);
+    const heldOutReturn = get(provenance, "held_out_return", "heldOutReturn");
+    const parameters = get(cost, "parameters", "parameter_count", "parameterCount");
+    const bytes = get(cost, "bytes", "file_bytes", "fileBytes");
+    const commit = get(provenance, "oniro_commit", "oniroCommit");
+    if (heldOutReturn === undefined || parameters === undefined || bytes === undefined) return null;
+    return { heldOutReturn, parameters, bytes, commit: commit == null ? null : String(commit), manifest: info };
+  } catch (err) {
+    console.warn(`Ignoring pretrained metadata for ${id}:`, err);
+    return null;
+  }
+}
+
+function formatPretrainedInfo(info) {
+  const heldOut = Number(info.heldOutReturn);
+  const params = Number(info.parameters);
+  const bytes = Number(info.bytes);
+  const returnText = Number.isFinite(heldOut) ? formatReturn(heldOut) : String(info.heldOutReturn);
+  const paramsText = Number.isFinite(params) ? Math.trunc(params).toLocaleString("en-US") : String(info.parameters);
+  const bytesText = Number.isFinite(bytes) ? Math.trunc(bytes).toLocaleString("en-US") : String(info.bytes);
+  const commitText = info.commit ? info.commit.slice(0, 7) : "commit not recorded";
+  return `Pretrained policy · held-out return ${returnText} · ${paramsText} parameters · ${bytesText} bytes · Oniro ${commitText}.`;
+}
 const VIEW_HINTS = {
   grid: "Every copy in its own tile.",
   ghost: "All copies drawn on top of each other in one frame.",
@@ -608,6 +643,7 @@ function makeCards() {
       </div>`;
     host.appendChild(el);
     const swarm = new wasm.Swarm(id, 1, 7 + i);
+    const pretrained = PRETRAINED.get(id) || null;
     el.querySelector(".id").textContent = swarm.envId();
     el.querySelector(".fps").textContent = `${swarm.renderFps()} Hz`;
     const state = {
@@ -622,12 +658,14 @@ function makeCards() {
       visible: false,
       acc: 0,
       smoother: new Smoother(),
+      policies: pretrained ? ["controller", "random", "pretrained"] : ["controller", "random"],
     };
     const toggle = el.querySelector(".toggle");
     toggle.addEventListener("click", () => {
-      state.policy = state.policy === "controller" ? "random" : "controller";
+      state.policy = state.policies[(state.policies.indexOf(state.policy) + 1) % state.policies.length];
       toggle.textContent = state.policy;
-      toggle.setAttribute("aria-pressed", String(state.policy === "random"));
+      toggle.setAttribute("aria-pressed", String(state.policy !== "controller"));
+      if (pretrained) toggle.title = state.policy === "pretrained" ? formatPretrainedInfo(pretrained) : "Switch between the controller, random, and pretrained actions";
       swarm.reset();
       state.smoother.clear();
     });
@@ -743,6 +781,11 @@ const lab = {
   adapters: null,
   probing: null,
 
+  // Headless site checks read the same manifest metadata that controls policy availability.
+  pretrainedPolicies() {
+    return Object.fromEntries([...PRETRAINED].map(([id, info]) => [id, info.manifest]));
+  },
+
   init() {
     const envSel = document.getElementById("lab-env");
     for (const id of wasm.environmentIds()) {
@@ -762,13 +805,7 @@ const lab = {
       this.rebuild();
       share.touch("lab");
     });
-    this.policySeg = segmented("lab-policy", [["controller", "Controller"], ["random", "Random"], ["manual", "You"]], this.policy, (v) => {
-      this.policy = v;
-      this.showKeys();
-      this.showHints();
-      if (v === "manual") document.getElementById("lab-canvas").focus({ preventScroll: true });
-      share.touch("lab");
-    });
+    this.updatePolicyChoices();
     this.simSeg = segmented("lab-sim", SIMULATORS, this.sim, (v) => {
       // The new simulator keeps the copies' physics: the same draw and the same explicit writes.
       const state = Object.fromEntries(Object.entries(this.state()).map(([key, value]) => [key, String(value)]));
@@ -856,6 +893,7 @@ const lab = {
   select(id) {
     this.env = id;
     document.getElementById("lab-env").value = id;
+    this.updatePolicyChoices();
     this.rebuild();
     share.touch("lab");
   },
@@ -899,6 +937,7 @@ const lab = {
       } catch (err) {
         this.error = errorText(err);
       }
+      this.showHints();
       if (late) this.renderParams(this.appliedSpread > 0);
     });
   },
@@ -917,7 +956,8 @@ const lab = {
     if (isEnv(state.env)) this.env = state.env;
     const lanes = Number(state.lanes);
     if (isLanes(lanes)) this.lanes = lanes;
-    if (["controller", "random", "manual"].includes(state.policy)) this.policy = state.policy;
+    if (["controller", "random", "manual", "pretrained"].includes(state.policy)) this.policy = state.policy;
+    this.updatePolicyChoices();
     if (["grid", "ghost", "trails"].includes(state.view)) this.view = state.view;
     // A link without `sim` is a Rust one: `state()` names only the CubeCL simulators. A link
     // naming a CubeCL simulator the page does not offer opens on Rust and says so below.
@@ -1128,6 +1168,7 @@ const lab = {
     try {
       // Recorded under the canonical name, so an alias and its field share one link entry.
       this.overrides[this.swarm.setParam(name, value)] = value;
+      this.showHints();
       return true;
     } catch (err) {
       this.refuse(name, err && err.message ? err.message : err);
@@ -1145,8 +1186,51 @@ const lab = {
   },
 
   showHints() {
-    document.getElementById("lab-policy-hint").textContent = POLICY_HINTS[this.policy];
+    let policyHint = POLICY_HINTS[this.policy];
+    if (this.policy === "pretrained") {
+      const info = PRETRAINED.get(this.env);
+      if (info) {
+        policyHint = formatPretrainedInfo(info);
+        if (this.physicsDiffersFromDefaults()) policyHint += " Trained at default physics.";
+      }
+    }
+    document.getElementById("lab-policy-hint").textContent = policyHint;
     document.getElementById("lab-view-hint").textContent = VIEW_HINTS[this.view];
+  },
+
+  updatePolicyChoices() {
+    const hasPretrained = PRETRAINED.has(this.env);
+    if (this.policy === "pretrained" && !hasPretrained) this.policy = "controller";
+    // `segmented` appends buttons, so rebuild only when the choices change, from an empty host.
+    if (this.policySeg && this.policyOffersPretrained === hasPretrained) {
+      this.policySeg.set(this.policy);
+      return;
+    }
+    this.policyOffersPretrained = hasPretrained;
+    document.getElementById("lab-policy").replaceChildren();
+    const options = [["controller", "Controller"], ["random", "Random"], ["manual", "You"]];
+    if (hasPretrained) options.push(["pretrained", "Pretrained"]);
+    this.policySeg = segmented("lab-policy", options, this.policy, (v) => {
+      this.policy = v;
+      this.showKeys();
+      this.showHints();
+      if (v === "manual") document.getElementById("lab-canvas").focus({ preventScroll: true });
+      share.touch("lab");
+    });
+  },
+
+  physicsDiffersFromDefaults() {
+    if (this.appliedSpread > 0) return true;
+    if (!Object.keys(this.overrides).length || !this.swarm) return false;
+    try {
+      const fields = JSON.parse(this.swarm.schemaJson());
+      return Object.entries(this.overrides).some(([name, value]) => {
+        const field = fields.find((candidate) => candidate.name === name);
+        return !field || field.default === undefined || Number(value) !== Number(field.default);
+      });
+    } catch {
+      return true;
+    }
   },
 
   showKeys() {
@@ -2648,6 +2732,10 @@ async function main() {
         true,
       );
     }));
+  for (const id of wasm.environmentIds()) {
+    const info = readPretrainedInfo(id);
+    if (info) PRETRAINED.set(id, info);
+  }
   makeTabs();
   showBuildInfo();
   const wall = makeWall();

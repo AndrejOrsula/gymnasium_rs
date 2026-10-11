@@ -1,0 +1,37 @@
+# Shipped policies
+
+The manifest schema below is a provisional consumer draft until Oniro's producer
+schema lands. Oniro owns the artifact contract; update this reader to its settled
+schema when the producer export is ready.
+
+Each `<name>.policy.json` file in this directory is validated by `build.rs` and
+compiled into the site with the adjacent `<name>.safetensors` file. An absent or
+empty directory ships no policies. The build checks the SHA-256 digest, tensor names,
+shapes, chained layer widths, supported activations and action rule, normalization
+vectors, and declared inference costs. Generated numeric data is embedded in the
+WASM and no artifact file is fetched at runtime.
+
+The manifest uses `schema: "oniro.policy/0-draft"` and these fields:
+
+- `env_id`, `family`, `weights`, `weights_sha256`, and `weight_layout: "in_out"`.
+- `layers`: ordered objects with `weight`, `bias`, and `activation` (`relu`,
+  `tanh`, or `none`). Weights have shape `[input, output]`; biases have shape
+  `[output]`. Adjacent layer widths must match.
+- `obs_norm`: `null` or an object with numeric `mean` and `std` vectors and an
+  optional positive `clip`. The vectors must match the network input; standard
+  deviation values must be positive. Inference divides by `std`.
+- `action_rule`: `argmax` for discrete actions, or `tanh_mean` for continuous
+  actions. `tanh_mean` reads Oniro's `[mean | log_std]` output, so the final
+  width is twice the action dimension. The action is the squashed mean
+  `low + (tanh(mean) + 1) / 2 * (high - low)`, which equals Oniro's greedy SAC
+  action.
+- `provenance`: `oniro_commit` and `gymnasium_commit` (commit identifiers or
+  `null`), `report_sha256` (a digest or `null`), `held_out_return`, `eval_seeds`,
+  `solve_bar`, and `note`.
+- `cost`: `parameters` counts layer weights and biases, `multiply_adds` counts
+  one multiply-add per weight per inference, and `bytes` counts the raw tensor
+  payload for layer weights and biases. Observation-normalization values live in
+  the manifest and do not add tensor payload bytes.
+
+Manifests are public build inputs. Keep provenance factual, avoid private
+repository names or paths, and do not include credentials or local machine data.

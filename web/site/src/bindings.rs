@@ -27,10 +27,20 @@ pub fn environment_ids() -> Vec<String> {
         .collect()
 }
 
-fn parse_policy(policy: &str, action: &[f32]) -> Result<Policy, JsError> {
+/// The shipped policy metadata for `env`, as JSON, or `None` when no policy ships for it.
+#[wasm_bindgen(js_name = pretrainedInfo)]
+pub fn pretrained_info(env: &str) -> Option<String> {
+    crate::pretrained::for_env(env).map(|policy| policy.info_json().to_owned())
+}
+
+fn parse_policy(env: &str, policy: &str, action: &[f32]) -> Result<Policy, JsError> {
     match policy {
         "random" => Ok(Policy::Random),
         "controller" => Ok(Policy::Controller),
+        "pretrained" if crate::pretrained::for_env(env).is_some() => Ok(Policy::Pretrained),
+        "pretrained" => Err(JsError::new(&format!(
+            "no pretrained policy for environment {env:?}"
+        ))),
         "manual" => Ok(Policy::Manual(action.to_vec())),
         other => Err(JsError::new(&format!("unknown policy {other:?}"))),
     }
@@ -118,12 +128,12 @@ impl WebSwarm {
         self.swarm().adapter_label().to_owned()
     }
 
-    /// Step every lane `repeat` times on the host batch. `policy` is `"random"`, `"controller"`
-    /// or `"manual"`; a manual step applies `action` to every lane. A resident swarm refuses;
-    /// it steps through `stepAsync`.
+    /// Step every lane `repeat` times on the host batch. `policy` is `"random"`, `"controller"`,
+    /// `"pretrained"` or `"manual"`; a manual step applies `action` to every lane. A resident
+    /// swarm refuses; it steps through `stepAsync`.
     pub fn step(&mut self, policy: &str, action: &[f32], repeat: u32) -> Result<(), JsError> {
-        let policy = parse_policy(policy, action)?;
         let mut swarm = self.swarm_mut();
+        let policy = parse_policy(swarm.short_name(), policy, action)?;
         for _ in 0..repeat {
             swarm.step(&policy).map_err(|e| js_error(&e))?;
         }
@@ -140,7 +150,8 @@ impl WebSwarm {
         action: &[f32],
         repeat: u32,
     ) -> Result<js_sys::Promise, JsError> {
-        let policy = parse_policy(policy, action)?;
+        let short_name = self.swarm().short_name();
+        let policy = parse_policy(short_name, policy, action)?;
         #[cfg(target_arch = "wasm32")]
         if self.swarm().simulator() != "rust" {
             let inner = self.inner.clone();

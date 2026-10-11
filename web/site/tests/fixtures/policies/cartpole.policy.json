@@ -1,0 +1,47 @@
+{
+  "env_id": "rs/classic_control/cart_pole",
+  "family": "fixture",
+  "weights": "cartpole.safetensors",
+  "weights_sha256": "af0407e35f63fd87ca44899110ab4d68a8185fb5ba48c1d940b26cc0e29659f7",
+  "weight_layout": "in_out",
+  "layers": [
+    {
+      "weight": "layer0.weight",
+      "bias": "layer0.bias",
+      "activation": "relu"
+    },
+    {
+      "weight": "layer1.weight",
+      "bias": "layer1.bias",
+      "activation": "none"
+    }
+  ],
+  "obs_norm": null,
+  "action_rule": "argmax",
+  "provenance": {
+    "oniro_commit": null,
+    "held_out_return": 500.0,
+    "eval_seeds": [
+      1000,
+      1001,
+      1002,
+      1003,
+      1004,
+      1005,
+      1006,
+      1007,
+      1008,
+      1009
+    ],
+    "solve_bar": 475.0,
+    "note": "hand-constructed test fixture, not trained",
+    "gymnasium_commit": null,
+    "report_sha256": null
+  },
+  "cost": {
+    "parameters": 16,
+    "multiply_adds": 12,
+    "bytes": 64
+  },
+  "schema": "oniro.policy/0-draft"
+}

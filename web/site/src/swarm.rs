@@ -38,6 +38,8 @@ pub enum Policy {
     Random,
     /// The hand-written heuristic in [`controller`] for this environment.
     Controller,
+    /// A shipped, environment-specific policy.
+    Pretrained,
     /// One externally supplied action, applied to every lane.
     Manual(Vec<f32>),
 }
@@ -46,6 +48,43 @@ pub enum Policy {
 enum ActionDomain {
     Discrete { start: usize, n: usize },
     Box { low: Vec<f32>, high: Vec<f32> },
+}
+
+impl ActionDomain {
+    /// Map a pretrained policy's normalized output to the environment's action space.
+    fn map_pretrained(&self, action: &mut [f32]) -> GymnasiumResult<()> {
+        match self {
+            Self::Discrete { start, n } => {
+                if action.len() != 1
+                    || !(action[0].is_finite()
+                        && action[0].fract() == 0.0
+                        && action[0] >= 0.0
+                        && action[0] < *n as f32)
+                {
+                    return Err(GymnasiumError::ValueError(
+                        "pretrained discrete action is outside its action space".to_owned(),
+                    ));
+                }
+                action[0] += *start as f32;
+            }
+            Self::Box { low, high } => {
+                if action.len() != low.len()
+                    || low.len() != high.len()
+                    || action
+                        .iter()
+                        .any(|value| !(value.is_finite() && (-1.0..=1.0).contains(value)))
+                {
+                    return Err(GymnasiumError::ValueError(
+                        "pretrained continuous action is outside its action space".to_owned(),
+                    ));
+                }
+                for ((value, low), high) in action.iter_mut().zip(low).zip(high) {
+                    *value = *low + f32::midpoint(*value, 1.0) * (*high - *low);
+                }
+            }
+        }
+        Ok(())
+    }
 }
 
 /// One lane's most recent step. It outlives the automatic reset that follows a terminated or
@@ -148,6 +187,8 @@ pub struct Swarm {
     indices: Vec<usize>,
     /// The controllers' working storage, shared by the lanes.
     scratch: controller::Scratch,
+    /// The pretrained policy's working storage, shared by the lanes.
+    pretrained_scratch: Vec<f32>,
 }
 
 impl Swarm {
@@ -200,6 +241,9 @@ impl Swarm {
             actions: Vec::new(),
             indices: Vec::new(),
             scratch: controller::Scratch::default(),
+            pretrained_scratch: crate::pretrained::for_env(short_name)
+                .map(|policy| vec![0.0; policy.scratch_len()])
+                .unwrap_or_default(),
         })
     }
 
@@ -288,7 +332,8 @@ impl Swarm {
         if let Policy::Manual(action) = policy {
             self.check_manual(action)?;
         }
-        self.fill_actions(policy);
+        self.check_pretrained(policy)?;
+        self.fill_actions(policy)?;
         // Native builds have only the host simulator.
         #[cfg_attr(
             not(target_arch = "wasm32"),
@@ -333,12 +378,13 @@ impl Swarm {
     }
 
     /// Choose every lane's action into `self.actions`.
-    fn fill_actions(&mut self, policy: &Policy) {
+    fn fill_actions(&mut self, policy: &Policy) -> GymnasiumResult<()> {
         self.actions.clear();
         for index in 0..self.lanes.len() {
-            self.choose(index, policy);
+            self.choose(index, policy)?;
             self.actions.extend_from_slice(&self.action);
         }
+        Ok(())
     }
 
     /// Reseed every lane and its random actions with its construction seed, reset it, and clear
@@ -671,13 +717,14 @@ impl Swarm {
 
     /// Pick `lane`'s next action into `self.action` and return it. A step the controller did not
     /// choose still reaches its memory, so it can take over mid-episode.
-    fn choose(&mut self, lane: usize, policy: &Policy) -> &[f32] {
+    fn choose(&mut self, lane: usize, policy: &Policy) -> GymnasiumResult<&[f32]> {
         self.action.clear();
         let Self {
             sim,
             lanes,
             action,
             scratch,
+            pretrained_scratch,
             domain,
             short_name,
             ..
@@ -688,7 +735,7 @@ impl Swarm {
         {
             // This step resets the lane and ignores its action, which must still be admissible.
             neutral_action(domain, action);
-            return &self.action;
+            return Ok(&self.action);
         }
         let obs = sim
             .observation(lane)
@@ -698,14 +745,57 @@ impl Swarm {
             Policy::Manual(manual) => action.extend_from_slice(manual),
             Policy::Controller => {
                 if controller::act(short_name, obs, &mut lane.memory, scratch, action) {
-                    return &self.action;
+                    return Ok(&self.action);
                 }
                 sample_action(domain, &mut lane.rng, action);
+            }
+            Policy::Pretrained => {
+                let policy = crate::pretrained::for_env(short_name)
+                    .expect("pretrained policy availability checked before choosing");
+                action.resize(policy.action_dim(), 0.0);
+                let chose = policy.act(obs, pretrained_scratch, action);
+                if !chose {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "pretrained policy refused observation for environment {short_name:?}"
+                    )));
+                }
+                domain.map_pretrained(action)?;
             }
             Policy::Random => sample_action(domain, &mut lane.rng, action),
         }
         controller::follow(short_name, obs, action, &mut lane.memory);
-        &self.action
+        Ok(&self.action)
+    }
+
+    fn check_pretrained(&self, policy: &Policy) -> GymnasiumResult<()> {
+        if matches!(policy, Policy::Pretrained) {
+            let Some(policy) = crate::pretrained::for_env(self.short_name) else {
+                return Err(GymnasiumError::ValueError(format!(
+                    "no pretrained policy for environment {:?}",
+                    self.short_name
+                )));
+            };
+            let input_dim = policy.layers.first().map(|layer| layer.input);
+            let output_dim = policy.layers.last().map(|layer| layer.output);
+            let observation_dim = self.sim.observation(0).map(<[f32]>::len);
+            let compatible = input_dim == observation_dim
+                && match (&self.domain, policy.action_rule) {
+                    (ActionDomain::Discrete { n, .. }, crate::pretrained::ActionRule::Argmax) => {
+                        output_dim == Some(*n)
+                    }
+                    (ActionDomain::Box { low, .. }, crate::pretrained::ActionRule::TanhMean) => {
+                        output_dim == Some(2 * low.len())
+                    }
+                    _ => false,
+                };
+            if !compatible {
+                return Err(GymnasiumError::ValueError(format!(
+                    "pretrained policy dimensions do not match environment {:?}",
+                    self.short_name
+                )));
+            }
+        }
+        Ok(())
     }
 
     #[cfg(test)]
@@ -997,7 +1087,8 @@ mod resident_path {
             if let Policy::Manual(action) = policy {
                 self.check_manual(action)?;
             }
-            self.fill_actions(policy);
+            self.check_pretrained(policy)?;
+            self.fill_actions(policy)?;
             match &self.domain {
                 ActionDomain::Discrete { n, .. } => {
                     for &value in &self.actions {
@@ -1144,6 +1235,50 @@ mod tests {
                 );
             }
         }
+    }
+
+    #[test]
+    fn pretrained_policy_steps_its_shipped_environment_and_refuses_others() {
+        if let Some((short, _)) = ENVIRONMENTS
+            .iter()
+            .find(|(short, _)| crate::pretrained::for_env(short).is_some())
+        {
+            let mut supported = Swarm::new(short, 3, 7).unwrap();
+            for _ in 0..10 {
+                supported.step(&Policy::Pretrained).unwrap();
+            }
+            assert_eq!(supported.total_steps(), 30);
+        }
+
+        if let Some((short, _)) = ENVIRONMENTS
+            .iter()
+            .find(|(short, _)| crate::pretrained::for_env(short).is_none())
+        {
+            let mut unsupported = Swarm::new(short, 2, 7).unwrap();
+            let before = unsupported.observation(0).unwrap().to_vec();
+            let error = unsupported.step(&Policy::Pretrained).unwrap_err();
+            assert!(error.to_string().contains("no pretrained policy"));
+            assert_eq!(unsupported.total_steps(), 0);
+            assert_eq!(unsupported.observation(0).unwrap(), before.as_slice());
+        }
+    }
+
+    #[test]
+    fn pretrained_actions_map_discrete_offsets_and_box_bounds() {
+        let mut discrete = [1.0];
+        ActionDomain::Discrete { start: 4, n: 2 }
+            .map_pretrained(&mut discrete)
+            .unwrap();
+        assert_eq!(discrete, [5.0]);
+
+        let mut continuous = [-1.0, 0.0, 1.0];
+        ActionDomain::Box {
+            low: vec![-2.0, 1.0, 5.0],
+            high: vec![2.0, 3.0, 9.0],
+        }
+        .map_pretrained(&mut continuous)
+        .unwrap();
+        assert_eq!(continuous, [-2.0, 2.0, 9.0]);
     }
 
     #[test]
