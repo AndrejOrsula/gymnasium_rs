@@ -81,7 +81,8 @@
             <p>Each card runs one environment from the Rust catalog, driven by a small hand-written
                 controller, not a learned policy.</p>
             <p class="try"><b>Try</b> Press a card's <i>controller</i> button to switch it to random
-                actions and see how hard the task is.</p>
+                actions and see how hard the task is. Where an environment ships one, the button
+                also offers a tiny pretrained policy.</p>
         </div>
         <div class="cards" id="cards"></div>
     </section>
@@ -258,7 +259,7 @@
                     <iframe id="oniro-iframe" title="Oniro training playground" allow="fullscreen" hidden></iframe>
                     <div class="frame-poster" id="oniro-poster">
                         <button class="btn primary play" id="oniro-start" type="button"><span aria-hidden="true">&#9654;</span> <span id="oniro-start-label">Start training</span></button>
-                        <p class="muted">Loads Oniro's 8&nbsp;MB WebAssembly trainer. The rest of this page pauses while
+                        <p class="muted">Loads Oniro's 9&nbsp;MB WebAssembly trainer. The rest of this page pauses while
                             the trainer is on screen, so it gets your whole CPU.</p>
                     </div>
                 </div>

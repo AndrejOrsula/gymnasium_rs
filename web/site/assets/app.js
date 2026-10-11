@@ -1193,6 +1193,11 @@ const lab = {
         policyHint = formatPretrainedInfo(info);
         if (this.physicsDiffersFromDefaults()) policyHint += " Trained at default physics.";
       }
+    } else if (PRETRAINED.size && !PRETRAINED.has(this.env)) {
+      // Say why the choice is missing rather than leaving a visitor to look for it.
+      const titles = [...PRETRAINED.keys()].map((id) => ENV_INFO[id].title);
+      const list = new Intl.ListFormat("en", { type: "conjunction" }).format(titles);
+      policyHint += ` A pretrained policy ships for ${list}, not this environment.`;
     }
     document.getElementById("lab-policy-hint").textContent = policyHint;
     document.getElementById("lab-view-hint").textContent = VIEW_HINTS[this.view];
@@ -2574,7 +2579,7 @@ function makeOniro() {
     document.body.classList.toggle("paused", paused);
   };
   let last = null;
-  // The title says the trainer is loading until its document has (an 8 MB download on a slow link).
+  // The title says the trainer is loading until its document has (a 9 MB download on a slow link).
   iframe.addEventListener("load", () => {
     if (last && iframe.getAttribute("src")) document.getElementById("oniro-title").textContent = last.title;
     hold(iframe.contentWindow);

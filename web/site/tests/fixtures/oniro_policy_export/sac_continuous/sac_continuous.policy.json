@@ -1,0 +1,36 @@
+{
+  "action_rule": "tanh_mean",
+  "cost": {
+    "bytes": 392,
+    "multiply_adds": 80,
+    "parameters": 98
+  },
+  "env_id": "rs/classic_control/pendulum",
+  "family": "sac",
+  "layers": [
+    {
+      "activation": "relu",
+      "bias": "fc1.bias",
+      "weight": "fc1.weight"
+    },
+    {
+      "activation": "none",
+      "bias": "fc2.bias",
+      "weight": "fc2.weight"
+    }
+  ],
+  "obs_norm": null,
+  "provenance": {
+    "eval_seeds": [],
+    "gymnasium_commit": null,
+    "held_out_return": 0.0,
+    "note": "seeded untrained fixture",
+    "oniro_commit": null,
+    "report_sha256": null,
+    "solve_bar": -200.0
+  },
+  "schema": "oniro.policy/0-draft",
+  "weight_layout": "in_out",
+  "weights": "sac_continuous.safetensors",
+  "weights_sha256": "e912880ec5f22f3c57d192d174c084ef1e7921827722af22157ca34b8249d10c"
+}

@@ -457,11 +457,8 @@ mod tests {
         }
     }
 
-    #[test]
-    fn checked_in_cartpole_fixture_solves_its_held_out_seeds() {
-        use gymnasium::Env;
-        use gymnasium::envs::{CartPoleConfig, CartPoleEnv};
-
+    /// Validate an artifact and build the same policy the build script would embed.
+    fn load_policy(manifest: &Path, short_name: &'static str) -> PretrainedPolicy {
         fn leak_slice(values: Vec<f32>) -> &'static [f32] {
             Box::leak(values.into_boxed_slice())
         }
@@ -469,9 +466,7 @@ mod tests {
             Box::leak(value.into_boxed_str())
         }
 
-        let manifest = Path::new(env!("CARGO_MANIFEST_DIR"))
-            .join("tests/fixtures/policies/cartpole.policy.json");
-        let loaded = artifact_validation::validate_policy(&manifest).unwrap();
+        let loaded = artifact_validation::validate_policy(manifest).unwrap();
         let layers: Vec<DenseLayer> = loaded
             .layers
             .into_iter()
@@ -498,8 +493,8 @@ mod tests {
                 clip: norm.clip,
             }
         });
-        let policy = PretrainedPolicy {
-            short_name: "cartpole",
+        PretrainedPolicy {
+            short_name,
             env_id: leak_str(loaded.env_id),
             family: leak_str(loaded.family),
             layers,
@@ -521,7 +516,98 @@ mod tests {
             bytes: loaded.bytes,
             sha256: leak_str(loaded.weights_sha256),
             info_json: leak_str(loaded.info_json),
-        };
+        }
+    }
+
+    #[test]
+    fn oniro_golden_fixtures_validate_and_reproduce_the_producer_outputs() {
+        for name in [
+            "dqn",
+            "ppo_discrete",
+            "reinforce_discrete",
+            "sac_continuous",
+        ] {
+            let directory = Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/oniro_policy_export")
+                .join(name);
+            let policy = load_policy(&directory.join(format!("{name}.policy.json")), "fixture");
+            let golden: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(directory.join("golden.json")).unwrap())
+                    .unwrap();
+            let floats = |key: &str| -> Vec<f32> {
+                golden[key]
+                    .as_array()
+                    .unwrap_or_else(|| panic!("{name}: golden {key} is not an array"))
+                    .iter()
+                    .map(|value| value.as_f64().unwrap() as f32)
+                    .collect()
+            };
+            assert_eq!(policy.sha256, golden["weights_sha256"], "{name} weights");
+            assert_eq!(
+                [policy.parameter_count, policy.multiply_adds, policy.bytes]
+                    .map(serde_json::Value::from),
+                [
+                    golden["cost"]["parameters"].clone(),
+                    golden["cost"]["multiply_adds"].clone(),
+                    golden["cost"]["bytes"].clone(),
+                ],
+                "{name} cost"
+            );
+
+            let mut scratch = vec![0.0; policy.scratch_len()];
+            let mut action = vec![0.0; policy.action_dim()];
+            assert!(policy.act(&floats("observation"), &mut scratch, &mut action));
+            // The last layer's values sit in the second half of the scratch buffer after an even
+            // number of layers and in the first half after an odd number.
+            let half = scratch.len() / 2;
+            let start = if policy.layers.len().is_multiple_of(2) {
+                half
+            } else {
+                0
+            };
+            let actor_output = &scratch[start..start + policy.layers.last().unwrap().output];
+            // f32 inference in a different summation order than Burn's; agreement is to rounding.
+            let close = |a: f32, b: f32| (a - b).abs() <= 1e-5 * b.abs().max(1.0);
+            let expected = floats("actor_output");
+            assert_eq!(actor_output.len(), expected.len(), "{name} actor output");
+            for (got, want) in actor_output.iter().zip(&expected) {
+                assert!(close(*got, *want), "{name} actor output {got} != {want}");
+            }
+            // Oniro's greedy actions are in the environment's units; this reader emits `[-1, 1]`,
+            // which the page maps to the action bounds (`swarm::ActionDomain::map_pretrained`).
+            // The continuous fixture is Pendulum, whose torque bounds are symmetric.
+            let scale = match policy.action_rule {
+                ActionRule::Argmax => 1.0,
+                ActionRule::TanhMean => {
+                    assert_eq!(policy.env_id, "rs/classic_control/pendulum", "{name} env");
+                    gymnasium::envs::classic_control::pendulum_params::PendulumParams::default()
+                        .max_torque_f32()
+                }
+            };
+            let expected = floats("greedy_actions");
+            assert_eq!(action.len(), expected.len(), "{name} greedy action");
+            for (got, want) in action.iter().zip(&expected) {
+                match policy.action_rule {
+                    ActionRule::Argmax => assert_eq!(got, want, "{name} greedy action"),
+                    ActionRule::TanhMean => {
+                        let got = got * scale;
+                        assert!(close(got, *want), "{name} greedy action {got} != {want}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn checked_in_cartpole_fixture_solves_its_held_out_seeds() {
+        use gymnasium::Env;
+        use gymnasium::envs::{CartPoleConfig, CartPoleEnv};
+
+        let policy = load_policy(
+            &Path::new(env!("CARGO_MANIFEST_DIR"))
+                .join("tests/fixtures/policies/cartpole.policy.json"),
+            "cartpole",
+        );
 
         let mut scratch = vec![0.0; policy.scratch_len()];
         let mut output = [0.0];
@@ -553,6 +639,8 @@ mod tests {
         assert_eq!(f64::from(held_out_return), policy.held_out_return);
     }
 
+    /// The selection rule for tuned pretrained policies: every gate seed 0 to 9 and every
+    /// held-out seed reaches the solve bar in one greedy episode.
     #[test]
     fn shipped_policies_fit_budgets_and_solve_their_held_out_seeds() {
         let mut total_bytes = 0_usize;
@@ -577,7 +665,7 @@ mod tests {
                 "{} has no held-out seeds",
                 policy.short_name
             );
-            for &seed in policy.eval_seeds {
+            for seed in (0..10).chain(policy.eval_seeds.iter().copied()) {
                 let mut swarm = crate::Swarm::new(policy.short_name, 1, seed).unwrap();
                 let mut completed = false;
                 for _ in 0..10_000 {

@@ -1,8 +1,14 @@
 # Shipped policies
 
-The manifest schema below is a provisional consumer draft until Oniro's producer
-schema lands. Oniro owns the artifact contract; update this reader to its settled
-schema when the producer export is ready.
+The manifest schema below is a draft. Oniro owns the artifact contract and
+produces it with `oniro export-policy`, which is still in review. Update this
+reader when that schema settles.
+
+Shipped policies (2026-10-11): `cartpole` (REINFORCE, width 8, 58 parameters) and
+`acrobot` (PPO, width 8, 83 parameters). Each is the smallest tier from a local
+CPU tier study that clears its solve bar on its held-out seeds and on gate seeds
+0 to 9 in this site's own environments. The manifest's `provenance` records the
+details.
 
 Each `<name>.policy.json` file in this directory is validated by `build.rs` and
 compiled into the site with the adjacent `<name>.safetensors` file. An absent or

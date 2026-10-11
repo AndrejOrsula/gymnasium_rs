@@ -70,7 +70,11 @@ fn main() {
         policies.push((path, policy));
     }
 
-    let mut generated = String::from("pub(super) static SHIPPED: &[PretrainedPolicy] = &[\n");
+    // Weights are emitted as shortest round-trip literals, which digit separators would not
+    // make readable.
+    let mut generated = String::from(
+        "#[allow(clippy::unreadable_literal)]\npub(super) static SHIPPED: &[PretrainedPolicy] = &[\n",
+    );
     for (path, policy) in policies {
         let short = short_name(&policy.env_id, &path).unwrap_or_else(|error| panic!("{error}"));
         writeln!(generated, "    PretrainedPolicy {{").unwrap();

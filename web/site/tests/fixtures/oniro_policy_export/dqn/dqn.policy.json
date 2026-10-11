@@ -1,0 +1,36 @@
+{
+  "action_rule": "argmax",
+  "cost": {
+    "bytes": 232,
+    "multiply_adds": 48,
+    "parameters": 58
+  },
+  "env_id": "rs/classic_control/cart_pole",
+  "family": "dqn",
+  "layers": [
+    {
+      "activation": "relu",
+      "bias": "fc1.bias",
+      "weight": "fc1.weight"
+    },
+    {
+      "activation": "none",
+      "bias": "fc2.bias",
+      "weight": "fc2.weight"
+    }
+  ],
+  "obs_norm": null,
+  "provenance": {
+    "eval_seeds": [],
+    "gymnasium_commit": null,
+    "held_out_return": 0.0,
+    "note": "seeded untrained fixture",
+    "oniro_commit": null,
+    "report_sha256": null,
+    "solve_bar": 195.0
+  },
+  "schema": "oniro.policy/0-draft",
+  "weight_layout": "in_out",
+  "weights": "dqn.safetensors",
+  "weights_sha256": "106c7f00394298b961218a2093fb0e8bee47e0d026538e86d9af1daa7de75c6e"
+}

@@ -1,0 +1,42 @@
+{
+  "action_rule": "argmax",
+  "cost": {
+    "bytes": 232,
+    "multiply_adds": 48,
+    "parameters": 58
+  },
+  "env_id": "rs/classic_control/cart_pole",
+  "family": "reinforce",
+  "layers": [
+    {
+      "activation": "relu",
+      "bias": "fc1.bias",
+      "weight": "fc1.weight"
+    },
+    {
+      "activation": "none",
+      "bias": "fc2.bias",
+      "weight": "fc2.weight"
+    }
+  ],
+  "obs_norm": null,
+  "provenance": {
+    "eval_seeds": [
+      7435905498990973176,
+      5100439796334586723,
+      7957395432608503449,
+      2856410587080412089,
+      8442601182420483596
+    ],
+    "gymnasium_commit": "f341858241513f2fe429d40383f002caba60658c",
+    "held_out_return": 500.0,
+    "note": "Width-8 REINFORCE actor, recommended trial 0 of an 8-trial CPU tier study (2026-10-11), trained by Oniro 795a662 with the policy-export change that Oniro 3e11318 adopted, and exported by oniro export-policy at 3e11318, which reproduces the weights byte for byte. held_out_return is the IQM across held-out seeds of 10-episode greedy means. This site also checked gate seeds 0 to 9 against solve_bar.",
+    "oniro_commit": "3e11318b180cf5f3d6e3d4d1d647eacc317c2322",
+    "report_sha256": "a31e3be1fd212d1d3e3f557a0203c4fdb9d5ec083836057e223a67299bbc9975",
+    "solve_bar": 475.0
+  },
+  "schema": "oniro.policy/0-draft",
+  "weight_layout": "in_out",
+  "weights": "cartpole.safetensors",
+  "weights_sha256": "5b93979bc2b3afc4f8108b5222403512c8ed309a646e534785e3125a5abdecf3"
+}

@@ -1,0 +1,22 @@
+{
+  "actor_output": [
+    0.06784414499998093,
+    0.1519778072834015
+  ],
+  "cost": {
+    "bytes": 232,
+    "multiply_adds": 48,
+    "parameters": 58
+  },
+  "greedy_actions": [
+    1.0
+  ],
+  "observation": [
+    0.25,
+    -0.5,
+    0.75,
+    1.0
+  ],
+  "provenance_note": "seeded untrained fixture",
+  "weights_sha256": "26018e0d9bea496dea649b012330b0c69830cbbbe4cde9c6c72c15363462380c"
+}

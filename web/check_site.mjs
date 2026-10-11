@@ -665,7 +665,13 @@ try {
     check(`map sweeps ${env}`, mapEnv === env && /simulating|every cell scored/.test(progress) && Boolean(axes[0]) && axes[0] !== axes[1], `${mapEnv}: ${axes.join(" x ")}: ${progress}`);
   }
   await page.selectOption("#map-env", "mountaincar");
-  await page.waitForFunction(() => /every cell scored/.test(document.getElementById("map-progress").textContent), null, { timeout: 60000 });
+  // The switch rebuilds the map at once, but the progress line keeps the previous environment's
+  // text until the next frame; `done` is reset by the rebuild and set by the frame that writes it.
+  await page.waitForFunction(
+    () => window.__map.env === "mountaincar" && window.__map.done === true && /every cell scored/.test(document.getElementById("map-progress").textContent),
+    null,
+    { timeout: 60000 },
+  );
   const box = await page.locator("#map-canvas").boundingBox();
   check("mountain car map scores every cell", /episodes each\)/.test(await page.textContent("#map-progress")), await page.textContent("#map-progress"));
   // Screen readers hear the map's phase, not its per-frame progress.
@@ -1256,6 +1262,24 @@ try {
         pretrainedFrameMs < LAB_MAX_FRAME_MS,
       `${JSON.stringify(shipped)}; ${pretrainedFrameMs.toFixed(0)} ms/frame`,
     );
+    await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`) });
+  }
+  // An environment without a policy says which ones have one instead of silently dropping the choice.
+  const unshipped = ["pendulum", "mountaincar", "pointmass", "flappy"].find((env) => !(env in (pretrainedPolicies ?? {})));
+  if (Object.keys(pretrainedPolicies ?? {}).length && unshipped) {
+    await restored.goto(origin + BASE + `?visit=17#lab?env=${unshipped}&lanes=16&policy=controller`, { waitUntil: "load" });
+    await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+    const missing = await restored.evaluate(() => ({
+      env: window.__lab.env,
+      offered: [...document.querySelectorAll("#lab-policy [role=radio]")].map((b) => b.textContent.trim()),
+      hint: document.getElementById("lab-policy-hint").textContent,
+    }));
+    check(
+      "an environment without a pretrained policy says which ones have one",
+      missing.env === unshipped && !missing.offered.includes("Pretrained") && /A pretrained policy ships for .+, not this environment\.$/.test(missing.hint),
+      JSON.stringify(missing),
+    );
+    await restored.locator(".lab").screenshot({ path: join(evidence, `04e-lab-no-pretrained-${unshipped}.png`) });
   }
   // Unknown names and refused values are skipped; the rest of the link applies and the lab runs.
   await restored.goto(origin + BASE + "?visit=4#lab?env=constructor&lanes=16&policy=random&p.gravity=abc&p.nope=1&p.reset_theta_bound=1.5", { waitUntil: "load" });
@@ -1423,7 +1447,7 @@ try {
   // The poster quotes the trainer's download size.
   const wasmFiles = (await readdir(join(siteDir, "oniro"))).filter((f) => f.endsWith("_bg.wasm"));
   const wasmMb = wasmFiles.length === 1 ? (await stat(join(siteDir, "oniro", wasmFiles[0]))).size / 2 ** 20 : 0;
-  check("the trainer download matches the 8 MB the page quotes", wasmMb >= 7.5 && wasmMb < 8.5, `${wasmMb.toFixed(2)} MiB`);
+  check("the trainer download matches the 9 MB the page quotes", wasmMb >= 8.5 && wasmMb < 9.5, `${wasmMb.toFixed(2)} MiB`);
 
 } catch (err) {
   check("check run completed", false, String(err?.stack ?? err));
