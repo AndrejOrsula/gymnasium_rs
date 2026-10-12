@@ -61,6 +61,16 @@ function readPretrainedInfo(id) {
   }
 }
 
+// Who can act on `id`, in the order the page offers them: its shipped RL policy, its hand-written
+// heuristic, then random actions. The first is the default wherever the page picks a policy.
+function policiesFor(id) {
+  return [...(PRETRAINED.has(id) ? ["rl"] : []), ...(wasm.hasHeuristic(id) ? ["heuristic"] : []), "random"];
+}
+const defaultPolicy = (id) => policiesFor(id)[0];
+// A choice someone made (a button, a share link) stands while `offered` includes it; otherwise the
+// environment's default acts.
+const choosePolicy = (choice, offered) => (offered.includes(choice) ? choice : offered[0]);
+
 function formatPretrainedInfo(info) {
   const heldOut = Number(info.heldOutReturn);
   const params = Number(info.parameters);
@@ -603,7 +613,7 @@ function makeWall() {
     const cellH = h / layout.rows;
     const packed = layout.swarms.map((swarm, index) => {
       if (!swarm) return null;
-      stepSwarm(swarm, "heuristic", NO_ACTION, 1);
+      stepSwarm(swarm, defaultPolicy(ids[index]), NO_ACTION, 1);
       const buf = (layout.scenes[index] = swarm.scenesInto(swarm.lanes(), layout.scenes[index]));
       // Offsets of each lane's scene in the packed buffer.
       const offsets = [];
@@ -645,7 +655,7 @@ function makeCards() {
         <span class="card-return" title="Current episode return">0</span></div>
       <div class="card-body">
         <div class="row-between"><h3>${info.title}</h3>
-          <button class="toggle" type="button" aria-pressed="false" title="Switch between the heuristic and random actions">heuristic</button></div>
+          <button class="toggle" type="button" aria-pressed="false"></button></div>
         <code class="id"></code>
         <p>${info.blurb}</p>
         <div class="tags"><span>${info.action}</span><span>obs ${info.obs}</span><span class="fps"></span></div>
@@ -654,6 +664,7 @@ function makeCards() {
     host.appendChild(el);
     const swarm = new wasm.Swarm(id, 1, 7 + i);
     const pretrained = PRETRAINED.get(id) || null;
+    const policies = policiesFor(id);
     el.querySelector(".id").textContent = swarm.envId();
     el.querySelector(".fps").textContent = `${swarm.renderFps()} Hz`;
     const state = {
@@ -664,18 +675,24 @@ function makeCards() {
       returnEl: el.querySelector(".card-return"),
       aspect: swarm.aspectRatio(),
       fps: swarm.renderFps() || 50,
-      policy: "heuristic",
+      policy: policies[0],
       visible: false,
       acc: 0,
       smoother: new Smoother(),
-      policies: pretrained ? ["heuristic", "rl", "random"] : ["heuristic", "random"],
+      policies,
     };
     const toggle = el.querySelector(".toggle");
-    toggle.addEventListener("click", () => {
-      state.policy = state.policies[(state.policies.indexOf(state.policy) + 1) % state.policies.length];
+    const named = { rl: "the RL policy", heuristic: "the heuristic", random: "random actions" };
+    const choices = new Intl.ListFormat("en", { type: "conjunction" }).format(policies.map((v) => named[v]));
+    const showPolicy = () => {
       toggle.textContent = state.policy === "rl" ? POLICY_LABELS.rl : state.policy;
-      toggle.setAttribute("aria-pressed", String(state.policy !== "heuristic"));
-      if (pretrained) toggle.title = state.policy === "rl" ? formatPretrainedInfo(pretrained) : "Switch between the heuristic, the RL policy and random actions";
+      toggle.setAttribute("aria-pressed", String(state.policy !== policies[0]));
+      toggle.title = state.policy === "rl" ? formatPretrainedInfo(pretrained) : policies.length > 1 ? `Switch between ${choices}` : "Random actions";
+    };
+    showPolicy();
+    toggle.addEventListener("click", () => {
+      state.policy = policies[(policies.indexOf(state.policy) + 1) % policies.length];
+      showPolicy();
       swarm.reset();
       state.smoother.clear();
     });
@@ -754,7 +771,9 @@ const lab = {
   // half the randomization range around the defaults.
   env: "pendulum",
   lanes: 256,
-  policy: "heuristic",
+  // Who acts: `policyChoice` is the visitor's choice (null for none) and `policy` the one in effect.
+  policy: null,
+  policyChoice: null,
   view: "grid",
   sim: "rust",
   speed: 1,
@@ -967,7 +986,7 @@ const lab = {
     const lanes = Number(state.lanes);
     if (isLanes(lanes)) this.lanes = lanes;
     const policy = policyFromLink(state.policy);
-    if (["heuristic", "random", "manual", "rl"].includes(policy)) this.policy = policy;
+    this.policyChoice = ["rl", "heuristic", "random", "manual"].includes(policy) ? policy : null;
     this.updatePolicyChoices();
     if (["grid", "ghost", "trails"].includes(state.view)) this.view = state.view;
     // A link without `sim` is a Rust one: `state()` names only the CubeCL simulators. A link
@@ -1215,18 +1234,18 @@ const lab = {
   },
 
   updatePolicyChoices() {
-    const hasPretrained = PRETRAINED.has(this.env);
-    if (this.policy === "rl" && !hasPretrained) this.policy = "heuristic";
+    const offered = [...policiesFor(this.env), "manual"];
+    this.policy = choosePolicy(this.policyChoice, offered);
     // `segmented` appends buttons, so rebuild only when the choices change, from an empty host.
-    if (this.policySeg && this.policyOffersPretrained === hasPretrained) {
+    if (this.policySeg && this.policyOffered === offered.join()) {
       this.policySeg.set(this.policy);
       return;
     }
-    this.policyOffersPretrained = hasPretrained;
+    this.policyOffered = offered.join();
     document.getElementById("lab-policy").replaceChildren();
-    const options = (hasPretrained ? ["heuristic", "rl", "random", "manual"] : ["heuristic", "random", "manual"]).map((v) => [v, POLICY_LABELS[v]]);
+    const options = offered.map((v) => [v, POLICY_LABELS[v]]);
     this.policySeg = segmented("lab-policy", options, this.policy, (v) => {
-      this.policy = v;
+      this.policy = this.policyChoice = v;
       this.showKeys();
       this.showHints();
       if (v === "manual") document.getElementById("lab-canvas").focus({ preventScroll: true });
@@ -1784,7 +1803,9 @@ const map = {
   x: null,
   y: null,
   range: "default",
-  policy: "heuristic",
+  // As in the lab: the visitor's choice (null for none) and the policy in effect.
+  policy: null,
+  policyChoice: null,
   cells: MAP_DEFAULT_CELLS,
   // Custom sweep ends by field name, used while the range is "custom".
   limits: {},
@@ -1879,11 +1900,6 @@ const map = {
         });
       });
     }
-    this.policySeg = segmented("map-policy", ["heuristic", "random"].map((v) => [v, POLICY_LABELS[v]]), this.policy, (v) => {
-      this.policy = v;
-      this.rebuild();
-      share.touch("map");
-    });
     this.viewSeg = segmented("map-view", [["terrain", "3D terrain"], ["flat", "Flat"]], this.view, (v) => {
       this.setView(v);
       share.touch("map");
@@ -2059,6 +2075,23 @@ const map = {
     return paramSlider.clamp(field, field.range_low, field.range_high);
   },
 
+  updatePolicyChoices() {
+    const offered = policiesFor(this.env);
+    this.policy = choosePolicy(this.policyChoice, offered);
+    // `segmented` appends buttons, so rebuild only when the choices change, from an empty host.
+    if (this.policySeg && this.policyOffered === offered.join()) {
+      this.policySeg.set(this.policy);
+      return;
+    }
+    this.policyOffered = offered.join();
+    document.getElementById("map-policy").replaceChildren();
+    this.policySeg = segmented("map-policy", offered.map((v) => [v, POLICY_LABELS[v]]), this.policy, (v) => {
+      this.policy = this.policyChoice = v;
+      this.rebuild();
+      share.touch("map");
+    });
+  },
+
   rebuild() {
     if (this.swarm) this.swarm.free();
     this.swarm = new wasm.Swarm(this.env, this.cells * this.cells, 7);
@@ -2083,7 +2116,7 @@ const map = {
       sel.value = this[axis];
     }
     document.getElementById("map-env").value = this.env;
-    this.policySeg.set(this.policy);
+    this.updatePolicyChoices();
     this.xf = this.fields.find((f) => f.name === this.x);
     this.yf = this.fields.find((f) => f.name === this.y);
     this.error = null;
@@ -2186,7 +2219,7 @@ const map = {
     if (isEnv(state.env)) this.env = state.env;
     if (["default", "custom"].includes(state.range)) this.range = state.range;
     const policy = policyFromLink(state.policy);
-    if (["heuristic", "random"].includes(policy)) this.policy = policy;
+    this.policyChoice = ["rl", "heuristic", "random"].includes(policy) ? policy : null;
     if (["terrain", "flat"].includes(state.view)) this.setView(state.view);
     const n = state.cells === undefined ? MAP_LEGACY_CELLS : Number(state.cells);
     this.cells = Number.isInteger(n) && n >= MAP_MIN_CELLS && n <= MAP_MAX_CELLS ? n : MAP_DEFAULT_CELLS;

@@ -78,11 +78,10 @@
         <div class="section-head">
             <p class="eyebrow">01 &middot; The catalog</p>
             <h2>Six environments, one API.</h2>
-            <p>Each card runs one environment from the Rust catalog, driven by a small hand-written
-                heuristic, not a learned policy.</p>
-            <p class="try"><b>Try</b> Press a card's <i>heuristic</i> button to switch it to random
-                actions and see how hard the task is. Where an environment ships one, the button
-                also offers a tiny RL policy trained with Oniro.</p>
+            <p>Each card runs one environment from the Rust catalog, driven by a tiny RL policy
+                trained with Oniro where one ships, otherwise by a small hand-written heuristic.</p>
+            <p class="try"><b>Try</b> Press a card's button to switch who acts, down to random
+                actions that show how hard the task is.</p>
         </div>
         <div class="cards" id="cards"></div>
     </section>
@@ -92,8 +91,8 @@
             <p class="eyebrow">02 &middot; Vector lab</p>
             <h2>Thousands of environments at once.</h2>
             <p>Up to 16,384 instances of one environment, stepped together as one vector environment,
-                each with its own gravity, masses and lengths. The heuristic was tuned only for the
-                default physics.</p>
+                each with its own gravity, masses and lengths. The RL policies and heuristics know only
+                the default physics.</p>
             <p class="try"><b>Try</b> Press <i>New random physics</i>, or set <i>Who acts</i> to
                 <i>You</i> and steer every environment yourself.</p>
         </div>
@@ -167,11 +166,11 @@
     <section id="map" class="section">
         <div class="section-head">
             <p class="eyebrow">03 &middot; Robustness map</p>
-            <h2>Test the heuristic.</h2>
+            <h2>Test the policies.</h2>
             <p>Up to 16,384 environments on a grid, 64 &times; 64 by default. Each cell sets two
                 physics parameters and scores the chosen policy by its mean episode return: high,
-                bright cells succeed; low, dark cells fail. The beacon marks the default physics the
-                heuristic was tuned for.</p>
+                bright cells succeed; low, dark cells fail. The beacon marks the default physics, the only
+                physics the policies were trained or tuned for.</p>
             <p class="try"><b>Try</b> Hover or tap a cell to watch that environment, then press
                 <i>Watch in the lab</i>; in 3D terrain, drag to orbit.</p>
         </div>

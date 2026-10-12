@@ -33,6 +33,12 @@ pub fn pretrained_info(env: &str) -> Option<String> {
     crate::pretrained::for_env(env).map(|policy| policy.info_json().to_owned())
 }
 
+/// Whether `env` has a hand-written heuristic; without one, `heuristic` steps act at random.
+#[wasm_bindgen(js_name = hasHeuristic)]
+pub fn has_heuristic(env: &str) -> bool {
+    crate::controller::covers(env)
+}
+
 fn parse_policy(env: &str, policy: &str, action: &[f32]) -> Result<Policy, JsError> {
     match policy {
         "random" => Ok(Policy::Random),

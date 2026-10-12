@@ -75,6 +75,15 @@ impl Hasher for KeyHasher {
     }
 }
 
+/// Whether `env` has a controller. [`act`] answers for exactly these environments; the page
+/// falls back to random actions for any other.
+pub fn covers(env: &str) -> bool {
+    matches!(
+        env,
+        "cartpole" | "mountaincar" | "acrobot" | "pendulum" | "pointmass" | "flappy"
+    )
+}
+
 /// Replace `action` with the controller's action for `env`'s observation and return true, or
 /// return false, leaving `action` empty, when the observation does not match the layout.
 pub fn act(

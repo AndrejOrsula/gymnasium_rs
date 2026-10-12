@@ -1218,6 +1218,23 @@ mod tests {
     use crate::pack_scene;
 
     #[test]
+    fn the_controller_acts_exactly_where_it_claims_to() {
+        for (short, _) in ENVIRONMENTS {
+            let swarm = Swarm::new(short, 1, 7).unwrap();
+            let mut action = Vec::new();
+            let acted = controller::act(
+                short,
+                swarm.observation(0).unwrap(),
+                &mut controller::Memory::default(),
+                &mut controller::Scratch::default(),
+                &mut action,
+            );
+            assert_eq!(acted, controller::covers(short), "{short}");
+        }
+        assert!(!controller::covers("constructor"));
+    }
+
+    #[test]
     fn every_environment_builds_steps_and_renders() {
         for (short, id) in ENVIRONMENTS {
             for policy in [Policy::Random, Policy::Controller] {

@@ -362,6 +362,19 @@ try {
     `${pretrainedTotalBytes} bytes across ${pretrainedCosts.length} policies`,
   );
   const labEnv = await page.evaluate(() => window.__lab.env);
+  // Who acts by default, everywhere: the environment's shipped RL policy, else its heuristic (every
+  // catalog environment has one; the site crate's tests pin which), else random actions.
+  const shippedFor = (env) => env in (pretrainedPolicies ?? {});
+  const labWho = await page.evaluate(() => ({
+    policy: window.__lab.policy,
+    offered: [...document.querySelectorAll("#lab-policy [role=radio]")].map((b) => b.dataset.value),
+  }));
+  const labExpected = shippedFor(labEnv) ? "rl" : "heuristic";
+  check(
+    "the lab opens on its environment's RL policy, else its heuristic, and offers them in that order",
+    labWho.policy === labExpected && labWho.offered.join() === `${shippedFor(labEnv) ? "rl," : ""}heuristic,random,manual`,
+    JSON.stringify({ labEnv, ...labWho }),
+  );
   const pretrainedOption = await page.locator('#lab-policy button[data-value="rl"]').count();
   check(
     "the lab offers RL policy exactly when its environment ships one",
@@ -420,6 +433,11 @@ try {
   check("six catalog cards paint", cardPixels.length === 6 && cardPixels.every((n) => n > 500), cardPixels.join(","));
   const ids = await page.$$eval(".card .id", (els) => els.map((e) => e.textContent));
   check("cards show canonical ids", ids.length === 6 && ids.every((id) => id.startsWith("rs/classic_control/")), ids.join(" "));
+  // Each card opens on its environment's default and names it; cards follow the lab's order.
+  const envOrder = await page.$$eval("#lab-env option", (options) => options.map((o) => o.value));
+  const cardDefaults = await page.$$eval(".card .toggle", (els) => els.map((e) => e.textContent));
+  const expectedDefaults = envOrder.map((env) => (shippedFor(env) ? "RL policy" : "heuristic"));
+  check("every card opens on its RL policy, else its heuristic", cardDefaults.join() === expectedDefaults.join(), `${envOrder.join()}: ${cardDefaults.join()}`);
   // A card's button names who acts and cycles through the policies its environment offers.
   const cartpoleToggle = page.locator(".card", { has: page.locator("h3", { hasText: /^CartPole$/ }) }).locator(".toggle");
   const toggleLabels = [await cartpoleToggle.textContent()];
@@ -427,7 +445,7 @@ try {
     await cartpoleToggle.click();
     toggleLabels.push(await cartpoleToggle.textContent());
   }
-  const cycle = "cartpole" in (pretrainedPolicies ?? {}) ? "heuristic,RL policy,random,heuristic" : "heuristic,random,heuristic,random";
+  const cycle = shippedFor("cartpole") ? "RL policy,heuristic,random,RL policy" : "heuristic,random,heuristic,random";
   check("a card's button cycles through the named policies", toggleLabels.join() === cycle, toggleLabels.join());
   await page.screenshot({ path: join(evidence, "02-arcade.png") });
 
@@ -452,7 +470,9 @@ try {
   );
   await page.locator(".lab").screenshot({ path: join(evidence, "03a-lab-default.png") });
   // The picture must change on nearly every display frame, and the readout must not flicker
-  // between frames.
+  // between frames. A policy that holds every environment still (a solved Pendulum) leaves nothing
+  // to redraw, so random actions drive this probe; the lab then returns to its default.
+  await page.click('#lab-policy button[data-value="random"]');
   const motion = await page.evaluate(() => new Promise((resolve) => {
     const canvas = document.getElementById("lab-canvas");
     const ctx = canvas.getContext("2d");
@@ -473,6 +493,7 @@ try {
     requestAnimationFrame(probe);
   }));
   check("the default lab moves on every frame under a steady readout", motion.changed >= motion.frames * 0.8 && motion.texts.length === 1, `${motion.changed}/${motion.frames} frames changed; ${motion.texts.join(" | ")}`);
+  await page.click(`#lab-policy button[data-value="${labExpected}"]`);
   for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]) {
     await page.selectOption("#lab-env", env);
     await page.waitForTimeout(700);
@@ -1166,6 +1187,19 @@ try {
   ]);
   const oldGrid = await restored.evaluate(() => [window.__map.cells, window.__map.swarm.lanes()]);
   check("a map link restores its setup", mapState.join("|") === "pendulum|length|gravity|Default|Random|Flat" && oldGrid.join() === "32,1024", `${mapState.join("|")}; grid ${oldGrid}`);
+  // A map link that names no policy opens on the environment's default.
+  await restored.goto(origin + BASE + "?visit=19#map?env=pendulum&x=length&y=gravity&cells=8&view=flat", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__map.swarm, null, { timeout: 30000 });
+  const mapWho = await restored.evaluate(() => ({
+    policy: window.__map.policy,
+    offered: [...document.querySelectorAll("#map-policy [role=radio]")].map((b) => b.dataset.value),
+    error: window.__map.error,
+  }));
+  check(
+    "a map link without a policy opens on the environment's RL policy, else its heuristic",
+    mapWho.policy === (shippedFor("pendulum") ? "rl" : "heuristic") && mapWho.offered.join() === `${shippedFor("pendulum") ? "rl," : ""}heuristic,random` && mapWho.error === null,
+    JSON.stringify(mapWho),
+  );
   await restored.goto(origin + BASE + "?visit=8#map?env=pendulum&x=length&y=gravity&range=custom&xlo=0.5&xhi=1.5&ylo=5&yhi=15&cells=7&view=flat", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   const linked = await restored.evaluate(() => ({
