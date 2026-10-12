@@ -41,6 +41,9 @@ const LAB_MAX_FRAME_MS = 500;
 // A shipped RL policy's 16,384-environment frame interval, as a multiple of the Heuristic's on
 // the same page.
 const PRETRAINED_MAX_FRAME_RATIO = 1.25;
+// Capturing the lab at 16,384 copies waits on software-rendered frames of about a second each,
+// several times that on a loaded shared runner; Playwright's 30 s default aborted whole runs.
+const BIG_LAB_CAPTURE_MS = 120000;
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -562,7 +565,7 @@ try {
       }),
   );
   check("16,384 environments run in a full grid", gridMax.tiles === 16384 && bigPixels > 20000 && frameMs < LAB_MAX_FRAME_MS, `${gridMax.text}; ${bigPixels} px; ${frameMs.toFixed(0)} ms/frame`);
-  await page.locator(".lab").screenshot({ path: join(evidence, "04c-lab-16384.png") });
+  await page.locator(".lab").screenshot({ path: join(evidence, "04c-lab-16384.png"), timeout: BIG_LAB_CAPTURE_MS });
   await setLanes(page, 16);
   await page.click("#lab-view >> text=Grid");
   await page.selectOption("#lab-env", "pendulum");
@@ -1306,7 +1309,7 @@ try {
   for (const env of Object.keys(pretrainedPolicies ?? {})) {
     const before = await linkedSwarm(env, "heuristic", 16);
     const { state: shipped, frameMs: pretrainedFrameMs } = await linkedSwarm(env, "rl", 16);
-    await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`) });
+    await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`), timeout: BIG_LAB_CAPTURE_MS });
     const after = await linkedSwarm(env, "heuristic", 16);
     const controllerFrameMs = (before.frameMs + after.frameMs) / 2;
     check(

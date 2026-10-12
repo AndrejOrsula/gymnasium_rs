@@ -178,9 +178,12 @@ cargo run --locked -p gymnasium_cli --features ratatui -- view rs/classic_contro
 lane in one call and match catalog vector workers bit for bit. Every host-catalog
 environment also has a resident form that keeps state on the device and runs the
 same kernels on WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native only).
-CubeCL CPU fetches an LLVM bundle at build time, and binaries linked by mold
-1.0.3 crash in its JIT, so set e.g.
-`CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang` in a separate target directory.
+CubeCL CPU fetches an LLVM bundle at build time; its MLIR bindings cover Linux
+x86_64/aarch64, macOS arm64 and Windows x86_64, not Intel macOS. Binaries linked
+by mold 1.0.3 crash in its JIT, so set e.g.
+`CARGO_TARGET_X86_64_UNKNOWN_LINUX_GNU_LINKER=clang` in a separate target directory;
+if your Cargo config adds `-Clink-arg=-fuse-ld=mold`, also replace it through
+`RUSTFLAGS`, which overrides the config's `rustflags`.
 `view --resident` displays through host readback; live viewing of opaque render
 output is unsupported. `WgpuHostCartPoleVectorEnv` and `CpuHostCartPoleVectorEnv`
 keep host state and transfer physics columns each step; they are not resident.
