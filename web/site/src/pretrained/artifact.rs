@@ -1,4 +1,12 @@
 //! Validation and decoding for the site's small, checked-in policy artifacts.
+//!
+//! Each `policies/<name>.policy.json` is an `oniro.policy/0-draft` manifest written by
+//! `oniro export-policy`; Oniro's `policy_export.rs` owns the format, so update this reader when
+//! it settles. `build.rs` checks the adjacent weights' SHA-256, tensor names and shapes, chained
+//! layer widths, activations, action rule, normalization vectors and declared costs, then embeds
+//! the numbers; no artifact is fetched at runtime and an empty directory ships no policies.
+//! Manifests are public build inputs: keep provenance factual and free of local paths,
+//! credentials and machine data.
 
 use std::path::{Path, PathBuf};
 

@@ -16,7 +16,6 @@ is **pre-release**.
 | [gymnasium_cli](crates/gymnasium_cli) | gymnasium executable |
 | [gymnasium_py](crates/gymnasium_py) | gymnasium_rs Python extension/package |
 
-Core/sys feed envs and the facade; CLI/TUI/Python consume the facade.
 [web/](web/) holds the detached browser demo site (not a workspace member).
 
 ## Rust and Python
@@ -29,13 +28,11 @@ dependency spelling is:
 gymnasium = "0.1"
 ```
 
-Before publication, use this checkout through a path dependency. Enable `envs`
-for the native implementations; see [Rust examples](crates/gymnasium/examples/).
-Registry/make usage is shown by the [registration tests](crates/gymnasium_core/tests/registration.rs).
-Native rollouts record through the [rollout API](crates/gymnasium_envs/src/rollout/mod.rs),
-which drives the core [dataset recorders and writers](crates/gymnasium_core/src/dataset/mod.rs)
-(see the [dataset tests](crates/gymnasium_core/tests/dataset.rs)). API contracts
-are documented in rustdoc at their owners.
+Until publication, use this checkout as a path dependency and enable `envs` for
+the native implementations. Start from the [Rust examples](crates/gymnasium/examples/),
+the [registration tests](crates/gymnasium_core/tests/registration.rs) and the
+[rollout API](crates/gymnasium_envs/src/rollout/mod.rs), which drives the core
+[dataset recorders](crates/gymnasium_core/src/dataset/mod.rs).
 
 Build the Python package from this checkout with Python >=3.10:
 
@@ -72,8 +69,8 @@ independent bounds, and Flappy observes one `[1, 16, 16]` pixel frame. Upstream
 Gymnasium registration is scalar-only; native vectors use
 `gymnasium_rs.make_vec`. Default native resets return empty info. Python
 `render_mode="scene"` returns aspect_ratio and typed primitive dictionaries;
-`render_mode="rgb_array"` returns a `(height, width, 3)` uint8 array rasterized
-from that scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
+`render_mode="rgb_array"` returns a `(height, width, 3)` uint8 array of that
+scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
 
 | Feature | Scope |
 | --- | --- |
@@ -93,20 +90,14 @@ from that scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
 | ratatui (CLI) | Headless and interactive `view` |
 | cubecl-wgpu, cubecl-cpu (CLI) | `view --resident` on WGPU or CubeCL CPU (`--runtime`) |
 
-PythonEnv handles Box action spaces. PythonDiscreteActionEnv,
-PythonMultiBinaryActionEnv and PythonMultiDiscreteActionEnv provide the matching
-integer action adapters; Discrete/MultiDiscrete require non-negative values.
-Object/NumPy conversion budgets are documented in rustdoc and are not a
-provider-side peak-memory guarantee. Same-step terminal `final_obs` is a
-one-dimensional object array with one observation array per completed lane,
-keeping its numeric dtype even when every lane finishes together.
+Same-step terminal `final_obs` is a one-dimensional object array holding one
+observation array per completed lane, with its numeric dtype.
 
 ## Parameters and wrappers
 
-Environment catalog rows publish an ordered schema with kind, hard domain, default,
-search range/scale and Static/Dynamic mutability. Dynamic writes preserve spaces,
-shapes, EnvSpec and render_fps; Static values are construction-only. Resident
-Static fields must remain at defaults even at construction.
+Each environment publishes an ordered parameter schema (`gymnasium params`).
+Dynamic writes preserve spaces, shapes, EnvSpec and render_fps; Static values are
+construction-only, and resident environments keep them at defaults.
 
 ```python
 env = gymnasium_rs.make("rs/classic_control/pendulum", gravity=5.0)
@@ -116,17 +107,12 @@ print(env.params_schema())
 env.close()
 ```
 
-Parameters persist across resets. Reset options also accept a one-shot
-initial_state and opaque tag; non-default parameters and supplied tags appear in
-reset info. Domain randomization samples at actual reset boundaries.
-
-Gymnasium-style wrappers include TimeLimit, ActionRepeat, RescaleAction,
-ClipAction, observation/reward clipping and normalization, episode statistics,
-domain randomization, closure transforms, `FrameStackObservation` and
-`DelayObservation`; `space::flat` provides Gymnasium's flatten helpers. Host
-reward terms and composition (`reward`), episode metric observers (`metrics`) and
-environment checkers (`check_env`, `check_vector_env`,
-`check_parameterized_env`) live in `gymnasium_core`. Examples:
+Parameters persist across resets; reset options also take a one-shot
+initial_state and an opaque tag, and reset info reports supplied tags and
+non-default parameters. `gymnasium_core` provides Gymnasium-style wrappers
+(including domain randomization), `space::flat`, reward composition (`reward`),
+episode metrics (`metrics`) and checkers (`check_env`, `check_vector_env`,
+`check_parameterized_env`). Examples:
 
 ```bash
 cargo run --locked -p gymnasium --features envs --example reward_composition
@@ -136,15 +122,7 @@ cargo run --locked -p gymnasium --features envs --example curriculum_inputs
 
 ## CLI and terminal rendering
 
-The executable is `gymnasium`. Build from the checkout:
-
-```bash
-cargo run --locked -p gymnasium_cli -- list
-cargo run --locked -p gymnasium_cli --features ratatui,dataset,arrow -- --help
-```
-
-After publication, install with `cargo install --locked gymnasium_cli` and the
-CLI features from the table above. Commands include:
+The executable is `gymnasium` (`cargo run --locked -p gymnasium_cli --features ratatui,dataset,arrow -- --help` from the checkout). Commands include:
 
 ```bash
 gymnasium params rs/classic_control/cart_pole
@@ -155,16 +133,11 @@ gymnasium dataset inspect rollout.arrow
 gymnasium view rs/classic_control/pendulum --interactive --count 4
 ```
 
-Native check, rollout, record and view cover both action families; recordings
-store integer discrete and f32 continuous actions. `--param` applies to native
-IDs (not `view --resident`) and is stored as `env_params`, which dataset inspect and Arrow watch
-summaries display; JSONL watch does not show it.
-
-CLI ratatui enables the TUI's native adapters and Crossterm runner, not its
-experimental `graphics` terminal-image protocols (kitty/sixel/iTerm2 support is
-unclaimed). `view` and `watch` choose cell rendering with `--render`, `--pixels`
-and `--color` (see `--help`); `auto` colour is detected only in interactive runs,
-so headless output is deterministic.
+`--param` applies to native IDs (not `view --resident`) and is recorded as
+`env_params`, shown by `dataset inspect` and Arrow `watch` but not JSONL `watch`.
+The TUI's experimental terminal-image protocols (kitty/sixel/iTerm2) are not
+enabled by the CLI. `auto` colour is detected only in interactive runs, so
+headless output is deterministic.
 
 ```bash
 cargo run --locked -p gymnasium_tui --features envs,runner --example dashboard
@@ -195,9 +168,8 @@ Browser callers must not block on a device read; use `step_device_async`.
 Arrow replay control. Tuple/Dict spaces are flattened homogeneous tensors; experimental Arrow
 stores tensor/info payloads as JSON in Utf8 columns.
 
-DatasetLimits are documented at their API owner and `watch`/`record --help` own
-the options and defaults; reading a large recording back needs matching `watch`
-limits. None of the limits is a total-process-memory guarantee.
+`DatasetLimits` (rustdoc, `watch`/`record --help`) bound each recording; reading a
+large one back needs matching `watch` limits. No limit bounds total process memory.
 
 Path-based create writers require a trusted, stable, pre-existing real parent
 (no aliases or symlinks) and stage, sync and verify before replacing the target;
@@ -209,12 +181,11 @@ interprocess lock.
 The CLI logs to stderr filtered by RUST_LOG; mandatory errors remain visible with
 telemetry disabled.
 
-Dockerfile builds the locked checkout with digest-pinned bases and installs its
-wheel. [Build](.docker/build.bash), [run](.docker/run.bash),
-[development](.docker/dev.bash) and [Dev Container](.devcontainer/devcontainer.json)
-helpers are for trusted development, with host/device access opt-in. The
+The Dockerfile builds the locked checkout and installs its wheel. The
+[.docker](.docker/) and [Dev Container](.devcontainer/devcontainer.json) helpers
+are for trusted development, with host/device access opt-in. The
 [host installer](.docker/host/install_docker.bash) requires explicit
-`DOCKER_INSTALL_ALLOW_SUDO=true` before elevated installation steps.
+`DOCKER_INSTALL_ALLOW_SUDO=true` before making any host change.
 
 `ENABLE_GUI=true` requires `DISPLAY` and Python 3.10 or newer, mounts a
 per-launch Xauthority file read-only and accepts only `--restart no`. These
@@ -230,15 +201,17 @@ Rust/dataset/PTY evidence is Linux-only.
 
 ## Known limits
 
-- Box2D, MuJoCo, toy_text and Atari are reachable only through the Python adapter.
+- Box2D, MuJoCo, toy_text and Atari are reachable only through the Python adapter,
+  which needs Box observations (wrap toy_text's discrete ones in Python first).
 - Vector environments are synchronous; `make` applies only TimeLimit (no
   OrderEnforcing or PassiveEnvChecker).
-- Rust Discrete spaces have shape `[1]` and non-negative values; Text is ASCII
-  alphanumeric with `min_len >= 1`.
-- Rewards are f32 (Python vector rewards are float32). Python-hosted environments
-  need Box observation spaces, stay on their creating thread, hold the GIL while
-  stepping and cannot be pickled; vector observation batches are capped at
-  1,000,000 elements.
+- Rust Discrete spaces have shape `[1]`; Text is ASCII alphanumeric with
+  `min_len >= 1`.
+- Rewards are f32 (Python vector rewards are float32). `NativeEnv` and
+  `NativeVectorEnv` stay on their creating thread, hold the GIL while stepping and
+  cannot be pickled. Each Python conversion is capped at 1,000,000 elements
+  (rustdoc documents the budgets); the caps bound conversion work, not
+  provider-side peak memory.
 - `rgb_array` frames are rasterized scenes, not Gymnasium's pygame pixels.
 - Native options intentionally differ from references: no CartPole
   semi-implicit Euler, Acrobot torque noise or `nips` mode; PointMass has no

@@ -4,7 +4,7 @@
 //! module only evaluates those constants; it has no runtime file, JSON, or tensor dependency.
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Empty until trained policies are checked into the production policy dir.
+#[allow(dead_code)] // The format allows `tanh` layers; no shipped policy has one yet.
 pub(crate) enum Activation {
     Relu,
     Tanh,
@@ -12,7 +12,6 @@ pub(crate) enum Activation {
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
-#[allow(dead_code)] // Empty until trained policies are checked into the production policy dir.
 pub(crate) enum ActionRule {
     /// Choose the lowest output index with the greatest score.
     Argmax,
@@ -520,6 +519,9 @@ mod tests {
         }
     }
 
+    /// `tests/fixtures/oniro_policy_export/` copies Oniro `3e11318`'s
+    /// `crates/oniro/tests/fixtures/policy_export/` (the JSON gains only a final newline). Its
+    /// weights are seeded and untrained, so they check this reader, not shippable policies.
     #[test]
     fn oniro_golden_fixtures_validate_and_reproduce_the_producer_outputs() {
         for name in [

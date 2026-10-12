@@ -21,7 +21,7 @@ cargo run --locked -p gymnasium_sys --example generate_registration --features p
 env GYMNASIUM_RS_CHECK_GENERATED_SYS=1 cargo test --locked -p gymnasium_sys --features python
 ```
 
-Both entries use the same engine, which checks:
+Both entries run the same checks:
 
 1. Exact generator revision, including dirty-checkout fingerprinting.
 1. Exact installed Gymnasium package and report version.
@@ -29,8 +29,8 @@ Both entries use the same engine, which checks:
 1. No errors and precisely the reviewed warning set.
 1. Report equality after removing only documented machine-specific fields.
 
-Missing inputs and mismatched pins fail, never skip. The reviewed warning set is
-owned by examples/generate_registration/provenance.rs; new warnings need review.
+Missing inputs and mismatched pins fail, never skip. New warnings need review in
+examples/generate_registration/provenance.rs.
 
 ## Deliberate regeneration
 
@@ -40,7 +40,6 @@ Choose the generator revision and Gymnasium version explicitly, then run:
 cargo run --locked -p gymnasium_sys --example generate_registration --features python
 ```
 
-Review generated Rust, report/diagnostics, package version and generator pin
-together; never hand-edit generated files or advance a pin to silence verification.
-See `--help` for artifact-path overrides. Re-run provenance and runtime
-compatibility tests before committing the complete artifact set.
+Review generated Rust, diagnostics and both pins together; never hand-edit
+generated files or advance a pin to silence verification. Rerun both verification
+entries before committing (`--help` lists path overrides).
