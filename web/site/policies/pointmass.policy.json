@@ -1,0 +1,42 @@
+{
+  "action_rule": "tanh_mean",
+  "cost": {
+    "bytes": 1168,
+    "multiply_adds": 256,
+    "parameters": 292
+  },
+  "env_id": "rs/classic_control/point_mass",
+  "family": "sac",
+  "layers": [
+    {
+      "activation": "relu",
+      "bias": "fc1.bias",
+      "weight": "fc1.weight"
+    },
+    {
+      "activation": "none",
+      "bias": "fc2.bias",
+      "weight": "fc2.weight"
+    }
+  ],
+  "obs_norm": null,
+  "provenance": {
+    "eval_seeds": [
+      7435905498990973176,
+      5100439796334586723,
+      7957395432608503449,
+      2856410587080412089,
+      8442601182420483596
+    ],
+    "gymnasium_commit": "f341858241513f2fe429d40383f002caba60658c",
+    "held_out_return": -57.33388430277506,
+    "note": "held-out evaluation values supplied by the caller",
+    "oniro_commit": "295ea5d7b3ad5807a8fba126642bd0eecab02365",
+    "report_sha256": "9895e3208b02c500dc62ced084276c43ae61a5353a456ae6268cd3b930a2c129",
+    "solve_bar": -76.0
+  },
+  "schema": "oniro.policy/0-draft",
+  "weight_layout": "in_out",
+  "weights": "pointmass.safetensors",
+  "weights_sha256": "e62eca9d418b8471847b2217b9d7afacf942112fbcbd3f056abe4705c323e041"
+}

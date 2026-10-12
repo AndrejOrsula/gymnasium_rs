@@ -5,9 +5,10 @@ produces it with `oniro export-policy`. Update this reader when that schema
 settles.
 
 Shipped policies: `cartpole` (REINFORCE, width 8, 58 parameters), `acrobot`
-(PPO, width 8, 83 parameters) and `pendulum` (SAC, width 16, 98 parameters),
-written as committed here (apart from the final newline) by
-`oniro export-policy` at Oniro `295ea5d`. `pretrained.rs` checks each against
+(PPO, width 8, 83 parameters), `pendulum` (SAC, width 16, 98 parameters) and
+`pointmass` (SAC, width 32, 292 parameters), written as committed here (apart
+from the final newline) by `oniro export-policy` at Oniro `295ea5d`.
+`pretrained.rs` checks each against the
 its size budgets and selection rule, replaying gate seeds 0 to 9 and its
 `eval_seeds` against `solve_bar`.
 
