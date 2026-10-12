@@ -241,7 +241,7 @@ fn replace_destination(temporary: &Path, destination: &Path) -> std::io::Result<
         if replaced == 0 {
             return Err(std::io::Error::last_os_error());
         }
-        return Ok(());
+        Ok(())
     }
 
     #[cfg(not(windows))]
@@ -638,7 +638,8 @@ fn windows_file_identity(path: &Path) -> GymnasiumResult<(u32, u64)> {
     let mut information = BY_HANDLE_FILE_INFORMATION::default();
     // SAFETY: the handle is valid for the lifetime of `file`, and the output
     // points to an initialized structure owned by this function.
-    let succeeded = unsafe { GetFileInformationByHandle(file.as_raw_handle(), &mut information) };
+    let succeeded =
+        unsafe { GetFileInformationByHandle(file.as_raw_handle(), &raw mut information) };
     if succeeded == 0 {
         return Err(not_published_error(
             "identify existing dataset destination",

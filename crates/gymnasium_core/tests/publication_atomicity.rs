@@ -123,7 +123,7 @@ fn windows_replaces_existing_destination_with_movefileex() {
     writer.finish().unwrap();
 
     assert_ne!(fs::read(&destination).unwrap(), b"old destination");
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     fs::remove_file(destination).unwrap();
 }
 
@@ -245,7 +245,7 @@ fn jsonl_create_rejects_reparse_destination_without_following_or_staging() {
 
     assert!(error.to_string().contains("reparse"), "{error}");
     assert_eq!(fs::read(&target).unwrap(), b"target contents");
-    assert!(temporary_outputs(&destination).is_empty());
+    assert_eq!(temporary_outputs(&destination), [] as [PathBuf; 0]);
     fs::remove_file(destination).unwrap();
     fs::remove_file(target).unwrap();
 }
@@ -474,13 +474,13 @@ fn windows_missing_case_aliases_are_rejected_before_publication() {
             failed_path,
             ..
         } => {
-            assert!(published_paths.is_empty());
+            assert_eq!(published_paths, [] as [PathBuf; 0]);
             assert!(failed_path.is_none());
         }
         other => panic!("expected structured publication error, got {other:?}"),
     }
     assert!(!first.exists());
-    assert!(temporary_outputs(&first).is_empty());
+    assert_eq!(temporary_outputs(&first), [] as [PathBuf; 0]);
 }
 
 #[cfg(all(windows, feature = "arrow"))]
@@ -502,14 +502,14 @@ fn windows_trailing_dot_aliases_are_rejected_before_publication() {
             failed_path,
             source,
         } => {
-            assert!(published_paths.is_empty());
+            assert_eq!(published_paths, [] as [PathBuf; 0]);
             assert!(failed_path.is_none());
             assert!(source.to_string().contains("trailing"), "{source}");
         }
         other => panic!("expected structured publication error, got {other:?}"),
     }
     assert!(!first.exists());
-    assert!(temporary_outputs(&first).is_empty());
+    assert_eq!(temporary_outputs(&first), [] as [PathBuf; 0]);
 }
 
 #[cfg(unix)]
