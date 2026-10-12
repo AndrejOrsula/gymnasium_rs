@@ -640,8 +640,44 @@ mod tests {
         assert_eq!(f64::from(held_out_return), policy.held_out_return);
     }
 
-    /// The selection rule for pretrained policies: every gate seed 0 to 9 and every
-    /// held-out seed reaches the solve bar in one greedy episode.
+    /// One greedy episode of `policy` in this site's environment from `seed`.
+    fn site_episode_return(policy: &PretrainedPolicy, seed: u64) -> f64 {
+        let mut swarm = crate::Swarm::new(policy.short_name, 1, seed).unwrap();
+        for _ in 0..10_000 {
+            swarm.step(&crate::Policy::Pretrained).unwrap();
+            if swarm.episodes() > 0 {
+                return f64::from(
+                    swarm
+                        .lane_mean_returns()
+                        .next()
+                        .flatten()
+                        .expect("completed episode return is retained"),
+                );
+            }
+        }
+        panic!(
+            "{} seed {seed} did not finish an episode",
+            policy.short_name
+        );
+    }
+
+    /// The per-seed floor of an environment whose bar applies to seed means (for Pendulum,
+    /// whose hanging-down starts no controller lifts within the bar); `None` keeps the bar on
+    /// every seed.
+    fn mean_rule_floor(short_name: &str) -> Option<f64> {
+        match short_name {
+            "pendulum" => Some(-400.0),
+            _ => None,
+        }
+    }
+
+    fn mean(returns: &[f64]) -> f64 {
+        returns.iter().sum::<f64>() / returns.len() as f64
+    }
+
+    /// The selection rule for pretrained policies, replayed with one greedy episode per seed:
+    /// every gate seed 0 to 9 and every held-out seed reaches the solve bar or, under the mean
+    /// rule, the floor, while the gate and held-out means reach the bar.
     #[test]
     fn shipped_policies_fit_budgets_and_solve_their_held_out_seeds() {
         let mut total_bytes = 0_usize;
@@ -666,33 +702,41 @@ mod tests {
                 "{} has no held-out seeds",
                 policy.short_name
             );
-            for seed in (0..10).chain(policy.eval_seeds.iter().copied()) {
-                let mut swarm = crate::Swarm::new(policy.short_name, 1, seed).unwrap();
-                let mut completed = false;
-                for _ in 0..10_000 {
-                    swarm.step(&crate::Policy::Pretrained).unwrap();
-                    if swarm.episodes() > 0 {
-                        completed = true;
-                        break;
-                    }
-                }
+            let gate: Vec<f64> = (0..10)
+                .map(|seed| site_episode_return(policy, seed))
+                .collect();
+            let held_out: Vec<f64> = policy
+                .eval_seeds
+                .iter()
+                .map(|&seed| site_episode_return(policy, seed))
+                .collect();
+            let floor = mean_rule_floor(policy.short_name).unwrap_or(policy.solve_bar);
+            for (seed, episode_return) in (0..10)
+                .chain(policy.eval_seeds.iter().copied())
+                .zip(gate.iter().chain(&held_out))
+            {
                 assert!(
-                    completed,
-                    "{} seed {seed} did not finish an episode",
+                    *episode_return >= floor,
+                    "{} seed {seed} returned {episode_return}, floor {floor}",
                     policy.short_name
                 );
-                let episode_return = swarm
-                    .lane_mean_returns()
-                    .next()
-                    .flatten()
-                    .expect("completed episode return is retained");
+            }
+            for (name, returns) in [("gate", &gate), ("held-out", &held_out)] {
                 assert!(
-                    f64::from(episode_return) >= policy.solve_bar,
-                    "{} seed {seed} returned {episode_return}, solve bar {}",
+                    mean(returns) >= policy.solve_bar,
+                    "{} {name} mean {} below solve bar {}: {returns:?}",
                     policy.short_name,
+                    mean(returns),
                     policy.solve_bar
                 );
             }
+            assert!(
+                policy.held_out_return >= policy.solve_bar,
+                "{} producer held-out return {} below solve bar {}",
+                policy.short_name,
+                policy.held_out_return,
+                policy.solve_bar
+            );
         }
         assert!(total_bytes <= 64 * 1024, "shipped policies exceed 64 KiB");
     }

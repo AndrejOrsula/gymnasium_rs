@@ -1,0 +1,42 @@
+{
+  "action_rule": "tanh_mean",
+  "cost": {
+    "bytes": 392,
+    "multiply_adds": 80,
+    "parameters": 98
+  },
+  "env_id": "rs/classic_control/pendulum",
+  "family": "sac",
+  "layers": [
+    {
+      "activation": "relu",
+      "bias": "fc1.bias",
+      "weight": "fc1.weight"
+    },
+    {
+      "activation": "none",
+      "bias": "fc2.bias",
+      "weight": "fc2.weight"
+    }
+  ],
+  "obs_norm": null,
+  "provenance": {
+    "eval_seeds": [
+      7435905498990973176,
+      5100439796334586723,
+      7957395432608503449,
+      2856410587080412089,
+      8442601182420483596
+    ],
+    "gymnasium_commit": "f341858241513f2fe429d40383f002caba60658c",
+    "held_out_return": -128.7473880591492,
+    "note": "held-out evaluation values supplied by the caller",
+    "oniro_commit": "295ea5d7b3ad5807a8fba126642bd0eecab02365",
+    "report_sha256": "024752f5010dc1da767ac4ce2e7020e7c647610ce723c079a94345934cceaf09",
+    "solve_bar": -200.0
+  },
+  "schema": "oniro.policy/0-draft",
+  "weight_layout": "in_out",
+  "weights": "pendulum.safetensors",
+  "weights_sha256": "2036f6d8f8125bb6d3c4e1fe9b0571909a8634ee71e2d827d24a1e1909c7fc14"
+}

@@ -4,11 +4,12 @@ The manifest schema below is a draft. Oniro owns the artifact contract and
 produces it with `oniro export-policy`. Update this reader when that schema
 settles.
 
-Shipped policies: `cartpole` (REINFORCE, width 8, 58 parameters) and `acrobot`
-(PPO, width 8, 83 parameters), written as committed here (apart from the final
-newline) by `oniro export-policy` at Oniro `295ea5d`. `pretrained.rs` checks
-each against its size budgets and replays gate seeds 0 to 9 and its `eval_seeds`
-against `solve_bar`.
+Shipped policies: `cartpole` (REINFORCE, width 8, 58 parameters), `acrobot`
+(PPO, width 8, 83 parameters) and `pendulum` (SAC, width 16, 98 parameters),
+written as committed here (apart from the final newline) by
+`oniro export-policy` at Oniro `295ea5d`. `pretrained.rs` checks each against
+its size budgets and selection rule, replaying gate seeds 0 to 9 and its
+`eval_seeds` against `solve_bar`.
 
 Each `<name>.policy.json` file in this directory is validated by `build.rs` and
 compiled into the site with the adjacent `<name>.safetensors` file. An absent or
