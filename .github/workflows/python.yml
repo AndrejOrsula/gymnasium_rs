@@ -250,8 +250,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        # Linux aarch64 is a cross-build on self-hosted x86_64 runners.  It is not
-        # in the release manifest until a native or emulated smoke runner is
+        # Linux aarch64 is not built until a native or emulated smoke runner is
         # provisioned; a built-but-unexecuted wheel cannot count as support.
         include:
           - target: x86_64

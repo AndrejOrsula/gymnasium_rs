@@ -223,7 +223,7 @@ and macOS arm64, each with `cp310-cp310` for CPython 3.10 and `cp311-abi3` for
 GIL-enabled CPython 3.11 and newer. CI tests CPython 3.10–3.14. PyPy and
 free-threaded CPython wheels are not provided. CI selects self-hosted
 OS/architecture runner labels; Windows/macOS validation is deferred.
-Cross-built Linux arm64 is not claimed. Rust/dataset/PTY evidence is Linux-only.
+Rust/dataset/PTY evidence is Linux-only.
 
 ## Known limits
 
