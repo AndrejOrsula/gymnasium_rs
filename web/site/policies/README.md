@@ -1,19 +1,14 @@
 # Shipped policies
 
 The manifest schema below is a draft. Oniro owns the artifact contract and
-produces it with `oniro export-policy` (adopted in Oniro `3e11318`). Update this
-reader when that schema settles.
+produces it with `oniro export-policy`. Update this reader when that schema
+settles.
 
-Shipped policies: `cartpole` (REINFORCE, width 8, 58 parameters; recommended
-trial 0 of its 8-trial CPU tier study) and `acrobot` (PPO, width 8, 83
-parameters; recommended trial 1), both from the 2026-10-11 campaign. Oniro
-`795a662` with the policy-export change that `3e11318` adopted trained them.
-`oniro export-policy` at Oniro `295ea5d` wrote both pairs as committed here
-(apart from the final newline) and reproduces the earlier weights byte for byte.
-Each manifest's `provenance` names that exporter commit, Oniro's pinned
-gymnasium commit, the SHA-256 of the tuning study's report, and the held-out
-evaluation: `held_out_return` is the IQM across held-out seeds of 10-episode
-greedy means. `pretrained.rs` also replays gate seeds 0 to 9 against `solve_bar`.
+Shipped policies: `cartpole` (REINFORCE, width 8, 58 parameters) and `acrobot`
+(PPO, width 8, 83 parameters), written as committed here (apart from the final
+newline) by `oniro export-policy` at Oniro `295ea5d`. `pretrained.rs` checks
+each against its size budgets and replays gate seeds 0 to 9 and its `eval_seeds`
+against `solve_bar`.
 
 Each `<name>.policy.json` file in this directory is validated by `build.rs` and
 compiled into the site with the adjacent `<name>.safetensors` file. An absent or
@@ -36,9 +31,10 @@ The manifest uses `schema: "oniro.policy/0-draft"` and these fields:
   width is twice the action dimension. The action is the squashed mean
   `low + (tanh(mean) + 1) / 2 * (high - low)`, which equals Oniro's greedy SAC
   action.
-- `provenance`: `oniro_commit` and `gymnasium_commit` (commit identifiers or
-  `null`), `report_sha256` (a digest or `null`), `held_out_return`, `eval_seeds`,
-  `solve_bar`, and `note`.
+- `provenance`: `oniro_commit` (the exporter) and `gymnasium_commit` (Oniro's
+  pin), each a commit identifier or `null`; `report_sha256` (the tuning study's
+  report digest or `null`); `held_out_return` (the IQM across `eval_seeds` of
+  10-episode greedy means), `eval_seeds`, `solve_bar`, and `note`.
 - `cost`: `parameters` counts layer weights and biases, `multiply_adds` counts
   one multiply-add per weight per inference, and `bytes` counts the raw tensor
   payload for layer weights and biases. Observation-normalization values live in

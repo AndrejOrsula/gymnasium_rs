@@ -154,8 +154,8 @@ impl AcrobotEnv {
     }
 
     /// Draws in `f64` and keeps it; Gymnasium casts its draw to float32 before the first
-    /// observation, so reset states agree only to float32 precision (matching it would change
-    /// default trajectories).
+    /// observation, so reset states agree only to float32 precision (preserved: matching it
+    /// would change default trajectories).
     fn reset_state(&mut self) -> AcrobotState {
         self.cfg
             .initial_state

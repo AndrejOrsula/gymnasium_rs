@@ -17,8 +17,7 @@ is **pre-release**.
 | [gymnasium_py](crates/gymnasium_py) | gymnasium_rs Python extension/package |
 
 Core/sys feed envs and the facade; CLI/TUI/Python consume the facade.
-Generated artifacts follow the [generator guide](crates/gymnasium_sys/README.md). [web/](web/)
-holds the detached browser demo site (not a workspace member).
+[web/](web/) holds the detached browser demo site (not a workspace member).
 
 ## Rust and Python
 
@@ -159,7 +158,7 @@ gymnasium view rs/classic_control/pendulum --interactive --count 4
 Native check, rollout, record and view cover both action families; recordings
 store integer discrete and f32 continuous actions. `--param` applies to native
 IDs (not `view --resident`) and is stored as `env_params`, which dataset inspect and Arrow watch
-summaries display; JSONL watch does not yet show it.
+summaries display; JSONL watch does not show it.
 
 CLI ratatui enables the TUI's native adapters and Crossterm runner, not its
 experimental `graphics` terminal-image protocols (kitty/sixel/iTerm2 support is
