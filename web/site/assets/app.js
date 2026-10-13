@@ -6,18 +6,47 @@
 
 // `map` holds the robustness map's default axes; `labels` name the observation entries in the
 // order the Rust environments write them.
+const FEATURED_ENVIRONMENTS = [
+  "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher",
+];
+const DEFAULT_FEATURED_ENVIRONMENT = "cartpole";
+const LEGACY_ENVIRONMENT_ALIASES = { mountaincarcontinuous: "mountaincar", landercontinuous: "lander" };
+const featuredEnv = (id) => FEATURED_ENVIRONMENTS.includes(id);
+function recoverEnvironment(id) {
+  if (featuredEnv(id)) return { id, migrated: false };
+  const alias = Object.hasOwn(LEGACY_ENVIRONMENT_ALIASES, id) ? LEGACY_ENVIRONMENT_ALIASES[id] : null;
+  if (alias) return { id: alias, migrated: true, message: `Legacy ${ENV_INFO[id].title} link opened as ${ENV_INFO[alias].title}; environment-specific settings were reset.` };
+  if (typeof id === "string" && id) return {
+    id: DEFAULT_FEATURED_ENVIRONMENT,
+    migrated: true,
+    message: `${ENV_INFO[id]?.title || id} is unavailable in this featured demo; showing ${ENV_INFO[DEFAULT_FEATURED_ENVIRONMENT].title}. Environment-specific settings were reset.`,
+  };
+  return { id: DEFAULT_FEATURED_ENVIRONMENT, migrated: false };
+}
 const ENV_INFO = {
   cartpole: { title: "CartPole", action: "Discrete(2)", obs: 4, blurb: "Balance a pole on a cart by pushing left or right.", labels: ["cart pos", "cart vel", "pole ang", "pole vel"], map: ["gravity", "force_mag"] },
   mountaincar: { title: "MountainCar", action: "Discrete(3)", obs: 2, blurb: "An underpowered car must rock itself out of a valley.", labels: ["position", "velocity"], map: ["force", "gravity"] },
   acrobot: { title: "Acrobot", action: "Discrete(3)", obs: 6, blurb: "Swing a two-link arm above the bar using only the elbow.", labels: ["cos θ1", "sin θ1", "cos θ2", "sin θ2", "ω1", "ω2"], map: ["link_length_1", "link_mass_2"] },
-  pendulum: { title: "Pendulum", action: "Box(-2, 2, (1,))", obs: 3, blurb: "Swing a pendulum upright and hold it there.", labels: ["cos θ", "sin θ", "ω"], map: ["mass", "length"] },
-  flappy: { title: "Flappy", action: "Discrete(2)", obs: "1\u00d716\u00d716", frame: 16, blurb: "Flap through the gap in each pipe. The agent sees one 16 \u00d7 16 pixel frame.", map: ["gravity", "gap_half_height"] },
-  pointmass: { title: "PointMass", action: "Box(2,)", obs: 4, blurb: "Thrust a drifting point mass to the origin in two dimensions.", labels: ["x", "y", "vx", "vy"], map: ["drag", "reset_radius_high"] },
+  pendulum: { title: "Pendulum", action: "Box(-2, 2, (1,))", obs: 3, blurb: "Swing a pendulum upright and hold it there.", labels: ["cos θ", "sin θ", "ω"], map: ["mass", "length"], keys: { axes: [["ArrowRight", "ArrowLeft"]], hint: "← / → apply torque" } },
+  flappy: { title: "Flappy", action: "Discrete(2)", obs: "1\u00d716\u00d716", frame: 16, blurb: "Flap through the gap in each pipe. The agent sees one 16 \u00d7 16 pixel frame.", map: ["gravity", "gap_half_height"], keys: { discrete: { ArrowUp: 1 }, idle: 0, hint: "↑ flaps" } },
+  pointmass: { title: "PointMass", action: "Box(2,)", obs: 4, blurb: "Thrust a drifting point mass to the origin in two dimensions.", labels: ["x", "y", "vx", "vy"], map: ["drag", "reset_radius_high"], keys: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrow keys thrust in 2D" } },
+  mountaincarcontinuous: { title: "MountainCarContinuous", action: "Box(-1, 1, (1,))", obs: 2, blurb: "Build momentum across the valley with continuous throttle.", labels: ["position", "velocity"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply throttle" } },
+  frozenlake: { title: "FrozenLake", action: "Discrete(4)", obs: 16, blurb: "Cross a slippery frozen lake and reach the goal without falling in a hole.", labels: Array.from({ length: 16 }, (_, i) => `tile ${i + 1}`), keys: { stepMode: true, discrete: { ArrowLeft: 0, ArrowDown: 1, ArrowRight: 2, ArrowUp: 3 }, idle: 0, hint: "arrows move once per press: ← / ↓ / → / ↑" } },
+  cliffwalking: { title: "CliffWalking", action: "Discrete(4)", obs: 1, blurb: "Reach the goal along the cliff edge without falling.", labels: ["tile index"], map: ["step_reward", "cliff_reward"], keys: { stepMode: true, discrete: { ArrowUp: 0, ArrowRight: 1, ArrowDown: 2, ArrowLeft: 3 }, idle: 0, hint: "arrows move once per press: ↑ / → / ↓ / ←" } },
+  taxi: { title: "Taxi", action: "Discrete(6)", obs: 4, blurb: "Navigate the taxi, pick up the passenger, and deliver them to the destination.", labels: ["row", "column", "passenger (4 aboard)", "destination"], map: ["step_reward", "illegal_reward"], keys: { stepMode: true, discrete: { ArrowDown: 0, ArrowUp: 1, ArrowRight: 2, ArrowLeft: 3, KeyP: 4, KeyD: 5 }, idle: 0, hint: "arrows drive · P pick up · D drop off (one action per press)" } },
+  blackjack: { title: "Blackjack", action: "Discrete(2)", obs: 3, blurb: "Choose whether to stick or hit against the dealer.", labels: ["player sum", "dealer upcard", "usable ace"], keys: { stepMode: true, discrete: { Enter: 0, Space: 1 }, idle: 0, hint: "Enter sticks · Space hits (one action per press)" } },
+  gridworld: { title: "GridWorld", action: "Discrete(4)", obs: "5 planes × 5 × 5", labels: Array.from({ length: 125 }, (_, i) => `${["wall", "hazard", "goal", "start", "agent"][Math.floor(i / 25)]} tile ${i % 25 + 1}`), blurb: "Navigate a small grid with walls, hazards, a goal, and a start tile.", map: ["slipperiness", "step_cost"], keys: { stepMode: true, discrete: { ArrowUp: 0, ArrowRight: 1, ArrowDown: 2, ArrowLeft: 3 }, idle: 0, hint: "arrows move once per press: ↑ / → / ↓ / ←" } },
+  cartpoleswingup: { title: "CartPoleSwingUp", action: "Box(-1, 1, (1,))", obs: 5, blurb: "Swing a pole from hanging to upright with continuous cart force.", labels: ["cart pos", "cart vel", "cos θ", "sin θ", "pole vel"], keys: { axes: [["ArrowLeft", "ArrowRight"]], hint: "← / → apply cart force" } },
+  lander: { title: "Lander", action: "Discrete(4)", obs: 9, blurb: "Land upright between the flags using the side thrusters and main engine.", labels: ["x", "height", "vx", "vy", "sin angle", "cos angle", "angular velocity", "left contact", "right contact"], keys: { discrete: { ArrowLeft: 1, ArrowUp: 2, ArrowRight: 3 }, idle: 0, hint: "← / → side thrusters · ↑ main engine" } },
+  landercontinuous: { title: "LanderContinuous", action: "Box([0, 1] × [-1, 1], (2,))", obs: 9, blurb: "Land upright with continuous main throttle and torque.", labels: ["x", "height", "vx", "vy", "sin angle", "cos angle", "angular velocity", "left contact", "right contact"], keys: { axes: [["ArrowDown", "ArrowUp"], ["ArrowLeft", "ArrowRight"]], hint: "↑ / ↓ throttle · ← / → torque" } },
+  reacher: { title: "Reacher", action: "Box(-1, 1, (2,))", obs: 14, blurb: "Move a two-joint arm tip to its target.", labels: ["link1 x", "link1 y", "link1 angle", "link1 vx", "link1 vy", "link1 omega", "link2 x", "link2 y", "link2 angle", "link2 vx", "link2 vy", "link2 omega", "target x", "target y"], keys: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrows control shoulder and elbow" } },
+  pusher: { title: "Pusher", action: "Box(-1, 1, (2,))", obs: 10, blurb: "Push the puck toward the target using two-dimensional force.", labels: ["pusher x", "pusher y", "pusher vx", "pusher vy", "puck x", "puck y", "puck vx", "puck vy", "target x", "target y"], keys: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrows apply force in 2D" } },
 };
 // Parallel environments in the lab: a power of two from 1 to 2 ** LANE_EXP_MAX, the bridge's
 // 16,384-lane swarm limit.
 const LANE_EXP_MAX = 14;
-const isLanes = (n) => Number.isInteger(n) && n >= 1 && n <= 2 ** LANE_EXP_MAX && Number.isInteger(Math.log2(n));
+const maxLanes = (id) => Number(wasm.maxLanes(id));
+const isLanes = (n, id) => Number.isInteger(n) && n >= 1 && n <= maxLanes(id) && Number.isInteger(Math.log2(n));
 // Overlay views draw at most this many copies; the grid always draws every copy.
 const GHOST_DRAW_MAX = 1024;
 // Real-time lab stepping stops after this much of a frame and falls behind real time instead.
@@ -501,7 +530,7 @@ function makeWall() {
   const glow = document.getElementById("wall-glow");
   const fx = document.getElementById("wall-fx");
   const hint = document.getElementById("hero-hint");
-  const ids = wasm.environmentIds();
+  const ids = FEATURED_ENVIRONMENTS;
   let layout = null;
   let visible = true;
   // A mouse pointing at a cell outlines it and reads that copy's physics into the hint line.
@@ -552,8 +581,11 @@ function makeWall() {
     ctx.stroke();
     const id = ids[cell.env];
     const swarm = layout.swarms[cell.env];
-    const values = ENV_INFO[id].map.map((name) => `${name} ${formatParam(swarm.laneParam(cell.lane, name))}`);
-    hint.textContent = [`${ENV_INFO[id].title}, environment ${cell.lane + 1} of ${swarm.lanes()}`, ...values].join(" · ");
+    const info = ENV_INFO[id] || { title: id };
+    const names = Array.isArray(info.map) && info.map.length === 2 ? info.map : [];
+    const params = names.map((name) => swarm.laneParam(cell.lane, name));
+    const values = params.every(Number.isFinite) ? names.map((name, i) => `${name} ${formatParam(params[i])}`) : [];
+    hint.textContent = [`${info.title || id}, environment ${cell.lane + 1} of ${swarm.lanes()}`, ...values].join(" · ");
   }
 
   function build() {
@@ -646,7 +678,7 @@ function makeWall() {
 
 function makeCards() {
   const host = document.getElementById("cards");
-  const cards = wasm.environmentIds().map((id, i) => {
+  const cards = FEATURED_ENVIRONMENTS.map((id, i) => {
     const info = ENV_INFO[id];
     const el = document.createElement("article");
     el.className = "card";
@@ -729,10 +761,28 @@ const KEYMAP = {
   cartpole: { discrete: { ArrowLeft: 0, ArrowRight: 1 }, idle: "alternate", hint: "← / → push the cart" },
   mountaincar: { discrete: { ArrowLeft: 0, ArrowRight: 2 }, idle: 1, hint: "← / → accelerate" },
   acrobot: { discrete: { ArrowLeft: 0, ArrowRight: 2 }, idle: 1, hint: "← / → torque the elbow" },
-  // Positive torque turns the pendulum counterclockwise, so → (clockwise at the top) is negative.
-  pendulum: { axes: [["ArrowRight", "ArrowLeft"]], hint: "← / → apply torque" },
-  flappy: { discrete: { ArrowUp: 1 }, idle: 0, hint: "↑ flaps" },
-  pointmass: { axes: [["ArrowLeft", "ArrowRight"], ["ArrowDown", "ArrowUp"]], hint: "arrow keys thrust in 2D" },
+  ...Object.fromEntries(Object.entries(ENV_INFO).filter(([, info]) => info.keys).map(([id, info]) => [id, info.keys])),
+};
+
+// Accessible names describe the action the user chooses, including the particular Box axis.
+const KEY_ACTION_LABELS = {
+  cartpole: { ArrowLeft: "Push cart left", ArrowRight: "Push cart right" },
+  mountaincar: { ArrowLeft: "Accelerate left", ArrowRight: "Accelerate right" },
+  acrobot: { ArrowLeft: "Apply negative elbow torque", ArrowRight: "Apply positive elbow torque" },
+  pendulum: { ArrowRight: "Apply negative pendulum torque", ArrowLeft: "Apply positive pendulum torque" },
+  flappy: { ArrowUp: "Flap" },
+  pointmass: { ArrowLeft: "Thrust left", ArrowRight: "Thrust right", ArrowDown: "Thrust down", ArrowUp: "Thrust up" },
+  mountaincarcontinuous: { ArrowLeft: "Apply negative throttle", ArrowRight: "Apply positive throttle" },
+  frozenlake: { ArrowLeft: "Move left (action 0)", ArrowDown: "Move down (action 1)", ArrowRight: "Move right (action 2)", ArrowUp: "Move up (action 3)" },
+  cliffwalking: { ArrowUp: "Move up (action 0)", ArrowRight: "Move right (action 1)", ArrowDown: "Move down (action 2)", ArrowLeft: "Move left (action 3)" },
+  taxi: { ArrowDown: "Drive south (action 0)", ArrowUp: "Drive north (action 1)", ArrowRight: "Drive east (action 2)", ArrowLeft: "Drive west (action 3)", KeyP: "Pick up passenger (action 4)", KeyD: "Drop off passenger (action 5)" },
+  blackjack: { Enter: "Stick (action 0)", Space: "Hit (action 1)" },
+  gridworld: { ArrowUp: "Move up (action 0)", ArrowRight: "Move right (action 1)", ArrowDown: "Move down (action 2)", ArrowLeft: "Move left (action 3)" },
+  cartpoleswingup: { ArrowLeft: "Apply negative cart force", ArrowRight: "Apply positive cart force" },
+  lander: { ArrowLeft: "Fire left torque engine (action 1)", ArrowUp: "Fire main engine (action 2)", ArrowRight: "Fire right torque engine (action 3)" },
+  landercontinuous: { ArrowDown: "Set throttle to zero", ArrowUp: "Set throttle to one", ArrowLeft: "Apply negative torque", ArrowRight: "Apply positive torque" },
+  reacher: { ArrowLeft: "Apply negative shoulder control", ArrowRight: "Apply positive shoulder control", ArrowDown: "Apply negative elbow control", ArrowUp: "Apply positive elbow control" },
+  pusher: { ArrowLeft: "Apply negative x force", ArrowRight: "Apply positive x force", ArrowDown: "Apply negative y force", ArrowUp: "Apply positive y force" },
 };
 
 const errorText = (err) => String(err && err.message ? err.message : err);
@@ -781,6 +831,10 @@ const lab = {
   acc: 0,
   smoother: new Smoother(),
   keys: new Set(),
+  keyboardKeys: new Set(),
+  pointerKeys: new Map(),
+  buttonKeys: new Map(),
+  manualQueue: [],
   flip: 0,
   visible: false,
   // Paused, the lab takes only the steps "Step once" asks for.
@@ -791,6 +845,7 @@ const lab = {
   error: null,
   notice: null,
   noticeUntil: 0,
+  recoveryNotice: null,
   // Share-link state: the (spread, roll) pair that drew the lanes, then explicit writes.
   appliedSpread: 0.5,
   roll: 0,
@@ -817,7 +872,7 @@ const lab = {
 
   init() {
     const envSel = document.getElementById("lab-env");
-    for (const id of wasm.environmentIds()) {
+    for (const id of FEATURED_ENVIRONMENTS) {
       const opt = document.createElement("option");
       opt.value = id;
       opt.textContent = ENV_INFO[id].title;
@@ -827,10 +882,10 @@ const lab = {
     envSel.addEventListener("change", () => this.select(envSel.value));
     // Dragging only relabels the slider; the lab rebuilds once it is released.
     const lanesInput = document.getElementById("lab-lanes");
-    lanesInput.max = String(LANE_EXP_MAX);
+    this.syncLaneLimit();
     lanesInput.addEventListener("input", () => this.showLanes(2 ** Number(lanesInput.value)));
     lanesInput.addEventListener("change", () => {
-      this.lanes = 2 ** Number(lanesInput.value);
+      this.lanes = Math.min(maxLanes(this.env), 2 ** Number(lanesInput.value));
       this.rebuild();
       share.touch("lab");
     });
@@ -885,10 +940,13 @@ const lab = {
       this.acc = 0;
       pause.textContent = this.held ? "Resume" : "Pause";
       pause.setAttribute("aria-pressed", String(this.held));
-      once.disabled = !this.held;
+      this.syncStepButton();
     });
     once.addEventListener("click", () => {
-      if (this.held) this.pending++;
+      if (!this.held) return;
+      if (this.policy === "manual" && KEYMAP[this.env].stepMode && this.manualQueue.length === 0) return;
+      this.pending++;
+      this.syncStepButton();
     });
     document.getElementById("lab-defaults").addEventListener("click", () => {
       this.draw(0, 0);
@@ -899,15 +957,34 @@ const lab = {
     // Arrow keys drive the copies unless a control that uses them (a slider, a menu, a radio group,
     // the code tabs, the map) has focus.
     // Only the keys this environment uses are taken, so the others still scroll the page.
-    const keyTarget = (e) =>
-      this.policy === "manual" && this.visible && this.uses(e.key) && !(e.target instanceof Element && e.target.closest("input, select, textarea, [contenteditable], [role=radio], [role=tab], #map-canvas"));
+    const keyTarget = (e) => {
+      if (this.policy !== "manual" || !this.visible || e.altKey || e.ctrlKey || e.metaKey || !this.uses(e.code) || !(e.target instanceof Element)) return false;
+      const target = e.target;
+      const activation = ["Enter", "Space"].includes(e.code) && target.closest("button, a, [role=button]");
+      return !activation && !target.closest("input, select, textarea, [contenteditable], [role=radio], [role=tab], #map-canvas");
+    };
     window.addEventListener("keydown", (e) => {
+      if (this.policy === "manual" && e.code === "Enter" && e.repeat && e.target instanceof Element && e.target.closest("#lab-keys button[data-action]")) {
+        e.preventDefault();
+        return;
+      }
       if (!keyTarget(e)) return;
+      if (KEYMAP[this.env].stepMode) {
+        e.preventDefault();
+        if (e.repeat) return;
+        this.manualQueue.push(e.code);
+        this.syncStepButton();
+        return;
+      }
       e.preventDefault();
-      this.keys.add(e.key);
+      this.keyboardKeys.add(e.code);
+      this.syncManualKeys();
     });
-    window.addEventListener("keyup", (e) => this.keys.delete(e.key));
-    window.addEventListener("blur", () => this.keys.clear());
+    window.addEventListener("keyup", (e) => {
+      this.keyboardKeys.delete(e.code);
+      this.syncManualKeys();
+    });
+    window.addEventListener("blur", () => this.clearManualKeys());
     new IntersectionObserver((entries) => {
       this.visible = entries.some((e) => e.isIntersecting);
     }).observe(canvas);
@@ -919,9 +996,26 @@ const lab = {
     return keys.axes ? keys.axes.some((axis) => axis.includes(key)) : Object.hasOwn(keys.discrete, key);
   },
 
+  syncManualKeys() {
+    this.keys.clear();
+    for (const key of this.keyboardKeys) this.keys.add(key);
+    for (const key of this.pointerKeys.values()) this.keys.add(key);
+    for (const owner of this.buttonKeys.values()) this.keys.add(owner.key);
+  },
+
+  clearManualKeys() {
+    this.keyboardKeys.clear();
+    this.pointerKeys.clear();
+    this.buttonKeys.clear();
+    this.keys.clear();
+  },
+
   select(id) {
     this.env = id;
+    this.recoveryNotice = null;
+    this.manualQueue.length = 0;
     document.getElementById("lab-env").value = id;
+    this.syncLaneLimit();
     this.updatePolicyChoices();
     this.rebuild();
     share.touch("lab");
@@ -943,6 +1037,20 @@ const lab = {
     document.getElementById("lab-lanes-out").textContent = n.toLocaleString("en-US");
   },
 
+  syncLaneLimit() {
+    const input = document.getElementById("lab-lanes");
+    const exponent = Math.floor(Math.log2(maxLanes(this.env)));
+    input.max = String(Math.min(LANE_EXP_MAX, exponent));
+    const allowed = 2 ** Number(input.max);
+    this.lanes = Math.min(this.lanes, allowed);
+    this.showLanes(this.lanes);
+  },
+
+  syncStepButton() {
+    const needsAction = this.policy === "manual" && KEYMAP[this.env].stepMode;
+    document.getElementById("lab-once").disabled = !this.held || this.pending > 0 || (needsAction && this.manualQueue.length === 0);
+  },
+
   setSpread(value) {
     this.spread = Math.min(1, Math.max(0, Number.isFinite(value) ? value : 0.5));
     const percent = Math.round(this.spread * 100);
@@ -957,6 +1065,9 @@ const lab = {
   // it, and then redraws the parameter panel.
   draw(spread, roll) {
     const applied = this.lanes > 1 ? spread : 0;
+    this.manualQueue.length = 0;
+    this.pending = 0;
+    this.syncStepButton();
     this.device((late) => {
       this.appliedSpread = applied;
       this.roll = roll;
@@ -982,9 +1093,14 @@ const lab = {
   },
 
   apply(state) {
-    if (isEnv(state.env)) this.env = state.env;
+    const recovered = state.env === undefined ? { id: this.env, migrated: false } : recoverEnvironment(state.env);
+    this.env = recovered.id;
+    this.recoveryNotice = recovered.message || null;
+    if (recovered.migrated) this.notice = null;
     const lanes = Number(state.lanes);
-    if (isLanes(lanes)) this.lanes = lanes;
+    if (isLanes(lanes, this.env)) this.lanes = lanes;
+    else this.lanes = Math.min(this.lanes, maxLanes(this.env));
+    this.syncLaneLimit();
     const policy = policyFromLink(state.policy);
     this.policyChoice = ["rl", "heuristic", "random", "manual"].includes(policy) ? policy : null;
     this.updatePolicyChoices();
@@ -1007,6 +1123,7 @@ const lab = {
     // A blank value (`p.drag=`) is refused, not read as 0.
     for (const [key, value] of Object.entries(state)) {
       if (!key.startsWith("p.")) continue;
+      if (recovered.migrated) continue;
       if (value.trim() === "") this.refuse(key.slice(2), "no value given");
       else this.writeParam(key.slice(2), Number(value));
     }
@@ -1029,16 +1146,20 @@ const lab = {
     this.showLanes(this.lanes);
     this.error = null;
     this.acc = 0;
+    this.pending = 0;
     this.asked = 0;
     this.done = 0;
     this.landed = 0;
     this.stepsLanded = 0;
     this.smoother.clear();
+    this.manualQueue.length = 0;
+    this.clearManualKeys();
     this.showId();
     this.draw(this.spread, 0);
     this.renderParams(this.appliedSpread > 0);
     this.showKeys();
     this.showHints();
+    this.syncStepButton();
     if (this.sim === "rust") {
       this.adopt(new wasm.Swarm(this.env, this.lanes, 42));
       return;
@@ -1229,6 +1350,7 @@ const lab = {
       const list = new Intl.ListFormat("en", { type: "conjunction" }).format(titles);
       policyHint += ` An RL policy ships for ${list}, not this environment.`;
     }
+    if (this.policy === "manual" && KEYMAP[this.env].stepMode) policyHint += " While paused, choose an on-screen action before Step once.";
     document.getElementById("lab-policy-hint").textContent = policyHint;
     document.getElementById("lab-view-hint").textContent = VIEW_HINTS[this.view];
   },
@@ -1236,6 +1358,10 @@ const lab = {
   updatePolicyChoices() {
     const offered = [...policiesFor(this.env), "manual"];
     this.policy = choosePolicy(this.policyChoice, offered);
+    this.manualQueue.length = 0;
+    this.pending = 0;
+    this.clearManualKeys();
+    this.syncStepButton();
     // `segmented` appends buttons, so rebuild only when the choices change, from an empty host.
     if (this.policySeg && this.policyOffered === offered.join()) {
       this.policySeg.set(this.policy);
@@ -1246,8 +1372,11 @@ const lab = {
     const options = offered.map((v) => [v, POLICY_LABELS[v]]);
     this.policySeg = segmented("lab-policy", options, this.policy, (v) => {
       this.policy = this.policyChoice = v;
+      this.manualQueue.length = 0;
+      this.pending = 0;
       this.showKeys();
       this.showHints();
+      this.syncStepButton();
       if (v === "manual") document.getElementById("lab-canvas").focus({ preventScroll: true });
       share.touch("lab");
     });
@@ -1270,38 +1399,65 @@ const lab = {
   showKeys() {
     const host = document.getElementById("lab-keys");
     // A removed button never sees its pointerup, so drop whatever it was holding.
-    this.keys.clear();
+    this.clearManualKeys();
     host.hidden = this.policy !== "manual";
     if (host.hidden) return;
     const map = KEYMAP[this.env];
+    host.dataset.stepMode = String(Boolean(map.stepMode));
     host.innerHTML = "";
     const hint = document.createElement("span");
     hint.textContent = map.hint;
     host.appendChild(hint);
     const keys = map.axes ? map.axes.flat() : Object.keys(map.discrete);
-    const glyph = { ArrowLeft: "◀", ArrowRight: "▶", ArrowUp: "▲", ArrowDown: "▼" };
+    const labels = { ArrowLeft: "◀", ArrowRight: "▶", ArrowUp: "▲", ArrowDown: "▼", KeyP: "P · pick up", KeyD: "D · drop off", Enter: "Enter · stick", Space: "Space · hit" };
     for (const key of keys) {
       const b = document.createElement("button");
       b.type = "button";
-      b.textContent = glyph[key];
-      b.setAttribute("aria-label", key);
-      const down = (e) => {
+      b.textContent = labels[key] || key;
+      b.setAttribute("aria-label", KEY_ACTION_LABELS[this.env]?.[key] || labels[key] || key);
+      if (map.stepMode) {
+        b.dataset.action = String(map.discrete[key]);
+        b.dataset.key = key;
+        b.addEventListener("click", () => {
+          this.manualQueue.push(key);
+          this.syncStepButton();
+        });
+        host.appendChild(b);
+        continue;
+      }
+      const pointerDown = (e) => {
         e.preventDefault();
-        this.keys.add(key);
+        this.pointerKeys.set(e.pointerId, key);
+        this.syncManualKeys();
       };
-      const up = () => this.keys.delete(key);
+      const pointerUp = (e) => {
+        this.pointerKeys.delete(e.pointerId);
+        this.syncManualKeys();
+      };
       const pressKey = (e) => e.key === "Enter" || e.key === " ";
-      b.addEventListener("pointerdown", down);
-      b.addEventListener("pointerup", up);
-      b.addEventListener("pointerleave", up);
-      b.addEventListener("pointercancel", up);
+      b.addEventListener("pointerdown", pointerDown);
+      b.addEventListener("pointerup", pointerUp);
+      b.addEventListener("pointerleave", pointerUp);
+      b.addEventListener("pointercancel", pointerUp);
       b.addEventListener("keydown", (e) => {
-        if (pressKey(e)) down(e);
+        if (!pressKey(e)) return;
+        e.preventDefault();
+        const owner = this.buttonKeys.get(b) ?? { key, codes: new Set() };
+        owner.codes.add(e.code);
+        this.buttonKeys.set(b, owner);
+        this.syncManualKeys();
       });
       b.addEventListener("keyup", (e) => {
-        if (pressKey(e)) up();
+        if (!pressKey(e)) return;
+        const owner = this.buttonKeys.get(b);
+        owner?.codes.delete(e.code);
+        if (owner?.codes.size === 0) this.buttonKeys.delete(b);
+        this.syncManualKeys();
       });
-      b.addEventListener("blur", up);
+      b.addEventListener("blur", () => {
+        this.buttonKeys.delete(b);
+        this.syncManualKeys();
+      });
       host.appendChild(b);
     }
   },
@@ -1309,6 +1465,12 @@ const lab = {
   manualAction() {
     const map = KEYMAP[this.env];
     if (map.discrete) {
+      if (map.stepMode) {
+        const key = this.manualQueue.shift();
+        if (key === undefined) throw new Error("Choose a manual action before stepping this environment.");
+        this.syncStepButton();
+        return new Float32Array([map.discrete[key]]);
+      }
       for (const [key, value] of Object.entries(map.discrete)) {
         if (this.keys.has(key)) return new Float32Array([value]);
       }
@@ -1407,9 +1569,27 @@ const lab = {
     if (paused || !this.visible || !this.swarm) return;
     // A paused lab reads the keys only for a step it takes (CartPole's idle action alternates).
     const stepping = !this.held || this.pending > 0;
-    const action = this.policy === "manual" && stepping ? this.manualAction() : NO_ACTION;
+    const stepMode = this.policy === "manual" && KEYMAP[this.env].stepMode;
+    const action = this.policy === "manual" && stepping && !stepMode ? this.manualAction() : NO_ACTION;
     let done = 0;
-    if (this.resident) {
+    if (stepMode) {
+      const start = performance.now();
+      if (this.held) {
+        while (this.pending > 0 && this.manualQueue.length > 0 && !this.error) {
+          this.guard(() => stepSwarm(this.swarm, "manual", this.manualAction(), 1));
+          this.pending--;
+          done++;
+        }
+        this.pending = 0;
+      } else {
+        // Each queued key or control click is exactly one discrete action. No frame adds idle moves.
+        while (this.manualQueue.length && done < 16 && !this.error && performance.now() - start < REALTIME_BUDGET_MS) {
+          this.guard(() => stepSwarm(this.swarm, "manual", this.manualAction(), 1));
+          done++;
+        }
+      }
+      this.acc = 0;
+    } else if (this.resident) {
       done = this.tickResident(dt, action);
     } else if (this.held) {
       // Paused: only the requested single steps, drawn as they land.
@@ -1508,9 +1688,9 @@ const lab = {
     }
     setText(document.getElementById("lab-rate"), rate);
     if (this.notice && performance.now() > this.noticeUntil) this.notice = null;
-    const message = this.error || this.notice;
+    const message = this.error || this.notice || this.recoveryNotice;
     const status = document.getElementById("lab-status");
-    const spoken = this.error ? `Lab stopped: ${this.error}` : this.notice ? `Not applied: ${this.notice}` : "";
+    const spoken = this.error ? `Lab stopped: ${this.error}` : this.notice ? `Not applied: ${this.notice}` : this.recoveryNotice ? `Environment recovered: ${this.recoveryNotice}` : "";
     if (status.textContent !== spoken) status.textContent = spoken;
     if (message) {
       ctx.fillStyle = "rgba(255,120,120,0.95)";
@@ -1519,6 +1699,7 @@ const lab = {
     }
     mirrorGlow(canvas, document.getElementById("lab-glow"));
     this.renderStats();
+    this.syncStepButton();
   },
 
   // A CubeCL swarm's share of `tick`: start the steps this frame asks for unless a device operation
@@ -1710,7 +1891,7 @@ function drawSpark(canvas, values) {
   const [w, h, ctx] = fitCanvas(canvas);
   ctx.clearRect(0, 0, w, h);
   if (values.length < 2) {
-    ctx.fillStyle = "rgba(160,175,210,0.5)";
+    ctx.fillStyle = "#bec8e6";
     ctx.font = "12px ui-monospace, monospace";
     ctx.fillText("episode returns appear here", 8, h / 2 + 4);
     return;
@@ -1738,7 +1919,7 @@ function drawSpark(canvas, values) {
     else ctx.lineTo(x, y);
   });
   ctx.stroke();
-  ctx.fillStyle = "rgba(160,175,210,0.7)";
+  ctx.fillStyle = "#bec8e6";
   ctx.font = "11px ui-monospace, monospace";
   ctx.fillText(hi.toFixed(0), 6, 12);
   ctx.fillText(lo.toFixed(0), 6, h - 6);
@@ -1824,10 +2005,11 @@ const map = {
   pinned: -1,
   fields: [],
   error: null,
+  recoveryNotice: null,
 
   init() {
     const envSel = document.getElementById("map-env");
-    for (const id of wasm.environmentIds()) {
+    for (const id of FEATURED_ENVIRONMENTS) {
       const opt = document.createElement("option");
       opt.value = id;
       opt.textContent = ENV_INFO[id].title;
@@ -1836,6 +2018,7 @@ const map = {
     envSel.value = this.env;
     envSel.addEventListener("change", () => {
       this.env = envSel.value;
+      this.recoveryNotice = null;
       this.x = null;
       this.y = null;
       // Custom ends belong to the old environment's fields.
@@ -1907,7 +2090,7 @@ const map = {
     // Dragging only relabels the slider; the map rebuilds once it is released.
     const cellsInput = document.getElementById("map-cells");
     cellsInput.min = String(MAP_MIN_CELLS);
-    cellsInput.max = String(MAP_MAX_CELLS);
+    cellsInput.max = String(Math.floor(Math.sqrt(maxLanes(this.env))));
     cellsInput.addEventListener("input", () => this.showCells(Number(cellsInput.value)));
     cellsInput.addEventListener("change", () => {
       this.cells = Number(cellsInput.value);
@@ -2094,15 +2277,20 @@ const map = {
 
   rebuild() {
     if (this.swarm) this.swarm.free();
+    const maxCells = Math.floor(Math.sqrt(maxLanes(this.env)));
+    this.cells = Math.min(this.cells, maxCells);
     this.swarm = new wasm.Swarm(this.env, this.cells * this.cells, 7);
     this.showCells(this.cells);
     const all = JSON.parse(this.swarm.schemaJson());
-    this.fields = all.filter((f) => f.mutability === "dynamic" && f.kind === "f64");
+    this.fields = all.filter((f) => f.mutability === "dynamic" && f.kind === "f64" && [f.default, f.domain_low, f.domain_high, f.range_low, f.range_high].every(Number.isFinite));
     const names = this.fields.map((f) => f.name);
-    const [dx, dy] = ENV_INFO[this.env].map;
-    if (!names.includes(this.x)) this.x = dx;
-    if (!names.includes(this.y) || this.y === this.x) this.y = dy !== this.x ? dy : names.find((n) => n !== this.x);
-    this.scale = [0, 1];
+    this.unavailable = names.length < 2;
+    const defaults = ENV_INFO[this.env].map || [];
+    const validDefaults = defaults.length === 2 && defaults.every((name) => names.includes(name)) && defaults[0] !== defaults[1];
+    if (!names.includes(this.x)) this.x = validDefaults ? defaults[0] : names[0] || null;
+    if (!names.includes(this.y) || this.y === this.x) this.y = validDefaults && defaults[1] !== this.x ? defaults[1] : names.find((n) => n !== this.x) || null;
+    document.getElementById("map-env").value = this.env;
+    this.updatePolicyChoices();
     for (const axis of ["x", "y"]) {
       const sel = document.getElementById(`map-${axis}`);
       sel.innerHTML = "";
@@ -2113,10 +2301,33 @@ const map = {
         opt.title = f.doc || f.name;
         sel.appendChild(opt);
       }
-      sel.value = this[axis];
+      sel.value = this[axis] || "";
     }
-    document.getElementById("map-env").value = this.env;
-    this.updatePolicyChoices();
+    this.setMapAvailability();
+    if (this.unavailable) {
+      this.range = "default";
+      this.limits = {};
+      this.xf = this.yf = null;
+      this.error = null;
+      this.note = null;
+      this.done = false;
+      this.rangeSeg.set(this.range);
+      this.showLimits();
+      this.aspect = this.swarm.aspectRatio();
+      this.hover = -1;
+      this.pinned = -1;
+      this.faces = [];
+      document.getElementById("map-lo").textContent = "–";
+      document.getElementById("map-hi").textContent = "–";
+      document.getElementById("map-progress").textContent = "Unavailable: this environment has fewer than two dynamic finite-range f64 parameters.";
+      document.getElementById("map-status").textContent = "Robustness map unavailable: this environment has fewer than two dynamic finite-range f64 parameters.";
+      document.getElementById("map-readout").textContent = "Robustness map unavailable for this environment.";
+      const [iw, ih, insetCtx] = fitCanvas(document.getElementById("map-inset"));
+      insetCtx.clearRect(0, 0, iw, ih);
+      return;
+    }
+    this.scale = [0, 1];
+    this.setMapAvailability();
     this.xf = this.fields.find((f) => f.name === this.x);
     this.yf = this.fields.find((f) => f.name === this.y);
     this.error = null;
@@ -2185,6 +2396,10 @@ const map = {
 
   // The swept ends of both axes on their sliders, or a dash when the sweep failed.
   showLimits() {
+    if (this.unavailable) {
+      for (const axis of ["x", "y"]) document.getElementById(`map-${axis}-out`).textContent = "unavailable";
+      return;
+    }
     for (const axis of ["x", "y"]) {
       const field = this[`${axis}f`];
       const ends = this[`${axis}b`];
@@ -2211,24 +2426,41 @@ const map = {
   },
 
   showCells(n) {
-    document.getElementById("map-cells").value = String(n);
+    const input = document.getElementById("map-cells");
+    input.max = String(Math.floor(Math.sqrt(maxLanes(this.env))));
+    input.value = String(n);
     document.getElementById("map-cells-out").textContent = `${n} × ${n}`;
   },
 
+  setMapAvailability() {
+    const disabled = Boolean(this.unavailable);
+    for (const id of ["map-x", "map-y", "map-x-lo", "map-x-hi", "map-y-lo", "map-y-hi", "map-cells", "map-watch"]) {
+      document.getElementById(id).disabled = disabled;
+    }
+    for (const group of ["map-range", "map-policy", "map-view"]) {
+      document.querySelectorAll(`#${group} button`).forEach((button) => (button.disabled = disabled));
+    }
+  },
+
   apply(state) {
-    if (isEnv(state.env)) this.env = state.env;
-    if (["default", "custom"].includes(state.range)) this.range = state.range;
+    const recovered = state.env === undefined ? { id: this.env, migrated: false } : recoverEnvironment(state.env);
+    this.env = recovered.id;
+    this.recoveryNotice = recovered.message || null;
+    if (recovered.migrated) this.range = "default";
+    else if (["default", "custom"].includes(state.range)) this.range = state.range;
     const policy = policyFromLink(state.policy);
     this.policyChoice = ["rl", "heuristic", "random"].includes(policy) ? policy : null;
     if (["terrain", "flat"].includes(state.view)) this.setView(state.view);
+    const maxCells = Math.floor(Math.sqrt(maxLanes(this.env)));
     const n = state.cells === undefined ? MAP_LEGACY_CELLS : Number(state.cells);
-    this.cells = Number.isInteger(n) && n >= MAP_MIN_CELLS && n <= MAP_MAX_CELLS ? n : MAP_DEFAULT_CELLS;
-    this.x = state.x || null;
-    this.y = state.y || null;
+    const requestedCells = Number.isInteger(n) && n >= MAP_MIN_CELLS && n <= MAP_MAX_CELLS ? n : MAP_DEFAULT_CELLS;
+    this.cells = Math.min(requestedCells, maxCells);
+    this.x = recovered.migrated ? null : state.x || null;
+    this.y = recovered.migrated ? null : state.y || null;
     // A custom link names both axes' ends; a missing end is NaN, which the sweep refuses, so the
     // map falls back to the default range and says why.
     this.limits = {};
-    if (this.range === "custom") {
+    if (!recovered.migrated && this.range === "custom") {
       const end = (key) => (state[key] === undefined || state[key] === "" ? NaN : Number(state[key]));
       if (this.x) this.limits[this.x] = [end("xlo"), end("xhi")];
       if (this.y) this.limits[this.y] = [end("ylo"), end("yhi")];
@@ -2238,6 +2470,10 @@ const map = {
 
   tick() {
     if (paused || !this.visible || !this.swarm) return;
+    if (this.unavailable) {
+      this.drawUnavailable();
+      return;
+    }
     if (!this.error) {
       // Once every cell is scored, keep refining at a quarter of the budget so the inset stays live.
       const budget = this.done ? MAP_BUDGET_MS / 4 : MAP_BUDGET_MS;
@@ -2263,14 +2499,15 @@ const map = {
     this.rescale(means, episodes);
     this.draw(means, episodes);
     const progress = document.getElementById("map-progress");
-    const note = this.note ? `${this.note} · ` : "";
+    const recovery = this.recoveryNotice ? `${this.recoveryNotice} · ` : "";
+    const note = `${recovery}${this.note ? `${this.note} · ` : ""}`;
     if (this.error) setText(progress, this.error);
     else if (this.done) setText(progress, `${note}every cell scored (${minEpisodes}+ episodes each) · still refining · ${formatCount(this.swarm.totalSteps())} steps simulated`);
     else setText(progress, `${note}simulating · ${filled.toLocaleString("en-US")} of ${episodes.length.toLocaleString("en-US")} cells scored · ${formatCount(this.swarm.totalSteps())} steps simulated`);
     // The progress line changes every frame; screen readers hear only when the map's phase does.
     const phase = this.error
       ? `Map stopped: ${this.error}`
-      : `${this.note ? `${this.note}. ` : ""}${this.done ? "Every cell of the map is scored." : "Simulating the map."}`;
+      : `${this.recoveryNotice ? `Environment recovered: ${this.recoveryNotice}. ` : ""}${this.note ? `${this.note}. ` : ""}${this.done ? "Every cell of the map is scored." : "Simulating the map."}`;
     const status = document.getElementById("map-status");
     if (status.textContent !== phase) status.textContent = phase;
   },
@@ -2340,6 +2577,16 @@ const map = {
     ctx.fillText(formatParam(this.yb[0]), padL - 8, y0 + size);
     ctx.textAlign = "left";
     this.drawInset(focus >= 0 ? focus : this.centre(), means, episodes);
+  },
+
+  drawUnavailable() {
+    const canvas = document.getElementById("map-canvas");
+    const [w, h, ctx] = fitCanvas(canvas);
+    ctx.clearRect(0, 0, w, h);
+    ctx.fillStyle = "rgba(190,200,230,0.85)";
+    ctx.font = "14px ui-monospace, monospace";
+    ctx.textAlign = "center";
+    ctx.fillText("Map unavailable: need two dynamic finite-range f64 parameters", w / 2, h / 2);
   },
 
   // The map as a lit height field: one prism per cell, painted back to front.

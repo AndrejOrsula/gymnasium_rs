@@ -11,13 +11,14 @@ use gymnasium::{
 };
 
 use crate::controller;
+use crate::host_adapter::HostVector;
 use crate::lane::Lane;
 use crate::params::{axis_value, param_value};
 use crate::rng::SplitMix64;
 
-/// Most lanes one swarm may hold (a 128 x 128 map, or the lab's largest swarm); bounds
-/// per-frame work and memory.
+/// Largest per-environment lane ceiling (a 128 x 128 map); Rapier rows use a lower cap.
 pub const MAX_LANES: usize = 16_384;
+const RAPIER_MAX_LANES: usize = 64;
 /// Completed-episode returns retained for the page's statistics.
 const RECENT_RETURNS: usize = 128;
 
@@ -29,6 +30,20 @@ pub const ENVIRONMENTS: &[(&str, &str)] = &[
     ("pendulum", "rs/classic_control/pendulum"),
     ("flappy", "rs/classic_control/flappy"),
     ("pointmass", "rs/classic_control/point_mass"),
+    (
+        "mountaincarcontinuous",
+        "rs/classic_control/mountain_car_continuous",
+    ),
+    ("frozenlake", "rs/toy_text/frozen_lake"),
+    ("cliffwalking", "rs/toy_text/cliff_walking"),
+    ("taxi", "rs/toy_text/taxi"),
+    ("blackjack", "rs/toy_text/blackjack"),
+    ("gridworld", "rs/toy_text/grid_world"),
+    ("cartpoleswingup", "rs/classic_control/cart_pole_swing_up"),
+    ("lander", "rs/physics/lander"),
+    ("landercontinuous", "rs/physics/lander_continuous"),
+    ("reacher", "rs/physics/reacher"),
+    ("pusher", "rs/physics/pusher"),
 ];
 
 /// How a swarm chooses its actions.
@@ -112,6 +127,8 @@ pub struct SweepAxis<'a> {
 enum Simulator {
     /// The host batch: the native environments, stepped on the CPU in this WASM module.
     Host(Box<AnyNativeBatchEnv>),
+    /// Catalog scalar fallback for the four Rapier rows without batch factories.
+    Scalar(HostVector),
     /// The resident (CubeCL) twins on a WebGPU adapter, with a host copy of what the page reads.
     #[cfg(target_arch = "wasm32")]
     Resident(Box<Resident>),
@@ -121,6 +138,7 @@ impl Simulator {
     fn observation(&self, lane: usize) -> Option<&[f32]> {
         match self {
             Self::Host(batch) => batch.lane_observation(lane),
+            Self::Scalar(vector) => vector.observation(lane),
             #[cfg(target_arch = "wasm32")]
             Self::Resident(resident) => resident
                 .observations
@@ -192,7 +210,7 @@ pub struct Swarm {
 }
 
 impl Swarm {
-    /// Build `lanes` environments of `env` on the host batch, seeding lane `i` and its random
+    /// Build `lanes` environments of `env` on the host simulator, seeding lane `i` and its random
     /// actions with `seed + i`, and reset them all. `env` is a short name or canonical ID from
     /// [`ENVIRONMENTS`]; registry aliases are not resolved.
     pub fn new(env: &str, lanes: usize, seed: u64) -> GymnasiumResult<Self> {
@@ -204,19 +222,18 @@ impl Swarm {
         let seeds: Vec<Option<u64>> = (0..lanes)
             .map(|lane| Some(seed.wrapping_add(lane as u64)))
             .collect();
-        let mut batch = catalog.make_batch(
-            NativeVectorEnvConfig::new(descriptor.id().to_owned(), lanes)
-                .with_worker_seeds(seeds)
-                .with_auto_reset_mode(VectorAutoResetMode::SameStep),
-        )?;
-        batch.reset()?;
-        Self::assemble(
-            short_name,
-            &descriptor,
-            Simulator::Host(Box::new(batch)),
-            lanes,
-            seed,
-        )
+        let sim = if uses_scalar_vector(id) {
+            Simulator::Scalar(HostVector::new(&descriptor, seeds)?)
+        } else {
+            let mut batch = catalog.make_batch(
+                NativeVectorEnvConfig::new(descriptor.id().to_owned(), lanes)
+                    .with_worker_seeds(seeds)
+                    .with_auto_reset_mode(VectorAutoResetMode::SameStep),
+            )?;
+            batch.reset()?;
+            Simulator::Host(Box::new(batch))
+        };
+        Self::assemble(short_name, &descriptor, sim, lanes, seed)
     }
 
     fn assemble(
@@ -263,6 +280,7 @@ impl Swarm {
     pub fn simulator(&self) -> &'static str {
         match &self.sim {
             Simulator::Host(_) => "rust",
+            Simulator::Scalar(_) => "rust",
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(resident) => match resident.adapter {
                 crate::device::Adapter::Gpu => "cubecl-gpu",
@@ -276,6 +294,7 @@ impl Swarm {
     pub fn adapter_label(&self) -> &str {
         match &self.sim {
             Simulator::Host(_) => "",
+            Simulator::Scalar(_) => "",
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(resident) => &resident.connection.label,
         }
@@ -334,6 +353,17 @@ impl Swarm {
         }
         self.check_pretrained(policy)?;
         self.fill_actions(policy)?;
+        if matches!(self.domain, ActionDomain::Discrete { .. }) {
+            self.indices.clear();
+            for &value in &self.actions {
+                if !(value.is_finite() && value >= 0.0) {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "discrete action must be a non-negative integer, got {value}"
+                    )));
+                }
+                self.indices.push(value.round() as usize);
+            }
+        }
         // Native builds have only the host simulator.
         #[cfg_attr(
             not(target_arch = "wasm32"),
@@ -341,22 +371,36 @@ impl Swarm {
         )]
         let batch = match &mut self.sim {
             Simulator::Host(batch) => batch,
+            Simulator::Scalar(vector) => {
+                let signals = match self.domain {
+                    ActionDomain::Discrete { .. } => vector.step_discrete(&self.indices)?,
+                    ActionDomain::Box { ref low, .. } => {
+                        vector.step_continuous(&self.actions, low.len())?
+                    }
+                };
+                let width = match self.domain {
+                    ActionDomain::Discrete { .. } => 1,
+                    ActionDomain::Box { ref low, .. } => low.len(),
+                };
+                record(
+                    &mut self.lanes,
+                    &mut self.tally,
+                    &self.actions,
+                    width,
+                    &Signals {
+                        rewards: &signals.rewards,
+                        terminated: &signals.terminated,
+                        truncated: &signals.truncated,
+                        reset: None,
+                    },
+                );
+                return Ok(());
+            }
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(_) => return Err(asynchronous()),
         };
         match self.domain {
             ActionDomain::Discrete { .. } => {
-                // The page hands every action over as `f32`s; only a discrete row needs them
-                // read back as indices.
-                self.indices.clear();
-                for &value in &self.actions {
-                    if !(value.is_finite() && value >= 0.0) {
-                        return Err(GymnasiumError::ValueError(format!(
-                            "discrete action must be a non-negative integer, got {value}"
-                        )));
-                    }
-                    self.indices.push(value.round() as usize);
-                }
                 batch.step_discrete(&self.indices)?;
             }
             ActionDomain::Box { .. } => batch.step_continuous(&self.actions)?,
@@ -396,6 +440,11 @@ impl Swarm {
                     batch.reset_lane(index, Some(lane.seed))?;
                 }
             }
+            Simulator::Scalar(vector) => vector.reset(
+                (0..self.lanes.len())
+                    .map(|index| Some(self.lanes[index].seed))
+                    .collect(),
+            )?,
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(resident) => resident.reset()?,
         }
@@ -438,14 +487,22 @@ impl Swarm {
 
     /// Apply `maps[i]` to lane `i` for every lane, or to none. Keys must be canonical names.
     fn write_lanes(&mut self, maps: &[BTreeMap<String, InfoValue>]) -> GymnasiumResult<()> {
+        let untouched = self.tally.total_steps == 0;
         match &mut self.sim {
             Simulator::Host(batch) => write_host_lanes(batch, maps)?,
+            Simulator::Scalar(vector) => {
+                if untouched {
+                    let seeds = self.lanes.iter().map(|lane| Some(lane.seed)).collect();
+                    vector.rebuild(maps, seeds)?;
+                } else {
+                    vector.write_lanes(maps)?;
+                }
+            }
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(resident) => resident.write_lanes(self.schema, maps)?,
         }
         // Before anything has stepped, the redraw starts from each lane's construction seed, so
         // a reset swarm still replays a new one written the same way.
-        let untouched = self.tally.total_steps == 0;
         match &mut self.sim {
             Simulator::Host(batch) => {
                 for (index, lane) in self.lanes.iter_mut().enumerate() {
@@ -453,6 +510,24 @@ impl Swarm {
                         // Its start was drawn under the old parameters; draw it again under the
                         // new ones.
                         batch.reset_lane(index, untouched.then_some(lane.seed))?;
+                        lane.begin_episode();
+                    } else {
+                        lane.memory.retune();
+                        lane.straddles_write = true;
+                    }
+                }
+            }
+            Simulator::Scalar(vector) => {
+                if !untouched {
+                    let mask = self
+                        .lanes
+                        .iter()
+                        .map(|lane| lane.episode_steps == 0)
+                        .collect();
+                    vector.reset_lanes(mask, vec![None; self.lanes.len()])?;
+                }
+                for lane in &mut self.lanes {
+                    if untouched || lane.episode_steps == 0 {
                         lane.begin_episode();
                     } else {
                         lane.memory.retune();
@@ -502,7 +577,7 @@ impl Swarm {
                         let value = low + (high - low) * rng.unit();
                         (field.name.to_owned(), InfoValue::F64(value))
                     })
-                    .collect()
+                    .collect::<BTreeMap<String, InfoValue>>()
             })
             .collect::<Vec<_>>();
         self.write_lanes(&maps)
@@ -607,6 +682,11 @@ impl Swarm {
                     _ => None,
                 }
             }
+            Simulator::Scalar(vector) => {
+                let params = vector.lane_params(lane)?;
+                let field = self.schema.field(name)?;
+                params.get(self.schema.index_of(field.name)?).copied()
+            }
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(resident) => {
                 Some(resident.params.get(lane)?[self.schema.index_of(name)?])
@@ -623,6 +703,7 @@ impl Swarm {
         }
         match &self.sim {
             Simulator::Host(batch) => batch.lane_scene(lane),
+            Simulator::Scalar(vector) => vector.scene(self.short_name, lane),
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(resident) => {
                 let row = self.sim.observation(lane).unwrap_or_default();
@@ -645,6 +726,7 @@ impl Swarm {
     pub fn render_fps(&self) -> Option<u32> {
         match &self.sim {
             Simulator::Host(batch) => batch.lane_frame_rate(0).ok(),
+            Simulator::Scalar(vector) => vector.render_fps(),
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(resident) => resident.render_fps,
         }
@@ -802,6 +884,7 @@ impl Swarm {
     fn host_batch(&self) -> &AnyNativeBatchEnv {
         match &self.sim {
             Simulator::Host(batch) => batch,
+            Simulator::Scalar(_) => unreachable!("batch-only tests use batch-backed swarms"),
             #[cfg(target_arch = "wasm32")]
             Simulator::Resident(_) => unreachable!("tests build host swarms"),
         }
@@ -810,12 +893,40 @@ impl Swarm {
 
 /// Check the lane budget and resolve `env` to its short name and canonical ID.
 fn admit(env: &str, lanes: usize) -> GymnasiumResult<(&'static str, &'static str)> {
-    if lanes == 0 || lanes > MAX_LANES {
+    if lanes == 0 {
         return Err(GymnasiumError::ValueError(format!(
-            "lane count must be in 1..={MAX_LANES}, got {lanes}"
+            "lane count must be positive, got {lanes}"
         )));
     }
-    resolve(env)
+    let resolved = resolve(env)?;
+    let maximum = max_lanes(env)?;
+    if lanes > maximum {
+        return Err(GymnasiumError::ValueError(format!(
+            "lane count for {} must be in 1..={maximum}, got {lanes}",
+            resolved.1
+        )));
+    }
+    Ok(resolved)
+}
+
+/// Maximum simultaneous lanes admitted for a short name or canonical environment ID.
+pub fn max_lanes(env: &str) -> GymnasiumResult<usize> {
+    let (_, id) = resolve(env)?;
+    Ok(if uses_scalar_vector(id) {
+        RAPIER_MAX_LANES
+    } else {
+        MAX_LANES
+    })
+}
+
+fn uses_scalar_vector(id: &str) -> bool {
+    matches!(
+        id,
+        "rs/physics/lander"
+            | "rs/physics/lander_continuous"
+            | "rs/physics/reacher"
+            | "rs/physics/pusher"
+    )
 }
 
 /// Apply `maps[i]` to lane `i` of a host batch for every lane, or roll the lanes already written
@@ -1067,7 +1178,7 @@ mod resident_path {
         fn resident(&mut self) -> GymnasiumResult<&mut Resident> {
             match &mut self.sim {
                 Simulator::Resident(resident) => Ok(resident),
-                Simulator::Host(_) => Err(GymnasiumError::ValueError(
+                Simulator::Host(_) | Simulator::Scalar(_) => Err(GymnasiumError::ValueError(
                     "the host batch steps synchronously".to_owned(),
                 )),
             }
@@ -1216,6 +1327,8 @@ fn asynchronous() -> GymnasiumError {
 mod tests {
     use super::*;
     use crate::pack_scene;
+    use gymnasium::envs::{ContinuousAction, DiscreteAction, NativeVectorEnvConfig};
+    use gymnasium::{TensorLike, VectorEnv};
 
     #[test]
     fn the_controller_acts_exactly_where_it_claims_to() {
@@ -1314,7 +1427,292 @@ mod tests {
     fn lane_counts_outside_the_budget_are_refused() {
         assert!(Swarm::new("cartpole", 0, 0).is_err());
         assert!(Swarm::new("cartpole", MAX_LANES + 1, 0).is_err());
+        assert!(Swarm::new("lander", RAPIER_MAX_LANES + 1, 0).is_err());
         assert!(Swarm::new("no_such_env", 1, 0).is_err());
+        assert_eq!(max_lanes("pusher").unwrap(), 64);
+        assert_eq!(max_lanes("rs/physics/reacher").unwrap(), 64);
+        assert_eq!(max_lanes("taxi").unwrap(), MAX_LANES);
+    }
+
+    #[test]
+    fn all_rows_accept_valid_manual_steps_and_refuse_invalid_actions_atomically() {
+        for (short, _) in ENVIRONMENTS {
+            let mut swarm = Swarm::new(short, 2, 31).unwrap();
+            let action = if swarm.discrete_actions() > 0 {
+                vec![0.0]
+            } else {
+                swarm
+                    .action_bounds()
+                    .chunks_exact(2)
+                    .map(|bounds| f32::midpoint(bounds[0], bounds[1]))
+                    .collect()
+            };
+            let before = (0..2)
+                .map(|lane| swarm.observation(lane).unwrap().to_vec())
+                .collect::<Vec<_>>();
+            let invalid = if swarm.discrete_actions() > 0 {
+                vec![f32::NAN]
+            } else {
+                let mut invalid = action.clone();
+                invalid[0] = swarm.action_bounds()[1] + 1.0;
+                invalid
+            };
+            assert!(swarm.step(&Policy::Manual(invalid)).is_err(), "{short}");
+            assert_eq!(swarm.total_steps(), 0, "{short}");
+            for (lane, before) in before.iter().enumerate() {
+                assert_eq!(swarm.observation(lane).unwrap(), before, "{short}");
+            }
+            swarm
+                .step(&Policy::Manual(action))
+                .unwrap_or_else(|error| panic!("{short} rejected a valid manual action: {error}"));
+            assert_eq!(swarm.total_steps(), 2, "{short}");
+            assert!(swarm.last_transition(0).is_some(), "{short}");
+            assert!(swarm.last_transition(1).is_some(), "{short}");
+            assert!(swarm.scene(0).is_ok(), "{short}");
+            swarm.reset().unwrap();
+            assert_eq!(swarm.total_steps(), 0, "{short}");
+            assert!(swarm.last_transition(0).is_none(), "{short}");
+        }
+    }
+
+    #[test]
+    fn default_randomization_works_for_every_row_at_ui_lane_counts() {
+        for (short, _) in ENVIRONMENTS {
+            for lanes in [1, 7] {
+                for (spread, roll) in [(0.5, 3), (1.0, 29)] {
+                    let mut swarm = Swarm::new(short, lanes, 41).unwrap();
+                    swarm.randomize(spread, roll).unwrap_or_else(|error| {
+                        panic!("{short} randomize spread={spread}, lanes={lanes}: {error}")
+                    });
+                    assert_eq!(swarm.lanes(), lanes, "{short}");
+                    for lane in 0..lanes {
+                        assert!(swarm.observation(lane).is_some(), "{short} lane {lane}");
+                    }
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn rapier_lane_ceiling_is_admitted_without_a_throughput_claim() {
+        let swarm = Swarm::new("lander", RAPIER_MAX_LANES, 101).unwrap();
+        assert_eq!(swarm.lanes(), RAPIER_MAX_LANES);
+        assert!(swarm.observation(RAPIER_MAX_LANES - 1).is_some());
+    }
+
+    #[test]
+    fn rapier_scalar_fallback_matches_catalog_same_step_traces_and_truncates() {
+        let catalog = NativeEnvCatalog::new().unwrap();
+        let lanes = 2;
+        let seeds = (0..lanes)
+            .map(|lane| Some(73 + lane as u64))
+            .collect::<Vec<_>>();
+        let mut direct = catalog
+            .make_continuous_vector(
+                NativeVectorEnvConfig::new("rs/physics/reacher", lanes)
+                    .with_worker_seeds(seeds.clone())
+                    .with_auto_reset_mode(VectorAutoResetMode::SameStep),
+            )
+            .unwrap();
+        let initial = direct.reset(gymnasium::VectorResetOptions::new()).unwrap();
+        let mut swarm = Swarm::new("reacher", lanes, 73).unwrap();
+        assert_eq!(
+            initial.observations.to_vec().unwrap(),
+            (0..lanes)
+                .flat_map(|lane| swarm.observation(lane).unwrap().iter().copied())
+                .collect::<Vec<_>>()
+        );
+
+        let actions = vec![0.0; lanes * 2];
+        let mut saw_same_step_reset = false;
+        let mut saw_registered_truncation = false;
+        for _ in 0..205 {
+            let input = ContinuousAction::from_shape_vec(&[lanes, 2][..], actions.clone()).unwrap();
+            let output = direct.step(input).unwrap();
+            swarm.step(&Policy::Manual(vec![0.0, 0.0])).unwrap();
+            let observed = output.observations.to_vec().unwrap();
+            for lane in 0..lanes {
+                let transition = swarm.last_transition(lane).unwrap();
+                assert_eq!(transition.reward, output.rewards[lane]);
+                assert_eq!(transition.terminated, output.terminations[lane]);
+                assert_eq!(transition.truncated, output.truncations[lane]);
+                let start = lane * 14;
+                assert_eq!(
+                    swarm.observation(lane).unwrap(),
+                    &observed[start..start + 14]
+                );
+                if output.final_observation_mask[lane] {
+                    saw_same_step_reset = true;
+                    assert!(transition.terminated || transition.truncated);
+                    saw_registered_truncation |= transition.truncated;
+                    let terminal = output
+                        .final_observations
+                        .as_ref()
+                        .unwrap()
+                        .to_vec()
+                        .unwrap();
+                    assert_ne!(&observed[start..start + 14], &terminal[start..start + 14]);
+                }
+            }
+        }
+        assert!(
+            saw_same_step_reset,
+            "registered Reacher limit did not truncate"
+        );
+        assert!(saw_registered_truncation, "Reacher did not truncate");
+
+        let mut pusher = Swarm::new("pusher", 1, 5).unwrap();
+        let mut pusher_truncated = false;
+        for _ in 0..900 {
+            pusher.step(&Policy::Manual(vec![0.0, 0.0])).unwrap();
+            if pusher.last_transition(0).is_some_and(|step| step.truncated) {
+                pusher_truncated = true;
+                break;
+            }
+        }
+        assert!(pusher_truncated);
+    }
+
+    #[test]
+    fn rapier_discrete_scalar_fallback_retains_terminal_signal_and_same_step_reset() {
+        let catalog = NativeEnvCatalog::new().unwrap();
+        let mut direct = catalog
+            .make_discrete_vector(
+                NativeVectorEnvConfig::new("rs/physics/lander", 1)
+                    .with_worker_seeds(vec![Some(31)])
+                    .with_auto_reset_mode(VectorAutoResetMode::SameStep),
+            )
+            .unwrap();
+        direct.reset(gymnasium::VectorResetOptions::new()).unwrap();
+        let mut swarm = Swarm::new("lander", 1, 31).unwrap();
+        let mut saw_terminal_reset = false;
+        for _ in 0..100 {
+            let input = DiscreteAction::from_shape_vec(&[1, 1][..], vec![0]).unwrap();
+            let output = direct.step(input).unwrap();
+            swarm.step(&Policy::Manual(vec![0.0])).unwrap();
+            let transition = swarm.last_transition(0).unwrap();
+            assert_eq!(transition.reward, output.rewards[0]);
+            assert_eq!(transition.terminated, output.terminations[0]);
+            assert_eq!(transition.truncated, output.truncations[0]);
+            assert_eq!(
+                swarm.observation(0).unwrap(),
+                output.observations.to_vec().unwrap().as_slice()
+            );
+            if output.final_observation_mask[0] {
+                assert!(transition.terminated);
+                assert!(!transition.truncated, "Lander terminated at its limit");
+                let terminal = output
+                    .final_observations
+                    .as_ref()
+                    .unwrap()
+                    .to_vec()
+                    .unwrap();
+                assert_ne!(swarm.observation(0).unwrap(), &terminal);
+                saw_terminal_reset = true;
+                break;
+            }
+        }
+        assert!(saw_terminal_reset, "zero-control Lander did not terminate");
+    }
+
+    #[test]
+    fn rapier_fallback_reseeds_after_parameter_writes_and_refused_writes_are_atomic() {
+        for short in ["lander", "landercontinuous", "reacher", "pusher"] {
+            let mut swarm = Swarm::new(short, 2, 19).unwrap();
+            let field = swarm.schema().searchable_fields().next().unwrap();
+            let value = f64::midpoint(field.default_range.0, field.default_range.1);
+            swarm.set_param(field.name, value).unwrap();
+            let written_observations = (0..2)
+                .map(|lane| swarm.observation(lane).unwrap().to_vec())
+                .collect::<Vec<_>>();
+            let params_before = (0..2)
+                .map(|lane| swarm.param(lane, field.name).unwrap())
+                .collect::<Vec<_>>();
+            assert!(swarm.set_param(field.name, f64::NAN).is_err(), "{short}");
+            assert_eq!(swarm.total_steps(), 0, "{short}");
+            for (lane, previous) in params_before.iter().enumerate() {
+                assert_eq!(swarm.param(lane, field.name).unwrap(), *previous);
+            }
+
+            let mut replay = Swarm::new(short, 2, 19).unwrap();
+            replay.set_param(field.name, value).unwrap();
+            assert_eq!(
+                (0..2)
+                    .map(|lane| replay.observation(lane).unwrap().to_vec())
+                    .collect::<Vec<_>>(),
+                written_observations,
+                "{short} reset after parameter write"
+            );
+
+            swarm.step(&Policy::Random).unwrap();
+            replay.step(&Policy::Random).unwrap();
+            for lane in 0..2 {
+                assert_eq!(
+                    swarm.last_transition(lane),
+                    replay.last_transition(lane),
+                    "{short}"
+                );
+                assert_eq!(swarm.observation(lane), replay.observation(lane), "{short}");
+            }
+        }
+    }
+
+    #[test]
+    fn rapier_fresh_rebuild_preserves_sequential_and_randomized_parameters() {
+        for short in ["lander", "landercontinuous", "reacher", "pusher"] {
+            let mut swarm = Swarm::new(short, 3, 53).unwrap();
+            let fields: Vec<_> = swarm.schema().searchable_fields().collect();
+            assert!(fields.len() >= 2, "{short}");
+            let first = fields[0];
+            let second = fields[1];
+            let first_value = f64::midpoint(first.default_range.0, first.default_range.1);
+            let second_value = f64::midpoint(second.default_range.0, second.default_range.1);
+            swarm.set_param(first.name, first_value).unwrap();
+            swarm.set_param(second.name, second_value).unwrap();
+            for lane in 0..swarm.lanes() {
+                assert_eq!(swarm.param(lane, first.name), Some(first_value), "{short}");
+                assert_eq!(
+                    swarm.param(lane, second.name),
+                    Some(second_value),
+                    "{short}"
+                );
+            }
+
+            swarm.randomize(0.7, 91).unwrap();
+            let overridden = fields[0];
+            let kept: Vec<Vec<f64>> = (0..swarm.lanes())
+                .map(|lane| {
+                    fields
+                        .iter()
+                        .map(|field| swarm.param(lane, field.name).unwrap())
+                        .collect()
+                })
+                .collect();
+            swarm
+                .set_param(overridden.name, overridden.default)
+                .unwrap();
+            for (lane, lane_kept) in kept.iter().enumerate() {
+                for (index, field) in fields.iter().enumerate() {
+                    let expected = if field.name == overridden.name {
+                        overridden.default
+                    } else {
+                        lane_kept[index]
+                    };
+                    assert_eq!(swarm.param(lane, field.name), Some(expected), "{short}");
+                }
+            }
+
+            swarm.reset().unwrap();
+            let mut replay = Swarm::new(short, 3, 53).unwrap();
+            replay.randomize(0.7, 91).unwrap();
+            replay
+                .set_param(overridden.name, overridden.default)
+                .unwrap();
+            replay.reset().unwrap();
+            for lane in 0..swarm.lanes() {
+                assert_eq!(swarm.observation(lane), replay.observation(lane), "{short}");
+            }
+        }
     }
 
     #[test]

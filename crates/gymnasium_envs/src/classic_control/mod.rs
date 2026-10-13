@@ -12,7 +12,8 @@ pub mod cart_pole;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod cart_pole_cubecl;
 pub mod cart_pole_params;
-mod contract;
+pub mod cart_pole_swing_up;
+pub(crate) mod contract;
 pub mod flappy;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod flappy_cubecl;
@@ -98,6 +99,10 @@ pub use acrobot::{
 pub use cart_pole::{
     CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
     register as register_cart_pole,
+};
+pub use cart_pole_swing_up::{
+    CART_POLE_SWING_UP_ID, CartPoleSwingUpConfig, CartPoleSwingUpEnv, CartPoleSwingUpParams,
+    CartPoleSwingUpState,
 };
 pub use flappy::{
     FLAPPY_MAX_EPISODE_STEPS, FlappyConfig, FlappyEnv, FlappyState, register as register_flappy,

@@ -6,10 +6,14 @@ pub mod catalog;
 pub mod classic_control;
 #[cfg(feature = "ndarray")]
 mod cleanup;
+#[cfg(feature = "rapier")]
+pub mod physics;
 #[cfg(feature = "ndarray")]
 pub mod preview;
 #[cfg(all(feature = "ndarray", feature = "dataset"))]
 pub mod rollout;
+#[cfg(feature = "ndarray")]
+pub mod toy_text;
 
 #[cfg(feature = "ndarray")]
 pub use catalog::{
@@ -30,6 +34,11 @@ pub use classic_control::cart_pole_cubecl::{DeviceStep, ResidentCartPole, Reside
 #[allow(deprecated)]
 pub use classic_control::cart_pole_cubecl::{
     WgpuCartPoleVectorEnv, WgpuHostCartPoleVectorEnv, WgpuResidentCartPole,
+};
+#[cfg(feature = "ndarray")]
+pub use classic_control::cart_pole_swing_up::{
+    CART_POLE_SWING_UP_ID, CartPoleSwingUpConfig, CartPoleSwingUpEnv, CartPoleSwingUpParams,
+    CartPoleSwingUpState,
 };
 #[cfg(feature = "ndarray")]
 pub use classic_control::{
@@ -71,6 +80,12 @@ pub use classic_control::{
     WgpuResidentAcrobot, WgpuResidentFlappy, WgpuResidentMountainCar,
     WgpuResidentMountainCarContinuous, WgpuResidentPendulum, WgpuResidentPointMass,
 };
+#[cfg(feature = "rapier")]
+pub use physics::{
+    LANDER_CONTINUOUS_ID, LANDER_ID, LanderConfig, LanderContinuousConfig, LanderContinuousEnv,
+    LanderEnv, LanderParams, LanderState, PUSHER_ID, PusherConfig, PusherEnv, PusherParams,
+    PusherState, REACHER_ID, ReacherConfig, ReacherEnv, ReacherParams, ReacherState,
+};
 #[cfg(feature = "ndarray")]
 pub use preview::{NativeTextFrame, NativeTextPreview, NativeTextPreviewConfig};
 #[cfg(all(feature = "ndarray", feature = "dataset"))]
@@ -78,6 +93,14 @@ pub use rollout::{
     NativeRecordedRollout, NativeRecordedStep, NativeRecordedVectorRollout,
     NativeRecordedVectorStep, NativeRolloutChunking, NativeRolloutConfig, NativeRolloutRecorder,
     NativeStreamedRolloutReport, NativeVectorRolloutConfig,
+};
+#[cfg(feature = "ndarray")]
+pub use toy_text::{
+    BLACKJACK_ID, BlackjackConfig, BlackjackEnv, BlackjackParams, BlackjackState, CLIFF_WALKING_ID,
+    CliffWalkingConfig, CliffWalkingEnv, CliffWalkingParams, CliffWalkingState, FROZEN_LAKE_ID,
+    FrozenLakeConfig, FrozenLakeEnv, FrozenLakeParams, FrozenLakeState, GRID_WORLD_ID,
+    GridWorldConfig, GridWorldEnv, GridWorldParams, GridWorldState, TAXI_ID, TaxiConfig, TaxiEnv,
+    TaxiParams, TaxiState,
 };
 
 #[cfg(feature = "ndarray")]

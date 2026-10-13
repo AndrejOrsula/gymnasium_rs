@@ -1,0 +1,64 @@
+//! CLI smoke coverage for the newly registered native environment families.
+
+#[cfg(feature = "envs")]
+use crate::{gymnasium, stderr, stdout};
+
+#[test]
+#[cfg(feature = "envs")]
+fn toy_text_and_swing_up_are_listed_discoverable_and_runnable() {
+    let ids = [
+        "rs/toy_text/frozen_lake",
+        "rs/toy_text/cliff_walking",
+        "rs/toy_text/taxi",
+        "rs/toy_text/blackjack",
+        "rs/toy_text/grid_world",
+        "rs/classic_control/cart_pole_swing_up",
+    ];
+    smoke_new_envs(&ids);
+}
+
+#[test]
+#[cfg(feature = "rapier")]
+fn rapier_envs_are_listed_discoverable_and_runnable() {
+    let ids = [
+        "rs/physics/lander",
+        "rs/physics/lander_continuous",
+        "rs/physics/reacher",
+        "rs/physics/pusher",
+    ];
+    smoke_new_envs(&ids);
+}
+
+#[cfg(any(feature = "envs", feature = "rapier"))]
+fn smoke_new_envs(ids: &[&str]) {
+    let listed = gymnasium(&["list"]);
+    assert!(listed.status.success(), "stderr: {}", stderr(&listed));
+    let listed = stdout(&listed);
+
+    for id in ids {
+        assert!(
+            listed.lines().any(|line| line == *id),
+            "{id} missing from list: {listed}"
+        );
+
+        let params = gymnasium(&["params", id, "--all"]);
+        assert!(
+            params.status.success(),
+            "{id} params stderr: {}",
+            stderr(&params)
+        );
+
+        let rollout = gymnasium(&["rollout", id, "--steps", "1", "--seed", "17"]);
+        assert!(
+            rollout.status.success(),
+            "{id} rollout stderr: {}",
+            stderr(&rollout)
+        );
+        let rollout = stdout(&rollout);
+        assert!(
+            rollout.contains(&format!("env_id: {id}")),
+            "{id}: {rollout}"
+        );
+        assert!(rollout.contains("step=1"), "{id}: {rollout}");
+    }
+}

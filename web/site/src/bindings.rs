@@ -27,6 +27,14 @@ pub fn environment_ids() -> Vec<String> {
         .collect()
 }
 
+/// Maximum lane count accepted by [`WebSwarm::new`] for `env`.
+#[wasm_bindgen(js_name = maxLanes)]
+pub fn max_lanes(env: &str) -> Result<u32, JsError> {
+    crate::max_lanes(env)
+        .map(|lanes| lanes as u32)
+        .map_err(|error| js_error(&error))
+}
+
 /// The shipped policy metadata for `env`, as JSON, or `None` when no policy ships for it.
 #[wasm_bindgen(js_name = pretrainedInfo)]
 pub fn pretrained_info(env: &str) -> Option<String> {

@@ -45,7 +45,7 @@ repos:
     rev: v2.2.6
     hooks:
       - id: codespell
-        args: ["--ignore-words-list", "crate,ratatui,ot,ser,bu,ths,implementors"]
+        args: ["--ignore-words-list", "crate,ratatui,ot,ser,bu,ths,implementors,reacher"]
         exclude: (Cargo\.lock|\.snap$)
 
   - repo: https://github.com/hadolint/hadolint

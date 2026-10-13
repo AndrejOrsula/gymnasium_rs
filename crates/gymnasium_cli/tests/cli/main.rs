@@ -27,6 +27,7 @@ use std::{
 mod dataset_inspect;
 mod help;
 mod native;
+mod new_envs;
 mod params;
 mod python;
 mod record;
@@ -258,6 +259,7 @@ fn enabled_cli_features() -> Vec<String> {
         ("default", cfg!(feature = "default")),
         ("envs", cfg!(feature = "envs")),
         ("python", cfg!(feature = "python")),
+        ("rapier", cfg!(feature = "rapier")),
         ("ratatui", cfg!(feature = "ratatui")),
     ]
     .into_iter()
@@ -428,6 +430,7 @@ fn cli_subprocesses_do_not_spawn_shared_cargo_binary_path() {
     );
     for source in [
         include_str!("main.rs"),
+        include_str!("new_envs.rs"),
         include_str!("tracing.rs"),
         include_str!("view_pty.rs"),
     ] {

@@ -62,20 +62,78 @@ Gymnasium owns the time limit. The package exports `make`, `make_vec`,
 environments), `RustEnv`/`RustVectorEnv` (Gymnasium-compatible wrappers) and the
 low-level `NativeEnv`/`NativeVectorEnv`.
 
-The host catalog contains CartPole, MountainCar, Acrobot, Pendulum,
-MountainCarContinuous, PointMass and Flappy. Discrete and continuous families have
-typed scalar/vector factories; PointMass has two-dimensional actions with
-independent bounds, and Flappy observes one `[1, 16, 16]` pixel frame. Upstream
-Gymnasium registration is scalar-only; native vectors use
-`gymnasium_rs.make_vec`. Default native resets return empty info. Python
-`render_mode="scene"` returns aspect_ratio and typed primitive dictionaries;
-`render_mode="rgb_array"` returns a `(height, width, 3)` uint8 array of that
-scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
+The native catalog includes the original CartPole, MountainCar, Acrobot,
+Pendulum, MountainCarContinuous, PointMass and Flappy tasks, plus the following
+native tasks. Shapes below are exact; `Discrete(n)` actions are one-element
+integer tensors and `Box(shape)` values are `f32` tensors.
+
+Rust consumers matching `NativeEnvKind` exhaustively must handle the new
+discrete variants. `NativeEnvDescriptor` supports discovery across both action
+families.
+
+| ID | Action | Observation | Time limit |
+| --- | --- | --- | ---: |
+| `rs/toy_text/frozen_lake` | `Discrete(4)`: left, down, right, up | `Box([16])`, row-major one-hot tile | 100 |
+| `rs/toy_text/cliff_walking` | `Discrete(4)`: up, right, down, left | `Box([1])`, row-major tile index | 200 |
+| `rs/toy_text/taxi` | `Discrete(6)`: south, north, east, west, pickup, drop-off | `Box([4])`, row, column, passenger location (`4` = aboard), destination | 200 |
+| `rs/toy_text/blackjack` | `Discrete(2)`: stick, hit | `Box([3])`, player sum, dealer upcard, usable ace | 100 |
+| `rs/toy_text/grid_world` | `Discrete(4)`: up, right, down, left | `Box([5, 5, 5])`, wall, hazard, goal, start, agent planes | 100 |
+| `rs/classic_control/cart_pole_swing_up` | `Box([1])`, `[-1, 1]` | `Box([5])`, `[x, ẋ, cos θ, sin θ, θ̇]` | 500 |
+| `rs/physics/lander`¹ | `Discrete(4)`: no-op, left torque, main throttle, right torque | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
+| `rs/physics/lander_continuous`¹ | `Box([2])`, `[throttle, torque]` in `[0, 1] × [-1, 1]` | `Box([9])`, `[x, height, vx, vy, sin angle, cos angle, angular velocity, left contact, right contact]` | 600 |
+| `rs/physics/reacher`¹ | `Box([2])`, `[shoulder, elbow]` in `[-1, 1]²` | `Box([14])`, `[link1 x, y, angle, vx, vy, omega, link2 x, y, angle, vx, vy, omega, target x, y]` | 200 |
+| `rs/physics/pusher`¹ | `Box([2])`, `[x force, y force]` in `[-1, 1]²` | `Box([10])`, `[pusher x, y, vx, vy, puck x, y, vx, vy, target x, y]` | 300 |
+
+¹ Rapier tasks require the optional `rapier` feature. The native toy tasks use
+Rust `StdRng`: seeding makes runs reproducible within this implementation, but
+does not promise Gymnasium seeded-draw or trajectory parity. Toy observations
+are native `f32` Box encodings, even where upstream Gymnasium uses discrete or
+structured spaces. The physics tasks use custom Rapier 2D dynamics with f64
+solver state and f32 observations; they do not claim Box2D or MuJoCo numerical
+or trajectory parity.
+
+Lander and LanderContinuous classify a new foot contact as an impact crash when
+downward center-of-mass speed exceeds 2.0 m/s at the start of that physics
+substep. The boundary is inclusive: 2.0 m/s remains admissible. Each foot and
+recontact is assessed; solver deceleration cannot turn a hard impact into a
+success. Success still requires both feet fully on the pad, an upright hull,
+and low settled linear and angular speeds.
+
+Discrete and continuous families have typed scalar/vector factories; PointMass
+has two-dimensional actions with independent bounds, and Flappy observes one
+`[1, 16, 16]` pixel frame. Upstream Gymnasium registration is scalar-only;
+native vectors use `gymnasium_rs.make_vec`. Default native resets return empty
+info. Python `render_mode="scene"` returns aspect_ratio and typed primitive
+dictionaries; `render_mode="rgb_array"` returns a `(height, width, 3)` uint8
+array of that scene (CartPole 600x400, Pendulum 500x500, as in Gymnasium).
+
+The `rapier` feature is forwarded by the Rust facade, CLI and Python package.
+For a Rust facade dependency, enable `features = ["envs", "rapier"]`; for CLI
+use, for example:
+
+```bash
+cargo run --locked -p gymnasium_cli --features rapier -- params rs/physics/lander
+cargo run --locked -p gymnasium_cli --features rapier,dataset -- record rs/physics/reacher reacher.jsonl --steps 200 --seed 42
+```
+
+To build the Python extension from this checkout with the optional tasks:
+
+```bash
+maturin develop --features python,envs,rapier,pyo3/extension-module
+```
+
+```python
+env = gymnasium_rs.make("rs/physics/lander")
+observation, info = env.reset(seed=42)
+observation, reward, terminated, truncated, info = env.step(0)
+env.close()
+```
 
 | Feature | Scope |
 | --- | --- |
 | ndarray | Facade default CPU tensor storage |
 | envs | Native environments |
+| rapier | Optional Rapier physics environments; implies envs |
 | python | Object-backed PyO3 interop without the Rust NumPy feature |
 | numpy | NumPy array tensors; implies python |
 | dataset | Scalar/vector trajectory recording and JSONL |
@@ -98,6 +156,8 @@ observation array per completed lane, with its numeric dtype.
 Each environment publishes an ordered parameter schema (`gymnasium params`).
 Dynamic writes preserve spaces, shapes, EnvSpec and render_fps; Static values are
 construction-only, and resident environments keep them at defaults.
+Catalog capability FPS describes the default configuration; the constructed
+environment's `render_fps()` reflects its construction-time `dt` value.
 
 ```python
 env = gymnasium_rs.make("rs/classic_control/pendulum", gravity=5.0)
@@ -147,10 +207,13 @@ cargo run --locked -p gymnasium_cli --features ratatui -- view rs/classic_contro
 
 ## Batch and resident environments
 
-`NativeEnvCatalog::make_batch` returns host batch environments that step every
-lane in one call and match catalog vector workers bit for bit. Every host-catalog
-environment also has a resident form that keeps state on the device and runs the
-same kernels on WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native only).
+`NativeEnvCatalog::make_batch` returns optimized host batches for the original
+seven catalog environments and the six new toy/analytical tasks. They step every
+lane in one call and match their catalog vector workers bit for bit. The four
+optional Rapier physics environments support scalar and synchronous-vector host
+execution, but have no optimized batch or device-resident implementation. The
+original seven environments retain their resident implementations, which keep
+state on WGPU (`cubecl-wgpu`) or CubeCL CPU (`cubecl-cpu`, native only).
 CubeCL CPU fetches an LLVM bundle at build time; its MLIR bindings cover Linux
 x86_64/aarch64, macOS arm64 and Windows x86_64, not Intel macOS. Binaries linked
 by mold 1.0.3 crash in its JIT, so set e.g.
@@ -201,8 +264,9 @@ Rust/dataset/PTY evidence is Linux-only.
 
 ## Known limits
 
-- Box2D, MuJoCo, toy_text and Atari are reachable only through the Python adapter,
-  which needs Box observations (wrap toy_text's discrete ones in Python first).
+- Atari and upstream Box2D/MuJoCo environments are reachable only through the
+  Python adapter. Native toy tasks use the Box encodings listed above and do not
+  reproduce upstream Gymnasium observation or seeded-trajectory contracts.
 - Vector environments are synchronous; `make` applies only TimeLimit (no
   OrderEnforcing or PassiveEnvChecker).
 - Rust Discrete spaces have shape `[1]`; Text is ASCII alphanumeric with
@@ -217,8 +281,13 @@ Rust/dataset/PTY evidence is Linux-only.
   semi-implicit Euler, Acrobot torque noise or `nips` mode; PointMass has no
   terminal goal; MountainCar goal/reset bounds keep the default track; Pendulum
   reset velocity bounds stay narrower than configurable max speed.
-- Catalog scalar and host-batch continuous actions clip finite out-of-bounds
-  values and charge raw-action cost; SyncVectorEnv and resident admission are strict.
+- Native scalar and optimized host-batch continuous actions clip finite
+  out-of-bounds values; `SyncVectorEnv` and resident admission are strict.
+  Among the original continuous tasks, MountainCarContinuous and PointMass
+  charge costs from raw admitted actions; Pendulum uses its clipped torque.
+  CartPoleSwingUp, Reacher and Pusher use clipped controls for effort costs, and
+  LanderContinuous uses clipped throttle and torque for effort costs; its
+  `fuel_used` info field accumulates main-engine impulse only.
 - Ragged Text batches and heterogeneous Tuple/Dict tensors are unsupported;
   `record --num-envs` has no upper cap.
 - The TUI runner does not restore raw mode after SIGTERM/SIGHUP; debug stderr

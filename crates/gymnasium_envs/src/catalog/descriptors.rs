@@ -68,7 +68,7 @@ impl NativeBoxBounds {
 ///
 /// Unlike a live [`gymnasium_core::Space`], this value is available during
 /// discovery, before construction. Shapes are exact fixed tensor shapes for
-/// all seven catalog environments. Box bounds use inclusive membership, matching
+/// every catalog environment. Box bounds use inclusive membership, matching
 /// [`gymnasium_core::space::BoxSpace`].
 #[derive(Clone, Copy, Debug, PartialEq)]
 #[non_exhaustive]
@@ -222,7 +222,10 @@ impl NativeEnvCapabilities {
         self.render_modes
     }
 
-    /// Natural playback rate, when the environment declares one.
+    /// Natural playback rate of the registration's default configuration.
+    ///
+    /// Construction-time parameter overrides can change the cadence. Query the
+    /// constructed environment's `render_fps` for its playback rate.
     #[must_use]
     pub const fn render_fps(self) -> Option<u32> {
         self.render_fps
@@ -461,6 +464,20 @@ impl NativeEnvCatalog {
             .into_iter()
             .filter(|id| action_kind_for_id(id) == Some(NativeActionKind::Continuous))
             .collect()
+    }
+
+    /// Whether this host row has the optimized `LaneDynamics` batch adapter.
+    ///
+    /// Scalar and sync-vector construction remain available when this is false.
+    pub fn supports_batch(&self, id_or_alias: &str) -> GymnasiumResult<bool> {
+        let spec = self.spec(id_or_alias)?;
+        let registration = registration_for_id(spec.id()).ok_or_else(|| {
+            GymnasiumError::RegistrationError(format!(
+                "Native environment '{}' has no typed catalog adapter",
+                spec.id()
+            ))
+        })?;
+        Ok(registration.supports_batch())
     }
 
     pub fn aliases(&self) -> Vec<(&str, &str)> {

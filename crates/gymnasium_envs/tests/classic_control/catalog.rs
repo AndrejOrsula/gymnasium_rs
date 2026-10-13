@@ -132,15 +132,23 @@ fn native_catalog_resolves_aliases_and_builds_type_erased_scalar_envs() {
     let catalog = NativeEnvCatalog::new().unwrap();
 
     let native_kinds = NativeEnvKind::all().collect::<Vec<_>>();
-    assert_eq!(
-        native_kinds,
-        vec![
-            NativeEnvKind::CartPole,
-            NativeEnvKind::MountainCar,
-            NativeEnvKind::Acrobot,
-            NativeEnvKind::Flappy,
-        ],
-    );
+    let expected_native_kinds = vec![
+        NativeEnvKind::CartPole,
+        NativeEnvKind::MountainCar,
+        NativeEnvKind::Acrobot,
+        NativeEnvKind::Flappy,
+        NativeEnvKind::FrozenLake,
+        NativeEnvKind::CliffWalking,
+        NativeEnvKind::Taxi,
+        NativeEnvKind::Blackjack,
+        NativeEnvKind::GridWorld,
+    ];
+    #[cfg(feature = "rapier")]
+    let expected_native_kinds = expected_native_kinds
+        .into_iter()
+        .chain([NativeEnvKind::Lander])
+        .collect::<Vec<_>>();
+    assert_eq!(native_kinds, expected_native_kinds,);
     for kind in native_kinds {
         assert_eq!(catalog.kind(kind.id()).unwrap(), kind);
     }

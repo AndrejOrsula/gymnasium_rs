@@ -15,6 +15,9 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
     if cfg!(feature = "envs") {
         build_features.push_str(",envs");
     }
+    if cfg!(feature = "rapier") {
+        build_features.push_str(",rapier");
+    }
     if cfg!(feature = "numpy") {
         build_features.push_str(",numpy");
     }
@@ -61,6 +64,20 @@ fn test_pytest() -> Result<(), Box<dyn std::error::Error>> {
     if let Some(existing) = std::env::var_os("PYTHONPATH") {
         pythonpath.push(if cfg!(windows) { ";" } else { ":" });
         pythonpath.push(existing);
+    }
+
+    if cfg!(feature = "rapier") {
+        let preflight = std::process::Command::new(&python)
+            .arg("-c")
+            .arg(
+                "import gymnasium_rs; required = {'rs/physics/lander', 'rs/physics/lander_continuous', 'rs/physics/reacher', 'rs/physics/pusher'}; available = set(gymnasium_rs.available_env_ids()); missing = required - available; print(f'Rapier capability preflight: available={sorted(required & available)}, missing={sorted(missing)}'); assert not missing, f'Rapier was requested but the extension is missing physics environments: {sorted(missing)}'",
+            )
+            .current_dir(workspace_dir)
+            .env("PYTHONPATH", &pythonpath)
+            .output()?;
+        println!("{}", std::str::from_utf8(&preflight.stdout)?);
+        eprintln!("{}", std::str::from_utf8(&preflight.stderr)?);
+        assert!(preflight.status.success());
     }
 
     let output = std::process::Command::new(&python)

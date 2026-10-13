@@ -5,7 +5,7 @@
 //! A host batch claims that lane `i` follows worker `i` of the catalog's sync vector bit for bit
 //! (same seeds, parameters, episode limit and autoreset mode), and that each lane steps, clips,
 //! renders and accepts parameter writes exactly as the scalar environment does. These tests hold
-//! the batch to both oracles for every host row and every autoreset mode, and pin its
+//! the batch to both oracles for every batch-capable host row and every autoreset mode, and pin its
 //! all-or-nothing failure contract.
 
 use std::collections::BTreeMap;
@@ -17,7 +17,7 @@ use gymnasium_core::{
 use gymnasium_envs::catalog::NativeFamilyAction;
 use gymnasium_envs::{
     AnyNativeBatchEnv, NativeActionKind, NativeBoxBounds, NativeEnvCatalog, NativeEnvConfig,
-    NativeVectorEnvConfig, Observation,
+    NativeVectorEnvConfig, Observation, scene_from_obs,
 };
 
 const MODES: [VectorAutoResetMode; 3] = [
@@ -36,10 +36,16 @@ fn catalog() -> NativeEnvCatalog {
 }
 
 fn host_ids() -> Vec<(String, NativeActionKind)> {
-    catalog()
+    let catalog = catalog();
+    catalog
         .host_descriptors()
         .expect("every host id resolves")
         .iter()
+        .filter(|descriptor| {
+            catalog
+                .supports_batch(descriptor.id())
+                .expect("host row capability resolves")
+        })
         .map(|descriptor| (descriptor.id().to_owned(), descriptor.action_kind()))
         .collect()
 }
@@ -379,6 +385,14 @@ fn every_lane_steps_clips_and_renders_like_its_scalar_environment() {
                     let RenderOutput::Scene(scene) = env.render().expect("scalar render") else {
                         panic!("{lane_context}: scalar scene render returned another frame");
                     };
+                    if id == "rs/classic_control/cart_pole_swing_up" {
+                        let replay = scene_from_obs(&id, observation.as_slice().unwrap())
+                            .expect("valid SwingUp observation replays to a scene");
+                        assert_eq!(
+                            scene, replay,
+                            "{lane_context}: scalar render and stateless replay"
+                        );
+                    }
                     assert_eq!(
                         scene,
                         batch.lane_scene(lane).unwrap(),
@@ -641,4 +655,31 @@ fn the_batch_door_admits_like_the_vector_door() {
     assert_eq!(batch.max_episode_steps(), Some(200));
     assert_eq!(batch.observation_shape(), [3]);
     assert_eq!(batch.action_dim(), 1);
+}
+
+#[cfg(feature = "rapier")]
+#[test]
+fn owned_physics_rows_refuse_batch_construction_with_a_typed_error() {
+    let catalog = catalog();
+    for id in [
+        "rs/physics/lander",
+        "rs/physics/lander_continuous",
+        "rs/physics/reacher",
+        "rs/physics/pusher",
+    ] {
+        assert!(
+            !catalog.supports_batch(id).expect("physics row resolves"),
+            "{id}"
+        );
+        assert!(
+            matches!(
+                catalog.make_batch(NativeVectorEnvConfig::new(id, 2)),
+                Err(GymnasiumError::UnsupportedEnvironmentCapability {
+                    environment_id,
+                    capability: "host batch construction",
+                }) if environment_id == id
+            ),
+            "{id} must report its unavailable host batch capability"
+        );
+    }
 }

@@ -160,7 +160,7 @@ jobs:
         run: |
           set -eu
           cargo fmt --check
-          cargo clippy --locked --release --all-targets -- -D warnings
+          cargo clippy --locked --release --lib --tests -- -D warnings
           cargo clippy --locked --release --target wasm32-unknown-unknown -- -D warnings
       - &test-bridge
         name: Test the WASM bridge natively

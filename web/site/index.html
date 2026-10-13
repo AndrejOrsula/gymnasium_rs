@@ -5,7 +5,6 @@
     <meta name="viewport" content="width=device-width, initial-scale=1" />
     <title>gymnasium_rs — Rust reinforcement-learning environments, live in your browser</title>
     <meta name="description" content="Rust-first Gymnasium environments compiled to WebAssembly: step, render and randomize native environments live in the browser, then train agents on them with Oniro." />
-    <meta name="theme-color" content="#07090f" />
     <meta property="og:type" content="website" />
     <meta property="og:site_name" content="gymnasium_rs" />
     <meta property="og:url" content="https://andrejorsula.github.io/gymnasium_rs/" />
@@ -21,6 +20,14 @@
     <meta name="twitter:description" content="Native Rust Gymnasium environments and Oniro trainers, running live in WebAssembly." />
     <meta name="twitter:image" content="https://andrejorsula.github.io/gymnasium_rs/social-card.png" />
     <link rel="canonical" href="https://andrejorsula.github.io/gymnasium_rs/" />
+    <link data-trunk rel="copy-file" href="assets/demo-kit/theme.js" data-target-path="demo-kit" />
+    <link data-trunk rel="copy-file" href="assets/demo-kit/tokens.css" data-target-path="demo-kit" />
+    <link data-trunk rel="copy-file" href="assets/demo-kit/fonts/Inter4.woff2" data-target-path="demo-kit/fonts" />
+    <link data-trunk rel="copy-file" href="assets/demo-kit/fonts/OFL.txt" data-target-path="demo-kit/fonts" />
+    <!-- Select the local alias before the immutable kit stylesheet can request its root font URL. -->
+    <style>:root { --demo-font: "Inter Site", Inter, Helvetica, Arial, sans-serif !important; }</style>
+    <script src="./demo-kit/theme.js"></script>
+    <link rel="stylesheet" href="./demo-kit/tokens.css" />
     <link data-trunk rel="rust" href="Cargo.toml" data-bindgen-target="web" data-wasm-opt="3" data-type="main" />
     <link data-trunk rel="css" href="assets/style.css" />
     <link data-trunk rel="icon" href="assets/favicon.svg" />
@@ -42,7 +49,6 @@
         <a href="#map">Robustness map</a>
         <a href="#train">Train</a>
         <a href="#code">Code</a>
-        <a class="nav-cta" href="https://andrejorsula.github.io/">Author</a>
     </nav>
 </header>
 
@@ -57,8 +63,8 @@
         <div class="hero-copy">
             <p class="kicker"><span class="dot"></span> Rust-first Gymnasium &middot; compiled to WebAssembly</p>
             <h1>RL environments, <span class="grad">live.</span></h1>
-            <p class="lede">Every simulation on this page is a gymnasium_rs environment running in
-                WebAssembly on your machine, including the agent that learns below. No server, no video.</p>
+            <p class="lede">Nine hand-picked Gymnasium tasks, running as native Rust WebAssembly on your machine.
+                Explore each simulation, steer it yourself, or watch an agent learn. No server, no video.</p>
             <div class="cta-row">
                 <a class="btn primary" href="#lab">Open the vector lab</a>
                 <a class="btn ghost" href="#train">Train an agent with Oniro &rarr;</a>
@@ -77,11 +83,11 @@
     <section id="arcade" class="section">
         <div class="section-head">
             <p class="eyebrow">01 &middot; The catalog</p>
-            <h2>Six environments, one API.</h2>
-            <p>Each card runs one environment from the Rust catalog, driven by a tiny RL policy
-                trained with Oniro where one ships, otherwise by a small hand-written heuristic.</p>
-            <p class="try"><b>Try</b> Press a card's button to switch who acts, down to random
-                actions that show how hard the task is.</p>
+            <h2>Nine environments. One API.</h2>
+            <p>A curated set of classic control, games, toy tasks and physics scenes from the
+                Rust catalog. Every card runs locally with a learned policy, heuristic or random actions.</p>
+            <p class="try"><b>Try</b> Press a card's button to switch among its available policies.
+                Open any featured environment in the lab to take control yourself.</p>
         </div>
         <div class="cards" id="cards"></div>
     </section>
@@ -89,10 +95,10 @@
     <section id="lab" class="section">
         <div class="section-head">
             <p class="eyebrow">02 &middot; Vector lab</p>
-            <h2>16,384 instances at once.</h2>
-            <p>Up to 16,384 instances of one environment, stepped together as one vector environment,
-                each with its own gravity, masses and lengths. The RL policies and heuristics know only
-                the default physics.</p>
+            <h2>Up to 16,384 instances at once.</h2>
+            <p>Run one environment as a vector, each with its own physics settings. Rapier physics
+                environments allow up to 64 instances. RL policies and heuristics know only the
+                default physics.</p>
             <p class="try"><b>Try</b> Press <i>New random physics</i>, or set <i>Who acts</i> to
                 <i>You</i> and steer every environment yourself.</p>
         </div>
@@ -167,8 +173,8 @@
         <div class="section-head">
             <p class="eyebrow">03 &middot; Robustness map</p>
             <h2>Test the policies.</h2>
-            <p>Up to 16,384 environments on a grid, 64 &times; 64 by default. Each cell sets two
-                physics parameters and scores the chosen policy by its mean episode return: high,
+            <p>Up to 16,384 environments on a grid, 64 &times; 64 by default (up to 8 &times; 8 for
+                Rapier physics). Each cell sets two dynamic parameters and scores the chosen policy by its mean episode return: high,
                 bright cells succeed; low, dark cells fail. The beacon marks the default physics, the only
                 physics the policies were trained or tuned for.</p>
             <p class="try"><b>Try</b> Hover or tap a cell to watch that environment, then press
@@ -302,8 +308,9 @@ vec = gymnasium_rs.make_vec(<span class="s">"rs/classic_control/point_mass"</spa
 </main>
 
 <footer class="foot">
-    <p>gymnasium_rs is in private pre-release development; this site ships compiled WebAssembly
-        only, and everything on it runs in your browser on your CPU. By <a href="https://andrejorsula.github.io/">Andrej Orsula</a>.</p>
+    <p>gymnasium_rs is in private pre-release development. The featured simulations run locally
+        in your browser on your CPU. By <a href="https://andrejorsula.github.io/">Andrej Orsula</a>.</p>
+    <p><a href="https://andrejorsula.github.io/demos/">Browse all portfolio demos</a></p>
     <p class="muted" id="build-info">&nbsp;</p>
 </footer>
 

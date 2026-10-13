@@ -30,6 +30,7 @@ sha2 = { workspace = true }
 [features]
 default = ["envs"]
 envs = ["dep:rand", "gymnasium/envs"]
+rapier = ["envs", "gymnasium/rapier"]
 dataset = ["envs", "dep:serde", "dep:serde_json", "gymnasium/dataset"]
 python = ["dep:rand", "gymnasium/python"]
 arrow = ["dataset", "gymnasium/arrow"]
@@ -48,6 +49,10 @@ doc = false
 # Arrow (cfg(all(dataset, ratatui)) beside cfg(not(arrow))), and native plus Python IDs.
 [package.metadata.feature-matrix]
 combinations = [["dataset", "ratatui"], ["envs", "python"]]
+
+# Keep all offline-buildable CLI features in docs.rs; cubecl-cpu fetches LLVM.
+[package.metadata.docs.rs]
+features = ["envs", "rapier", "dataset", "python", "arrow", "ratatui", "cubecl-wgpu"]
 
 [lints]
 workspace = true

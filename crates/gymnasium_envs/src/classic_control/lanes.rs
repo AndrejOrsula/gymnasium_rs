@@ -75,7 +75,7 @@ pub trait LaneDynamics {
 }
 
 /// The shared discrete admission: one element inside `0..n`.
-pub(super) fn admit_discrete(env: &str, n: usize, action: &[usize]) -> GymnasiumResult<()> {
+pub(crate) fn admit_discrete(env: &str, n: usize, action: &[usize]) -> GymnasiumResult<()> {
     match action {
         [value] if *value < n => Ok(()),
         [value] => Err(GymnasiumError::ValueError(format!(
@@ -89,7 +89,7 @@ pub(super) fn admit_discrete(env: &str, n: usize, action: &[usize]) -> Gymnasium
 }
 
 /// The shared continuous admission: `dim` finite elements.
-pub(super) fn admit_finite(env: &str, dim: usize, action: &[f32]) -> GymnasiumResult<()> {
+pub(crate) fn admit_finite(env: &str, dim: usize, action: &[f32]) -> GymnasiumResult<()> {
     if action.len() != dim {
         return Err(GymnasiumError::ValueError(format!(
             "{env} action must have {dim} element(s), got {}",

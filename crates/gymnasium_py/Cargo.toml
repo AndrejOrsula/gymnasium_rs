@@ -35,6 +35,7 @@ ndarray = ["python", "gymnasium/ndarray"]
 # through Python's `numpy` module at runtime. The package dependency is declared
 # explicitly in the workspace pyproject; it is not implied by Cargo `numpy`.
 envs = ["python", "ndarray", "gymnasium/envs"]
+rapier = ["envs", "gymnasium/rapier"]
 
 [lib]
 name = "gymnasium_rs"
@@ -46,6 +47,9 @@ doc = false
 # environments with the Rust NumPy tensor backend.
 [package.metadata.feature-matrix]
 combinations = [["envs", "numpy"]]
+
+[package.metadata.docs.rs]
+features = ["python", "numpy", "ndarray", "envs", "rapier"]
 
 [lints]
 workspace = true

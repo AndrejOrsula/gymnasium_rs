@@ -31,12 +31,16 @@ use gymnasium_core::{
 
 use super::adapters::{HostAdapter, NativeFamilyAdapter};
 use super::{NativeActionKind, NativeEnvKind};
+use crate::classic_control::CartPoleSwingUpEnv;
 use crate::classic_control::batch::HostBatchEnv;
 use crate::classic_control::lanes::LaneDynamics;
 use crate::classic_control::{
     AcrobotEnv, CartPoleEnv, FlappyEnv, MountainCarContinuousEnv, MountainCarEnv, PendulumEnv,
     PointMassEnv,
 };
+#[cfg(feature = "rapier")]
+use crate::physics::{LanderContinuousEnv, LanderEnv, PusherEnv, ReacherEnv};
+use crate::toy_text::{BlackjackEnv, CliffWalkingEnv, FrozenLakeEnv, GridWorldEnv, TaxiEnv};
 
 /// One roster row's host environment type, and the erased variants that hold it.
 ///
@@ -76,47 +80,55 @@ pub(in crate::catalog) trait BatchRow: LaneDynamics + Sized {
 macro_rules! native_roster {
     (
         $d:tt
-        discrete: [$($discrete:ident => $discrete_env:ty),+ $(,)?],
-        continuous: [$($continuous:ident => $continuous_env:ty),+ $(,)?] $(,)?
+        discrete: [$($(#[$dmeta:meta])* $discrete:ident => $discrete_env:ty),+ $(,)?],
+        boxed_discrete: [$($(#[$xdmeta:meta])* $boxed_discrete:ident => $boxed_discrete_env:ty),* $(,)?],
+        continuous: [$($(#[$cmeta:meta])* $continuous:ident => $continuous_env:ty),+ $(,)?],
+        boxed_continuous: [$($(#[$xcmeta:meta])* $boxed_continuous:ident => $boxed_continuous_env:ty),* $(,)?],
+        batch_discrete: [$($(#[$bdmeta:meta])* $batch_discrete:ident => $batch_discrete_env:ty),+ $(,)?],
+        batch_continuous: [$($(#[$bcmeta:meta])* $batch_continuous:ident => $batch_continuous_env:ty),+ $(,)?] $(,)?
     ) => {
         /// Scalar discrete-action host environments, one variant per discrete roster row.
         pub(in crate::catalog) enum AnyNativeEnvInner {
-            $($discrete(WrappedEnv<$discrete_env>),)+
+            $($(#[$dmeta])* $discrete(WrappedEnv<$discrete_env>),)+
+            $($(#[$xdmeta])* $boxed_discrete(Box<WrappedEnv<$boxed_discrete_env>>),)*
         }
 
         /// Sync vectors of discrete-action host environments, one variant per discrete row.
         pub(in crate::catalog) enum AnyNativeVectorEnvInner {
-            $($discrete(SyncVectorEnv<WrappedEnv<$discrete_env>>),)+
+            $($(#[$dmeta])* $discrete(SyncVectorEnv<WrappedEnv<$discrete_env>>),)+
+            $($(#[$xdmeta])* $boxed_discrete(SyncVectorEnv<WrappedEnv<$boxed_discrete_env>>),)*
         }
 
         /// Scalar continuous-action host environments, one variant per continuous roster row.
         pub(in crate::catalog) enum AnyNativeContinuousEnvInner {
-            $($continuous(WrappedEnv<$continuous_env>),)+
+            $($(#[$cmeta])* $continuous(WrappedEnv<$continuous_env>),)+
+            $($(#[$xcmeta])* $boxed_continuous(Box<WrappedEnv<$boxed_continuous_env>>),)*
         }
 
         /// Sync vectors of continuous-action host environments, one variant per continuous row.
         pub(in crate::catalog) enum AnyNativeContinuousVectorEnvInner {
-            $($continuous(SyncVectorEnv<WrappedEnv<$continuous_env>>),)+
+            $($(#[$cmeta])* $continuous(SyncVectorEnv<WrappedEnv<$continuous_env>>),)+
+            $($(#[$xcmeta])* $boxed_continuous(SyncVectorEnv<WrappedEnv<$boxed_continuous_env>>),)*
         }
 
         /// Host batches of every row, discrete and continuous.
         pub(in crate::catalog) enum AnyNativeBatchEnvInner {
-            $($discrete(HostBatchEnv<$discrete_env>),)+
-            $($continuous(HostBatchEnv<$continuous_env>),)+
+            $($(#[$bdmeta])* $batch_discrete(HostBatchEnv<$batch_discrete_env>),)+
+            $($(#[$bcmeta])* $batch_continuous(HostBatchEnv<$batch_continuous_env>),)+
         }
 
         impl AnyNativeBatchEnvInner {
             const fn action_kind(&self) -> NativeActionKind {
                 match self {
-                    $(Self::$discrete(_) => NativeActionKind::Discrete,)+
-                    $(Self::$continuous(_) => NativeActionKind::Continuous,)+
+                    $($(#[$bdmeta])* Self::$batch_discrete(_) => NativeActionKind::Discrete,)+
+                    $($(#[$bcmeta])* Self::$batch_continuous(_) => NativeActionKind::Continuous,)+
                 }
             }
 
             /// Step a discrete row, or `None` for a continuous row.
             fn step_discrete(&mut self, actions: &[usize]) -> Option<GymnasiumResult<()>> {
                 match self {
-                    $(Self::$discrete(batch) => Some(batch.step(actions)),)+
+                    $($(#[$bdmeta])* Self::$batch_discrete(batch) => Some(batch.step(actions)),)+
                     _ => None,
                 }
             }
@@ -124,24 +136,22 @@ macro_rules! native_roster {
             /// Step a continuous row, or `None` for a discrete row.
             fn step_continuous(&mut self, actions: &[f32]) -> Option<GymnasiumResult<()>> {
                 match self {
-                    $(Self::$continuous(batch) => Some(batch.step(actions)),)+
+                    $($(#[$bcmeta])* Self::$batch_continuous(batch) => Some(batch.step(actions)),)+
                     _ => None,
                 }
             }
         }
 
-        $(
-            impl BatchRow for $discrete_env {
+        $( $(#[$bdmeta])* impl BatchRow for $batch_discrete_env {
                 fn wrap_batch(batch: HostBatchEnv<Self>) -> AnyNativeBatchEnvInner {
-                    AnyNativeBatchEnvInner::$discrete(batch)
+                    AnyNativeBatchEnvInner::$batch_discrete(batch)
                 }
             }
         )+
 
-        $(
-            impl BatchRow for $continuous_env {
+        $( $(#[$bcmeta])* impl BatchRow for $batch_continuous_env {
                 fn wrap_batch(batch: HostBatchEnv<Self>) -> AnyNativeBatchEnvInner {
-                    AnyNativeBatchEnvInner::$continuous(batch)
+                    AnyNativeBatchEnvInner::$batch_continuous(batch)
                 }
             }
         )+
@@ -151,13 +161,13 @@ macro_rules! native_roster {
         macro_rules! dispatch_batch {
             ($d value:expr, $d batch:ident => $d body:expr) => {
                 match $d value {
-                    $(AnyNativeBatchEnvInner::$discrete($d batch) => $d body,)+
-                    $(AnyNativeBatchEnvInner::$continuous($d batch) => $d body,)+
+                    $($(#[$bdmeta])* AnyNativeBatchEnvInner::$batch_discrete($d batch) => $d body,)+
+                    $($(#[$bcmeta])* AnyNativeBatchEnvInner::$batch_continuous($d batch) => $d body,)+
                 }
             };
         }
 
-        $(
+        $( $(#[$dmeta])*
             impl HostRow for $discrete_env {
                 type Scalar = AnyNativeEnvInner;
                 type Vector = AnyNativeVectorEnvInner;
@@ -175,7 +185,25 @@ macro_rules! native_roster {
             }
         )+
 
-        $(
+        $( $(#[$xdmeta])*
+            impl HostRow for $boxed_discrete_env {
+                type Scalar = AnyNativeEnvInner;
+                type Vector = AnyNativeVectorEnvInner;
+
+                const ADAPTER: NativeFamilyAdapter =
+                    NativeFamilyAdapter::Discrete(HostAdapter::of::<Self>());
+
+                fn wrap(env: WrappedEnv<Self>) -> Self::Scalar {
+                    AnyNativeEnvInner::$boxed_discrete(Box::new(env))
+                }
+
+                fn wrap_vector(envs: SyncVectorEnv<WrappedEnv<Self>>) -> Self::Vector {
+                    AnyNativeVectorEnvInner::$boxed_discrete(envs)
+                }
+            }
+        )*
+
+        $( $(#[$cmeta])*
             impl HostRow for $continuous_env {
                 type Scalar = AnyNativeContinuousEnvInner;
                 type Vector = AnyNativeContinuousVectorEnvInner;
@@ -193,11 +221,30 @@ macro_rules! native_roster {
             }
         )+
 
+        $( $(#[$xcmeta])*
+            impl HostRow for $boxed_continuous_env {
+                type Scalar = AnyNativeContinuousEnvInner;
+                type Vector = AnyNativeContinuousVectorEnvInner;
+
+                const ADAPTER: NativeFamilyAdapter =
+                    NativeFamilyAdapter::Continuous(HostAdapter::of::<Self>());
+
+                fn wrap(env: WrappedEnv<Self>) -> Self::Scalar {
+                    AnyNativeContinuousEnvInner::$boxed_continuous(Box::new(env))
+                }
+
+                fn wrap_vector(envs: SyncVectorEnv<WrappedEnv<Self>>) -> Self::Vector {
+                    AnyNativeContinuousVectorEnvInner::$boxed_continuous(envs)
+                }
+            }
+        )*
+
         impl AnyNativeEnvInner {
             /// The legacy kind is the variant itself, so it is never stored beside it.
             const fn kind(&self) -> NativeEnvKind {
                 match self {
-                    $(Self::$discrete(_) => NativeEnvKind::$discrete,)+
+                    $($(#[$dmeta])* Self::$discrete(_) => NativeEnvKind::$discrete,)+
+                    $($(#[$xdmeta])* Self::$boxed_discrete(_) => NativeEnvKind::$boxed_discrete,)*
                 }
             }
         }
@@ -206,7 +253,8 @@ macro_rules! native_roster {
             /// The legacy kind is the variant itself, so it is never stored beside it.
             const fn kind(&self) -> NativeEnvKind {
                 match self {
-                    $(Self::$discrete(_) => NativeEnvKind::$discrete,)+
+                    $($(#[$dmeta])* Self::$discrete(_) => NativeEnvKind::$discrete,)+
+                    $($(#[$xdmeta])* Self::$boxed_discrete(_) => NativeEnvKind::$boxed_discrete,)*
                 }
             }
         }
@@ -216,7 +264,8 @@ macro_rules! native_roster {
         macro_rules! dispatch_discrete {
             ($d family:ident, $d value:expr, $d env:ident => $d body:expr) => {
                 match $d value {
-                    $($d family::$discrete($d env) => $d body,)+
+                    $($(#[$dmeta])* $d family::$discrete($d env) => $d body,)+
+                    $($(#[$xdmeta])* $d family::$boxed_discrete($d env) => $d body,)*
                 }
             };
         }
@@ -226,7 +275,8 @@ macro_rules! native_roster {
         macro_rules! dispatch_continuous {
             ($d family:ident, $d value:expr, $d env:ident => $d body:expr) => {
                 match $d value {
-                    $($d family::$continuous($d env) => $d body,)+
+                    $($(#[$cmeta])* $d family::$continuous($d env) => $d body,)+
+                    $($(#[$xcmeta])* $d family::$boxed_continuous($d env) => $d body,)*
                 }
             };
         }
@@ -240,11 +290,46 @@ native_roster! {
         MountainCar => MountainCarEnv,
         Acrobot => AcrobotEnv,
         Flappy => FlappyEnv,
+        FrozenLake => FrozenLakeEnv,
+        CliffWalking => CliffWalkingEnv,
+        Taxi => TaxiEnv,
+        Blackjack => BlackjackEnv,
+        GridWorld => GridWorldEnv,
+    ],
+    boxed_discrete: [
+        #[cfg(feature = "rapier")]
+        Lander => LanderEnv,
     ],
     continuous: [
         Pendulum => PendulumEnv,
         MountainCarContinuous => MountainCarContinuousEnv,
         PointMass => PointMassEnv,
+        CartPoleSwingUp => CartPoleSwingUpEnv,
+    ],
+    boxed_continuous: [
+        #[cfg(feature = "rapier")]
+        LanderContinuous => LanderContinuousEnv,
+        #[cfg(feature = "rapier")]
+        Reacher => ReacherEnv,
+        #[cfg(feature = "rapier")]
+        Pusher => PusherEnv,
+    ],
+    batch_discrete: [
+        CartPole => CartPoleEnv,
+        MountainCar => MountainCarEnv,
+        Acrobot => AcrobotEnv,
+        Flappy => FlappyEnv,
+        FrozenLake => FrozenLakeEnv,
+        CliffWalking => CliffWalkingEnv,
+        Taxi => TaxiEnv,
+        Blackjack => BlackjackEnv,
+        GridWorld => GridWorldEnv,
+    ],
+    batch_continuous: [
+        Pendulum => PendulumEnv,
+        MountainCarContinuous => MountainCarContinuousEnv,
+        PointMass => PointMassEnv,
+        CartPoleSwingUp => CartPoleSwingUpEnv,
     ],
 }
 
@@ -273,11 +358,21 @@ pub(in crate::catalog) trait HostInstanceSpec {
 
 impl HostInstanceSpec for MountainCarEnv {}
 impl HostInstanceSpec for FlappyEnv {}
+impl HostInstanceSpec for FrozenLakeEnv {}
+impl HostInstanceSpec for CliffWalkingEnv {}
+impl HostInstanceSpec for TaxiEnv {}
+impl HostInstanceSpec for BlackjackEnv {}
+impl HostInstanceSpec for GridWorldEnv {}
+#[cfg(feature = "rapier")]
+impl HostInstanceSpec for ReacherEnv {}
+#[cfg(feature = "rapier")]
+impl HostInstanceSpec for PusherEnv {}
 
 /// Rows whose instance spec is their own `instance_spec_from` derivation.
 macro_rules! instance_spec_from {
-    ($($env:ty),+ $(,)?) => {
+    ($( $(#[$meta:meta])* $env:ty),+ $(,)?) => {
         $(
+            $(#[$meta])*
             impl HostInstanceSpec for $env {
                 fn host_instance_spec(&self, spec: EnvSpec) -> GymnasiumResult<EnvSpec> {
                     self.instance_spec_from(spec)
@@ -289,18 +384,77 @@ macro_rules! instance_spec_from {
 
 instance_spec_from!(
     CartPoleEnv,
+    CartPoleSwingUpEnv,
     AcrobotEnv,
     PendulumEnv,
     MountainCarContinuousEnv,
     PointMassEnv,
+    #[cfg(feature = "rapier")]
+    LanderEnv,
+    #[cfg(feature = "rapier")]
+    LanderContinuousEnv,
 );
 
-/// The schema a scalar row publishes, read from the variant's environment type.
-fn params_schema_of<E>(_env: &WrappedEnv<E>) -> ParamSchema
+trait ScalarHostAccess {
+    type ActionSpace;
+    type ObservationSpace;
+
+    fn action_space_ref(&self) -> &Self::ActionSpace;
+    fn observation_space_ref(&self) -> &Self::ObservationSpace;
+    fn params_schema(&self) -> ParamSchema;
+}
+
+impl<E> ScalarHostAccess for WrappedEnv<E>
 where
     E: Env + ParameterizedEnv,
 {
-    E::params_schema()
+    type ActionSpace = E::ActionSpace;
+    type ObservationSpace = E::ObservationSpace;
+
+    fn action_space_ref(&self) -> &Self::ActionSpace {
+        Env::action_space(self)
+    }
+
+    fn observation_space_ref(&self) -> &Self::ObservationSpace {
+        Env::observation_space(self)
+    }
+
+    fn params_schema(&self) -> ParamSchema {
+        E::params_schema()
+    }
+}
+
+impl<E> ScalarHostAccess for Box<WrappedEnv<E>>
+where
+    E: Env + ParameterizedEnv,
+{
+    type ActionSpace = E::ActionSpace;
+    type ObservationSpace = E::ObservationSpace;
+
+    fn action_space_ref(&self) -> &Self::ActionSpace {
+        Env::action_space(self.as_ref())
+    }
+
+    fn observation_space_ref(&self) -> &Self::ObservationSpace {
+        Env::observation_space(self.as_ref())
+    }
+
+    fn params_schema(&self) -> ParamSchema {
+        E::params_schema()
+    }
+}
+
+/// The schema a scalar row publishes, read from the variant's environment type.
+fn params_schema_of<E: ScalarHostAccess>(env: &E) -> ParamSchema {
+    env.params_schema()
+}
+
+fn action_space_of<E: ScalarHostAccess>(env: &E) -> &E::ActionSpace {
+    env.action_space_ref()
+}
+
+fn observation_space_of<E: ScalarHostAccess>(env: &E) -> &E::ObservationSpace {
+    env.observation_space_ref()
 }
 
 /// The schema every lane of a vector row publishes, read from the variant's environment type.

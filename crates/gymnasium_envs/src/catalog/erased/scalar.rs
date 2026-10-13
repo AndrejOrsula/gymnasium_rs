@@ -11,7 +11,10 @@ use gymnasium_core::{
 use super::admission::{admit_continuous_action, admit_discrete_action};
 use super::convert::{reset_return, step_return};
 use super::text_frame::text_frame;
-use super::{AnyNativeContinuousEnvInner, AnyNativeEnvInner, HostInstanceSpec, params_schema_of};
+use super::{
+    AnyNativeContinuousEnvInner, AnyNativeEnvInner, HostInstanceSpec, action_space_of,
+    observation_space_of, params_schema_of,
+};
 use crate::catalog::{NativeEnvCatalog, NativeEnvConfig, NativeEnvKind};
 use crate::classic_control::{ContinuousAction, DiscreteAction, Observation};
 
@@ -121,11 +124,11 @@ impl Env for AnyNativeEnv {
         // `WrappedEnv` also has an inherent, wrapper-folding `action_space()` that shadows the
         // `Env` trait method and returns `Cow` instead of `&Self::ActionSpace`; qualify the call
         // to reach the trait method this impl's own signature needs.
-        dispatch_discrete!(AnyNativeEnvInner, &self.inner, env => Env::action_space(env))
+        dispatch_discrete!(AnyNativeEnvInner, &self.inner, env => action_space_of(env))
     }
 
     fn observation_space(&self) -> &Self::ObservationSpace {
-        dispatch_discrete!(AnyNativeEnvInner, &self.inner, env => Env::observation_space(env))
+        dispatch_discrete!(AnyNativeEnvInner, &self.inner, env => observation_space_of(env))
     }
 
     fn new(cfg: Self::Config) -> GymnasiumResult<Self>
@@ -280,12 +283,12 @@ impl Env for AnyNativeContinuousEnv {
     type InfoType = Info;
 
     fn action_space(&self) -> &Self::ActionSpace {
-        dispatch_continuous!(AnyNativeContinuousEnvInner, &self.inner, env => Env::action_space(env))
+        dispatch_continuous!(AnyNativeContinuousEnvInner, &self.inner, env => action_space_of(env))
     }
 
     fn observation_space(&self) -> &Self::ObservationSpace {
         dispatch_continuous!(AnyNativeContinuousEnvInner, &self.inner, env => {
-            Env::observation_space(env)
+            observation_space_of(env)
         })
     }
 

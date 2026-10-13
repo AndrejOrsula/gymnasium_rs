@@ -15,6 +15,7 @@ version.workspace = true
 cubecl = { workspace = true, optional = true }
 gymnasium_core = { workspace = true, default-features = false }
 ndarray = { workspace = true, optional = true }
+rapier2d-f64 = { workspace = true, optional = true }
 rand = { workspace = true }
 tracing = { workspace = true }
 
@@ -28,6 +29,7 @@ wasm-bindgen-test = "=0.3.71"
 [features]
 default = ["ndarray"]
 ndarray = ["dep:ndarray", "gymnasium_core/ndarray"]
+rapier = ["dep:rapier2d-f64", "ndarray"]
 dataset = ["gymnasium_core/dataset", "ndarray"]
 # CubeCL CPU: the resident kernels JIT-compiled through MLIR/LLVM for host threads, beside the
 # CartPole host-state physics. Native targets only; `tracel-llvm` fetches its LLVM bundle at build
@@ -66,7 +68,7 @@ required-features = ["ndarray"]
 # docs.rs builds without network access, and `cubecl-cpu` fetches its LLVM bundle at build
 # time, so every other feature is listed instead of `all-features`.
 [package.metadata.docs.rs]
-features = ["ndarray", "dataset", "cubecl-wgpu"]
+features = ["ndarray", "rapier", "dataset", "cubecl-wgpu"]
 
 [lints]
 workspace = true

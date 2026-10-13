@@ -1,0 +1,878 @@
+//! Native, replacement-deck Blackjack.
+//!
+//! The observation is `[player_sum, dealer_upcard, usable_ace]`. The latent state also keeps
+//! each hand's current soft-ace bit and whether its original two-card deal was a natural. Render
+//! paths accept only the observation, so the dealer's hidden hand is never exposed.
+
+use gymnasium_core::{
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
+    ParamSchema, ParameterizedEnv, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn,
+    Scene, StepReturn,
+    space::{BoxSpace, DiscreteSpace},
+};
+use rand::{RngExt, rngs::StdRng};
+
+use crate::classic_control::contract::{ClassicState, decode_reset_request, reset_info};
+use crate::classic_control::lanes::{LaneDynamics, LaneStep, admit_discrete};
+use crate::classic_control::{
+    DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
+    impl_classic_config, observation, seeded_rng,
+};
+
+pub const BLACKJACK_ID: &str = "rs/toy_text/blackjack";
+pub const BLACKJACK_MAX_EPISODE_STEPS: u64 = 100;
+
+const PARAM_FIELDS: &[ParamField] = &[
+    ParamField::new("natural", ParamKind::Bool, 0.0, (0.0, 1.0))
+        .with_doc("pay 1.5 for a natural blackjack win"),
+    ParamField::new("sab", ParamKind::Bool, 0.0, (0.0, 1.0))
+        .with_doc("use Sutton and Barto natural-blackjack rules"),
+];
+
+/// Blackjack's rule switches. Both are dynamic; `sab` takes precedence over `natural`.
+#[derive(Clone, Copy, Debug, Default, PartialEq)]
+pub struct BlackjackParams {
+    pub natural: bool,
+    pub sab: bool,
+}
+
+pub const BLACKJACK_PARAM_SCHEMA: ParamSchema = ParamSchema::new(PARAM_FIELDS);
+
+impl EnvParams for BlackjackParams {
+    fn schema() -> ParamSchema {
+        BLACKJACK_PARAM_SCHEMA
+    }
+
+    fn defaults() -> Self {
+        Self::default()
+    }
+
+    fn to_values(&self) -> Vec<f64> {
+        vec![
+            if self.natural { 1.0 } else { 0.0 },
+            if self.sab { 1.0 } else { 0.0 },
+        ]
+    }
+
+    fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
+        let [natural, sab] = values else {
+            return Err(GymnasiumError::ValueError(format!(
+                "Blackjack parameters need 2 values, got {}",
+                values.len()
+            )));
+        };
+        Ok(Self {
+            natural: *natural != 0.0,
+            sab: *sab != 0.0,
+        })
+    }
+}
+
+/// Full transition state for a deal. `player_sum` and `dealer_sum` are ace-adjusted totals;
+/// each usable-ace flag records whether one ace currently counts as 11. `*_natural` records the
+/// original two-card deal and is used only when the player sticks. `dealer_upcard` is public;
+/// the rest of the dealer total represents the hidden card and is never rendered or observed.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct BlackjackState {
+    pub player_sum: u8,
+    pub player_usable_ace: bool,
+    pub player_natural: bool,
+    pub dealer_sum: u8,
+    pub dealer_usable_ace: bool,
+    pub dealer_natural: bool,
+    pub dealer_upcard: u8,
+}
+
+impl BlackjackState {
+    #[must_use]
+    pub const fn new(
+        player_sum: u8,
+        player_usable_ace: bool,
+        player_natural: bool,
+        dealer_sum: u8,
+        dealer_usable_ace: bool,
+        dealer_natural: bool,
+        dealer_upcard: u8,
+    ) -> Self {
+        Self {
+            player_sum,
+            player_usable_ace,
+            player_natural,
+            dealer_sum,
+            dealer_usable_ace,
+            dealer_natural,
+            dealer_upcard,
+        }
+    }
+
+    pub fn observation(self) -> GymnasiumResult<Observation> {
+        observation([
+            f64::from(self.player_sum),
+            f64::from(self.dealer_upcard),
+            if self.player_usable_ace { 1.0 } else { 0.0 },
+        ])
+    }
+}
+
+impl ClassicState for BlackjackState {
+    type Params = BlackjackParams;
+    const ENV_NAME: &'static str = "Blackjack";
+    const FIELD_NAMES: &'static [&'static str] = &[
+        "player_sum",
+        "player_usable_ace",
+        "player_natural",
+        "dealer_sum",
+        "dealer_usable_ace",
+        "dealer_natural",
+        "dealer_upcard",
+    ];
+
+    fn from_fields(values: &[f64]) -> Option<Self> {
+        let [
+            player_sum,
+            player_usable_ace,
+            player_natural,
+            dealer_sum,
+            dealer_usable_ace,
+            dealer_natural,
+            dealer_upcard,
+        ] = values
+        else {
+            return None;
+        };
+        Some(Self::new(
+            integer(*player_sum)?,
+            boolean(*player_usable_ace)?,
+            boolean(*player_natural)?,
+            integer(*dealer_sum)?,
+            boolean(*dealer_usable_ace)?,
+            boolean(*dealer_natural)?,
+            integer(*dealer_upcard)?,
+        ))
+    }
+
+    fn validate(&self, _params: &BlackjackParams) -> GymnasiumResult<()> {
+        let player_ok = (4..=21).contains(&self.player_sum)
+            && realizable_two_card_hand(
+                self.player_sum,
+                self.player_usable_ace,
+                self.player_natural,
+                None,
+            );
+        let dealer_ok = (2..=21).contains(&self.dealer_sum)
+            && (1..=10).contains(&self.dealer_upcard)
+            && realizable_two_card_hand(
+                self.dealer_sum,
+                self.dealer_usable_ace,
+                self.dealer_natural,
+                Some(self.dealer_upcard),
+            );
+        if player_ok && dealer_ok {
+            Ok(())
+        } else {
+            Err(GymnasiumError::InvalidConfigError(
+                "Blackjack initial_state must describe realizable two-card player and dealer hands; fields are [player_sum, player_usable_ace, player_natural, dealer_sum, dealer_usable_ace, dealer_natural, dealer_upcard]".to_string(),
+            ))
+        }
+    }
+}
+
+fn integer(value: f64) -> Option<u8> {
+    (value.is_finite() && value.fract() == 0.0 && (0.0..=255.0).contains(&value))
+        .then_some(value as u8)
+}
+
+fn boolean(value: f64) -> Option<bool> {
+    if value == 0.0 {
+        Some(false)
+    } else if value == 1.0 {
+        Some(true)
+    } else {
+        None
+    }
+}
+
+fn effective_hand(cards: [u8; 2]) -> (u8, bool, bool) {
+    let raw = cards[0] + cards[1];
+    let ace = cards.contains(&1);
+    let usable = ace && raw + 10 <= 21;
+    (
+        raw + if usable { 10 } else { 0 },
+        usable,
+        ace && cards.contains(&10),
+    )
+}
+
+fn realizable_two_card_hand(sum: u8, usable: bool, natural: bool, upcard: Option<u8>) -> bool {
+    (1..=10).any(|first| {
+        if upcard.is_some_and(|up| up != first) {
+            return false;
+        }
+        (1..=10).any(|second| {
+            let (candidate_sum, candidate_usable, candidate_natural) =
+                effective_hand([first, second]);
+            candidate_sum == sum && candidate_usable == usable && candidate_natural == natural
+        })
+    })
+}
+
+/// Configuration for a native Blackjack environment.
+#[derive(Clone, Debug)]
+pub struct BlackjackConfig {
+    pub seed: Option<u64>,
+    pub render_mode: RenderMode,
+    pub initial_state: Option<BlackjackState>,
+    pub params: BlackjackParams,
+}
+
+impl Default for BlackjackConfig {
+    fn default() -> Self {
+        Self {
+            seed: None,
+            render_mode: RenderMode::None,
+            initial_state: None,
+            params: BlackjackParams::default(),
+        }
+    }
+}
+
+impl BlackjackConfig {
+    #[must_use]
+    pub fn with_params(mut self, params: BlackjackParams) -> Self {
+        self.params = params;
+        self
+    }
+
+    #[must_use]
+    pub fn with_natural(mut self, enabled: bool) -> Self {
+        self.params.natural = enabled;
+        self
+    }
+
+    #[must_use]
+    pub fn with_sab(mut self, enabled: bool) -> Self {
+        self.params.sab = enabled;
+        self
+    }
+}
+
+impl_classic_config!(BlackjackConfig, BlackjackState, BlackjackParams);
+
+pub struct BlackjackEnv {
+    cfg: BlackjackConfig,
+    action_space: DiscreteSpace,
+    observation_space: BoxSpace<f32>,
+    rng: StdRng,
+    state: Option<BlackjackState>,
+}
+
+impl BlackjackEnv {
+    #[must_use]
+    pub const fn state(&self) -> Option<BlackjackState> {
+        self.state
+    }
+
+    /// Build a one-element action tensor: `0` sticks and `1` requests a hit.
+    pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
+        discrete_action(action)
+    }
+
+    pub fn spec() -> GymnasiumResult<EnvSpec> {
+        EnvSpec::new_rs(BLACKJACK_ID, std::any::type_name::<Self>())?
+            .with_max_episode_steps(BLACKJACK_MAX_EPISODE_STEPS)?
+            .with_reward_range(Some(-1.0), Some(1.5))
+            .map(finish_spec)
+    }
+
+    fn reset_core_with(
+        &mut self,
+        pinned: Option<BlackjackState>,
+        tag: Option<&str>,
+    ) -> GymnasiumResult<ResetReturn<Self>> {
+        let state = match pinned.or(self.cfg.initial_state) {
+            Some(state) => {
+                state.validate(&self.cfg.params)?;
+                state
+            }
+            None => <Self as LaneDynamics>::sample_state(&self.cfg.params, &mut self.rng),
+        };
+        self.state = Some(state);
+        Ok(ResetReturn {
+            observation: state.observation()?,
+            info: reset_info(&self.cfg.params, tag),
+        })
+    }
+
+    fn render_text(&self) -> String {
+        match self.state {
+            Some(state) => format!(
+                "Blackjack player={} dealer_upcard={} usable_ace={}",
+                state.player_sum,
+                state.dealer_upcard,
+                u8::from(state.player_usable_ace)
+            ),
+            None => "Blackjack <needs reset>".to_string(),
+        }
+    }
+}
+
+impl Env for BlackjackEnv {
+    type DType = f32;
+    type TensorLike = Observation;
+    type ActionDType = usize;
+    type ActionTensorLike = DiscreteAction;
+    type Config = BlackjackConfig;
+    type ActionSpace = DiscreteSpace;
+    type ObservationSpace = BoxSpace<f32>;
+    type RewardType = f32;
+    type InfoType = Info;
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        &self.action_space
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        &self.observation_space
+    }
+
+    fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
+        cfg.params.validate()?;
+        if let Some(state) = cfg.initial_state {
+            state.validate(&cfg.params)?;
+        }
+        Ok(Self {
+            rng: seeded_rng(cfg.seed),
+            cfg,
+            action_space: DiscreteSpace::new(2)?,
+            observation_space: BoxSpace::new_independent_bounds(
+                vec![3],
+                vec![(0.0, 32.0), (1.0, 10.0), (0.0, 1.0)],
+            )?,
+            state: None,
+        })
+    }
+
+    fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
+        let action = extract_discrete_action(&self.action_space, &action, "Blackjack")?;
+        let state = self.state.ok_or_else(|| {
+            GymnasiumError::EnvLifecycleError("Blackjack step called before reset".to_string())
+        })?;
+        let step = <Self as LaneDynamics>::step_lane(
+            &self.cfg.params,
+            state,
+            &mut (),
+            &[action],
+            &mut self.rng,
+        )?;
+        self.state = Some(step.state);
+        Ok(StepReturn {
+            observation: step.state.observation()?,
+            reward: step.reward,
+            terminated: step.terminated,
+            truncated: false,
+            info: Info::new(),
+        })
+    }
+
+    fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+        self.reset_core_with(None, None)
+    }
+
+    fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
+        let request = options.native_scalar_reset()?;
+        let mut params = self.cfg.params;
+        if let Some(map) = request.params {
+            params.apply_map(map, true)?;
+        }
+        self.validate_reset_candidate(&params, request.initial_state.as_deref())
+    }
+
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
+        let candidate = decode_reset_request::<Self, BlackjackState>(self, &options)?;
+        let (pinned, tag) = candidate.commit(&mut self.rng, &mut self.cfg.params);
+        self.reset_core_with(pinned, tag)
+    }
+
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        use crate::classic_control::{RenderSize, render_frame};
+        render_frame(
+            &self.cfg.render_mode,
+            "Blackjack",
+            RenderSize::Fixed {
+                width: 600,
+                height: 500,
+            },
+            || self.render_text(),
+            || {
+                let state = self.state.ok_or_else(|| {
+                    GymnasiumError::EnvLifecycleError(
+                        "Blackjack scene render requires reset before render".to_string(),
+                    )
+                })?;
+                scene_from_observation(&observation_values(state), None).ok_or_else(|| {
+                    GymnasiumError::EnvLifecycleError(
+                        "Blackjack scene could not be built".to_string(),
+                    )
+                })
+            },
+        )
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        Some(4)
+    }
+}
+
+fn observation_values(state: BlackjackState) -> [f32; 3] {
+    [
+        f32::from(state.player_sum),
+        f32::from(state.dealer_upcard),
+        if state.player_usable_ace { 1.0 } else { 0.0 },
+    ]
+}
+
+impl ParameterizedEnv for BlackjackEnv {
+    type Params = BlackjackParams;
+
+    fn params(&self) -> &Self::Params {
+        &self.cfg.params
+    }
+
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        initial_state: Option<&[f64]>,
+    ) -> GymnasiumResult<()> {
+        self.validate_params(params)?;
+        BlackjackState::validate_values(initial_state, params)
+    }
+
+    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
+        self.validate_params(&params)?;
+        self.cfg.params = params;
+        Ok(())
+    }
+}
+
+impl LaneDynamics for BlackjackEnv {
+    type Params = BlackjackParams;
+    type State = BlackjackState;
+    type Memory = ();
+    type ActionElem = usize;
+
+    const ENV_NAME: &'static str = "Blackjack";
+    const ACTION_DIM: usize = 1;
+    const OBSERVATION_SHAPE: &'static [usize] = &[3];
+    const OBSERVATION_LEN: usize = 3;
+
+    fn validate_construction(params: &Self::Params) -> GymnasiumResult<()> {
+        params.validate()
+    }
+
+    fn admit_action(_params: &Self::Params, action: &[usize]) -> GymnasiumResult<()> {
+        admit_discrete("Blackjack", 2, action)
+    }
+
+    fn sample_state(_params: &Self::Params, rng: &mut StdRng) -> Self::State {
+        // Match upstream's draw order: dealer hand, then player hand. Each card is an
+        // independent replacement draw from values 1..9 plus four face-card tens.
+        let dealer_cards = [draw_card(rng), draw_card(rng)];
+        let player_cards = [draw_card(rng), draw_card(rng)];
+        state_from_cards(player_cards, dealer_cards)
+    }
+
+    fn step_lane(
+        params: &Self::Params,
+        mut state: Self::State,
+        _memory: &mut Self::Memory,
+        action: &[usize],
+        rng: &mut StdRng,
+    ) -> GymnasiumResult<LaneStep<Self::State>> {
+        Self::admit_action(params, action)?;
+        if action[0] == 1 {
+            state.player_natural = false;
+            let card = draw_card(rng);
+            add_card(&mut state.player_sum, &mut state.player_usable_ace, card);
+            let terminated = state.player_sum > 21;
+            return Ok(LaneStep {
+                state,
+                reward: if terminated { -1.0 } else { 0.0 },
+                terminated,
+            });
+        }
+
+        while state.dealer_sum < 17 {
+            let card = draw_card(rng);
+            add_card(&mut state.dealer_sum, &mut state.dealer_usable_ace, card);
+        }
+        let player_score = if state.player_sum > 21 {
+            0
+        } else {
+            state.player_sum
+        };
+        let dealer_score = if state.dealer_sum > 21 {
+            0
+        } else {
+            state.dealer_sum
+        };
+        let mut reward = match player_score.cmp(&dealer_score) {
+            std::cmp::Ordering::Less => -1.0,
+            std::cmp::Ordering::Equal => 0.0,
+            std::cmp::Ordering::Greater => 1.0,
+        };
+        if params.sab && state.player_natural && !state.dealer_natural {
+            reward = 1.0;
+        } else if !params.sab && params.natural && state.player_natural && reward == 1.0 {
+            reward = 1.5;
+        }
+        Ok(LaneStep {
+            state,
+            reward,
+            terminated: true,
+        })
+    }
+
+    fn write_observation(_params: &Self::Params, state: &Self::State, out: &mut [f32]) {
+        out[0] = f32::from(state.player_sum);
+        out[1] = f32::from(state.dealer_upcard);
+        out[2] = if state.player_usable_ace { 1.0 } else { 0.0 };
+    }
+
+    fn frame_rate(_params: &Self::Params) -> u32 {
+        4
+    }
+
+    fn scene(_params: &Self::Params, state: &Self::State) -> Scene {
+        scene_from_observation(&observation_values(*state), None).expect("valid Blackjack scene")
+    }
+}
+
+fn draw_card(rng: &mut StdRng) -> u8 {
+    let card = rng.random_range(1..=13);
+    card.min(10)
+}
+
+fn state_from_cards(player: [u8; 2], dealer: [u8; 2]) -> BlackjackState {
+    let (player_sum, player_usable_ace, player_natural) = effective_hand(player);
+    let (dealer_sum, dealer_usable_ace, dealer_natural) = effective_hand(dealer);
+    BlackjackState::new(
+        player_sum,
+        player_usable_ace,
+        player_natural,
+        dealer_sum,
+        dealer_usable_ace,
+        dealer_natural,
+        dealer[0],
+    )
+}
+
+fn add_card(sum: &mut u8, usable_ace: &mut bool, card: u8) {
+    if card == 1 && *sum + 11 <= 21 {
+        *sum += 11;
+        *usable_ace = true;
+    } else {
+        *sum += card;
+        if *usable_ace && *sum > 21 {
+            *sum -= 10;
+            *usable_ace = false;
+        }
+    }
+}
+
+/// Stateless, observation-only Blackjack scene. Dealer's hidden total is unavailable here by
+/// design. `params` is accepted for parity with parameter-aware environment scene doors; this
+/// task has no visual parameters.
+#[must_use]
+pub(crate) fn scene_from_observation(obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    let [player_sum, dealer_upcard, usable_ace] = <[f32; 3]>::try_from(obs).ok()?;
+    if params.is_some_and(|values| BlackjackParams::from_values_checked(values).is_err())
+        || !player_sum.is_finite()
+        || !dealer_upcard.is_finite()
+        || !usable_ace.is_finite()
+        || !(0.0..=32.0).contains(&player_sum)
+        || player_sum.fract() != 0.0
+        || !(1.0..=10.0).contains(&dealer_upcard)
+        || dealer_upcard.fract() != 0.0
+        || !(usable_ace == 0.0 || usable_ace == 1.0)
+    {
+        return None;
+    }
+    let green = [7, 99, 36, 255];
+    let white = [255, 255, 255, 255];
+    let red = [190, 45, 45, 255];
+    let mut primitives = vec![
+        gymnasium_core::Primitive::Rect {
+            x: 0.0,
+            y: 0.0,
+            width: 2.0,
+            height: 2.0,
+            color: green,
+        },
+        // Public dealer card face and a card back; no hidden value is drawn.
+        gymnasium_core::Primitive::Rect {
+            x: -0.28,
+            y: 0.38,
+            width: 0.34,
+            height: 0.52,
+            color: white,
+        },
+        gymnasium_core::Primitive::Rect {
+            x: 0.25,
+            y: 0.38,
+            width: 0.34,
+            height: 0.52,
+            color: red,
+        },
+        // Player hand is represented by a public total and usable-ace indicator as bars.
+        gymnasium_core::Primitive::Rect {
+            x: 0.0,
+            y: -0.48,
+            width: (player_sum / 32.0).max(0.03) * 1.2,
+            height: 0.12,
+            color: white,
+        },
+    ];
+    let pip_count = (dealer_upcard as u8).min(10);
+    primitives.push(gymnasium_core::Primitive::Circle {
+        // This status belongs to the player hand; keep it below the player's total bar.
+        x: 0.0,
+        y: -0.76,
+        radius: 0.07,
+        color: if usable_ace > 0.5 {
+            red
+        } else {
+            [20, 20, 20, 255]
+        },
+    });
+    for pip in 0..pip_count {
+        primitives.push(gymnasium_core::Primitive::Circle {
+            x: -0.42 + f32::from(pip % 5) * 0.07,
+            y: 0.28 - f32::from(pip / 5) * 0.18,
+            radius: 0.025,
+            color: [20, 20, 20, 255],
+        });
+    }
+    Some(Scene {
+        primitives,
+        aspect_ratio: 1.2,
+    })
+}
+
+pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
+    registry.register::<BlackjackEnv>(BlackjackEnv::spec()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use gymnasium_core::Env;
+    use rand::SeedableRng;
+
+    fn hand_state(
+        player_sum: u8,
+        player_usable_ace: bool,
+        player_natural: bool,
+        dealer_sum: u8,
+        dealer_usable_ace: bool,
+        dealer_natural: bool,
+        dealer_upcard: u8,
+    ) -> BlackjackState {
+        BlackjackState::new(
+            player_sum,
+            player_usable_ace,
+            player_natural,
+            dealer_sum,
+            dealer_usable_ace,
+            dealer_natural,
+            dealer_upcard,
+        )
+    }
+
+    fn env(state: BlackjackState, params: BlackjackParams, seed: u64) -> BlackjackEnv {
+        BlackjackEnv::new(
+            BlackjackConfig::default()
+                .with_seed(seed)
+                .with_initial_state(state)
+                .with_params(params),
+        )
+        .unwrap()
+    }
+
+    #[test]
+    fn hit_can_bust_and_returns_the_losing_reward() {
+        let state = hand_state(12, false, false, 17, false, false, 10);
+        let seed = (0..1000)
+            .find(|seed| {
+                let mut rng = StdRng::seed_from_u64(*seed);
+                draw_card(&mut rng) >= 10
+            })
+            .expect("find a seed drawing a ten-valued card");
+        let mut env = env(state, BlackjackParams::default(), seed);
+        env.reset().unwrap();
+        let step = env.step(BlackjackEnv::action(1).unwrap()).unwrap();
+        assert!(step.terminated);
+        assert_eq!(step.reward, -1.0);
+        assert!(step.observation[0] > 21.0);
+    }
+
+    #[test]
+    fn stick_stands_dealer_on_seventeen_and_compares_scores() {
+        let state = hand_state(20, false, false, 17, false, false, 10);
+        let mut env = env(state, BlackjackParams::default(), 1);
+        env.reset().unwrap();
+        let step = env.step(BlackjackEnv::action(0).unwrap()).unwrap();
+        assert!(step.terminated);
+        assert_eq!(step.reward, 1.0);
+        assert_eq!(env.state().unwrap().dealer_sum, 17);
+    }
+
+    #[test]
+    fn natural_and_sutton_barto_payouts_follow_precedence() {
+        let natural = hand_state(21, true, true, 20, false, false, 10);
+        let mut casino = env(
+            natural,
+            BlackjackParams {
+                natural: true,
+                sab: false,
+            },
+            2,
+        );
+        casino.reset().unwrap();
+        assert_eq!(
+            casino
+                .step(BlackjackEnv::action(0).unwrap())
+                .unwrap()
+                .reward,
+            1.5
+        );
+
+        let mut sab = env(
+            natural,
+            BlackjackParams {
+                natural: true,
+                sab: true,
+            },
+            2,
+        );
+        sab.reset().unwrap();
+        assert_eq!(
+            sab.step(BlackjackEnv::action(0).unwrap()).unwrap().reward,
+            1.0
+        );
+    }
+
+    #[test]
+    fn usable_ace_is_demoted_when_it_would_bust() {
+        let (mut total, mut usable) = (21, true);
+        add_card(&mut total, &mut usable, 5);
+        assert_eq!(total, 16);
+        assert!(!usable);
+    }
+
+    #[test]
+    fn seeded_resets_and_transitions_replay() {
+        let mut left = BlackjackEnv::new(BlackjackConfig::default().with_seed(73)).unwrap();
+        let mut right = BlackjackEnv::new(BlackjackConfig::default().with_seed(73)).unwrap();
+        assert_eq!(
+            left.reset().unwrap().observation,
+            right.reset().unwrap().observation
+        );
+        for action in [1, 1, 0] {
+            let left_step = left.step(BlackjackEnv::action(action).unwrap()).unwrap();
+            let right_step = right.step(BlackjackEnv::action(action).unwrap()).unwrap();
+            assert_eq!(left_step.observation, right_step.observation);
+            assert_eq!(left_step.reward, right_step.reward);
+            assert_eq!(left_step.terminated, right_step.terminated);
+        }
+    }
+
+    #[test]
+    fn invalid_reset_is_atomic_for_state_and_rng() {
+        let initial = BlackjackConfig::default().with_seed(19);
+        let mut actual = BlackjackEnv::new(initial.clone()).unwrap();
+        let mut control = BlackjackEnv::new(initial).unwrap();
+        let first = actual.reset().unwrap();
+        assert_eq!(first.observation, control.reset().unwrap().observation);
+        let state_before = actual.state();
+
+        let invalid = hand_state(32, false, false, 17, false, false, 10);
+        assert!(
+            actual
+                .reset_with(ResetOptions::new().with_seed(999).with_initial_state([
+                    f64::from(invalid.player_sum),
+                    0.0,
+                    0.0,
+                    f64::from(invalid.dealer_sum),
+                    0.0,
+                    0.0,
+                    f64::from(invalid.dealer_upcard),
+                ]),)
+                .is_err()
+        );
+        assert_eq!(actual.state(), state_before);
+        assert_eq!(
+            actual.reset().unwrap().observation,
+            control.reset().unwrap().observation
+        );
+    }
+
+    #[test]
+    fn pinned_initial_state_rejects_inconsistent_natural_flags() {
+        let invalid = hand_state(20, false, true, 17, false, false, 10);
+        assert!(BlackjackEnv::new(BlackjackConfig::default().with_initial_state(invalid)).is_err());
+    }
+
+    #[test]
+    fn rendering_does_not_reveal_the_dealers_hidden_total() {
+        let first = hand_state(20, false, false, 17, false, false, 10);
+        let second = hand_state(20, false, false, 20, false, false, 10);
+        let mut left = BlackjackEnv::new(
+            BlackjackConfig::default()
+                .with_render_mode(RenderMode::Text)
+                .with_initial_state(first),
+        )
+        .unwrap();
+        let mut right = BlackjackEnv::new(
+            BlackjackConfig::default()
+                .with_render_mode(RenderMode::Text)
+                .with_initial_state(second),
+        )
+        .unwrap();
+        left.reset().unwrap();
+        right.reset().unwrap();
+        assert_eq!(
+            left.render().unwrap().as_text(),
+            right.render().unwrap().as_text()
+        );
+        assert_eq!(
+            scene_from_observation(&observation_values(first), None),
+            scene_from_observation(&observation_values(second), None)
+        );
+    }
+
+    #[test]
+    fn scene_decoder_accepts_integral_box_observations_and_rejects_fractional_fields() {
+        for player_sum in 0..=32 {
+            for dealer_upcard in 1..=10 {
+                for usable_ace in [0.0, 1.0] {
+                    assert!(
+                        scene_from_observation(
+                            &[player_sum as f32, dealer_upcard as f32, usable_ace],
+                            None,
+                        )
+                        .is_some(),
+                        "rejected valid observation [{player_sum}, {dealer_upcard}, {usable_ace}]"
+                    );
+                }
+            }
+        }
+        for invalid in [[20.5, 10.0, 1.0], [20.0, 10.5, 1.0], [20.0, 10.0, 0.75]] {
+            assert!(
+                scene_from_observation(&invalid, None).is_none(),
+                "accepted malformed observation {invalid:?}"
+            );
+        }
+        // Bust sums remain valid Box observations and still render without revealing hidden state.
+        assert!(scene_from_observation(&[31.0, 10.0, 0.0], None).is_some());
+    }
+}

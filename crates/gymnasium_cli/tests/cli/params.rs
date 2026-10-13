@@ -331,11 +331,47 @@ fn every_host_row_accepts_an_override_of_its_first_searchable_field() {
     let catalog = gymnasium::envs::NativeEnvCatalog::new().expect("native catalog");
     for id in catalog.ids() {
         let schema = catalog.descriptor(id).expect("descriptor").params_schema();
-        let field = schema
-            .searchable_fields()
-            .next()
-            .unwrap_or_else(|| panic!("{id} publishes no searchable field"));
-        let assignment = format!("{}={}", field.name, field.format(field.default_range.0));
+        let (field, value) = if let Some(field) = schema.searchable_fields().next() {
+            (field, field.default_range.0)
+        } else {
+            // A schema with only discrete controls (Blackjack's bool switches) has no box-search
+            // axes, but dynamic fields are still writable through the map codec and CLI.
+            let field = schema
+                .fields()
+                .iter()
+                .find(|field| field.mutability.is_dynamic())
+                .unwrap_or_else(|| panic!("{id} has no searchable or dynamic parameter"));
+            let value = match field.kind {
+                gymnasium::ParamKind::Bool => 1.0 - field.default,
+                gymnasium::ParamKind::I64 => {
+                    let lower = field.domain.0.ceil();
+                    let upper = field.domain.1.floor();
+                    [lower, upper]
+                        .into_iter()
+                        .find(|candidate| {
+                            *candidate != field.default && field.check(*candidate).is_ok()
+                        })
+                        .unwrap_or_else(|| {
+                            panic!("{id} has no alternate valid value for {}", field.name)
+                        })
+                }
+                gymnasium::ParamKind::F64 => {
+                    panic!("{id} has a dynamic F64 parameter missing from searchable fields")
+                }
+            };
+            assert_ne!(
+                value, field.default,
+                "{id} override must change {}",
+                field.name
+            );
+            (field, value)
+        };
+        assert!(
+            field.mutability.is_dynamic(),
+            "{id}: {} must be dynamic",
+            field.name
+        );
+        let assignment = format!("{}={}", field.name, field.format(value));
         let output = gymnasium(&["rollout", id, "--steps", "1", "--param", &assignment]);
         assert!(
             output.status.success(),

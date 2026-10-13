@@ -163,6 +163,43 @@ fn native_catalog_scene_mode_is_typed_for_all_classic_control_envs() {
 }
 
 #[test]
+fn native_catalog_render_mode_none_stays_none_before_and_after_reset() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+
+    for env_id in catalog.discrete_ids() {
+        let mut env = catalog
+            .make(NativeEnvConfig::new(env_id).with_seed(7))
+            .unwrap();
+        assert!(
+            matches!(env.render().unwrap(), RenderOutput::None),
+            "{env_id}"
+        );
+        env.reset().unwrap();
+        assert!(
+            matches!(env.render().unwrap(), RenderOutput::None),
+            "{env_id}"
+        );
+        env.close().unwrap();
+    }
+
+    for env_id in catalog.continuous_ids() {
+        let mut env = catalog
+            .make_continuous(NativeEnvConfig::new(env_id).with_seed(7))
+            .unwrap();
+        assert!(
+            matches!(env.render().unwrap(), RenderOutput::None),
+            "{env_id}"
+        );
+        env.reset().unwrap();
+        assert!(
+            matches!(env.render().unwrap(), RenderOutput::None),
+            "{env_id}"
+        );
+        env.close().unwrap();
+    }
+}
+
+#[test]
 fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
     let catalog = NativeEnvCatalog::new().unwrap();
     for descriptor in catalog.host_descriptors().unwrap() {
@@ -171,6 +208,14 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             CART_POLE_ID | MOUNTAIN_CAR_ID | MOUNTAIN_CAR_CONTINUOUS_ID => (600, 400),
             PENDULUM_ID | ACROBOT_ID => (500, 500),
             POINT_MASS_ID | FLAPPY_ID => (400, 400),
+            "rs/toy_text/frozen_lake" => (400, 400),
+            "rs/toy_text/cliff_walking" => (1200, 400),
+            "rs/toy_text/taxi" => (550, 350),
+            "rs/toy_text/blackjack" => (600, 500),
+            "rs/toy_text/grid_world" => (500, 500),
+            "rs/classic_control/cart_pole_swing_up" => (600, 400),
+            "rs/physics/lander" | "rs/physics/lander_continuous" => (600, 400),
+            "rs/physics/reacher" | "rs/physics/pusher" => (500, 500),
             other => panic!("missing RGB dimensions for {other}"),
         };
         let config = NativeEnvConfig::new(env_id)
@@ -179,6 +224,7 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
         let output = match descriptor.action_kind() {
             NativeActionKind::Discrete => {
                 let mut env = catalog.make(config).unwrap();
+                assert_opaque_render_lifecycle_error(env.render().unwrap_err());
                 env.reset().unwrap();
                 let first = rgb_parts(env.render().unwrap());
                 let second = rgb_parts(env.render().unwrap());
@@ -188,6 +234,7 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             }
             NativeActionKind::Continuous => {
                 let mut env = catalog.make_continuous(config).unwrap();
+                assert_opaque_render_lifecycle_error(env.render().unwrap_err());
                 env.reset().unwrap();
                 let first = rgb_parts(env.render().unwrap());
                 let second = rgb_parts(env.render().unwrap());
@@ -207,10 +254,21 @@ fn host_rgb_images_have_expected_sizes_and_repeat_for_the_same_state() {
             data.chunks_exact(3).any(|pixel| pixel != [0, 0, 0]),
             "{env_id} is blank"
         );
-        assert!(
-            data.chunks_exact(3).any(|pixel| pixel == [0, 0, 0]),
-            "{env_id} lacks black background"
-        );
+        if matches!(
+            env_id,
+            CART_POLE_ID
+                | MOUNTAIN_CAR_ID
+                | MOUNTAIN_CAR_CONTINUOUS_ID
+                | PENDULUM_ID
+                | ACROBOT_ID
+                | POINT_MASS_ID
+                | FLAPPY_ID
+        ) {
+            assert!(
+                data.chunks_exact(3).any(|pixel| pixel == [0, 0, 0]),
+                "{env_id} lacks black background"
+            );
+        }
     }
 }
 
@@ -420,6 +478,16 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             POINT_MASS_ID => "PointMass x=",
             ACROBOT_ID => "Acrobot theta1=",
             FLAPPY_ID => "Flappy bird_y=",
+            "rs/toy_text/frozen_lake" => "FrozenLake\n",
+            "rs/toy_text/cliff_walking" => "CliffWalking\n",
+            "rs/toy_text/taxi" => "+---------+\n",
+            "rs/toy_text/blackjack" => "Blackjack player=",
+            "rs/toy_text/grid_world" => "GridWorld\n",
+            "rs/classic_control/cart_pole_swing_up" => "CartPoleSwingUp x=",
+            "rs/physics/lander" => "Lander x=",
+            "rs/physics/lander_continuous" => "LanderContinuous x=",
+            "rs/physics/reacher" => "Reacher shoulder=",
+            "rs/physics/pusher" => "Pusher pusher=",
             other => panic!("unhandled catalog env {other}; add its render label here"),
         }
     }
@@ -430,10 +498,24 @@ fn every_classic_control_env_renders_its_own_labelled_text() {
             text.starts_with(label),
             "{env_id} must render its own labelled text, got {text:?}"
         );
-        assert!(
-            text.chars().any(|c| c.is_ascii_digit()),
-            "{env_id} render must carry numeric state, got {text:?}"
-        );
+        match env_id {
+            "rs/toy_text/frozen_lake" | "rs/toy_text/grid_world" => assert!(
+                text.contains('@'),
+                "{env_id} render must mark the agent position, got {text:?}"
+            ),
+            "rs/toy_text/cliff_walking" => assert!(
+                text.contains('A'),
+                "{env_id} render must mark the agent position, got {text:?}"
+            ),
+            "rs/toy_text/taxi" => assert!(
+                text.contains('t') || text.contains('T'),
+                "{env_id} render must mark the taxi, got {text:?}"
+            ),
+            _ => assert!(
+                text.chars().any(|c| c.is_ascii_digit()),
+                "{env_id} render must carry numeric state, got {text:?}"
+            ),
+        }
     }
 
     // Discrete and continuous families construct through different doors, so

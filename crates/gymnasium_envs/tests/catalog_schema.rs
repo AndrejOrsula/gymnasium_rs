@@ -18,14 +18,46 @@ const WORKERS: usize = 2;
 // Independent public-ID oracle. The matrix below is still descriptor-driven;
 // this list only detects replacement or omission of a public registration
 // while allowing the catalog to own its iteration order and family dispatch.
-const EXPECTED_CATALOG_IDS: [&str; 7] = [
+const EXPECTED_CATALOG_IDS: [&str; 13] = [
     "rs/classic_control/acrobot",
     "rs/classic_control/cart_pole",
+    "rs/classic_control/cart_pole_swing_up",
     "rs/classic_control/flappy",
     "rs/classic_control/mountain_car",
     "rs/classic_control/mountain_car_continuous",
     "rs/classic_control/pendulum",
     "rs/classic_control/point_mass",
+    "rs/toy_text/blackjack",
+    "rs/toy_text/cliff_walking",
+    "rs/toy_text/frozen_lake",
+    "rs/toy_text/grid_world",
+    "rs/toy_text/taxi",
+];
+
+#[cfg(feature = "rapier")]
+const EXPECTED_RAPIER_CATALOG_IDS: [&str; 4] = [
+    "rs/physics/lander",
+    "rs/physics/lander_continuous",
+    "rs/physics/pusher",
+    "rs/physics/reacher",
+];
+
+// Catalog rows with a lane-batch implementation. Rapier owns a solver world per
+// environment and supports scalar/vector construction only.
+const EXPECTED_BATCH_IDS: [&str; 13] = [
+    "rs/classic_control/acrobot",
+    "rs/classic_control/cart_pole",
+    "rs/classic_control/cart_pole_swing_up",
+    "rs/classic_control/flappy",
+    "rs/classic_control/mountain_car",
+    "rs/classic_control/mountain_car_continuous",
+    "rs/classic_control/pendulum",
+    "rs/classic_control/point_mass",
+    "rs/toy_text/blackjack",
+    "rs/toy_text/cliff_walking",
+    "rs/toy_text/frozen_lake",
+    "rs/toy_text/grid_world",
+    "rs/toy_text/taxi",
 ];
 
 fn discrete_batched_action_shape(space: &gymnasium_core::BatchSpace<DiscreteSpace>) -> &[usize] {
@@ -78,7 +110,36 @@ fn assert_identical_bounds(space: &BoxSpace<f32>, expected: (f32, f32), context:
     }
 }
 
-fn assert_render_output(output: RenderOutput, mode: &RenderMode, context: &str) {
+fn assert_discrete_schema(schema: NativeSpaceSchema, expected_n: usize, context: &str) {
+    match schema {
+        NativeSpaceSchema::Discrete { shape, start, n } => {
+            assert_eq!(shape, &[1], "{context} shape");
+            assert_eq!(start, 0, "{context} start");
+            assert_eq!(n, expected_n, "{context} cardinality");
+        }
+        other => panic!("{context} expected discrete schema, got {other:?}"),
+    }
+}
+
+fn assert_box_schema_bounds(
+    schema: NativeSpaceSchema,
+    expected_shape: &[usize],
+    expected_bounds: NativeBoxBounds,
+    context: &str,
+) {
+    let NativeSpaceSchema::Box { shape, bounds } = schema else {
+        panic!("{context} expected box schema, got {schema:?}");
+    };
+    assert_eq!(shape, expected_shape, "{context} shape");
+    assert_eq!(bounds, expected_bounds, "{context} bounds");
+}
+
+fn assert_render_output(
+    output: RenderOutput,
+    mode: &RenderMode,
+    expected_background: [u8; 3],
+    context: &str,
+) {
     match mode {
         RenderMode::None => assert!(
             matches!(output, RenderOutput::None),
@@ -116,8 +177,9 @@ fn assert_render_output(output: RenderOutput, mode: &RenderMode, context: &str) 
                 "{context}: blank image"
             );
             assert!(
-                data.chunks_exact(3).any(|pixel| pixel == [0, 0, 0]),
-                "{context}: missing black background"
+                data.chunks_exact(3)
+                    .any(|pixel| pixel == expected_background),
+                "{context}: missing expected background {expected_background:?}"
             );
         }
         other => panic!("{context}: unsupported declared render mode {other}"),
@@ -158,7 +220,12 @@ fn assert_scalar_render_conformance(
             }
             _ => panic!("{id} uses an unknown action family"),
         };
-        assert_render_output(output, mode, &format!("{id} scalar mode {mode}"));
+        assert_render_output(
+            output,
+            mode,
+            expected_render_background(id),
+            &format!("{id} scalar mode {mode}"),
+        );
     }
 }
 
@@ -201,9 +268,18 @@ fn assert_vector_render_conformance(
             assert_render_output(
                 output,
                 mode,
+                expected_render_background(id),
                 &format!("{id} vector worker {worker} mode {mode}"),
             );
         }
+    }
+}
+
+fn expected_render_background(id: &str) -> [u8; 3] {
+    if id == "rs/physics/pusher" {
+        [24, 30, 42]
+    } else {
+        [0, 0, 0]
     }
 }
 
@@ -467,8 +543,12 @@ fn every_catalog_descriptor_matches_live_scalar_and_vector_spaces() {
     let descriptors = catalog.host_descriptors().unwrap();
     let mut actual_ids = catalog.ids();
     actual_ids.sort_unstable();
-    assert_eq!(actual_ids, EXPECTED_CATALOG_IDS.to_vec());
-    assert_eq!(descriptors.len(), EXPECTED_CATALOG_IDS.len());
+    let mut expected_ids = EXPECTED_CATALOG_IDS.to_vec();
+    #[cfg(feature = "rapier")]
+    expected_ids.extend(EXPECTED_RAPIER_CATALOG_IDS);
+    expected_ids.sort_unstable();
+    assert_eq!(actual_ids, expected_ids);
+    assert_eq!(descriptors.len(), expected_ids.len());
     for descriptor in descriptors {
         let schema_kind = match descriptor.action_schema() {
             NativeSpaceSchema::Discrete { .. } => NativeActionKind::Discrete,
@@ -480,6 +560,200 @@ fn every_catalog_descriptor_matches_live_scalar_and_vector_spaces() {
         assert_vector_conformance(&catalog, &descriptor);
         assert_scalar_render_conformance(&catalog, &descriptor);
         assert_vector_render_conformance(&catalog, &descriptor);
+    }
+}
+
+#[test]
+fn added_catalog_rows_publish_independently_pinned_space_schemas() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    for (id, action_n, observation_shape, observation_bounds) in [
+        (
+            "rs/toy_text/frozen_lake",
+            4,
+            &[16][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 1.0,
+            },
+        ),
+        (
+            "rs/toy_text/cliff_walking",
+            4,
+            &[1][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 47.0,
+            },
+        ),
+        (
+            "rs/toy_text/taxi",
+            6,
+            &[4][..],
+            NativeBoxBounds::Independent {
+                bounds: &[(0.0, 4.0), (0.0, 4.0), (0.0, 4.0), (0.0, 3.0)],
+            },
+        ),
+        (
+            "rs/toy_text/blackjack",
+            2,
+            &[3][..],
+            NativeBoxBounds::Independent {
+                bounds: &[(0.0, 32.0), (1.0, 10.0), (0.0, 1.0)],
+            },
+        ),
+        (
+            "rs/toy_text/grid_world",
+            4,
+            &[5, 5, 5][..],
+            NativeBoxBounds::Identical {
+                low: 0.0,
+                high: 1.0,
+            },
+        ),
+    ] {
+        let descriptor = catalog.descriptor(id).unwrap();
+        assert_discrete_schema(
+            descriptor.action_schema(),
+            action_n,
+            &format!("{id} action"),
+        );
+        assert_box_schema_bounds(
+            descriptor.observation_schema(),
+            observation_shape,
+            observation_bounds,
+            &format!("{id} observation"),
+        );
+    }
+
+    let swing_up = catalog
+        .descriptor("rs/classic_control/cart_pole_swing_up")
+        .unwrap();
+    assert_box_schema_bounds(
+        swing_up.action_schema(),
+        &[1],
+        NativeBoxBounds::Identical {
+            low: -1.0,
+            high: 1.0,
+        },
+        "CartPoleSwingUp action",
+    );
+    assert_box_schema_bounds(
+        swing_up.observation_schema(),
+        &[5],
+        NativeBoxBounds::Independent {
+            bounds: &[
+                (-4.8, 4.8),
+                (-10.0, 10.0),
+                (-1.0, 1.0),
+                (-1.0, 1.0),
+                (-15.0, 15.0),
+            ],
+        },
+        "CartPoleSwingUp observation",
+    );
+
+    #[cfg(feature = "rapier")]
+    {
+        let lander_bounds = NativeBoxBounds::Independent {
+            bounds: &[
+                (f32::NEG_INFINITY, f32::INFINITY),
+                (f32::NEG_INFINITY, f32::INFINITY),
+                (f32::NEG_INFINITY, f32::INFINITY),
+                (f32::NEG_INFINITY, f32::INFINITY),
+                (-1.0, 1.0),
+                (-1.0, 1.0),
+                (f32::NEG_INFINITY, f32::INFINITY),
+                (0.0, 1.0),
+                (0.0, 1.0),
+            ],
+        };
+        let lander = catalog.descriptor("rs/physics/lander").unwrap();
+        assert_discrete_schema(lander.action_schema(), 4, "Lander action");
+        assert_box_schema_bounds(
+            lander.observation_schema(),
+            &[9],
+            lander_bounds,
+            "Lander observation",
+        );
+        let lander_continuous = catalog.descriptor("rs/physics/lander_continuous").unwrap();
+        assert_box_schema_bounds(
+            lander_continuous.action_schema(),
+            &[2],
+            NativeBoxBounds::Independent {
+                bounds: &[(0.0, 1.0), (-1.0, 1.0)],
+            },
+            "LanderContinuous action",
+        );
+        assert_box_schema_bounds(
+            lander_continuous.observation_schema(),
+            &[9],
+            lander_bounds,
+            "LanderContinuous observation",
+        );
+
+        let reacher = catalog.descriptor("rs/physics/reacher").unwrap();
+        assert_box_schema_bounds(
+            reacher.action_schema(),
+            &[2],
+            NativeBoxBounds::Identical {
+                low: -1.0,
+                high: 1.0,
+            },
+            "Reacher action",
+        );
+        assert_box_schema_bounds(
+            reacher.observation_schema(),
+            &[14],
+            NativeBoxBounds::Independent {
+                bounds: &[
+                    (-2.0, 2.0),
+                    (-2.0, 2.0),
+                    (-std::f32::consts::PI, std::f32::consts::PI),
+                    (-1.0e6, 1.0e6),
+                    (-1.0e6, 1.0e6),
+                    (-1.0e6, 1.0e6),
+                    (-2.0, 2.0),
+                    (-2.0, 2.0),
+                    (-std::f32::consts::PI, std::f32::consts::PI),
+                    (-1.0e6, 1.0e6),
+                    (-1.0e6, 1.0e6),
+                    (-1.0e6, 1.0e6),
+                    (-0.75, 0.75),
+                    (-0.75, 0.75),
+                ],
+            },
+            "Reacher observation",
+        );
+
+        let pusher = catalog.descriptor("rs/physics/pusher").unwrap();
+        assert_box_schema_bounds(
+            pusher.action_schema(),
+            &[2],
+            NativeBoxBounds::Identical {
+                low: -1.0,
+                high: 1.0,
+            },
+            "Pusher action",
+        );
+        assert_box_schema_bounds(
+            pusher.observation_schema(),
+            &[10],
+            NativeBoxBounds::Independent {
+                bounds: &[
+                    (-5.0, 5.0),
+                    (-5.0, 5.0),
+                    (f32::NEG_INFINITY, f32::INFINITY),
+                    (f32::NEG_INFINITY, f32::INFINITY),
+                    (-5.0, 5.0),
+                    (-5.0, 5.0),
+                    (f32::NEG_INFINITY, f32::INFINITY),
+                    (f32::NEG_INFINITY, f32::INFINITY),
+                    (-5.0, 5.0),
+                    (-5.0, 5.0),
+                ],
+            },
+            "Pusher observation",
+        );
     }
 }
 
@@ -891,6 +1165,36 @@ fn every_catalog_descriptor_advertises_generic_host_capabilities() {
     }
 }
 
+#[test]
+fn catalog_batch_factories_match_the_pinned_host_batch_roster() {
+    let catalog = NativeEnvCatalog::new().unwrap();
+    for id in catalog.ids() {
+        let constructed = catalog.make_batch(NativeVectorEnvConfig::new(id, WORKERS));
+        if EXPECTED_BATCH_IDS.contains(&id) {
+            let batch = constructed.unwrap_or_else(|error| {
+                panic!("{id} must provide its pinned host batch factory: {error}")
+            });
+            assert_eq!(batch.env_id(), id);
+            assert_eq!(batch.num_envs(), WORKERS);
+        } else {
+            assert!(
+                matches!(
+                    constructed,
+                    Err(gymnasium_core::GymnasiumError::UnsupportedEnvironmentCapability {
+                        ref environment_id,
+                        capability: "host batch construction",
+                    }) if environment_id == id
+                ),
+                "{id} must explicitly refuse host batch construction"
+            );
+        }
+    }
+    assert_eq!(
+        catalog.ids().len(),
+        EXPECTED_BATCH_IDS.len() + cfg!(feature = "rapier") as usize * 4
+    );
+}
+
 /// Discovery must name every environment this crate ships, and must stay honest about which ones
 /// it can build here.
 ///
@@ -985,7 +1289,7 @@ fn the_python_export_list_contains_no_resident_only_rows() {
 /// One pinned field: canonical name, kind, and mutability class.
 type PinnedField = (&'static str, &'static str, &'static str);
 
-const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 7] = [
+const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 13] = [
     (
         "rs/classic_control/acrobot",
         &[
@@ -1089,12 +1393,103 @@ const EXPECTED_PARAM_SCHEMAS: [(&str, &[PinnedField]); 7] = [
             ("gap_draw_span", "f64", "dynamic"),
         ],
     ),
+    (
+        "rs/classic_control/cart_pole_swing_up",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("mass_cart", "f64", "dynamic"),
+            ("mass_pole", "f64", "dynamic"),
+            ("length", "f64", "dynamic"),
+            ("force_mag", "f64", "dynamic"),
+            ("reset_perturbation", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+            ("x_threshold", "f64", "static"),
+            ("max_cart_speed", "f64", "static"),
+            ("max_angular_speed", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/toy_text/frozen_lake",
+        &[("slippery_rate", "f64", "dynamic")],
+    ),
+    (
+        "rs/toy_text/cliff_walking",
+        &[
+            ("step_reward", "f64", "dynamic"),
+            ("cliff_reward", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/toy_text/taxi",
+        &[
+            ("step_reward", "f64", "dynamic"),
+            ("illegal_reward", "f64", "dynamic"),
+            ("success_reward", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/toy_text/blackjack",
+        &[("natural", "bool", "dynamic"), ("sab", "bool", "dynamic")],
+    ),
+    (
+        "rs/toy_text/grid_world",
+        &[
+            ("slipperiness", "f64", "dynamic"),
+            ("step_cost", "f64", "dynamic"),
+        ],
+    ),
+];
+
+#[cfg(feature = "rapier")]
+const EXPECTED_RAPIER_PARAM_SCHEMAS: [(&str, &[PinnedField]); 4] = [
+    (
+        "rs/physics/lander",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("main_thrust", "f64", "dynamic"),
+            ("side_torque", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/physics/lander_continuous",
+        &[
+            ("gravity", "f64", "dynamic"),
+            ("main_thrust", "f64", "dynamic"),
+            ("side_torque", "f64", "dynamic"),
+            ("dt", "f64", "static"),
+        ],
+    ),
+    (
+        "rs/physics/reacher",
+        &[
+            ("goal_radius", "f64", "dynamic"),
+            ("max_torque", "f64", "dynamic"),
+            ("joint_damping", "f64", "dynamic"),
+        ],
+    ),
+    (
+        "rs/physics/pusher",
+        &[
+            ("pusher_mass", "f64", "dynamic"),
+            ("puck_mass", "f64", "dynamic"),
+            ("thrust", "f64", "dynamic"),
+            ("damping", "f64", "dynamic"),
+            ("success_radius", "f64", "dynamic"),
+        ],
+    ),
 ];
 
 #[test]
 fn every_catalog_row_publishes_its_pinned_parameter_schema() {
     let catalog = NativeEnvCatalog::new().expect("native catalog");
-    for (id, expected) in EXPECTED_PARAM_SCHEMAS {
+    let expected_schemas = EXPECTED_PARAM_SCHEMAS.to_vec();
+    #[cfg(feature = "rapier")]
+    let expected_schemas = expected_schemas
+        .into_iter()
+        .chain(EXPECTED_RAPIER_PARAM_SCHEMAS)
+        .collect::<Vec<_>>();
+    for &(id, expected) in &expected_schemas {
         let descriptor = catalog
             .descriptor(id)
             .unwrap_or_else(|error| panic!("{id} resolves to a descriptor: {error}"));
@@ -1113,7 +1508,7 @@ fn every_catalog_row_publishes_its_pinned_parameter_schema() {
             .unwrap_or_else(|error| panic!("{id} publishes a malformed schema: {error}"));
     }
 
-    let known: Vec<&str> = EXPECTED_PARAM_SCHEMAS.iter().map(|(id, _)| *id).collect();
+    let known: Vec<&str> = expected_schemas.iter().map(|(id, _)| *id).collect();
     for id in catalog.all_ids() {
         assert!(
             known.contains(&id),

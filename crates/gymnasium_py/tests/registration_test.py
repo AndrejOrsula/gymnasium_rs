@@ -18,6 +18,49 @@ import gymnasium_rs
 
 _MISSING = object()
 
+_DEFAULT_NATIVE_IDS = {
+    "rs/classic_control/cart_pole",
+    "rs/classic_control/mountain_car",
+    "rs/classic_control/acrobot",
+    "rs/classic_control/pendulum",
+    "rs/classic_control/mountain_car_continuous",
+    "rs/classic_control/point_mass",
+    "rs/classic_control/flappy",
+    "rs/toy_text/frozen_lake",
+    "rs/toy_text/cliff_walking",
+    "rs/toy_text/taxi",
+    "rs/toy_text/blackjack",
+    "rs/toy_text/grid_world",
+    "rs/classic_control/cart_pole_swing_up",
+}
+_RAPIER_NATIVE_IDS = {
+    "rs/physics/lander",
+    "rs/physics/lander_continuous",
+    "rs/physics/reacher",
+    "rs/physics/pusher",
+}
+_EXPECTED_PUBLIC_IDS = {
+    "rs/ClassicControlCartPole-v0",
+    "rs/ClassicControlMountainCar-v0",
+    "rs/ClassicControlAcrobot-v0",
+    "rs/ClassicControlPendulum-v0",
+    "rs/ClassicControlMountainCarContinuous-v0",
+    "rs/ClassicControlPointMass-v0",
+    "rs/ClassicControlFlappy-v0",
+    "rs/ToyTextFrozenLake-v0",
+    "rs/ToyTextCliffWalking-v0",
+    "rs/ToyTextTaxi-v0",
+    "rs/ToyTextBlackjack-v0",
+    "rs/ToyTextGridWorld-v0",
+    "rs/ClassicControlCartPoleSwingUp-v0",
+}
+_EXPECTED_RAPIER_PUBLIC_IDS = {
+    "rs/PhysicsLander-v0",
+    "rs/PhysicsLanderContinuous-v0",
+    "rs/PhysicsReacher-v0",
+    "rs/PhysicsPusher-v0",
+}
+
 
 @pytest.fixture(autouse=True)
 def _fake_ids_have_no_native_limit(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -58,13 +101,23 @@ def _isolated_registry_ids(*ids: str) -> Iterator[None]:
 
 def test_real_native_catalog_registers_all_ids_idempotently() -> None:
     if not gymnasium_rs.HAS_ENVS:
-        pytest.skip("envs feature is not enabled")
+        assert gymnasium_rs.available_env_ids() == []
+        return
 
     native_ids = gymnasium_rs.available_env_ids()
-    assert len(native_ids) == 7
+    native_set = set(native_ids)
+    assert native_set == _DEFAULT_NATIVE_IDS or native_set == (
+        _DEFAULT_NATIVE_IDS | _RAPIER_NATIVE_IDS
+    )
+    assert len(native_ids) == len(native_set), "native catalog IDs must be unique"
     public_ids = [
         gymnasium_rs._native_id_to_public_id(native_id) for native_id in native_ids
     ]
+    expected_public_ids = _EXPECTED_PUBLIC_IDS | (
+        _EXPECTED_RAPIER_PUBLIC_IDS if native_set & _RAPIER_NATIVE_IDS else set()
+    )
+    assert len(public_ids) == len(set(public_ids)), "folded public IDs must be unique"
+    assert set(public_ids) == expected_public_ids
     before = {public_id: gym.envs.registry[public_id] for public_id in public_ids}
 
     gymnasium_rs._register_public_env_ids()

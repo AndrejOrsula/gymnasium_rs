@@ -64,10 +64,19 @@ fn native_discovery_check_and_rollout_cover_catalog_continuous_action_envs() {
         );
         let rollout = stdout(&rollout);
         let expected_shape = match env_id {
-            "rs/classic_control/pendulum" => "[3]",
-            "rs/classic_control/mountain_car_continuous" => "[2]",
-            "rs/classic_control/point_mass" => "[4]",
-            other => panic!("unhandled catalog continuous env {other}"),
+            "rs/classic_control/pendulum" => "[3]".to_owned(),
+            "rs/classic_control/mountain_car_continuous" => "[2]".to_owned(),
+            "rs/classic_control/point_mass" => "[4]".to_owned(),
+            // Keep the original classic-control contracts above explicit. New
+            // continuous catalog rows use their published descriptor shape.
+            other => {
+                let shape = catalog
+                    .descriptor(other)
+                    .expect("continuous catalog descriptor")
+                    .observation_schema()
+                    .shape();
+                format!("{shape:?}")
+            }
         };
         assert!(
             rollout.contains(&format!("reset: shape={expected_shape}")),

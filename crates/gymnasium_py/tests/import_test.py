@@ -353,7 +353,14 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
     if not gymnasium_rs.HAS_ENVS:
         pytest.skip("envs feature is not enabled")
 
+    lander_ids = {
+        "rs/physics/lander",
+        "rs/physics/lander_continuous",
+    }
+    pusher_id = "rs/physics/pusher"
+
     for env_id in gymnasium_rs.available_env_ids():
+        is_lander = env_id in lander_ids
         env = gymnasium_rs.make(env_id, seed=101)
         try:
             assert isinstance(env.action_space, (gym.spaces.Box, gym.spaces.Discrete))
@@ -372,7 +379,44 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
             assert isinstance(float(reward), float)
             assert isinstance(terminated, bool)
             assert isinstance(truncated, bool)
-            assert info == {}
+            if is_lander:
+                base_info_keys = {
+                    "left_contact",
+                    "right_contact",
+                    "fuel_used",
+                    "steps",
+                }
+                assert set(info) in (
+                    base_info_keys,
+                    base_info_keys | {"termination_reason"},
+                    base_info_keys | {"termination_reason", "is_success"},
+                )
+                assert isinstance(info["left_contact"], bool)
+                assert isinstance(info["right_contact"], bool)
+                assert isinstance(info["fuel_used"], float)
+                assert info["fuel_used"] >= 0.0
+                assert isinstance(info["steps"], int)
+                assert info["steps"] == 1
+
+                if "termination_reason" in info:
+                    assert terminated
+                    assert info["termination_reason"] in {
+                        "landed",
+                        "impact",
+                        "out_of_bounds",
+                    }
+                if "is_success" in info:
+                    assert info["is_success"] is True
+                    assert terminated
+                    assert info["termination_reason"] == "landed"
+                if terminated:
+                    assert "termination_reason" in info
+            elif env_id == pusher_id:
+                assert set(info) == {"is_success"}
+                assert isinstance(info["is_success"], bool)
+                assert terminated is info["is_success"]
+            else:
+                assert info == {}
         finally:
             env.close()
 
@@ -403,6 +447,94 @@ def test_catalog_native_envs_follow_scalar_and_vector_python_action_contracts():
             assert terminations.shape == (envs.num_envs,)
             assert truncations.shape == (envs.num_envs,)
             assert isinstance(infos, dict)
+            if is_lander:
+                base_info_keys = {
+                    "left_contact",
+                    "right_contact",
+                    "fuel_used",
+                    "steps",
+                    "_left_contact",
+                    "_right_contact",
+                    "_fuel_used",
+                    "_steps",
+                }
+                terminal_info_keys = {
+                    "termination_reason",
+                    "_termination_reason",
+                    "is_success",
+                    "_is_success",
+                }
+                assert base_info_keys <= set(infos)
+                assert set(infos) <= base_info_keys | terminal_info_keys
+                assert ("termination_reason" in infos) == (
+                    "_termination_reason" in infos
+                )
+                assert ("is_success" in infos) == ("_is_success" in infos)
+                for key in (
+                    "left_contact",
+                    "right_contact",
+                    "fuel_used",
+                    "steps",
+                ):
+                    values = infos[key]
+                    mask = infos[f"_{key}"]
+                    assert values.shape == (envs.num_envs,)
+                    assert mask.dtype == np.bool_
+                    assert np.all(mask)
+                    if key in ("left_contact", "right_contact"):
+                        assert all(isinstance(value, bool) for value in values)
+                    elif key == "fuel_used":
+                        assert all(
+                            isinstance(value, float) and value >= 0.0
+                            for value in values
+                        )
+                    else:
+                        assert all(
+                            isinstance(value, int) and value == 1 for value in values
+                        )
+
+                reason_mask = infos.get("_termination_reason")
+                success_mask = infos.get("_is_success")
+                if reason_mask is None:
+                    assert not np.any(terminations)
+                    assert success_mask is None
+                else:
+                    assert reason_mask.dtype == np.bool_
+                    assert infos["termination_reason"].shape == (envs.num_envs,)
+                    np.testing.assert_array_equal(reason_mask, terminations)
+                    for lane, has_reason in enumerate(reason_mask):
+                        if has_reason:
+                            assert infos["termination_reason"][lane] in {
+                                "landed",
+                                "impact",
+                                "out_of_bounds",
+                            }
+                if success_mask is not None:
+                    assert success_mask.dtype == np.bool_
+                    assert reason_mask is not None
+                    assert infos["is_success"].shape == (envs.num_envs,)
+                    landed_mask = np.array(
+                        [
+                            reason == "landed" if present else False
+                            for reason, present in zip(
+                                infos["termination_reason"], reason_mask, strict=True
+                            )
+                        ],
+                        dtype=np.bool_,
+                    )
+                    np.testing.assert_array_equal(success_mask, landed_mask)
+                    for lane, has_success in enumerate(success_mask):
+                        if has_success:
+                            assert infos["is_success"][lane] is True
+                            assert terminations[lane]
+            elif env_id == pusher_id:
+                assert set(infos) == {"is_success", "_is_success"}
+                assert infos["is_success"].shape == (envs.num_envs,)
+                assert infos["_is_success"].dtype == np.bool_
+                assert np.all(infos["_is_success"])
+                np.testing.assert_array_equal(infos["is_success"], terminations)
+            else:
+                assert infos == {}
         finally:
             envs.close()
 

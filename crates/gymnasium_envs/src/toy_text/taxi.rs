@@ -1,0 +1,721 @@
+//! Deterministic Taxi on the canonical 5×5 map.
+//!
+//! Observations are the explicit f32 vector `[row, column, passenger, destination]`; unlike
+//! Gymnasium's packed integer this is a native encoding. Passenger `4` means aboard. Rainy
+//! movement and fickle passengers are intentionally absent.
+
+use std::time::Duration;
+
+use gymnasium_core::{
+    Env, EnvParams, EnvSpec, GymnasiumError, GymnasiumResult, Info, ParamField, ParamKind,
+    ParamSchema, ParameterizedEnv, Registry, RenderMode, RenderOutput, ResetOptions, ResetReturn,
+    Scene, StepReturn, space::BoxSpace,
+};
+use rand::{RngExt, rngs::StdRng};
+
+use crate::classic_control::contract::{
+    ClassicState, decode_reset_request, reset_info, validate_params_and_state,
+};
+use crate::classic_control::lanes::{LaneDynamics, LaneStep, admit_discrete};
+use crate::classic_control::{
+    DiscreteAction, Observation, discrete_action, extract_discrete_action, finish_spec,
+    impl_classic_config, observation, render_frame, seeded_rng,
+};
+
+pub const TAXI_ID: &str = "rs/toy_text/taxi";
+pub const TAXI_MAX_EPISODE_STEPS: u64 = 200;
+
+const LOCATIONS: [(usize, usize); 4] = [(0, 0), (0, 4), (4, 0), (4, 3)];
+const LOCATION_NAMES: [&str; 4] = ["Red", "Green", "Yellow", "Blue"];
+
+/// Reward configuration. All fields can change between steps; the EnvSpec deliberately
+/// publishes an unbounded reward range so it stays truthful after a parameter replacement.
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct TaxiParams {
+    pub step_reward: f64,
+    pub illegal_reward: f64,
+    pub success_reward: f64,
+}
+
+const TAXI_FIELDS: &[ParamField] = &[
+    ParamField::new("step_reward", ParamKind::F64, -1.0, (-10.0, 0.0))
+        .with_default_range(-2.0, -0.5)
+        .with_doc("reward for each ordinary action"),
+    ParamField::new("illegal_reward", ParamKind::F64, -10.0, (-100.0, 0.0))
+        .with_default_range(-20.0, -5.0)
+        .with_doc("reward for an illegal pickup or drop-off"),
+    ParamField::new("success_reward", ParamKind::F64, 20.0, (0.0, 100.0))
+        .with_default_range(10.0, 40.0)
+        .with_doc("reward for delivering the passenger"),
+];
+
+pub const TAXI_PARAM_SCHEMA: ParamSchema = ParamSchema::new(TAXI_FIELDS);
+
+impl Default for TaxiParams {
+    fn default() -> Self {
+        Self {
+            step_reward: -1.0,
+            illegal_reward: -10.0,
+            success_reward: 20.0,
+        }
+    }
+}
+
+impl EnvParams for TaxiParams {
+    fn schema() -> ParamSchema {
+        TAXI_PARAM_SCHEMA
+    }
+
+    fn defaults() -> Self {
+        Self::default()
+    }
+
+    fn to_values(&self) -> Vec<f64> {
+        vec![self.step_reward, self.illegal_reward, self.success_reward]
+    }
+
+    fn from_values(values: &[f64]) -> GymnasiumResult<Self> {
+        Ok(Self {
+            step_reward: values[0],
+            illegal_reward: values[1],
+            success_reward: values[2],
+        })
+    }
+
+    fn validate(&self) -> GymnasiumResult<()> {
+        Ok(())
+    }
+}
+
+/// Taxi's row, column, passenger location (`4` is aboard), and destination location.
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub struct TaxiState {
+    pub row: usize,
+    pub col: usize,
+    pub passenger: usize,
+    pub destination: usize,
+}
+
+impl TaxiState {
+    #[must_use]
+    pub const fn new(row: usize, col: usize, passenger: usize, destination: usize) -> Self {
+        Self {
+            row,
+            col,
+            passenger,
+            destination,
+        }
+    }
+
+    pub fn observation(self) -> GymnasiumResult<Observation> {
+        observation([
+            self.row as f64,
+            self.col as f64,
+            self.passenger as f64,
+            self.destination as f64,
+        ])
+    }
+}
+
+impl ClassicState for TaxiState {
+    type Params = TaxiParams;
+    const ENV_NAME: &'static str = "Taxi";
+    const FIELD_NAMES: &'static [&'static str] = &["row", "col", "passenger", "destination"];
+
+    fn from_fields(values: &[f64]) -> Option<Self> {
+        let [row, col, passenger, destination] = values else {
+            return None;
+        };
+        // Test finite, integral and bounded values before narrowing to usize.
+        let row = exact_index(*row, 4)?;
+        let col = exact_index(*col, 4)?;
+        let passenger = exact_index(*passenger, 4)?;
+        let destination = exact_index(*destination, 3)?;
+        Some(Self::new(row, col, passenger, destination))
+    }
+
+    fn validate(&self, _params: &TaxiParams) -> GymnasiumResult<()> {
+        if self.row <= 4 && self.col <= 4 && self.passenger <= 4 && self.destination <= 3 {
+            Ok(())
+        } else {
+            Err(GymnasiumError::ValueError(
+                "Taxi initial_state fields must be within row/col 0..=4, passenger 0..=4, destination 0..=3".to_string(),
+            ))
+        }
+    }
+}
+
+fn exact_index(value: f64, max: usize) -> Option<usize> {
+    if !value.is_finite() || value.fract() != 0.0 || value < 0.0 || value > max as f64 {
+        return None;
+    }
+    Some(value as usize)
+}
+
+#[derive(Clone, Debug)]
+pub struct TaxiConfig {
+    pub seed: Option<u64>,
+    pub render_mode: RenderMode,
+    pub initial_state: Option<TaxiState>,
+    pub params: TaxiParams,
+}
+
+impl Default for TaxiConfig {
+    fn default() -> Self {
+        Self {
+            seed: None,
+            render_mode: RenderMode::None,
+            initial_state: None,
+            params: TaxiParams::default(),
+        }
+    }
+}
+
+impl TaxiConfig {
+    #[must_use]
+    pub fn with_params(mut self, params: TaxiParams) -> Self {
+        self.params = params;
+        self
+    }
+}
+
+impl_classic_config!(TaxiConfig, TaxiState, TaxiParams);
+
+pub struct TaxiEnv {
+    cfg: TaxiConfig,
+    action_space: gymnasium_core::space::DiscreteSpace,
+    observation_space: BoxSpace<f32>,
+    rng: StdRng,
+    state: Option<TaxiState>,
+}
+
+impl TaxiEnv {
+    #[must_use]
+    pub const fn state(&self) -> Option<TaxiState> {
+        self.state
+    }
+
+    pub fn action(action: usize) -> GymnasiumResult<DiscreteAction> {
+        discrete_action(action)
+    }
+
+    pub fn spec() -> GymnasiumResult<EnvSpec> {
+        EnvSpec::new_rs(TAXI_ID, std::any::type_name::<Self>())?
+            .with_max_episode_steps(TAXI_MAX_EPISODE_STEPS)?
+            .with_decision_interval(Duration::from_millis(250))?
+            .with_reward_range(None, None)
+            .map(finish_spec)
+    }
+
+    fn reset_core_with(
+        &mut self,
+        pinned: Option<TaxiState>,
+        tag: Option<&str>,
+    ) -> GymnasiumResult<ResetReturn<Self>> {
+        let state = pinned
+            .or(self.cfg.initial_state)
+            .unwrap_or_else(|| sample_state(&mut self.rng));
+        self.state = Some(state);
+        Ok(ResetReturn {
+            observation: state.observation()?,
+            info: reset_info(&self.cfg.params, tag),
+        })
+    }
+
+    fn render_text(&self) -> String {
+        let Some(state) = self.state else {
+            return "Taxi <needs reset>".to_string();
+        };
+        let mut lines = vec!["+---------+".to_string()];
+        for row in 0..5 {
+            let mut line = String::from("|");
+            for col in 0..5 {
+                let cell = if (row, col) == (state.row, state.col) {
+                    if state.passenger == 4 { "T" } else { "t" }
+                } else if state.passenger < 4 && LOCATIONS[state.passenger] == (row, col) {
+                    "P"
+                } else if LOCATIONS[state.destination] == (row, col) {
+                    "D"
+                } else {
+                    " "
+                };
+                line.push_str(cell);
+                if col < 4 {
+                    line.push(if east_open(row, col) { ':' } else { '|' });
+                }
+            }
+            line.push('|');
+            lines.push(line);
+        }
+        lines.push("+---------+".to_string());
+        let passenger = if state.passenger == 4 {
+            "aboard".to_string()
+        } else {
+            format!("waiting at {}", LOCATION_NAMES[state.passenger])
+        };
+        lines.push(format!(
+            "Taxi: ({}, {}) | Passenger: {passenger} | Destination: {}",
+            state.row, state.col, LOCATION_NAMES[state.destination]
+        ));
+        lines.join("\n") + "\n"
+    }
+}
+
+impl Env for TaxiEnv {
+    type DType = f32;
+    type TensorLike = Observation;
+    type ActionDType = usize;
+    type ActionTensorLike = DiscreteAction;
+    type Config = TaxiConfig;
+    type ActionSpace = gymnasium_core::space::DiscreteSpace;
+    type ObservationSpace = BoxSpace<f32>;
+    type RewardType = f32;
+    type InfoType = Info;
+
+    fn action_space(&self) -> &Self::ActionSpace {
+        &self.action_space
+    }
+
+    fn observation_space(&self) -> &Self::ObservationSpace {
+        &self.observation_space
+    }
+
+    fn new(cfg: Self::Config) -> GymnasiumResult<Self> {
+        validate_params_and_state::<TaxiState>(&cfg.params, cfg.initial_state)?;
+        Ok(Self {
+            rng: seeded_rng(cfg.seed),
+            cfg,
+            action_space: gymnasium_core::space::DiscreteSpace::new(6)?,
+            observation_space: BoxSpace::new_independent_bounds(
+                vec![4],
+                vec![(0.0, 4.0), (0.0, 4.0), (0.0, 4.0), (0.0, 3.0)],
+            )?,
+            state: None,
+        })
+    }
+
+    fn step(&mut self, action: Self::ActionTensorLike) -> GymnasiumResult<StepReturn<Self>> {
+        let action = extract_discrete_action(&self.action_space, &action, "Taxi")?;
+        let state = self.state.ok_or_else(|| {
+            GymnasiumError::EnvLifecycleError("Taxi step called before reset".to_string())
+        })?;
+        let result = Self::step_lane(&self.cfg.params, state, &mut (), &[action], &mut self.rng)?;
+        self.state = Some(result.state);
+        Ok(StepReturn {
+            observation: result.state.observation()?,
+            reward: result.reward,
+            terminated: result.terminated,
+            truncated: false,
+            info: Info::new(),
+        })
+    }
+
+    fn reset(&mut self) -> GymnasiumResult<ResetReturn<Self>> {
+        self.reset_core_with(None, None)
+    }
+
+    fn preflight_reset_with(&self, options: &ResetOptions) -> GymnasiumResult<()> {
+        decode_reset_request::<Self, TaxiState>(self, options).map(|_| ())
+    }
+
+    fn reset_with(&mut self, options: ResetOptions) -> GymnasiumResult<ResetReturn<Self>> {
+        let candidate = decode_reset_request::<Self, TaxiState>(self, &options)?;
+        let (pinned, tag) = candidate.commit(&mut self.rng, &mut self.cfg.params);
+        self.reset_core_with(pinned, tag)
+    }
+
+    fn render(&mut self) -> GymnasiumResult<RenderOutput> {
+        render_frame(
+            &self.cfg.render_mode,
+            "Taxi",
+            crate::classic_control::RenderSize::Fixed {
+                width: 550,
+                height: 350,
+            },
+            || self.render_text(),
+            || {
+                let state = self.state.ok_or_else(|| {
+                    GymnasiumError::EnvLifecycleError(
+                        "Taxi scene render requires reset before render".to_string(),
+                    )
+                })?;
+                Ok(state_scene(state))
+            },
+        )
+    }
+
+    fn render_fps(&self) -> Option<u32> {
+        Some(4)
+    }
+}
+
+impl ParameterizedEnv for TaxiEnv {
+    type Params = TaxiParams;
+
+    fn params(&self) -> &Self::Params {
+        &self.cfg.params
+    }
+
+    fn validate_reset_candidate(
+        &self,
+        params: &Self::Params,
+        initial_state: Option<&[f64]>,
+    ) -> GymnasiumResult<()> {
+        params.validate()?;
+        TaxiState::validate_values(initial_state, params)
+    }
+
+    fn set_params(&mut self, params: Self::Params) -> GymnasiumResult<()> {
+        params.validate()?;
+        Self::Params::schema().check_values(&params.to_values())?;
+        self.cfg.params = params;
+        Ok(())
+    }
+}
+
+impl LaneDynamics for TaxiEnv {
+    type Params = TaxiParams;
+    type State = TaxiState;
+    type Memory = ();
+    type ActionElem = usize;
+
+    const ENV_NAME: &'static str = "Taxi";
+    const ACTION_DIM: usize = 1;
+    const OBSERVATION_SHAPE: &'static [usize] = &[4];
+    const OBSERVATION_LEN: usize = 4;
+
+    fn validate_construction(params: &TaxiParams) -> GymnasiumResult<()> {
+        params.validate()?;
+        TaxiParams::schema().check_values(&params.to_values())
+    }
+
+    fn admit_action(_params: &TaxiParams, action: &[usize]) -> GymnasiumResult<()> {
+        admit_discrete("Taxi", 6, action)
+    }
+
+    fn sample_state(_params: &TaxiParams, rng: &mut StdRng) -> TaxiState {
+        sample_state(rng)
+    }
+
+    fn step_lane(
+        params: &TaxiParams,
+        state: TaxiState,
+        _memory: &mut (),
+        action: &[usize],
+        _rng: &mut StdRng,
+    ) -> GymnasiumResult<LaneStep<TaxiState>> {
+        admit_discrete("Taxi", 6, action)?;
+        let mut next = state;
+        let mut reward = params.step_reward as f32;
+        let mut terminated = false;
+        match action[0] {
+            0 => next.row = (state.row + 1).min(4),
+            1 => next.row = state.row.saturating_sub(1),
+            2 if state.col < 4 && east_open(state.row, state.col) => next.col += 1,
+            2 => {}
+            3 if state.col > 0 && east_open(state.row, state.col - 1) => next.col -= 1,
+            3 => {}
+            4 if state.passenger < 4 && LOCATIONS[state.passenger] == (state.row, state.col) => {
+                next.passenger = 4;
+            }
+            4 => reward = params.illegal_reward as f32,
+            5 if state.passenger == 4 => {
+                if let Some(location) = location_index((state.row, state.col)) {
+                    next.passenger = location;
+                    if location == state.destination {
+                        reward = params.success_reward as f32;
+                        terminated = true;
+                    }
+                } else {
+                    reward = params.illegal_reward as f32;
+                }
+            }
+            5 => reward = params.illegal_reward as f32,
+            _ => unreachable!("admitted Taxi action"),
+        }
+        Ok(LaneStep {
+            state: next,
+            reward,
+            terminated,
+        })
+    }
+
+    fn write_observation(_params: &TaxiParams, state: &TaxiState, out: &mut [f32]) {
+        out.copy_from_slice(&[
+            state.row as f32,
+            state.col as f32,
+            state.passenger as f32,
+            state.destination as f32,
+        ]);
+    }
+
+    fn scene(_params: &TaxiParams, state: &TaxiState) -> Scene {
+        state_scene(*state)
+    }
+
+    fn frame_rate(_params: &TaxiParams) -> u32 {
+        4
+    }
+}
+
+fn sample_state(rng: &mut StdRng) -> TaxiState {
+    let index = rng.random_range(0..300);
+    let taxi = index / 12;
+    let passenger = (index % 12) / 3;
+    let destination_choice = index % 3;
+    let destination = if destination_choice >= passenger {
+        destination_choice + 1
+    } else {
+        destination_choice
+    };
+    TaxiState::new(taxi / 5, taxi % 5, passenger, destination)
+}
+
+/// Whether the canonical wall map has an opening between `(row, col)` and its east neighbor.
+const fn east_open(row: usize, col: usize) -> bool {
+    match row {
+        0 | 1 => col != 1,
+        2 => true,
+        3 | 4 => col == 1 || col == 3,
+        _ => false,
+    }
+}
+
+fn location_index(position: (usize, usize)) -> Option<usize> {
+    LOCATIONS.iter().position(|&location| location == position)
+}
+
+fn state_scene(state: TaxiState) -> Scene {
+    use gymnasium_core::Primitive;
+
+    let center = |row: usize, col: usize| (-0.8 + col as f32 * 0.4, 0.8 - row as f32 * 0.4);
+    let mut primitives = Vec::with_capacity(39);
+    for index in 0..6 {
+        let edge = -1.0 + index as f32 * 0.4;
+        primitives.push(Primitive::Line {
+            x1: edge,
+            y1: -1.0,
+            x2: edge,
+            y2: 1.0,
+            width: 0.008,
+            color: [100, 100, 100, 255],
+        });
+        primitives.push(Primitive::Line {
+            x1: -1.0,
+            y1: edge,
+            x2: 1.0,
+            y2: edge,
+            width: 0.008,
+            color: [100, 100, 100, 255],
+        });
+    }
+    for row in 0..5 {
+        for col in 0..4 {
+            if !east_open(row, col) {
+                let (x, y) = center(row, col);
+                primitives.push(Primitive::Line {
+                    x1: x + 0.2,
+                    y1: y - 0.2,
+                    x2: x + 0.2,
+                    y2: y + 0.2,
+                    width: 0.035,
+                    color: [35, 35, 35, 255],
+                });
+            }
+        }
+    }
+    for (index, &(row, col)) in LOCATIONS.iter().enumerate() {
+        let (x, y) = center(row, col);
+        primitives.push(Primitive::Circle {
+            x,
+            y,
+            radius: 0.12,
+            color: if index == state.destination {
+                [60, 190, 80, 255]
+            } else {
+                [210, 180, 70, 255]
+            },
+        });
+        if state.passenger == index {
+            let (passenger_x, passenger_y, passenger_radius) =
+                if (row, col) == (state.row, state.col) {
+                    // Keep the waiting passenger visible beside the taxi, within this cell.
+                    let offset = if col < 4 { 0.16 } else { -0.16 };
+                    (x + offset, y, 0.04)
+                } else {
+                    (x, y, 0.055)
+                };
+            primitives.push(Primitive::Circle {
+                x: passenger_x,
+                y: passenger_y,
+                radius: passenger_radius,
+                color: [50, 120, 230, 255],
+            });
+        }
+    }
+    let (taxi_x, taxi_y) = center(state.row, state.col);
+    primitives.push(Primitive::Rect {
+        x: taxi_x,
+        y: taxi_y,
+        width: 0.22,
+        height: 0.16,
+        color: [230, 140, 40, 255],
+    });
+    if state.passenger == 4 {
+        primitives.push(Primitive::Circle {
+            x: taxi_x + 0.055,
+            y: taxi_y + 0.035,
+            radius: 0.035,
+            color: [50, 120, 230, 255],
+        });
+    }
+    Scene {
+        primitives,
+        aspect_ratio: 1.0,
+    }
+}
+
+/// Reconstruct Taxi's drawable scene from its published observation.
+///
+/// Optional parameters follow the Taxi schema order and are checked when supplied.
+pub fn scene_from_observation(observation: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    if observation.len() != 4 {
+        return None;
+    }
+    if let Some(params) = params {
+        TaxiParams::from_values_checked(params).ok()?;
+    }
+    let values = observation
+        .iter()
+        .map(|&value| f64::from(value))
+        .collect::<Vec<_>>();
+    let state = TaxiState::from_fields(&values)?;
+    Some(state_scene(state))
+}
+
+pub fn register(registry: &mut Registry) -> GymnasiumResult<()> {
+    registry.register::<TaxiEnv>(TaxiEnv::spec()?)
+}
+
+#[cfg(test)]
+mod tests {
+    use gymnasium_core::{Env, RenderMode};
+
+    use super::{TAXI_ID, TaxiConfig, TaxiEnv, TaxiState};
+
+    fn env(state: TaxiState) -> TaxiEnv {
+        let mut env = TaxiEnv::new(TaxiConfig::default().with_initial_state(state)).unwrap();
+        env.reset().unwrap();
+        env
+    }
+
+    fn step(env: &mut TaxiEnv, action: usize) -> (TaxiState, f32, bool) {
+        let result = env.step(TaxiEnv::action(action).unwrap()).unwrap();
+        (env.state().unwrap(), result.reward, result.terminated)
+    }
+
+    #[test]
+    fn canonical_walls_block_and_openings_allow_east_west_moves() {
+        let mut blocked = env(TaxiState::new(0, 1, 2, 3));
+        assert_eq!(step(&mut blocked, 2).0, TaxiState::new(0, 1, 2, 3));
+        let mut open = env(TaxiState::new(0, 0, 2, 3));
+        assert_eq!(step(&mut open, 2).0, TaxiState::new(0, 1, 2, 3));
+        assert_eq!(step(&mut open, 3).0, TaxiState::new(0, 0, 2, 3));
+    }
+
+    #[test]
+    fn invalid_action_is_rejected_without_changing_state() {
+        let mut env = env(TaxiState::new(2, 2, 1, 3));
+        let before = env.reset().unwrap().observation;
+        assert!(env.step(TaxiEnv::action(6).unwrap()).is_err());
+        assert_eq!(env.state(), Some(TaxiState::new(2, 2, 1, 3)));
+        assert_eq!(env.reset().unwrap().observation, before);
+    }
+
+    #[test]
+    fn pickup_wrong_dropoff_and_success_follow_taxi_rules() {
+        let mut pickup_env = env(TaxiState::new(0, 0, 0, 3));
+        assert_eq!(step(&mut pickup_env, 4).1, -1.0);
+        assert_eq!(pickup_env.state().unwrap().passenger, 4);
+        assert_eq!(step(&mut pickup_env, 0).1, -1.0);
+        assert_eq!(step(&mut pickup_env, 5).1, -10.0);
+
+        let mut wrong_landmark = env(TaxiState::new(4, 0, 4, 3));
+        let (state, reward, terminated) = step(&mut wrong_landmark, 5);
+        assert_eq!(state.passenger, 2);
+        assert_eq!(reward, -1.0);
+        assert!(!terminated);
+
+        let mut success_env = env(TaxiState::new(4, 3, 4, 3));
+        let (state, reward, terminated) = step(&mut success_env, 5);
+        assert_eq!(state, TaxiState::new(4, 3, 3, 3));
+        assert_eq!(reward, 20.0);
+        assert!(terminated);
+    }
+
+    #[test]
+    fn reset_rejects_fractional_and_out_of_range_indices_without_reseeding() {
+        use gymnasium_core::ResetOptions;
+
+        let mut env = TaxiEnv::new(TaxiConfig::default().with_seed(12)).unwrap();
+        let before = env.reset().unwrap().observation;
+        let options = ResetOptions::new()
+            .with_seed(99)
+            .with_initial_state(vec![0.5, 0.0, 1.0, 2.0]);
+        assert!(env.reset_with(options).is_err());
+        let after = env.reset().unwrap().observation;
+        let mut replay = TaxiEnv::new(TaxiConfig::default().with_seed(12)).unwrap();
+        assert_eq!(before, replay.reset().unwrap().observation);
+        assert_eq!(after, replay.reset().unwrap().observation);
+
+        assert!(
+            TaxiEnv::new(TaxiConfig::default().with_initial_state(TaxiState::new(5, 0, 1, 2)))
+                .is_err()
+        );
+    }
+
+    #[test]
+    fn explicit_reset_state_precedes_configured_state_and_configured_state_precedes_sampling() {
+        use gymnasium_core::ResetOptions;
+
+        let configured = TaxiState::new(1, 2, 3, 0);
+        let requested = TaxiState::new(4, 4, 1, 2);
+        let mut env = TaxiEnv::new(TaxiConfig::default().with_initial_state(configured)).unwrap();
+        assert_eq!(env.state(), None);
+        assert_eq!(
+            env.reset().unwrap().observation.as_slice().unwrap(),
+            &[1.0, 2.0, 3.0, 0.0]
+        );
+        assert_eq!(
+            env.reset_with(ResetOptions::new())
+                .unwrap()
+                .observation
+                .as_slice()
+                .unwrap(),
+            &[1.0, 2.0, 3.0, 0.0]
+        );
+        assert_eq!(
+            env.reset_with(ResetOptions::new().with_initial_state([4.0, 4.0, 1.0, 2.0]),)
+                .unwrap()
+                .observation
+                .as_slice()
+                .unwrap(),
+            &[4.0, 4.0, 1.0, 2.0]
+        );
+        assert_eq!(env.state(), Some(requested));
+    }
+
+    #[test]
+    fn id_and_text_scene_rendering_are_available() {
+        assert_eq!(TAXI_ID, "rs/toy_text/taxi");
+        let mut env = TaxiEnv::new(
+            TaxiConfig::default()
+                .with_render_mode(RenderMode::Text)
+                .with_initial_state(TaxiState::new(1, 2, 3, 1)),
+        )
+        .unwrap();
+        env.reset().unwrap();
+        let output = env.render().unwrap();
+        assert!(matches!(output, gymnasium_core::RenderOutput::Text(_)));
+    }
+}

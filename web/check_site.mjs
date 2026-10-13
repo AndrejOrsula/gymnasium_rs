@@ -35,6 +35,58 @@ const browserPath = opt("--browser", undefined);
 const socialCard = opt("--social-card", undefined);
 const hardwareWebgpu = args.includes("--hardware-webgpu");
 const BASE = "/gymnasium_rs/";
+const EXPECTED_ENVS = [
+  "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher",
+];
+const NATIVE_ENVS = [
+  "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "mountaincarcontinuous",
+  "frozenlake", "cliffwalking", "taxi", "blackjack", "gridworld", "cartpoleswingup",
+  "lander", "landercontinuous", "reacher", "pusher",
+];
+const NATIVE_RAPIER_ENVS = new Set(["lander", "landercontinuous", "reacher", "pusher"]);
+const FEATURED_RAPIER_ENVS = new Set(["lander", "pusher"]);
+const MAX_LANES = (env) => (NATIVE_RAPIER_ENVS.has(env) ? 64 : 16384);
+const OBS_LENGTHS = {
+  cartpole: 4, mountaincar: 2, acrobot: 6, pendulum: 3, flappy: 256, pointmass: 4,
+  mountaincarcontinuous: 2, frozenlake: 16, cliffwalking: 1, taxi: 4, blackjack: 3,
+  gridworld: 125, cartpoleswingup: 5, lander: 9, landercontinuous: 9, reacher: 14, pusher: 10,
+};
+const DISCRETE_ACTIONS = {
+  cartpole: 2, mountaincar: 3, acrobot: 3, flappy: 2, frozenlake: 4,
+  cliffwalking: 4, taxi: 6, blackjack: 2, gridworld: 4, lander: 4,
+};
+const TOY_ACTION_KEYS = {
+  frozenlake: { ArrowLeft: 0, ArrowDown: 1, ArrowRight: 2, ArrowUp: 3 },
+  cliffwalking: { ArrowUp: 0, ArrowRight: 1, ArrowDown: 2, ArrowLeft: 3 },
+  taxi: { ArrowDown: 0, ArrowUp: 1, ArrowRight: 2, ArrowLeft: 3, KeyP: 4, KeyD: 5 },
+  blackjack: { Enter: 0, Space: 1 },
+  gridworld: { ArrowUp: 0, ArrowRight: 1, ArrowDown: 2, ArrowLeft: 3 },
+};
+const MANUAL_DISCRETE_KEYS = {
+  cartpole: [["ArrowLeft", 0], ["ArrowRight", 1]],
+  mountaincar: [["ArrowLeft", 0], ["ArrowRight", 2], [null, 1]],
+  acrobot: [["ArrowLeft", 0], ["ArrowRight", 2], [null, 1]],
+  flappy: [["ArrowUp", 1], [null, 0]],
+  lander: [["ArrowLeft", 1], ["ArrowUp", 2], ["ArrowRight", 3], [null, 0]],
+};
+const MANUAL_CONTINUOUS_POSITIVE = {
+  pendulum: ["ArrowLeft"], pointmass: ["ArrowRight", "ArrowUp"],
+  pusher: ["ArrowRight", "ArrowUp"],
+};
+const HERO_TITLES = {
+  cartpole: "CartPole", mountaincar: "MountainCar", acrobot: "Acrobot", pendulum: "Pendulum", flappy: "Flappy",
+  pointmass: "PointMass", mountaincarcontinuous: "MountainCarContinuous", frozenlake: "FrozenLake", cliffwalking: "CliffWalking",
+  taxi: "Taxi", blackjack: "Blackjack", gridworld: "GridWorld", cartpoleswingup: "CartPoleSwingUp", lander: "Lander",
+  landercontinuous: "LanderContinuous", reacher: "Reacher", pusher: "Pusher",
+};
+const HERO_HOVER_FIELDS = {
+  cartpole: ["gravity", "force_mag"], mountaincar: ["force", "gravity"], acrobot: ["link_length_1", "link_mass_2"],
+  pendulum: ["mass", "length"], flappy: ["gravity", "gap_half_height"], pointmass: ["drag", "reset_radius_high"],
+  cliffwalking: ["step_reward", "cliff_reward"], taxi: ["step_reward", "illegal_reward"], gridworld: ["slipperiness", "step_cost"],
+};
+const MAP_UNAVAILABLE = new Set(["frozenlake", "blackjack"]);
+const RL_ENVS = new Set(["cartpole", "acrobot", "pendulum", "pointmass"]);
+const HEURISTIC_ENVS = new Set(["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]);
 // The lab's largest swarm, 16,384 copies, must keep at least this frame rate in software
 // rendering (a smoke bound, not a benchmark).
 const LAB_MAX_FRAME_MS = 500;
@@ -55,6 +107,7 @@ const TYPES = {
   ".svg": "image/svg+xml",
   ".png": "image/png",
   ".ico": "image/x-icon",
+  ".woff2": "font/woff2",
 };
 
 const failures = [];
@@ -104,7 +157,7 @@ function watch(page, label) {
   const log = [];
   report.console[label] = log;
   page.on("console", (m) => log.push(`${m.type()}: ${m.text()}`));
-  page.on("pageerror", (e) => log.push(`pageerror: ${e.message}`));
+  page.on("pageerror", (e) => log.push(`pageerror: ${e.stack ?? e.message}`));
   page.on("requestfailed", (r) => log.push(`requestfailed: ${r.url()} ${r.failure()?.errorText}`));
   page.on("response", (r) => {
     if (r.status() >= 400) log.push(`http ${r.status()}: ${r.url()}`);
@@ -132,6 +185,74 @@ async function setSlider(page, id, value) {
 const setCells = (page, n) => setSlider(page, "map-cells", n);
 // The lab's lanes slider moves in powers of two.
 const setLanes = (page, n) => setSlider(page, "lab-lanes", Math.log2(n));
+async function labLayout(page) {
+  await page.evaluate(() => new Promise((resolve) => requestAnimationFrame(() => requestAnimationFrame(resolve))));
+  return page.evaluate(() => {
+    const box = (element) => {
+      const { left, right, top, bottom, width, height } = element.getBoundingClientRect();
+      return { left, right, top, bottom, width, height };
+    };
+    const stage = box(document.querySelector(".lab-stage"));
+    const canvas = box(document.getElementById("lab-canvas"));
+    const glow = box(document.getElementById("lab-glow"));
+    const hudElement = document.querySelector(".lab-hud");
+    const keysElement = document.getElementById("lab-keys");
+    const hud = box(hudElement);
+    const labels = [...hudElement.querySelectorAll("span")].map((element) => ({
+      box: box(element),
+      text: element.textContent.trim(),
+      scrollWidth: element.scrollWidth,
+      clientWidth: element.clientWidth,
+    }));
+    const keys = box(keysElement);
+    const visible = (element, rect) => !element.hidden && getComputedStyle(element).display !== "none" &&
+      getComputedStyle(element).visibility === "visible" && rect.width > 0 && rect.height > 0;
+    return {
+      stage, canvas, glow, hud, labels, keys,
+      hudVisible: visible(hudElement, hud),
+      keysVisible: visible(keysElement, keys),
+      bitmap: [document.getElementById("lab-canvas").width, document.getElementById("lab-canvas").height],
+    };
+  });
+}
+function labLayoutIsValid(layout, controlsVisible) {
+  const contains = (outer, inner) => inner.left >= outer.left - 1 && inner.top >= outer.top - 1 &&
+    inner.right <= outer.right + 1 && inner.bottom <= outer.bottom + 1;
+  const sameBox = (a, b) => Math.abs(a.left - b.left) <= 0.5 && Math.abs(a.top - b.top) <= 0.5 &&
+    Math.abs(a.width - b.width) <= 0.5 && Math.abs(a.height - b.height) <= 0.5;
+  return layout.canvas.width >= 200 && layout.canvas.height >= 200 && layout.bitmap.every((size) => size > 0) &&
+    layout.hudVisible && layout.labels.length > 0 && layout.labels.every((label) => label.text && contains(layout.hud, label.box) &&
+      label.scrollWidth <= label.clientWidth + 1) && layout.keysVisible === controlsVisible && contains(layout.stage, layout.canvas) &&
+    contains(layout.stage, layout.hud) && (!controlsVisible || contains(layout.stage, layout.keys)) &&
+    sameBox(layout.canvas, layout.glow) && layout.hud.bottom <= layout.canvas.top + 1 &&
+    (controlsVisible ? layout.canvas.bottom <= layout.keys.top + 1 : layout.canvas.bottom <= layout.stage.bottom - 1);
+}
+async function labSnapshot(page) {
+  return page.evaluate(() => {
+    const swarm = window.__lab.swarm;
+    return {
+      env: window.__lab.env,
+      lanes: swarm.lanes(),
+      steps: swarm.totalSteps(),
+      obs: Array.from(swarm.observation(0) ?? []),
+      transition: Array.from(swarm.lastTransition(0) ?? []),
+      error: window.__lab.error,
+    };
+  });
+}
+async function stepLabOnce(page) {
+  const before = await page.evaluate(() => window.__lab.swarm.totalSteps());
+  await page.click("#lab-once");
+  await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, before, { timeout: 15000 });
+  return labSnapshot(page);
+}
+async function expectedLabShareHash(page) {
+  return page.evaluate(() => {
+    const params = new URLSearchParams();
+    for (const [key, value] of Object.entries(window.__lab.state())) params.set(key, String(value));
+    return `#lab?${params}`;
+  });
+}
 // HTTP failures are recorded with their URL by the response listener, so the browser's URL-less
 // "Failed to load resource" console duplicate is skipped; the root /favicon.ico lookup lies
 // outside the Pages project path by design. Nothing else is excused.
@@ -191,6 +312,23 @@ const painted = (page, selector) =>
     for (let i = 3; i < data.length; i += 4) if (data[i] > 16) n++;
     return n;
   }, selector);
+const paintedFrames = (page, selector, count) =>
+  page.evaluate(([sel, count]) => new Promise((resolve) => {
+    const samples = [];
+    const sample = () => requestAnimationFrame(() => {
+      const c = document.querySelector(sel);
+      if (!c || !c.width || !c.height) samples.push(0);
+      else {
+        const data = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
+        let n = 0;
+        for (let i = 3; i < data.length; i += 4) if (data[i] > 16) n++;
+        samples.push(n);
+      }
+      if (samples.length === count) resolve(samples);
+      else sample();
+    });
+    sample();
+  }), [selector, count]);
 
 // The CubeCL half of the lab check, run when the page offers those simulators.
 async function checkCubeclSimulators(page, log) {
@@ -338,6 +476,82 @@ try {
   await page.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   await page.waitForTimeout(2500);
   const mapDefault = await page.evaluate(() => [window.__map.env, window.__map.x]);
+  const bridgeIds = await page.evaluate(() => [...window.wasmBindings.environmentIds()]);
+  check("the browser bridge retains the explicit 17-environment native set", bridgeIds.length === NATIVE_ENVS.length && NATIVE_ENVS.every((id) => bridgeIds.includes(id)), JSON.stringify(bridgeIds));
+  const publicIds = await page.evaluate(() => ({
+    lab: [...document.querySelectorAll("#lab-env option")].map((option) => option.value),
+    map: [...document.querySelectorAll("#map-env option")].map((option) => option.value),
+    cards: [...document.querySelectorAll(".card .id")].map((el) => el.textContent.replace(/^rs\/(classic_control|toy_text|physics)\//, "").replaceAll("_", "")),
+  }));
+  const publicOrder = Object.values(publicIds).every((ids) => JSON.stringify(ids) === JSON.stringify(EXPECTED_ENVS));
+  check("lab, map, and cards expose the exact curated nine in order", publicOrder, JSON.stringify(publicIds));
+  check("excluded native environments stay out of every public environment list", Object.values(publicIds).every((ids) => ids.every((id) => !["mountaincarcontinuous", "frozenlake", "cliffwalking", "blackjack", "gridworld", "cartpoleswingup", "landercontinuous", "reacher"].includes(id))), JSON.stringify(publicIds));
+  const headerNavigation = await page.evaluate(() => {
+    const headerElements = [...document.querySelectorAll("header.nav a, header.nav button, header.nav [role=link]")];
+    const sectionLinks = [...document.querySelectorAll("header.nav nav a")].map((link) => link.getAttribute("href"));
+    return {
+      hasPortfolio: headerElements.some((element) => /portfolio|demo-home/i.test(`${element.textContent} ${element.getAttribute("href")} ${element.getAttribute("aria-label")} ${element.className}`)) ||
+        Boolean(document.querySelector("header.nav [data-demo-home], header.nav .demo-home")),
+      sectionLinks,
+      validSections: sectionLinks.every((href) => href?.startsWith("#") && document.querySelector(href)),
+    };
+  });
+  check("header omits the Portfolio link and keeps valid section navigation", !headerNavigation.hasPortfolio && headerNavigation.validSections && headerNavigation.sectionLinks.join() === "#arcade,#lab,#map,#train,#code", JSON.stringify(headerNavigation));
+  const bridgeCaps = await page.evaluate((ids) => Object.fromEntries(ids.map((id) => [id, window.wasmBindings.maxLanes(id)])), NATIVE_ENVS);
+  check("native WASM lane ceilings are 16,384 except Rapier's 64", NATIVE_ENVS.every((id) => bridgeCaps[id] === MAX_LANES(id)), JSON.stringify(bridgeCaps));
+  const bridgeWidths = Object.fromEntries(NATIVE_ENVS.map((id) => [id, DISCRETE_ACTIONS[id] ? 1 : ({ mountaincarcontinuous: 1, cartpoleswingup: 1, pendulum: 1, pointmass: 2, landercontinuous: 2, reacher: 2, pusher: 2 }[id])]));
+  const nativeSmoke = await page.evaluate(({ ids, discreteActions, actionWidths }) => ids.map((id) => {
+    let swarm;
+    let row;
+    try {
+      swarm = new window.wasmBindings.Swarm(id, 1, 42);
+      const initial = Array.from(swarm.observation(0));
+      const initialScene = Array.from(swarm.scenes(1));
+      const action = new Float32Array(0);
+      swarm.step("random", action, 1);
+      const observation = Array.from(swarm.observation(0));
+      const transition = Array.from(swarm.lastTransition(0));
+      const scene = Array.from(swarm.scenes(1));
+      const bounds = Array.from(swarm.actionBounds());
+      const discrete = discreteActions[id] ?? 0;
+      const validAction = discrete
+        ? Number.isInteger(transition[4]) && transition[4] >= 0 && transition[4] < discrete
+        : transition.slice(4).every((value, axis) => value >= bounds[2 * axis] && value <= bounds[2 * axis + 1]);
+      row = {
+        id,
+        envId: swarm.envId(),
+        steps: swarm.totalSteps(),
+        initialLength: initial.length,
+        observationLength: observation.length,
+        observationFinite: observation.every(Number.isFinite) && initial.every(Number.isFinite),
+        discreteActions: swarm.discreteActions(),
+        transitionLength: transition.length,
+        transitionFinite: transition.every(Number.isFinite),
+        reward: transition[0],
+        flags: transition.slice(1, 3),
+        episodeStep: transition[3],
+        actionWidth: actionWidths[id],
+        validAction,
+        boundsValid: discrete > 0 || (bounds.length === 2 * actionWidths[id] && bounds.every(Number.isFinite)),
+        scenesValid: [initialScene, scene].every((packed) => packed.length > 2 && packed[0] === 1 && packed[1] > 0 && packed.every(Number.isFinite)),
+      };
+    } catch (error) {
+      row = { id, error: String(error) };
+    } finally {
+      if (swarm) {
+        swarm.free();
+        if (row) row.freed = true;
+      }
+    }
+    return row;
+  }), { ids: NATIVE_ENVS, discreteActions: DISCRETE_ACTIONS, actionWidths: bridgeWidths });
+  const nativeSmokeValid = nativeSmoke.length === NATIVE_ENVS.length && nativeSmoke.every((row) =>
+    row.steps === 1 && row.initialLength === OBS_LENGTHS[row.id] && row.observationLength === OBS_LENGTHS[row.id] && row.observationFinite &&
+    row.discreteActions === (DISCRETE_ACTIONS[row.id] ?? 0) &&
+    row.transitionLength === 4 + bridgeWidths[row.id] && row.transitionFinite && Number.isFinite(row.reward) &&
+    row.flags?.length === 2 && row.flags.every((flag) => flag === 0 || flag === 1) && Number.isFinite(row.episodeStep) && row.episodeStep >= 1 &&
+    row.actionWidth === bridgeWidths[row.id] && row.validAction && row.boundsValid && row.scenesValid && row.freed);
+  check("all 17 native WASM bridges construct, step Random once, return finite state and scenes, and free", nativeSmokeValid, JSON.stringify(nativeSmoke));
   const envs = Number((await page.textContent("#stat-envs")).replace(/,/g, ""));
   check("hero wall hosts live environments", envs >= 12, `${envs} cells`);
   const steps1 = await page.textContent("#stat-steps");
@@ -365,8 +579,8 @@ try {
     `${pretrainedTotalBytes} bytes across ${pretrainedCosts.length} policies`,
   );
   const labEnv = await page.evaluate(() => window.__lab.env);
-  // Who acts by default, everywhere: the environment's shipped RL policy, else its heuristic (every
-  // catalog environment has one; the site crate's tests pin which), else random actions.
+  // Who acts by default: the environment's shipped RL policy, else an implemented heuristic,
+  // else random actions; only six catalog environments currently have heuristics.
   const shippedFor = (env) => env in (pretrainedPolicies ?? {});
   const labWho = await page.evaluate(() => ({
     policy: window.__lab.policy,
@@ -399,15 +613,110 @@ try {
   await page.screenshot({ path: join(evidence, "01b-hero-point.png") });
   await page.mouse.move(720, 450);
   const cleared = { hint: await page.textContent("#hero-hint"), outline: await painted(page, "#wall-fx") };
+  const pointedParts = pointed.hint.split(" · ");
+  const pointedValues = pointedParts.slice(1);
+  const pointedReadout = pointedValues.length === 0 || (pointedValues.length === 2 && pointedValues.every((value) => {
+    const separator = value.lastIndexOf(" ");
+    return separator > 0 && Number.isFinite(Number(value.slice(separator + 1)));
+  }));
   check(
-    "pointing at a wall cell reads that environment's physics",
+    "pointing at a wall cell reads its identity and any configured physics fields",
     /^Each visit draws a new wall, .+ Point at one to read it\.$/.test(idleHint) &&
-      /^(CartPole|MountainCar|Acrobot|Pendulum|Flappy|PointMass), environment \d+ of \d+ · \w+ \S+ · \w+ \S+$/.test(pointed.hint) &&
+      /^[^,]+, environment \d+ of \d+$/.test(pointedParts[0]) && pointedReadout &&
       pointed.outline > 200 &&
       cleared.hint === idleHint &&
       cleared.outline === 0,
     JSON.stringify({ idleHint, pointed, cleared }),
   );
+  // A pinned wall seed and real pointer movement exercise the identity readout for every row.
+  const hoverPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const hlog = watch(hoverPage, "hero-hover-17");
+  await hoverPage.goto(origin + BASE + "?still=1", { waitUntil: "load" });
+  await hoverPage.waitForFunction(() => window.__demoReady === true && window.__wall.grid().cols > 0, null, { timeout: 30000 });
+  // Keep the deterministic seed, but restore the normal hint and outline layer hidden for still captures.
+  await hoverPage.evaluate(() => document.body.classList.remove("still"));
+  await hoverPage.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  await hoverPage.waitForFunction(() => {
+    const hint = document.getElementById("hero-hint");
+    const fx = document.getElementById("wall-fx");
+    const hintStyle = getComputedStyle(hint);
+    const fxStyle = getComputedStyle(fx);
+    const hintBox = hint.getBoundingClientRect();
+    const fxBox = fx.getBoundingClientRect();
+    return hintStyle.display !== "none" && hintStyle.visibility === "visible" && hintBox.width > 0 && hintBox.height > 0 &&
+      fxStyle.display !== "none" && fxStyle.visibility === "visible" && fxBox.width > 0 && fxBox.height > 0 && fx.width > 0 && fx.height > 0;
+  }, null, { timeout: 5000 });
+  const hoverChrome = await hoverPage.evaluate(() => {
+    const hint = document.getElementById("hero-hint");
+    const fx = document.getElementById("wall-fx");
+    const visible = (el) => {
+      const style = getComputedStyle(el);
+      const rect = el.getBoundingClientRect();
+      return style.display !== "none" && style.visibility === "visible" && rect.width > 0 && rect.height > 0;
+    };
+    return { hint: visible(hint), fx: visible(fx), fxSize: [fx.width, fx.height] };
+  });
+  check("the deterministic hero keeps its hint and outline visible", hoverChrome.hint && hoverChrome.fx && hoverChrome.fxSize.every((size) => size > 0), JSON.stringify(hoverChrome));
+  const hoverSetup = await hoverPage.evaluate(() => ({
+    ids: [...document.querySelectorAll("#lab-env option")].map((option) => option.value),
+    seed: window.__wall.seed,
+    grid: window.__wall.grid(),
+    layout: window.__wall.layout(),
+  }));
+  const wallBox = await hoverPage.locator("#wall").boundingBox();
+  const hoverCells = [];
+  const perEnv = Array(hoverSetup.ids.length).fill(0);
+  for (let r = 0; r < hoverSetup.grid.rows; r++) {
+    for (let c = 0; c < hoverSetup.grid.cols; c++) {
+      let h = Math.imul((r * 73856093) ^ (c * 19349663) ^ hoverSetup.seed, 0x9e3779b1) >>> 0;
+      let envIndex = (h >>> 16) % hoverSetup.ids.length;
+      const left = c > 0 ? hoverCells.at(-1).envIndex : -1;
+      const up = r > 0 ? hoverCells[(r - 1) * hoverSetup.grid.cols + c].envIndex : -1;
+      while (envIndex === left || envIndex === up) envIndex = (envIndex + 1 + (h++ % (hoverSetup.ids.length - 1))) % hoverSetup.ids.length;
+      hoverCells.push({ r, c, envIndex, lane: perEnv[envIndex]++ });
+    }
+  }
+  const reproducedLayout = hoverCells.map((cell) => cell.envIndex).join("");
+  check(
+    "the fixed hero wall reproduces its nine-environment seed and grid",
+    hoverSetup.seed === 0 && reproducedLayout === hoverSetup.layout && hoverSetup.ids.length === EXPECTED_ENVS.length && EXPECTED_ENVS.every((id) => hoverSetup.ids.includes(id)),
+    JSON.stringify({ seed: hoverSetup.seed, grid: hoverSetup.grid, ids: hoverSetup.ids, reproduced: reproducedLayout === hoverSetup.layout }),
+  );
+  for (const env of EXPECTED_ENVS) {
+    const envIndex = hoverSetup.ids.indexOf(env);
+    const candidates = hoverCells.filter((cell) => cell.envIndex === envIndex);
+    let target = null;
+    for (const cell of candidates) {
+      const x = wallBox.x + (cell.c + 0.5) * wallBox.width / hoverSetup.grid.cols;
+      const y = wallBox.y + (cell.r + 0.5) * wallBox.height / hoverSetup.grid.rows;
+      const validHeroTarget = await hoverPage.evaluate(([x, y]) => {
+        const hit = document.elementFromPoint(x, y);
+        return Boolean(hit?.closest(".hero") && !hit.closest(".hero-copy"));
+      }, [x, y]);
+      if (validHeroTarget) {
+        target = { ...cell, x, y };
+        break;
+      }
+    }
+    if (target) await hoverPage.mouse.move(target.x, target.y);
+    const title = HERO_TITLES[env];
+    const want = `${title}, environment ${target ? target.lane + 1 : 0} of ${target ? perEnv[envIndex] : 0}`;
+    await hoverPage.waitForFunction((prefix) => document.getElementById("hero-hint").textContent.startsWith(prefix), want, { timeout: 5000 }).catch(() => {});
+    const hint = await hoverPage.textContent("#hero-hint");
+    const values = hint.split(" · ").slice(1);
+    const fields = HERO_HOVER_FIELDS[env] ?? [];
+    const readout = fields.length
+      ? fields.length === 2 && fields.every((field, i) => values[i]?.startsWith(`${field} `) && Number.isFinite(Number(values[i].slice(field.length + 1))))
+      : values.length === 0;
+    const outline = target ? await painted(hoverPage, "#wall-fx") : 0;
+    check(
+      `hero hover identifies ${env} and reads available physics fields`,
+      Boolean(target) && hint.startsWith(want) && readout && outline > 200,
+      `${JSON.stringify({ cell: target ? [target.r, target.c, target.lane] : null, hint, expectedFields: fields, outline })}`,
+    );
+  }
+  check("all nine hero hover readouts have no errors", faults(hlog).length === 0, faults(hlog).join(" | "));
+  await hoverPage.close();
   // Each visit draws its own wall; a still capture draws the same one every time.
   const walls = [];
   for (const query of ["", "", "?still=1", "?still=1"]) {
@@ -425,22 +734,63 @@ try {
 
   await reveal(page, "#arcade");
   await page.waitForTimeout(1500);
-  const cardPixels = await page.evaluate(() =>
-    [...document.querySelectorAll(".card canvas")].map((c) => {
-      const d = c.getContext("2d").getImageData(0, 0, c.width, c.height).data;
-      let n = 0;
-      for (let i = 3; i < d.length; i += 4) if (d[i] > 16) n++;
-      return n;
-    }),
+  const cards = page.locator(".card");
+  const cardPixels = [];
+  const CARD_PAINT_SAMPLES = 24;
+  for (let i = 0; i < await cards.count(); i++) {
+    await cards.nth(i).scrollIntoViewIfNeeded();
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    cardPixels.push(await paintedFrames(page, `.card:nth-child(${i + 1}) canvas`, CARD_PAINT_SAMPLES));
+  }
+  const cardPixelPeaks = cardPixels.map((samples) => Math.max(...samples));
+  const cardPixelEvidence = cardPixels.map((samples, i) => {
+    const min = Math.min(...samples);
+    const max = cardPixelPeaks[i];
+    const visible = samples.filter((n) => n > 500).length;
+    return `${EXPECTED_ENVS[i]} ${min}..${max}px (${visible}/${samples.length} above 500; ${samples.join(",")})`;
+  });
+  check(
+    "all nine curated catalog cards paint above 500 pixels within 24 visible frames",
+    cardPixels.length === EXPECTED_ENVS.length && cardPixels.every((samples) => samples.length === CARD_PAINT_SAMPLES) && cardPixelPeaks.every((n) => n > 500),
+    cardPixelEvidence.join("; "),
   );
-  check("six catalog cards paint", cardPixels.length === 6 && cardPixels.every((n) => n > 500), cardPixels.join(","));
+  await reveal(page, "#arcade");
   const ids = await page.$$eval(".card .id", (els) => els.map((e) => e.textContent));
-  check("cards show canonical ids", ids.length === 6 && ids.every((id) => id.startsWith("rs/classic_control/")), ids.join(" "));
+  const shortIds = ids.map((id) => id.replace(/^rs\/(classic_control|toy_text|physics)\//, "").replaceAll("_", ""));
+  check("cards show the exact nine canonical environment ids", ids.length === EXPECTED_ENVS.length && EXPECTED_ENVS.every((env) => shortIds.includes(env)), ids.join(" "));
+  const cardLayout = async (width) => {
+    await page.setViewportSize({ width, height: 900 });
+    // A hovered card lifts visually; clear hover before counting grid rows from card rectangles.
+    await page.mouse.move(0, 0);
+    await page.waitForFunction(() => [...document.querySelectorAll(".card")].every((card) => getComputedStyle(card).transform === "none"), null, { timeout: 5000 });
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    return page.evaluate(() => {
+      const cards = [...document.querySelectorAll(".card")];
+      const rects = cards.map((card) => card.getBoundingClientRect());
+      const positions = (values) => values.reduce((unique, value) => {
+        if (!unique.some((other) => Math.abs(other - value) < 1)) unique.push(value);
+        return unique;
+      }, []);
+      return {
+        count: cards.length,
+        columns: positions(rects.map((rect) => rect.left)).length,
+        rows: positions(rects.map((rect) => rect.top)).length,
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+      };
+    });
+  };
+  const desktopCards = await cardLayout(1440);
+  check("nine cards form exactly three rows and three columns on desktop", desktopCards.count === 9 && desktopCards.rows === 3 && desktopCards.columns === 3 && desktopCards.overflow <= 1, JSON.stringify(desktopCards));
+  const tabletCards = await cardLayout(900);
+  check("nine cards form two columns without tablet overflow", tabletCards.count === 9 && tabletCards.columns === 2 && tabletCards.rows === 5 && tabletCards.overflow <= 1, JSON.stringify(tabletCards));
+  const phoneCards = await cardLayout(390);
+  check("nine cards form one column without phone overflow", phoneCards.count === 9 && phoneCards.columns === 1 && phoneCards.rows === 9 && phoneCards.overflow <= 1, JSON.stringify(phoneCards));
+  await page.setViewportSize({ width: 1440, height: 900 });
   // Each card opens on its environment's default and names it; cards follow the lab's order.
   const envOrder = await page.$$eval("#lab-env option", (options) => options.map((o) => o.value));
   const cardDefaults = await page.$$eval(".card .toggle", (els) => els.map((e) => e.textContent));
-  const expectedDefaults = envOrder.map((env) => (shippedFor(env) ? "RL policy" : "heuristic"));
-  check("every card opens on its RL policy, else its heuristic", cardDefaults.join() === expectedDefaults.join(), `${envOrder.join()}: ${cardDefaults.join()}`);
+  const expectedDefaults = envOrder.map((env) => (RL_ENVS.has(env) ? "RL policy" : HEURISTIC_ENVS.has(env) ? "heuristic" : "random"));
+  check("every card opens on its available RL policy, heuristic, or Random choice", cardDefaults.join() === expectedDefaults.join(), `${envOrder.join()}: ${cardDefaults.join()}`);
   // A card's button names who acts and cycles through the policies its environment offers.
   const cartpoleToggle = page.locator(".card", { has: page.locator("h3", { hasText: /^CartPole$/ }) }).locator(".toggle");
   const toggleLabels = [await cartpoleToggle.textContent()];
@@ -512,6 +862,533 @@ try {
       labels.join(", "),
     );
   }
+  // Exercise every row through the lab controls. At one lane, Random + Step once gives one
+  // bounded, deterministic transition even for the slower Rapier rows. Replaying the generated
+  // share link rebuilds the lab through its public UI state path.
+  await page.click("#lab-pause");
+  await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+  for (const env of EXPECTED_ENVS) {
+    await page.selectOption("#lab-env", env);
+    await setLanes(page, 1);
+    await page.click('#lab-policy button[data-value="random"]');
+    const setup = await page.evaluate(() => ({
+      env: window.__lab.env,
+      lanes: window.__lab.swarm.lanes(),
+      error: window.__lab.error,
+      sliderMax: Number(document.getElementById("lab-lanes").max),
+    }));
+    check(
+      `lab admits ${env}, applies its lane cap, and resets cleanly`,
+      setup.env === env && setup.lanes === 1 && setup.error === null && setup.sliderMax === Math.log2(MAX_LANES(env)),
+      JSON.stringify(setup),
+    );
+    const first = await stepLabOnce(page);
+    const expectedActionWidth = DISCRETE_ACTIONS[env] ? 1 : ({ pointmass: 2, landercontinuous: 2, reacher: 2, pusher: 2 }[env] ?? (env === "mountaincarcontinuous" || env === "pendulum" || env === "cartpoleswingup" ? 1 : 2));
+    const transitionOk = first.transition.length === 4 + expectedActionWidth && first.transition.every(Number.isFinite) &&
+      (first.transition[1] === 0 || first.transition[1] === 1) && (first.transition[2] === 0 || first.transition[2] === 1) &&
+      first.obs.length === OBS_LENGTHS[env] && first.obs.every(Number.isFinite) && Number.isFinite(first.transition[0]);
+    const pixels = await painted(page, "#lab-canvas");
+    check(
+      `Random action gives ${env} a finite shaped observation, reward, transition, and scene`,
+      first.env === env && first.lanes === 1 && first.error === null && transitionOk && pixels > 300,
+      `${first.obs.length} obs; transition ${first.transition.join(",")}; ${pixels} px`,
+    );
+    if (env === EXPECTED_ENVS[0]) {
+      const hiddenLayout = await labLayout(page);
+      check("random policy keeps manual controls hidden below the scene", labLayoutIsValid(hiddenLayout, false), JSON.stringify(hiddenLayout));
+    }
+    await page.click('#lab-policy button[data-value="manual"]');
+    const manualLayout = await labLayout(page);
+    check(`${env} desktop manual controls occupy a separate row`, labLayoutIsValid(manualLayout, true), JSON.stringify(manualLayout));
+    await page.click('#lab-policy button[data-value="random"]');
+    await page.locator(".lab").screenshot({ path: join(evidence, `10-env-${env}.png`) });
+
+    const expectedHash = await expectedLabShareHash(page);
+    await page.waitForFunction((hash) => location.hash === hash, expectedHash, { timeout: 5000 });
+    const shareHash = await page.evaluate(() => location.hash);
+    const other = env === EXPECTED_ENVS[0] ? EXPECTED_ENVS[1] : EXPECTED_ENVS[0];
+    await page.selectOption("#lab-env", other);
+    const otherHash = await expectedLabShareHash(page);
+    await page.waitForFunction((hash) => location.hash === hash, otherHash, { timeout: 5000 });
+    await page.evaluate((hash) => (location.hash = hash), shareHash);
+    await page.waitForFunction((id) => window.__lab.env === id && window.__lab.swarm.lanes() === 1 && window.__lab.policy === "random", env, { timeout: 10000 });
+    const replay = await stepLabOnce(page);
+    check(
+      `${env} share link restores state and replays the seeded transition`,
+      replay.obs.join() === first.obs.join() && replay.transition.join() === first.transition.join(),
+      `${shareHash}; first ${first.transition.join(",")}; replay ${replay.transition.join(",")}`,
+    );
+  }
+  // Lanes are bounded by the bridge contract; selecting a smaller Rapier cap clamps a larger
+  // current swarm, then selecting an ordinary row restores its larger ceiling.
+  await page.selectOption("#lab-env", "cartpole");
+  await setLanes(page, 16384);
+  await page.selectOption("#lab-env", "lander");
+  const rapierCap = await page.evaluate(() => [window.__lab.lanes, Number(document.getElementById("lab-lanes").max)]);
+  await page.selectOption("#lab-env", "cartpole");
+  const ordinaryCap = await page.evaluate(() => [window.__lab.lanes, Number(document.getElementById("lab-lanes").max)]);
+  check("environment switches enforce and restore the 64 / 16,384 lane caps", rapierCap.join() === "64,6" && ordinaryCap.join() === "64,14", `${rapierCap.join("/")} then ${ordinaryCap.join("/")}`);
+  // The advertised Rapier ceiling must construct, step, and render a full swarm for each row.
+  // This is a bounded functional check; it adds no frame-time criterion.
+  const rapierActionWidths = { lander: 1, pusher: 2 };
+  for (const env of FEATURED_RAPIER_ENVS) {
+    await page.selectOption("#lab-env", env);
+    await setLanes(page, 64);
+    await page.click('#lab-policy button[data-value="random"]');
+    const before = await page.evaluate(() => window.__lab.swarm.totalSteps());
+    await page.click("#lab-once");
+    await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 64, before, { timeout: 15000 });
+    const batch = await page.evaluate(() => {
+      const swarm = window.__lab.swarm;
+      return {
+        env: window.__lab.env,
+        lanes: swarm.lanes(),
+        steps: swarm.totalSteps(),
+        error: window.__lab.error,
+        bounds: Array.from(swarm.actionBounds()),
+        rows: Array.from({ length: swarm.lanes() }, (_, i) => ({
+          obs: Array.from(swarm.observation(i) ?? []),
+          transition: Array.from(swarm.lastTransition(i) ?? []),
+        })),
+      };
+    });
+    const width = rapierActionWidths[env];
+    const rowsValid = batch.rows.length === 64 && batch.rows.every(({ obs, transition }) =>
+      obs.length === OBS_LENGTHS[env] && obs.every(Number.isFinite) &&
+      transition.length === 4 + width && transition.every(Number.isFinite) &&
+      (transition[1] === 0 || transition[1] === 1) && (transition[2] === 0 || transition[2] === 1) &&
+      (DISCRETE_ACTIONS[env]
+        ? Number.isInteger(transition[4]) && transition[4] >= 0 && transition[4] < DISCRETE_ACTIONS[env]
+        : transition.slice(4).every((action, axis) => action >= batch.bounds[2 * axis] && action <= batch.bounds[2 * axis + 1])));
+    const tiles = await page.textContent("#lab-rate");
+    const pixels = await painted(page, "#lab-canvas");
+    check(
+      `${env} steps and renders all 64 Rapier lanes with valid finite transitions`,
+      batch.env === env && batch.lanes === 64 && batch.steps === before + 64 && batch.error === null && rowsValid &&
+        /^8 × 8 grid/.test(tiles) && pixels > 500,
+      `${JSON.stringify({ lanes: batch.lanes, stepDelta: batch.steps - before, rows: batch.rows.length, validRows: batch.rows.filter(({ obs, transition }) => obs.length === OBS_LENGTHS[env] && obs.every(Number.isFinite) && transition.length === 4 + width && transition.every(Number.isFinite)).length, tiles, pixels, error: batch.error })}`,
+    );
+  }
+  await page.click("#lab-pause");
+  // The lab constructs its Rust WASM swarm with seed 42. Reset while paused so the scene starts
+  // from that exact state with zero steps, independent of frames consumed during page startup.
+  const sceneDecode = (data) => {
+    let i = 0;
+    if (data[i++] !== 1) throw new Error("Expected one packed scene");
+    const count = data[i++];
+    const primitives = [];
+    for (let p = 0; p < count; p++) {
+      const tag = data[i++];
+      if (tag === 0) {
+        const fields = data.slice(i, i + 5);
+        i += 5;
+        primitives.push({ tag, fields, color: data.slice(i, i + 4) });
+        i += 4;
+      } else if (tag === 1 || tag === 2) {
+        const width = tag === 1 ? 3 : 4;
+        const fields = data.slice(i, i + width);
+        i += width;
+        primitives.push({ tag, fields, color: data.slice(i, i + 4) });
+        i += 4;
+      } else if (tag === 3) {
+        const points = data[i++];
+        const fields = data.slice(i, i + 2 * points);
+        i += 2 * points;
+        primitives.push({ tag, fields, color: data.slice(i, i + 4) });
+        i += 4;
+      } else {
+        throw new Error(`Unknown packed scene primitive ${tag}`);
+      }
+    }
+    return primitives;
+  };
+  const selectSceneLab = async (env) => {
+    await page.selectOption("#lab-env", env);
+    await setLanes(page, 1);
+    await page.click('#lab-policy button[data-value="manual"]');
+    await page.waitForFunction((id) => window.__lab.env === id && window.__lab.policy === "manual" && window.__lab.swarm?.lanes() === 1 && !window.__lab.busy, env, { timeout: 10000 });
+    if (!(await page.evaluate(() => window.__lab.held))) await page.click("#lab-pause");
+    await page.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+    return page.evaluate(() => {
+      const swarm = window.__lab.swarm;
+      swarm.reset();
+      return { env: window.__lab.env, simulator: swarm.simulator(), held: window.__lab.held, steps: swarm.totalSteps(), error: window.__lab.error };
+    });
+  };
+  const sceneErrorsBefore = faults(log).length;
+  const reacher = await page.evaluate(() => {
+    let swarm;
+    try {
+      swarm = new window.wasmBindings.Swarm("reacher", 1, 42);
+      swarm.reset();
+      return {
+        envId: swarm.envId(),
+        lanes: swarm.lanes(),
+        observation: Array.from(swarm.observation(0)),
+        scene: Array.from(swarm.scenes(1)),
+        steps: swarm.totalSteps(),
+        error: null,
+      };
+    } catch (error) {
+      return { error: String(error) };
+    } finally {
+      swarm?.free();
+    }
+  });
+  const reacherLines = reacher.scene ? sceneDecode(reacher.scene).filter((primitive) => primitive.tag === 0) : [];
+  const reacherExpected = [0, 6].map((offset) => {
+    const [x, y, angle] = (reacher.observation ?? []).slice(offset, offset + 3);
+    const halfLink = 0.5 / 2;
+    const sceneScale = 0.9 / (2 * 0.5);
+    return [
+      (x - halfLink * Math.cos(angle)) * sceneScale,
+      (y - halfLink * Math.sin(angle)) * sceneScale,
+      (x + halfLink * Math.cos(angle)) * sceneScale,
+      (y + halfLink * Math.sin(angle)) * sceneScale,
+    ];
+  });
+  const reacherEndpoints = reacherLines.map(({ fields }) => Array.from(fields.slice(0, 4)));
+  const reacherLengths = reacherEndpoints.map(([x1, y1, x2, y2]) => Math.hypot(x2 - x1, y2 - y1));
+  const reacherEndpointErrors = reacherEndpoints.map((actual, i) => Math.max(...actual.map((value, j) => Math.abs(value - reacherExpected[i][j]))));
+  check(
+    "native Reacher reset link endpoints match independent 0.5 m geometry at scene scale 0.9",
+    reacher.envId === "rs/physics/reacher" && reacher.lanes === 1 && reacher.steps === 0 && reacher.error === null &&
+      reacher.observation.length === 14 && reacher.observation.every(Number.isFinite) &&
+      reacherLines.length === 2 && reacherEndpointErrors.every((error) => error < 1e-6) && reacherLengths.every((length) => Math.abs(length - 0.45) < 1e-6) && sceneErrorsBefore === faults(log).length,
+    JSON.stringify({ envId: reacher.envId, lanes: reacher.lanes, steps: reacher.steps, endpoints: reacherEndpoints, expected: reacherExpected, lengths: reacherLengths, endpointErrors: reacherEndpointErrors, error: reacher.error }),
+  );
+
+  const ascentScene = async (env, action) => {
+    const setup = await selectSceneLab(env);
+    const ascent = await page.evaluate((action) => {
+      const swarm = window.__lab.swarm;
+      for (let n = 1; n <= 300; n++) {
+        const before = swarm.totalSteps();
+        swarm.step("manual", action, 1);
+        const steps = swarm.totalSteps();
+        const observation = Array.from(swarm.observation(0));
+        const transition = Array.from(swarm.lastTransition(0) ?? []);
+        if (steps !== before + 1) return { fault: `step count ${before} -> ${steps}`, n, steps, observation, transition };
+        if (transition[1] || transition[2]) return { ended: true, n, steps, observation, transition };
+        if (observation[1] > 12) return { n, steps, observation, transition, scene: Array.from(swarm.scenes(1)) };
+      }
+      return { fault: "did not pass height 12 within 300 steps", steps: swarm.totalSteps(), observation: Array.from(swarm.observation(0)) };
+    }, action);
+    if (!ascent.scene) {
+      check(`${env} ascent reaches valid height above the old camera ceiling`, false, JSON.stringify({ setup, ascent }));
+      return;
+    }
+    const primitives = sceneDecode(ascent.scene);
+    const hull = primitives.find((primitive) => primitive.tag === 3);
+    const pad = primitives.find((primitive) => primitive.tag === 2 && primitive.color[1] > 100);
+    const hullColorValid = Boolean(hull && hull.color[2] > hull.color[1] && hull.color[2] > hull.color[0]);
+    const padColorValid = Boolean(pad && pad.color[1] > pad.color[0] && pad.color[1] > pad.color[2]);
+    const geometryValid = hull?.fields.length === 8 && pad?.fields.length === 4 && hullColorValid && padColorValid &&
+      hull.fields.every(Number.isFinite) && pad.fields.every(Number.isFinite);
+    await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const pixels = geometryValid ? await page.evaluate(([hullColor, padColor]) => {
+      const canvas = document.querySelector("#lab-canvas");
+      if (!canvas || !canvas.width || !canvas.height) return { width: 0, height: 0, hull: 0, pad: 0 };
+      const data = canvas.getContext("2d").getImageData(0, 0, canvas.width, canvas.height).data;
+      const count = (color) => {
+        let n = 0;
+        for (let i = 0; i < data.length; i += 4) {
+          const [r, g, b, a] = data.slice(i, i + 4);
+          if (a > 240 && (color[2] > color[1]
+            ? b > 150 && b > g * 1.2 && g > r * 1.3
+            : g > 120 && g > r * 1.5 && g > b * 1.1)) n++;
+        }
+        return n;
+      };
+      return { width: canvas.width, height: canvas.height, hull: count(hullColor), pad: count(padColor) };
+    }, [hull.color, pad.color]) : { width: 0, height: 0, hull: 0, pad: 0 };
+    const current = await page.evaluate(() => ({
+      steps: window.__lab.swarm.totalSteps(),
+      error: window.__lab.error,
+      transition: Array.from(window.__lab.swarm.lastTransition(0) ?? []),
+    }));
+    check(
+      `${env} ascent keeps hull and landing pad visible above height 12`,
+      setup.env === env && setup.simulator === "rust" && setup.held && setup.steps === 0 && setup.error === null &&
+        ascent.steps === ascent.n && ascent.observation[1] > 12 && ascent.transition.length >= 5 &&
+        ascent.transition.every(Number.isFinite) && ascent.transition[1] === 0 && ascent.transition[2] === 0 &&
+        geometryValid && pixels.width > 0 && pixels.height > 0 && pixels.hull > 0 && pixels.pad > 0 &&
+        current.steps === ascent.steps && current.error === null && current.transition[1] === 0 && current.transition[2] === 0 && sceneErrorsBefore === faults(log).length,
+      JSON.stringify({ height: ascent.observation[1], steps: `${setup.steps} -> ${ascent.steps} (${ascent.n} actual steps)`, transition: ascent.transition, geometryValid, pixels, error: current.error }),
+    );
+    await page.locator(".lab").screenshot({ path: join(evidence, `11-scene-${env}-ascent.png`), animations: "disabled" });
+  };
+  await ascentScene("lander", Float32Array.of(2));
+
+  // Toy text controls are actions, not held directions: each visible button or key press takes
+  // exactly one step, including Taxi's pickup/drop-off and Blackjack's stick/hit, while idle stays still.
+  const toyActions = { taxi: 6 };
+  if (await page.evaluate(() => window.__lab.held)) await page.click("#lab-pause");
+  await page.waitForFunction(() => !window.__lab.held, null, { timeout: 10000 });
+  for (const [env, count] of Object.entries(toyActions)) {
+    await page.selectOption("#lab-env", env);
+    await setLanes(page, 1);
+    await page.click('#lab-policy button[data-value="manual"]');
+    await page.waitForFunction((id) => window.__lab.env === id && window.__lab.policy === "manual" && window.__lab.swarm.lanes() === 1, env, { timeout: 10000 });
+    let idleBefore = await page.evaluate(() => window.__lab.swarm.totalSteps());
+    await page.waitForTimeout(300);
+    const idleAfter = await page.evaluate(() => window.__lab.swarm.totalSteps());
+    const controls = await page.$$eval("#lab-keys button[data-action]", (buttons) => buttons.map((button) => ({ action: Number(button.dataset.action), key: button.dataset.key, label: button.getAttribute("aria-label") })));
+    const expectedKeys = TOY_ACTION_KEYS[env];
+    const keyMapOk = controls.length === Object.keys(expectedKeys).length && controls.every((control) => expectedKeys[control.key] === control.action);
+    const requested = [];
+    const actionResults = [];
+    for (const control of controls) {
+      const before = await page.evaluate(() => window.__lab.swarm.totalSteps());
+      await page.locator(`#lab-keys button[data-action="${control.action}"]`).click();
+      await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, before, { timeout: 10000 });
+      const state = await labSnapshot(page);
+      requested.push(control.action);
+      actionResults.push({ action: state.transition[4], reward: state.transition[0], label: control.label });
+      await page.waitForTimeout(100);
+      const afterIdle = await page.evaluate(() => window.__lab.swarm.totalSteps());
+      actionResults.at(-1).exactlyOne = state.steps === before + 1 && afterIdle === state.steps;
+    }
+    const actionsOk = requested.length === count && [...new Set(requested)].sort((a, b) => a - b).join() === Array.from({ length: count }, (_, i) => i).join() &&
+      actionResults.every((result, index) => result.action === requested[index] && Number.isFinite(result.reward) && result.exactlyOne);
+    check(`${env} manual mode stays idle and each control performs its named action once`, idleAfter === idleBefore && keyMapOk && actionsOk, JSON.stringify({ controls, keyMapOk, actionResults, idle: `${idleBefore} -> ${idleAfter}` }));
+
+    if (env === "blackjack") await page.locator("#lab-canvas").click();
+    let stickTransition = null;
+    for (const control of controls) {
+      if (env !== "blackjack") {
+        const keyName = ({ KeyP: "p", KeyD: "d", Space: "Space" })[control.key] ?? control.key;
+        await page.locator("#lab-canvas").click();
+        const beforeCanvasKey = await page.evaluate(() => window.__lab.swarm.totalSteps());
+        await page.keyboard.press(keyName);
+        await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeCanvasKey, { timeout: 10000 });
+        const canvasKeyState = await labSnapshot(page);
+        await page.waitForTimeout(100);
+        const afterCanvasKey = await page.evaluate(() => window.__lab.swarm.totalSteps());
+        const canvasKeyOnce = canvasKeyState.steps === beforeCanvasKey + 1 && afterCanvasKey === canvasKeyState.steps && canvasKeyState.transition[4] === control.action;
+        check(`${env} canvas ${control.key} takes one matching action`, canvasKeyOnce, `${canvasKeyState.transition.join(",")}; ${beforeCanvasKey} -> ${canvasKeyState.steps} -> ${afterCanvasKey}`);
+
+        const button = page.locator(`#lab-keys button[data-action="${control.action}"]`);
+        const beforeClick = await page.evaluate(() => window.__lab.swarm.totalSteps());
+        await button.click();
+        await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeClick, { timeout: 10000 });
+        const clickState = await labSnapshot(page);
+        await page.waitForTimeout(100);
+        const afterClickIdle = await page.evaluate(() => window.__lab.swarm.totalSteps());
+        const clickOnce = clickState.steps === beforeClick + 1 && afterClickIdle === clickState.steps && clickState.transition[4] === control.action;
+        const beforeKey = clickState.steps;
+        await page.keyboard.press(keyName);
+        await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeKey, { timeout: 10000 });
+        const keyState = await labSnapshot(page);
+        await page.waitForTimeout(100);
+        const afterKeyIdle = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), queued: window.__lab.manualQueue.length }));
+        const buttonKeepsFocus = await button.evaluate((element) => document.activeElement === element);
+        const keyOnce = buttonKeepsFocus && keyState.steps === beforeKey + 1 && afterKeyIdle.steps === keyState.steps && afterKeyIdle.queued === 0 && keyState.transition[4] === control.action && Number.isFinite(keyState.transition[0]);
+        check(`${env} click then focused ${control.key} performs one matching action each`, clickOnce && keyOnce, JSON.stringify({ action: control.action, focus: await page.evaluate(() => document.activeElement.outerHTML), click: { before: beforeClick, transition: clickState.transition, steps: afterClickIdle }, key: { before: beforeKey, transition: keyState.transition, steps: afterKeyIdle } }));
+        continue;
+      }
+      const beforeKey = await page.evaluate(() => window.__lab.swarm.totalSteps());
+      const keyName = ({ KeyP: "p", KeyD: "d", Space: "Space" })[control.key] ?? control.key;
+      await page.keyboard.press(keyName);
+      await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, beforeKey, { timeout: 10000 });
+      const keyState = await labSnapshot(page);
+      await page.waitForTimeout(100);
+      const afterKeyIdle = await page.evaluate(() => window.__lab.swarm.totalSteps());
+      const matched = keyState.steps === beforeKey + 1 && afterKeyIdle === keyState.steps && keyState.transition[4] === control.action && Number.isFinite(keyState.transition[0]);
+      check(`${env} keyboard ${control.key} takes exactly one matching action`, matched, `${keyState.transition.join(",")}; ${beforeKey} -> ${keyState.steps} -> ${afterKeyIdle}`);
+      if (env === "blackjack" && control.action === 0) stickTransition = keyState.transition;
+    }
+    if (env === "blackjack") {
+      check("Blackjack Stick produces a terminal transition", stickTransition?.[1] === 1 && stickTransition?.[2] === 0, stickTransition?.join(",") ?? "missing Stick transition");
+    }
+
+    // While paused, a toy step requires one selected action; an empty queue cannot trigger an
+    // implicit idle move. This covers the explicit Step once path as well as live key handling.
+    await page.click("#lab-pause");
+    await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+    const beforeQueue = await page.evaluate(() => window.__lab.swarm.totalSteps());
+    const emptyQueueDisabled = await page.locator("#lab-once").isDisabled();
+    await page.waitForTimeout(100);
+    const emptyQueueSteps = await page.evaluate(() => window.__lab.swarm.totalSteps());
+    const chosen = controls.at(-1);
+    await page.locator(`#lab-keys button[data-action="${chosen.action}"]`).click();
+    const queuedButtonEnabled = !(await page.locator("#lab-once").isDisabled());
+    await page.click("#lab-once");
+    await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, beforeQueue, { timeout: 10000 });
+    const queuedState = await labSnapshot(page);
+    await page.waitForTimeout(100);
+    const queueIdleSteps = await page.evaluate(() => window.__lab.swarm.totalSteps());
+    check(`${env} paused Step once requires and consumes the selected action`, emptyQueueDisabled && emptyQueueSteps === beforeQueue && queuedButtonEnabled && queuedState.transition[4] === chosen.action && queueIdleSteps === beforeQueue + 1 && await page.locator("#lab-once").isDisabled(), JSON.stringify({ chosen, emptyQueueDisabled, emptyQueueSteps, queuedButtonEnabled, transition: queuedState.transition, steps: queueIdleSteps }));
+    if (env === "frozenlake") {
+      await page.evaluate(() => {
+        window.__toyKeyDefaults = [];
+        window.addEventListener("keydown", (event) => {
+          if (event.code === "ArrowDown") window.__toyKeyDefaults.push({ repeat: event.repeat, defaultPrevented: event.defaultPrevented });
+        });
+      });
+      await page.locator("#lab-canvas").click();
+      const beforeRepeat = await page.evaluate(() => ({ scrollY: window.scrollY, steps: window.__lab.swarm.totalSteps(), queue: [...window.__lab.manualQueue] }));
+      await page.keyboard.down("ArrowDown");
+      const firstDown = await page.evaluate(() => ({ scrollY: window.scrollY, queue: [...window.__lab.manualQueue], events: [...window.__toyKeyDefaults] }));
+      await page.keyboard.down("ArrowDown");
+      const repeatDown = await page.evaluate(() => ({ scrollY: window.scrollY, queue: [...window.__lab.manualQueue], events: [...window.__toyKeyDefaults] }));
+      await page.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+      const afterRepeatFrames = await page.evaluate(() => ({ scrollY: window.scrollY, queue: [...window.__lab.manualQueue], events: [...window.__toyKeyDefaults] }));
+      await page.keyboard.up("ArrowDown");
+      const keyOwned = firstDown.events.at(-1)?.defaultPrevented === true && repeatDown.events.at(-1)?.repeat === true && repeatDown.events.at(-1)?.defaultPrevented === true && afterRepeatFrames.scrollY === beforeRepeat.scrollY && firstDown.queue.length === 1 && repeatDown.queue.length === 1;
+      await page.click("#lab-once");
+      await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1 && window.__lab.manualQueue.length === 0, beforeRepeat.steps, { timeout: 10000 });
+      const repeatState = await labSnapshot(page);
+      check("held FrozenLake ArrowDown prevents repeat scrolling and takes one action", keyOwned && repeatState.steps === beforeRepeat.steps + 1 && repeatState.transition[4] === 1 && repeatState.error === null, JSON.stringify({ beforeRepeat, firstDown, repeatDown, afterRepeatFrames, transition: repeatState.transition, steps: repeatState.steps }));
+    }
+    if (env === "blackjack") {
+      await page.evaluate(() => {
+        window.__activationProbe = { events: [], clicks: 0 };
+        if (!window.__activationProbeInstalled) {
+          window.__activationProbeInstalled = true;
+          window.addEventListener("keydown", (event) => {
+            if (event.target instanceof Element && event.target.closest("#lab-keys button[data-action]")) window.__activationProbe?.events.push({ code: event.code, repeat: event.repeat });
+          }, true);
+          window.addEventListener("click", (event) => {
+            if (event.target instanceof Element && event.target.closest("#lab-keys button[data-action]")) window.__activationProbe && window.__activationProbe.clicks++;
+          }, true);
+        }
+      });
+      for (const [action, keyName, code] of [[0, "Enter", "Enter"], [1, "Space", "Space"]]) {
+        await page.evaluate(() => { window.__activationProbe.events = []; window.__activationProbe.clicks = 0; });
+        const button = page.locator(`#lab-keys button[data-action="${action}"]`);
+        await button.focus();
+        const beforeActivation = await page.evaluate(() => window.__lab.swarm.totalSteps());
+        await page.keyboard.down(keyName);
+        const afterFirstDown = await page.evaluate(() => ({ queued: window.__lab.manualQueue.length, clicks: window.__activationProbe.clicks }));
+        await page.keyboard.down(keyName);
+        const afterRepeatDown = await page.evaluate(() => ({ queued: window.__lab.manualQueue.length, clicks: window.__activationProbe.clicks }));
+        await page.keyboard.up(keyName);
+        await page.waitForTimeout(50);
+        const afterRelease = await page.evaluate(() => ({ queued: window.__lab.manualQueue.length, clicks: window.__activationProbe.clicks, events: [...window.__activationProbe.events], steps: window.__lab.swarm.totalSteps() }));
+        const keyEvents = afterRelease.events.slice(-2);
+        const firstPhaseCorrect = keyName === "Enter" ? afterFirstDown.queued === 1 && afterFirstDown.clicks === 1 : afterFirstDown.queued === 0 && afterFirstDown.clicks === 0;
+        const repeatIgnored = afterRepeatDown.queued === (keyName === "Enter" ? 1 : 0) && afterRepeatDown.clicks === (keyName === "Enter" ? 1 : 0);
+        const releasedOnce = afterRelease.queued === 1 && afterRelease.clicks === 1 && afterRelease.steps === beforeActivation && keyEvents.length === 2 && keyEvents.every((event, index) => event.code === code && event.repeat === (index === 1));
+        check(`focused Blackjack ${keyName} repeats once and activates natively once`, firstPhaseCorrect && repeatIgnored && releasedOnce, JSON.stringify({ action, beforeActivation, afterFirstDown, afterRepeatDown, afterRelease }));
+        await page.click("#lab-once");
+        await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, beforeActivation, { timeout: 10000 });
+        const activationState = await labSnapshot(page);
+        const activationQueue = await page.evaluate(() => window.__lab.manualQueue.length);
+        check(`focused Blackjack ${keyName} consumes one matching action`, activationState.steps === beforeActivation + 1 && activationState.transition[4] === action && activationQueue === 0 && await page.locator("#lab-once").isDisabled(), JSON.stringify({ action, transition: activationState.transition, steps: activationState.steps, queued: activationQueue }));
+      }
+
+      const beforeEnter = await page.evaluate(() => window.__lab.swarm.totalSteps());
+      await page.locator('#lab-keys button[data-action="1"]').click();
+      await page.locator("#lab-once").focus();
+      await page.keyboard.press("Enter");
+      await page.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, beforeEnter, { timeout: 10000 });
+      const enterState = await labSnapshot(page);
+      await page.waitForTimeout(100);
+      const enterIdle = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), queued: window.__lab.manualQueue.length, held: window.__lab.held }));
+      check("focused Enter activates Blackjack Step once for queued Hit only", enterState.transition[4] === 1 && enterState.steps === beforeEnter + 1 && enterIdle.steps === enterState.steps && enterIdle.queued === 0 && enterIdle.held && await page.locator("#lab-once").isDisabled(), JSON.stringify({ transition: enterState.transition, beforeEnter, enterIdle }));
+
+      await page.locator("#lab-pause").focus();
+      await page.keyboard.press("Space");
+      await page.waitForFunction(() => !window.__lab.held, null, { timeout: 10000 });
+      await page.waitForTimeout(100);
+      const afterSpace = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), queued: window.__lab.manualQueue.length, held: window.__lab.held }));
+      await page.keyboard.press("Enter");
+      await page.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+      const afterPauseEnter = await page.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), queued: window.__lab.manualQueue.length, held: window.__lab.held }));
+      check("focused Space and Enter toggle Pause without queueing Blackjack actions", afterSpace.held === false && afterPauseEnter.held && afterSpace.queued === 0 && afterPauseEnter.queued === 0 && afterPauseEnter.steps === afterSpace.steps && await page.locator("#lab-once").isDisabled(), JSON.stringify({ afterSpace, afterPauseEnter }));
+    }
+    await page.click("#lab-pause");
+  }
+  // Drive every non-toy manual mapping with browser key events. Discrete bindings reach every
+  // action index; continuous positive-axis bindings reach each axis's declared upper bound.
+  for (const env of Object.keys(MANUAL_DISCRETE_KEYS).concat(Object.keys(MANUAL_CONTINUOUS_POSITIVE))) {
+    await page.selectOption("#lab-env", env);
+    await setLanes(page, 1);
+    await page.click('#lab-policy button[data-value="manual"]');
+    await page.locator("#lab-canvas").click();
+    const expected = MANUAL_DISCRETE_KEYS[env];
+    if (expected) {
+      await page.click("#lab-pause");
+      await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+      for (const [key, action] of expected) {
+        if (key) await page.keyboard.down(key);
+        const state = await stepLabOnce(page);
+        if (key) await page.keyboard.up(key);
+        check(`${env} manual ${key ?? "idle"} action reaches ${action}`, state.transition[4] === action && Number.isFinite(state.transition[0]), `${state.transition.join(",")}`);
+      }
+      await page.click("#lab-pause");
+    } else {
+      await page.click("#lab-pause");
+      await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+      const bounds = await page.evaluate(() => Array.from(window.__lab.swarm.actionBounds()));
+      if (env === "pendulum") {
+        const button = page.locator('#lab-keys button[aria-label="Apply positive pendulum torque"]');
+        await button.focus();
+        const focused = await button.evaluate((element) => document.activeElement === element);
+        await page.keyboard.down("ArrowLeft");
+        const held = await page.evaluate(() => window.__lab.keys.has("ArrowLeft"));
+        const state = await stepLabOnce(page);
+        await page.keyboard.up("ArrowLeft");
+        check("Pendulum ArrowLeft works while its continuous control has focus through Step once blur", focused && held && state.transition[4] === bounds[1] && Number.isFinite(state.transition[0]), `${state.transition.slice(4).join(",")} vs ${bounds.join(",")}; focused ${focused}; held ${held}`);
+
+        const box = await button.boundingBox();
+        const canvas = await page.locator("#lab-canvas").boundingBox();
+        await button.focus();
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.keyboard.down("ArrowLeft");
+        await page.mouse.move(canvas.x + canvas.width / 2, canvas.y + canvas.height / 2);
+        const pointerExitState = await page.evaluate(() => ({ held: window.__lab.keys.has("ArrowLeft"), action: Array.from(window.__lab.manualAction()) }));
+        await page.mouse.up();
+        const pointerExitStep = await stepLabOnce(page);
+        await page.keyboard.up("ArrowLeft");
+        const afterKeyboardRelease = await page.evaluate(() => ({ held: window.__lab.keys.has("ArrowLeft"), action: Array.from(window.__lab.manualAction()) }));
+        check("Pendulum keyboard hold survives pointer exit until keyboard release", pointerExitState.held && pointerExitState.action[0] === bounds[1] && pointerExitStep.transition[4] === bounds[1] && !afterKeyboardRelease.held && afterKeyboardRelease.action[0] === 0 && Number.isFinite(pointerExitStep.transition[0]), JSON.stringify({ pointerExitState, transition: pointerExitStep.transition, afterKeyboardRelease }));
+
+        await button.focus();
+        await page.keyboard.down("ArrowLeft");
+        await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+        await page.mouse.down();
+        await page.keyboard.up("ArrowLeft");
+        const afterKeyboardFirstRelease = await page.evaluate(() => ({ held: window.__lab.keys.has("ArrowLeft"), action: Array.from(window.__lab.manualAction()) }));
+        await page.mouse.up();
+        const afterPointerRelease = await page.evaluate(() => ({ held: window.__lab.keys.has("ArrowLeft"), action: Array.from(window.__lab.manualAction()) }));
+        check("Pendulum pointer hold survives keyboard release until pointer release", afterKeyboardFirstRelease.held && afterKeyboardFirstRelease.action[0] === bounds[1] && !afterPointerRelease.held && afterPointerRelease.action[0] === 0, JSON.stringify({ afterKeyboardFirstRelease, afterPointerRelease }));
+
+        for (const activationKey of ["Enter", "Space"]) {
+          await button.focus();
+          await page.keyboard.down(activationKey);
+          await page.mouse.move(box.x + box.width / 2, box.y + box.height / 2);
+          await page.mouse.down();
+          await page.keyboard.up(activationKey);
+          const afterActivationRelease = await page.evaluate(() => ({ held: window.__lab.keys.has("ArrowLeft"), action: Array.from(window.__lab.manualAction()) }));
+          await page.mouse.up();
+          const afterPointerRelease = await page.evaluate(() => ({ held: window.__lab.keys.has("ArrowLeft"), action: Array.from(window.__lab.manualAction()) }));
+          check(`Pendulum ${activationKey} hold does not release its overlapping pointer hold`, afterActivationRelease.held && afterActivationRelease.action[0] === bounds[1] && !afterPointerRelease.held && afterPointerRelease.action[0] === 0, JSON.stringify({ afterActivationRelease, afterPointerRelease }));
+        }
+      }
+      for (const [axis, key] of MANUAL_CONTINUOUS_POSITIVE[env].entries()) {
+        await page.keyboard.down(key);
+        const state = await stepLabOnce(page);
+        await page.keyboard.up(key);
+        check(`${env} manual ${key} reaches continuous axis ${axis} upper bound`, state.transition[4 + axis] === bounds[2 * axis + 1] && Number.isFinite(state.transition[0]), `${state.transition.slice(4).join(",")} vs ${bounds.join(",")}`);
+      }
+      await page.click("#lab-pause");
+    }
+  }
+  // Pendulum has no terminal state; its registered 200-step limit must surface as truncation.
+  await page.selectOption("#lab-env", "pendulum");
+  await setLanes(page, 1);
+  await page.click('#lab-policy button[data-value="random"]');
+  await page.waitForFunction(() => {
+    const transition = Array.from(window.__lab.swarm.lastTransition(0) ?? []);
+    return transition[2] === 1;
+  }, null, { timeout: 30000 });
+  const truncated = await labSnapshot(page);
+  check("Pendulum reports time-limit truncation at its registered episode limit", truncated.transition[1] === 0 && truncated.transition[2] === 1 && truncated.transition[3] === 200, truncated.transition.join(","));
+  await page.selectOption("#lab-env", "cartpole");
+  await page.click('#lab-policy button[data-value="random"]');
   await page.selectOption("#lab-env", "cartpole");
   await setLanes(page, 64);
   await page.click("#lab-randomize");
@@ -585,9 +1462,9 @@ try {
   // Keys the environment does not use stay with the page (Pendulum uses only left and right).
   const claimed = await page.evaluate(() =>
     ["ArrowUp", "ArrowRight"].map((key) => {
-      const e = new KeyboardEvent("keydown", { key, bubbles: true, cancelable: true });
+      const e = new KeyboardEvent("keydown", { key, code: key, bubbles: true, cancelable: true });
       document.body.dispatchEvent(e);
-      window.dispatchEvent(new KeyboardEvent("keyup", { key }));
+      window.dispatchEvent(new KeyboardEvent("keyup", { key, code: key }));
       return e.defaultPrevented;
     }),
   );
@@ -692,15 +1569,42 @@ try {
     window.__statusLog = [status.textContent];
     new MutationObserver(() => window.__statusLog.push(status.textContent)).observe(status, { childList: true, characterData: true, subtree: true });
   });
-  for (const env of ["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]) {
+  for (const env of EXPECTED_ENVS) {
     await page.selectOption("#map-env", env);
-    await page.waitForTimeout(600);
-    const progress = await page.textContent("#map-progress");
-    const axes = await page.evaluate(() => [document.getElementById("map-x").value, document.getElementById("map-y").value]);
-    const mapEnv = await page.evaluate(() => window.__map.env);
-    check(`map sweeps ${env}`, mapEnv === env && /simulating|every cell scored/.test(progress) && Boolean(axes[0]) && axes[0] !== axes[1], `${mapEnv}: ${axes.join(" x ")}: ${progress}`);
+    const state = await page.evaluate(() => ({
+      env: window.__map.env,
+      fields: window.__map.fields.map((field) => field.name),
+      axes: [document.getElementById("map-x").value, document.getElementById("map-y").value],
+      disabled: [document.getElementById("map-x").disabled, document.getElementById("map-y").disabled,
+        document.getElementById("map-x-lo").disabled, document.getElementById("map-x-hi").disabled,
+        document.getElementById("map-y-lo").disabled, document.getElementById("map-y-hi").disabled,
+        document.getElementById("map-cells").disabled, document.getElementById("map-watch").disabled,
+        ...["map-range", "map-policy", "map-view"].flatMap((id) => [...document.querySelectorAll(`#${id} button`)].map((button) => button.disabled))],
+      progress: document.getElementById("map-progress").textContent,
+      cellsMax: Number(document.getElementById("map-cells").max),
+      error: window.__map.error,
+    }));
+    const unavailableRow = MAP_UNAVAILABLE.has(env);
+    const mapControls = state.fields.length < 2 ? state.disabled.every(Boolean) && /unavailable|requires two/i.test(state.progress) :
+      state.disabled.every((disabled) => !disabled) && state.axes[0] && state.axes[1] && state.axes[0] !== state.axes[1] && state.error === null &&
+      state.cellsMax <= Math.sqrt(MAX_LANES(env));
+    check(
+      unavailableRow ? `map explains why ${env} is unavailable` : `map accepts two valid axes for ${env}`,
+      state.env === env && (state.fields.length < 2) === unavailableRow && mapControls,
+      JSON.stringify(state),
+    );
+    if (!unavailableRow) {
+      await setCells(page, 2);
+      await page.waitForFunction((id) => window.__map.env === id && window.__map.done === true, env, { timeout: 60000 });
+      const pixels = await painted(page, "#map-canvas");
+      check(`the ${env} map scores its smallest grid`, pixels > 500 && /every cell scored/.test(await page.textContent("#map-progress")), `${state.axes.join(" x ")}; ${pixels} px`);
+    }
   }
   await page.selectOption("#map-env", "mountaincar");
+  await setCells(page, 64);
+  await page.evaluate(() => {
+    window.__statusLog = [document.getElementById("map-status").textContent];
+  });
   // The switch rebuilds the map at once, but the progress line keeps the previous environment's
   // text until the next frame; `done` is reset by the rebuild and set by the frame that writes it.
   await page.waitForFunction(
@@ -1247,6 +2151,24 @@ try {
     const badGrid = await restored.evaluate(() => [window.__map.cells, window.__map.swarm.lanes(), window.__map.error]);
     check(`a map link with ${query} opens at ${grid.split(",")[0]} × ${grid.split(",")[0]}`, badGrid.join() === grid, badGrid.join());
   }
+  await restored.goto(origin + BASE + "?visit=16#map?env=lander&cells=8", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "lander" && window.__map.cells === 8, null, { timeout: 30000 });
+  const rapierMapValid = await restored.evaluate(() => ({
+    cells: window.__map.cells,
+    lanes: window.__map.swarm.lanes(),
+    max: Number(document.getElementById("map-cells").max),
+    error: window.__map.error,
+  }));
+  check("a valid 8 × 8 Rapier map link restores all 64 lanes", rapierMapValid.cells === 8 && rapierMapValid.lanes === 64 && rapierMapValid.max === 8 && rapierMapValid.error === null, JSON.stringify(rapierMapValid));
+  await restored.goto(origin + BASE + "?visit=17#map?env=lander&cells=129", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "lander", null, { timeout: 30000 });
+  const rapierMapInvalid = await restored.evaluate(() => ({
+    cells: window.__map.cells,
+    lanes: window.__map.swarm.lanes(),
+    max: Number(document.getElementById("map-cells").max),
+    error: window.__map.error,
+  }));
+  check("an invalid 129-cell Rapier map link clamps to the 8 × 8 default", rapierMapInvalid.cells === 8 && rapierMapInvalid.lanes === 64 && rapierMapInvalid.max === 8 && rapierMapInvalid.error === null, JSON.stringify(rapierMapInvalid));
   // Editing the address bar by hand restores that state without a reload.
   await restored.evaluate(() => (location.hash = "#lab?env=cartpole&lanes=64&policy=random"));
   await restored.waitForTimeout(500);
@@ -1306,7 +2228,7 @@ try {
     );
     return { state, frameMs };
   };
-  for (const env of Object.keys(pretrainedPolicies ?? {})) {
+  for (const env of Object.keys(pretrainedPolicies ?? {}).filter((id) => EXPECTED_ENVS.includes(id))) {
     const before = await linkedSwarm(env, "heuristic", 16);
     const { state: shipped, frameMs: pretrainedFrameMs } = await linkedSwarm(env, "rl", 16);
     await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`), timeout: BIG_LAB_CAPTURE_MS });
@@ -1326,7 +2248,7 @@ try {
     );
   }
   // A link from before the rename names the RL policy `pretrained`.
-  const firstShipped = Object.keys(pretrainedPolicies ?? {})[0];
+  const firstShipped = Object.keys(pretrainedPolicies ?? {}).find((id) => EXPECTED_ENVS.includes(id));
   if (firstShipped) {
     await restored.goto(origin + BASE + `?visit=18#lab?env=${firstShipped}&lanes=16&policy=pretrained`, { waitUntil: "load" });
     await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
@@ -1356,30 +2278,66 @@ try {
     );
     await restored.locator(".lab").screenshot({ path: join(evidence, `04e-lab-no-pretrained-${unshipped}.png`) });
   }
-  // Unknown names and refused values are skipped; the rest of the link applies and the lab runs.
+  // An unfeatured prototype-shaped environment recovers to CartPole and discards its settings.
   await restored.goto(origin + BASE + "?visit=4#lab?env=constructor&lanes=16&policy=random&p.gravity=abc&p.nope=1&p.reset_theta_bound=1.5", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
-  const obs0 = await restored.evaluate(() => Array.from(window.__lab.swarm.observation(0)).join());
-  // The restore scrolls smoothly down to the lab, which steps only once visible; its first step can
-  // then land past a fixed wait, so wait for it (the obs check below still holds).
-  await restored.waitForFunction(() => window.__lab.swarm.totalSteps() > 0, null, { timeout: 10000 }).catch(() => {});
-  await restored.waitForTimeout(300);
-  const bad = await restored.evaluate(() => ({
+  await restored.waitForFunction(() => window.__lab.env === "cartpole" && !window.__lab.busy && window.__lab.swarm && Boolean(window.__lab.recoveryNotice), null, { timeout: 10000 });
+  if (!(await restored.evaluate(() => window.__lab.held))) await restored.click("#lab-pause");
+  await restored.waitForFunction(() => window.__lab.held, null, { timeout: 5000 });
+  const recoveredStart = await restored.evaluate(() => ({
     env: window.__lab.env,
     lanes: window.__lab.lanes,
+    policy: window.__lab.policy,
+    error: window.__lab.error,
+    notice: window.__lab.recoveryNotice,
+    spoken: document.getElementById("lab-status").textContent,
+    overrides: window.__lab.overrides,
+    steps: window.__lab.swarm.totalSteps(),
+    obs: Array.from(window.__lab.swarm.observation(0)),
+  }));
+  check(
+    "an unknown lab link recovers to CartPole, speaks the recovery, and drops all environment settings",
+    recoveredStart.env === "cartpole" && recoveredStart.lanes === 16 && recoveredStart.policy === "random" && recoveredStart.error === null &&
+      /constructor.*CartPole/.test(recoveredStart.notice ?? "") && recoveredStart.spoken === `Environment recovered: ${recoveredStart.notice}` &&
+      Object.keys(recoveredStart.overrides).length === 0 && recoveredStart.obs.length === OBS_LENGTHS.cartpole && recoveredStart.obs.every(Number.isFinite),
+    JSON.stringify(recoveredStart),
+  );
+  await restored.click("#lab-once");
+  await restored.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, recoveredStart.steps, { timeout: 10000 });
+  const recoveredStep = await restored.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), obs: Array.from(window.__lab.swarm.observation(0)) }));
+  check("the recovered CartPole lab makes a real random step", recoveredStep.steps === recoveredStart.steps + 16 && recoveredStep.obs.length === OBS_LENGTHS.cartpole && recoveredStep.obs.every(Number.isFinite) && recoveredStep.obs.join() !== recoveredStart.obs.join(), JSON.stringify(recoveredStep));
+
+  // On a recognized environment, invalid fields are reported while a valid field still applies.
+  await restored.goto(origin + BASE + "?visit=4#lab?env=pendulum&lanes=16&policy=random&p.gravity=abc&p.nope=1&p.reset_theta_bound=1.5", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "pendulum" && !window.__lab.busy && window.__lab.swarm &&
+    /gravity: .*; nope: /.test(window.__lab.notice ?? "") && window.__lab.overrides.reset_theta_bound === 1.5, null, { timeout: 30000 });
+  if (!(await restored.evaluate(() => window.__lab.held))) await restored.click("#lab-pause");
+  await restored.waitForFunction(() => window.__lab.held, null, { timeout: 5000 });
+  const refusedStart = await restored.evaluate(() => ({
+    env: window.__lab.env,
+    lanes: window.__lab.lanes,
+    policy: window.__lab.policy,
     error: window.__lab.error,
     notice: window.__lab.notice,
     spoken: document.getElementById("lab-status").textContent,
     overrides: window.__lab.overrides,
-    obs: Array.from(window.__lab.swarm.observation(0)).join(),
-    rate: document.getElementById("lab-rate").textContent,
+    gravity: window.__lab.swarm.param("gravity"),
+    resetThetaBound: window.__lab.swarm.param("reset_theta_bound"),
+    steps: window.__lab.swarm.totalSteps(),
+    obs: Array.from(window.__lab.swarm.observation(0)),
   }));
   check(
-    "a link with an unknown environment and a refused value still runs",
-    bad.env === "pendulum" && bad.lanes === 16 && bad.error === null && /^gravity: .*; nope: /.test(bad.notice ?? "") && bad.spoken === `Not applied: ${bad.notice}` && JSON.stringify(bad.overrides) === '{"reset_theta_bound":1.5}' &&
-      bad.obs !== obs0 && !/stopped|0\.0×/.test(bad.rate),
-    JSON.stringify({ ...bad, obs: undefined }),
+    "a recognized Pendulum link reports refused fields and applies its valid override",
+    refusedStart.env === "pendulum" && refusedStart.lanes === 16 && refusedStart.policy === "random" && refusedStart.error === null &&
+      /gravity: /.test(refusedStart.notice ?? "") && /nope: /.test(refusedStart.notice ?? "") && refusedStart.spoken === `Not applied: ${refusedStart.notice}` &&
+      Number.isFinite(refusedStart.gravity) && JSON.stringify(refusedStart.overrides) === '{"reset_theta_bound":1.5}' && refusedStart.resetThetaBound === 1.5 &&
+      refusedStart.obs.length === OBS_LENGTHS.pendulum && refusedStart.obs.every(Number.isFinite),
+    JSON.stringify(refusedStart),
   );
+  await restored.click("#lab-once");
+  await restored.waitForFunction((steps) => window.__lab.swarm.totalSteps() > steps, refusedStart.steps, { timeout: 10000 });
+  const refusedStep = await restored.evaluate(() => ({ steps: window.__lab.swarm.totalSteps(), obs: Array.from(window.__lab.swarm.observation(0)) }));
+  check("the Pendulum still steps after refused link fields", refusedStep.steps === refusedStart.steps + 16 && refusedStep.obs.length === OBS_LENGTHS.pendulum && refusedStep.obs.every(Number.isFinite) && refusedStep.obs.join() !== refusedStart.obs.join(), JSON.stringify(refusedStep));
   await restored.goto(origin + BASE + "?visit=6#lab?env=flappy&lanes=16&policy=random&p.gravity=0.7&p.g=0.6&p.flap_velocity=", { waitUntil: "load" });
   await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   const alias = await restored.evaluate(() => ({ overrides: window.__lab.overrides, notice: window.__lab.notice, error: window.__lab.error, gravity: window.__lab.swarm.param("gravity") }));
@@ -1398,12 +2356,318 @@ try {
     !/varies/.test(rows.gravity ?? "varies") && /environment 1, varies$/.test(rows.force_mag ?? ""),
     JSON.stringify({ gravity: rows.gravity, force_mag: rows.force_mag }),
   );
-  await restored.goto(origin + BASE + "?visit=5#map?env=__proto__&x=constructor", { waitUntil: "load" });
-  await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
-  const mapBad = await restored.evaluate(() => [window.__map.env, window.__map.x]);
-  check("a map link with unknown names keeps the defaults", mapBad.join("|") === mapDefault.join("|") && Boolean(mapDefault[1]), `${mapBad.join("|")} (default ${mapDefault.join("|")})`);
+  await restored.goto(origin + BASE + "?visit=5#map?env=__proto__&x=constructor&y=__proto__&range=custom&xlo=-7&xhi=9&ylo=-4&yhi=8", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "cartpole" && Boolean(window.__map.recoveryNotice) && window.__map.swarm &&
+    document.getElementById("map-status").textContent.includes("Environment recovered:"), null, { timeout: 30000 });
+  const mapBad = await restored.evaluate(() => {
+    const state = window.__map.state();
+    return {
+      state,
+      notice: window.__map.recoveryNotice,
+      status: document.getElementById("map-status").textContent,
+      lanes: window.__map.swarm.lanes(),
+      envId: window.__map.swarm.envId(),
+      error: window.__map.error,
+      xValue: window.__map.swarm.param(window.__map.x),
+      yValue: window.__map.swarm.param(window.__map.y),
+      plainState: Object.getPrototypeOf(state) === Object.prototype,
+      noPrototypeKeys: !Object.hasOwn(state, "__proto__") && !Object.hasOwn(state, "constructor"),
+    };
+  });
+  const prototypeMapState = mapBad.state;
+  check(
+    "prototype-shaped map link names recover to a real CartPole map with safe default axes",
+    prototypeMapState.env === "cartpole" && prototypeMapState.x === "gravity" && prototypeMapState.y === "force_mag" && prototypeMapState.x !== prototypeMapState.y &&
+      prototypeMapState.range === "default" && !["xlo", "xhi", "ylo", "yhi"].some((key) => Object.hasOwn(prototypeMapState, key)) &&
+      mapBad.lanes === prototypeMapState.cells ** 2 && mapBad.envId === "rs/classic_control/cart_pole" && mapBad.error === null &&
+      Number.isFinite(mapBad.xValue) && Number.isFinite(mapBad.yValue) && mapBad.plainState && mapBad.noPrototypeKeys &&
+      /__proto__.*CartPole/.test(mapBad.notice ?? "") && mapBad.status.includes("Environment recovered:") && mapBad.status.includes("CartPole"),
+    JSON.stringify(mapBad),
+  );
+  await restored.goto(origin + BASE + "#lab?env=mountaincarcontinuous&lanes=64&policy=random&p.gravity=1.75&p.force=0.009", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "mountaincar" && Boolean(window.__lab.recoveryNotice) && /Environment recovered:/.test(document.getElementById("lab-status").textContent), null, { timeout: 30000 });
+  const legacyLab = await restored.evaluate(() => ({
+    env: window.__lab.env,
+    overrides: window.__lab.overrides,
+    notice: window.__lab.recoveryNotice,
+    spoken: document.getElementById("lab-status").textContent,
+  }));
+  check("legacy continuous lab links migrate to the shorter featured name and drop stale parameters", legacyLab.env === "mountaincar" && Object.keys(legacyLab.overrides).length === 0 && /MountainCarContinuous.*MountainCar/.test(legacyLab.notice ?? "") && /Environment recovered:/.test(legacyLab.spoken), JSON.stringify(legacyLab));
+  await restored.goto(origin + BASE + "#lab?env=landercontinuous&lanes=64&p.gravity=0.7", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "lander" && Boolean(window.__lab.recoveryNotice), null, { timeout: 30000 });
+  const legacyLander = await restored.evaluate(() => ({ env: window.__lab.env, overrides: window.__lab.overrides, notice: window.__lab.recoveryNotice }));
+  check("legacy LanderContinuous lab links migrate to Lander and discard stale parameters", legacyLander.env === "lander" && Object.keys(legacyLander.overrides).length === 0 && /LanderContinuous.*Lander/.test(legacyLander.notice ?? ""), JSON.stringify(legacyLander));
+  await restored.goto(origin + BASE + "#lab?env=blackjack&lanes=16&p.step_reward=-2", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "cartpole" && Boolean(window.__lab.recoveryNotice) && /Environment recovered:/.test(document.getElementById("lab-status").textContent), null, { timeout: 30000 });
+  const omittedLab = await restored.evaluate(() => ({ env: window.__lab.env, overrides: window.__lab.overrides, notice: window.__lab.recoveryNotice }));
+  check("other omitted lab links recover to CartPole with a spoken notice", omittedLab.env === "cartpole" && Object.keys(omittedLab.overrides).length === 0 && /Blackjack.*CartPole/.test(omittedLab.notice ?? ""), JSON.stringify(omittedLab));
+  await restored.goto(origin + BASE + "#lab?env=reacher&lanes=16&policy=manual&spread=0&p.goal_radius=0.4&p.max_torque=3", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__lab.env === "cartpole" && Boolean(window.__lab.recoveryNotice) &&
+    document.getElementById("lab-status").textContent.includes("Environment recovered:") && document.getElementById("lab-status").textContent.includes("CartPole"), null, { timeout: 30000 });
+  const legacyReacherLab = await restored.evaluate(() => ({
+    env: window.__lab.env,
+    overrides: window.__lab.overrides,
+    notice: window.__lab.recoveryNotice,
+    status: document.getElementById("lab-status").textContent,
+  }));
+  check(
+    "legacy Reacher lab links recover to CartPole and discard Reacher parameters with a spoken notice",
+    legacyReacherLab.env === "cartpole" && Object.keys(legacyReacherLab.overrides).length === 0 && !("goal_radius" in legacyReacherLab.overrides) && !("max_torque" in legacyReacherLab.overrides) &&
+      /Reacher.*CartPole/.test(legacyReacherLab.notice ?? "") && legacyReacherLab.status.includes("CartPole"),
+    JSON.stringify(legacyReacherLab),
+  );
+  await restored.goto(origin + BASE + "#map?env=frozenlake&x=ice&y=slipperiness&range=custom&xlo=-7&xhi=9&ylo=-4&yhi=8", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "cartpole" && Boolean(window.__map.recoveryNotice) && document.getElementById("map-status").textContent.includes("Environment recovered:"), null, { timeout: 30000 });
+  const legacyMap = await restored.evaluate(() => ({
+    state: window.__map.state(),
+    notice: window.__map.recoveryNotice,
+    status: document.getElementById("map-status").textContent,
+  }));
+  check("omitted map links recover to CartPole and discard old axes and custom bounds", legacyMap.state.env === "cartpole" && legacyMap.state.range === "default" && legacyMap.state.x !== "ice" && legacyMap.state.y !== "slipperiness" && !["xlo", "xhi", "ylo", "yhi"].some((key) => key in legacyMap.state) && /FrozenLake.*CartPole/.test(legacyMap.notice ?? "") && legacyMap.status.includes("CartPole"), JSON.stringify(legacyMap));
+  await restored.goto(origin + BASE + "#map?env=reacher&x=goal_radius&y=max_torque&range=custom&xlo=0.1&xhi=0.5&ylo=0.5&yhi=5&cells=8", { waitUntil: "load" });
+  await restored.waitForFunction(() => window.__demoReady === true && window.__map.env === "cartpole" && Boolean(window.__map.recoveryNotice) &&
+    document.getElementById("map-status").textContent.includes("Environment recovered:") && document.getElementById("map-status").textContent.includes("CartPole"), null, { timeout: 30000 });
+  const legacyReacherMap = await restored.evaluate(() => ({
+    state: window.__map.state(),
+    notice: window.__map.recoveryNotice,
+    status: document.getElementById("map-status").textContent,
+  }));
+  check(
+    "legacy Reacher map links recover to CartPole and discard Reacher axes and bounds with a spoken notice",
+    legacyReacherMap.state.env === "cartpole" && legacyReacherMap.state.x === "gravity" && legacyReacherMap.state.y === "force_mag" &&
+      legacyReacherMap.state.range === "default" && !["xlo", "xhi", "ylo", "yhi"].some((key) => key in legacyReacherMap.state) &&
+      /Reacher.*CartPole/.test(legacyReacherMap.notice ?? "") && legacyReacherMap.status.includes("CartPole"),
+    JSON.stringify(legacyReacherMap),
+  );
   check("share-link pages have no errors", faults(rlog).length === 0, faults(rlog).join(" | "));
   await restored.close();
+
+  // ------------------------------------------------------------ portfolio demo-kit theme
+  const themePage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const thlog = watch(themePage, "theme");
+  await themePage.emulateMedia({ colorScheme: "light" });
+  await themePage.goto(origin + BASE, { waitUntil: "load" });
+  await themePage.waitForFunction(() => window.__demoReady === true && typeof window.demoTheme === "function", null, { timeout: 30000 });
+  const kitAssets = await themePage.evaluate(async () => {
+    const hex = (buffer) => [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
+    const assets = await Promise.all([
+      ["demo-kit/theme.js", "687f176ac57b01a13f191df2fc46ff1c258f8dd4b860243b191e1965faa8b0be", "text/javascript"],
+      ["demo-kit/tokens.css", "9e9bd8ccd49800894c48159eb23190bf75863fa648d88f266dde5cb5350f91dd", "text/css"],
+      ["demo-kit/fonts/Inter4.woff2", "90db58a72bb3f1db0fa52b78ea9db30932153807159b78453e664e99f1ded8d8", "font/woff2"],
+    ].map(async ([path, expected, mime]) => {
+      const response = await fetch(`/gymnasium_rs/${path}`);
+      const actual = hex(await crypto.subtle.digest("SHA-256", await response.arrayBuffer()));
+      return { path, status: response.status, mime: response.headers.get("content-type"), expectedMime: mime, expected, actual };
+    }));
+    await document.fonts.load('16px "Inter Site"');
+    await document.fonts.ready;
+    const font = {
+      family: getComputedStyle(document.body).fontFamily,
+      faceLoaded: [...document.fonts].some((face) => face.family.replaceAll('"', "") === "Inter Site" && face.status === "loaded"),
+      check: document.fonts.check('16px "Inter Site"'),
+    };
+    return { assets, font };
+  });
+  const kitAssetsValid = kitAssets.assets.every((asset) => asset.status === 200 && asset.mime.startsWith(asset.expectedMime) && asset.actual === asset.expected);
+  check("demo-kit v1 script, tokens, and bundled font load with pinned byte hashes and MIME types", kitAssetsValid, JSON.stringify(kitAssets.assets));
+  check("the shipped Inter Site font face loads and is the resolved page font", kitAssets.font.faceLoaded && kitAssets.font.check && /^['"]?Inter Site['"]?(?:,|$)/.test(kitAssets.font.family), JSON.stringify(kitAssets.font));
+  const systemTheme = await themePage.evaluate(() => ({
+    theme: window.demoTheme(),
+    attr: document.documentElement.dataset.theme,
+    background: getComputedStyle(document.body).backgroundColor,
+    scheme: getComputedStyle(document.documentElement).colorScheme,
+    kit: ["--demo-bg", "--demo-text", "--demo-accent"].map((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()),
+    font: getComputedStyle(document.body).fontFamily,
+  }));
+  check("demo-kit follows system light with light color-scheme, tokens, and background", systemTheme.theme === "light" && !systemTheme.attr && systemTheme.scheme === "light" && systemTheme.kit.join() === "#ffffff,#222226,#5369c1" && systemTheme.background === "rgb(255, 255, 255)" && /^['"]?Inter Site['"]?(?:,|$)/.test(systemTheme.font), JSON.stringify(systemTheme));
+  await themePage.evaluate(() => { location.hash = "#dark"; });
+  await themePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: 5000 });
+  const fragmentDark = await themePage.evaluate(() => ({ theme: window.demoTheme(), attr: document.documentElement.dataset.theme, scheme: getComputedStyle(document.documentElement).colorScheme, kit: ["--demo-bg", "--demo-text", "--demo-accent"].map((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()), background: getComputedStyle(document.body).backgroundColor }));
+  check("the #dark fragment overrides system light and applies dark tokens", fragmentDark.theme === "dark" && fragmentDark.attr === "dark" && fragmentDark.scheme === "dark" && fragmentDark.kit.join() === "#1f1f1f,#d4d4d4,#7c91d9" && fragmentDark.background === "rgb(31, 31, 31)", JSON.stringify(fragmentDark));
+  await themePage.evaluate(() => { location.hash = "#light"; });
+  await themePage.waitForFunction(() => window.demoTheme?.() === "light", null, { timeout: 5000 });
+  const fragmentLight = await themePage.evaluate(() => ({ theme: window.demoTheme(), attr: document.documentElement.dataset.theme, scheme: getComputedStyle(document.documentElement).colorScheme, kit: ["--demo-bg", "--demo-text", "--demo-accent"].map((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()) }));
+  check("the #light fragment selects light tokens", fragmentLight.theme === "light" && fragmentLight.attr === "light" && fragmentLight.scheme === "light" && fragmentLight.kit.join() === "#ffffff,#222226,#5369c1", JSON.stringify(fragmentLight));
+  await themePage.evaluate(() => { location.hash = ""; });
+  await themePage.waitForFunction(() => window.demoTheme?.() === "light", null, { timeout: 5000 });
+  await themePage.emulateMedia({ colorScheme: "dark" });
+  await themePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: 5000 });
+  const systemDark = await themePage.evaluate(() => window.demoTheme());
+  check("without a fragment the demo-kit follows the system dark preference", systemDark === "dark", systemDark);
+  await themePage.evaluate(() => {
+    document.documentElement.dataset.theme = "dark";
+    const frame = document.createElement("iframe");
+    frame.id = "theme-child";
+    frame.src = "/gymnasium_rs/#light";
+    document.body.append(frame);
+  });
+  await themePage.waitForFunction(() => {
+    const frame = document.getElementById("theme-child");
+    return frame?.contentWindow?.__demoReady === true && frame.contentWindow.demoTheme?.() === "dark";
+  }, null, { timeout: 30000 });
+  const embeddedDark = await themePage.evaluate(() => document.getElementById("theme-child").contentWindow.demoTheme());
+  check("same-origin host theme overrides the embedded #light fragment", embeddedDark === "dark", embeddedDark);
+  await themePage.evaluate(() => { document.documentElement.dataset.theme = "light"; });
+  await themePage.waitForFunction(() => document.getElementById("theme-child")?.contentWindow?.demoTheme?.() === "light", null, { timeout: 5000 });
+  const embeddedLight = await themePage.evaluate(() => document.getElementById("theme-child").contentWindow.demoTheme());
+  check("an embedded page follows host theme changes", embeddedLight === "light", embeddedLight);
+  check("theme pages have no browser errors", faults(thlog).length === 0, faults(thlog).join(" | "));
+  await themePage.close();
+
+  // A cold Pages-subpath load must select the bundled face before the app stylesheet arrives.
+  // Routing this stylesheet also disables Chromium's HTTP cache for the fresh page/context.
+  const fontDelayPage = await browser.newPage({ viewport: { width: 1280, height: 800 } });
+  const fdlog = watch(fontDelayPage, "font-delay");
+  const fontRequests = [];
+  fontDelayPage.on("request", (request) => {
+    if (request.resourceType() === "font") fontRequests.push(request.url());
+  });
+  let delayedStyleCount = 0;
+  await fontDelayPage.route(/\/style-[^/]+\.css(?:\?.*)?$/, async (route) => {
+    delayedStyleCount += 1;
+    await new Promise((resolve) => setTimeout(resolve, 1200));
+    await route.continue();
+  });
+  await fontDelayPage.emulateMedia({ colorScheme: "dark" });
+  await fontDelayPage.goto(origin + BASE, { waitUntil: "load" });
+  await fontDelayPage.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await fontDelayPage.evaluate(async () => {
+    await document.fonts.load('16px "Inter Site"');
+    await document.fonts.ready;
+  });
+  const delayedFont = await fontDelayPage.evaluate(() => ({
+    theme: window.demoTheme(),
+    background: getComputedStyle(document.body).backgroundColor,
+    family: getComputedStyle(document.body).fontFamily,
+    localLoaded: [...document.fonts].some((face) => face.family.replaceAll('"', "") === "Inter Site" && face.status === "loaded"),
+    loaded: document.fonts.check('16px "Inter Site"'),
+  }));
+  const rootFontRequests = fontRequests.filter((url) => new URL(url).origin === origin && new URL(url).pathname.startsWith("/fonts/"));
+  const localFontRequests = fontRequests.filter((url) => new URL(url).pathname === `${BASE}demo-kit/fonts/Inter4.woff2`);
+  check("cold Pages-subpath load delays only the app stylesheet by 1.2s", delayedStyleCount === 1, `delayed ${delayedStyleCount} app stylesheets`);
+  check("cold delayed stylesheet loads local Inter Site without any origin-root font request", delayedFont.theme === "dark" && delayedFont.background === "rgb(31, 31, 31)" && delayedFont.localLoaded && delayedFont.loaded && /^['"]?Inter Site['"]?(?:,|$)/.test(delayedFont.family) && localFontRequests.length === 1 && rootFontRequests.length === 0, JSON.stringify({ delayedFont, fontRequests, rootFontRequests }));
+  check("cold delayed font page has no browser errors", faults(fdlog).length === 0, faults(fdlog).join(" | "));
+  await fontDelayPage.close();
+
+  // Deterministic desktop captures use the built-in fixed-seed still mode for the hero, then
+  // invoke the app's own paused lab renderer and map draw method with seed-42 state.
+  const capturePage = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
+  const caplog = watch(capturePage, "theme-captures");
+  await capturePage.emulateMedia({ colorScheme: "light" });
+  await capturePage.goto(origin + BASE + "?still=240", { waitUntil: "load" });
+  await capturePage.waitForFunction(() => window.__demoReady === true && window.__wall.seed === 0, null, { timeout: 30000 });
+  await capturePage.evaluate(async () => {
+    await document.fonts.load('16px "Inter Site"');
+    await document.fonts.ready;
+  });
+  await capturePage.evaluate(() => document.body.classList.remove("still"));
+  await capturePage.waitForTimeout(100);
+  const heroLight = await capturePage.evaluate(() => ({
+    theme: window.demoTheme(),
+    seed: window.__wall.seed,
+    still: document.body.classList.contains("still"),
+    font: getComputedStyle(document.body).fontFamily,
+    title: document.querySelector(".hero h1")?.textContent.trim(),
+  }));
+  const heroLightPixels = await painted(capturePage, "#wall");
+  check("fixed light desktop hero is ready for capture", heroLight.theme === "light" && heroLight.seed === 0 && !heroLight.still && /^['"]?Inter Site['"]?(?:,|$)/.test(heroLight.font) && heroLightPixels > 20000 && Boolean(heroLight.title), `${JSON.stringify(heroLight)}; ${heroLightPixels} painted pixels`);
+  await capturePage.locator(".hero").screenshot({ path: join(evidence, "12-theme-light-hero.png"), animations: "disabled" });
+  await capturePage.evaluate(() => { location.hash = "#dark"; });
+  await capturePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: 5000 });
+  await capturePage.waitForTimeout(100);
+  const heroDark = await capturePage.evaluate(() => ({ theme: window.demoTheme(), seed: window.__wall.seed, still: document.body.classList.contains("still"), font: getComputedStyle(document.body).fontFamily, title: document.querySelector(".hero h1")?.textContent.trim() }));
+  const heroDarkPixels = await painted(capturePage, "#wall");
+  check("fixed dark desktop hero is ready for capture", heroDark.theme === "dark" && heroDark.seed === 0 && !heroDark.still && /^['"]?Inter Site['"]?(?:,|$)/.test(heroDark.font) && heroDarkPixels > 20000 && Boolean(heroDark.title), `${JSON.stringify(heroDark)}; ${heroDarkPixels} painted pixels`);
+  await capturePage.locator(".hero").screenshot({ path: join(evidence, "12-theme-dark-hero.png"), animations: "disabled" });
+
+  await reveal(capturePage, "#lab");
+  await capturePage.selectOption("#lab-env", "cartpole");
+  await setLanes(capturePage, 1);
+  await capturePage.click('#lab-policy button[data-value="manual"]');
+  await capturePage.waitForFunction(() => window.__lab.env === "cartpole" && window.__lab.swarm?.lanes() === 1 && !window.__lab.busy, null, { timeout: 10000 });
+  if (!(await capturePage.evaluate(() => window.__lab.held))) await capturePage.click("#lab-pause");
+  await capturePage.waitForFunction(() => window.__lab.held && window.__lab.visible, null, { timeout: 10000 });
+  await capturePage.evaluate(() => { window.__lab.swarm.reset(); window.__lab.tick(0); });
+  await capturePage.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+  for (const theme of ["light", "dark"]) {
+    await capturePage.waitForTimeout(180);
+    await capturePage.evaluate((value) => { location.hash = `#${value}`; }, theme);
+    await capturePage.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
+    await capturePage.evaluate(() => window.__lab.tick(0));
+    await capturePage.evaluate(() => new Promise((done) => requestAnimationFrame(() => requestAnimationFrame(done))));
+    const layout = await labLayout(capturePage);
+    const labState = await capturePage.evaluate(() => ({
+      theme: window.demoTheme(),
+      env: window.__lab.env,
+      lanes: window.__lab.swarm.lanes(),
+      steps: window.__lab.swarm.totalSteps(),
+      rate: document.getElementById("lab-rate").textContent,
+      title: document.getElementById("lab-id").textContent,
+    }));
+    const pixels = await painted(capturePage, "#lab-canvas");
+    const layoutValid = labLayoutIsValid(layout, true);
+    check(`${theme} desktop CartPole lab capture is seeded, paused, labeled, and painted`, labState.theme === theme && labState.env === "cartpole" && labState.lanes === 1 && labState.steps === 0 && /paused/.test(labState.rate) && /CartPole/.test(labState.title) && pixels > 2000 && layoutValid, `${JSON.stringify(labState)}; ${pixels} painted pixels; layout ${JSON.stringify(layout)}`);
+    await capturePage.locator(".lab").screenshot({ path: join(evidence, `12-theme-${theme}-lab.png`), animations: "disabled" });
+  }
+
+  await reveal(capturePage, "#map");
+  await capturePage.selectOption("#map-env", "cartpole");
+  await setCells(capturePage, 2);
+  await capturePage.click('#map-view button[data-value="flat"]');
+  await capturePage.waitForFunction(() => window.__map.env === "cartpole" && window.__map.cells === 2 && window.__map.swarm?.lanes() === 4, null, { timeout: 10000 });
+  await capturePage.waitForFunction(() => window.__map.visible, null, { timeout: 10000 });
+  const seededMap = await capturePage.evaluate(() => {
+    const map = window.__map;
+    map.swarm.free();
+    map.swarm = new window.wasmBindings.Swarm("cartpole", 4, 42);
+    map.swarm.sweep(map.x, map.xb[0], map.xb[1], map.y, map.yb[0], map.yb[1], 2);
+    map.aspect = map.swarm.aspectRatio();
+    map.policy = "random";
+    map.policySeg.set("random");
+    map.swarm.step(map.policy, new Float32Array(0), 128);
+    const means = map.swarm.laneMeanReturns();
+    const episodes = map.swarm.laneEpisodes();
+    map.rescale(means, episodes);
+    map.draw(means, episodes);
+    return { env: map.env, cells: map.cells, lanes: map.swarm.lanes(), steps: map.swarm.totalSteps(), axes: [map.x, map.y], view: map.view, error: map.error };
+  });
+  for (const theme of ["light", "dark"]) {
+    await capturePage.evaluate((value) => { location.hash = `#${value}`; }, theme);
+    await capturePage.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
+    const mapLayout = await capturePage.evaluate(() => {
+      const stage = document.querySelector(".map-stage").getBoundingClientRect();
+      const canvas = document.getElementById("map-canvas").getBoundingClientRect();
+      const legend = document.querySelector(".map-legend").getBoundingClientRect();
+      const labels = [...document.querySelectorAll(".map-legend span:not(.ramp)")].map((el) => {
+        const rect = el.getBoundingClientRect();
+        return {
+          text: el.textContent.trim(),
+          left: rect.left,
+          right: rect.right,
+          top: rect.top,
+          bottom: rect.bottom,
+          width: rect.width,
+          height: rect.height,
+          scrollWidth: el.scrollWidth,
+          clientWidth: el.clientWidth,
+          visible: getComputedStyle(el).visibility === "visible" && getComputedStyle(el).display !== "none",
+        };
+      });
+      const pixels = document.getElementById("map-canvas").getContext("2d").getImageData(0, 0, document.getElementById("map-canvas").width, document.getElementById("map-canvas").height).data;
+      let painted = 0;
+      for (let i = 3; i < pixels.length; i += 4) if (pixels[i] > 16) painted++;
+      return { theme: window.demoTheme(), canvas: { left: canvas.left, right: canvas.right, top: canvas.top, bottom: canvas.bottom, width: canvas.width, height: canvas.height }, stage: { left: stage.left, right: stage.right, top: stage.top, bottom: stage.bottom }, legend: { left: legend.left, right: legend.right, top: legend.top, bottom: legend.bottom, width: legend.width, height: legend.height }, labels, painted };
+    });
+    const inside = (inner, outer) => inner.left >= outer.left - 1 && inner.right <= outer.right + 1 && inner.top >= outer.top - 1 && inner.bottom <= outer.bottom + 1;
+    const labelsFit = mapLayout.labels.length === 3 && mapLayout.labels.every((label) => label.text && label.visible && label.width > 0 && label.height > 0 &&
+      label.left >= mapLayout.stage.left - 1 && label.right <= mapLayout.stage.right + 1 && label.top >= mapLayout.stage.top - 1 && label.bottom <= mapLayout.stage.bottom + 1 &&
+      label.scrollWidth <= label.clientWidth + 1);
+    const mapCaptureValid = mapLayout.theme === theme && mapLayout.canvas.width > 200 && mapLayout.canvas.height > 200 && inside(mapLayout.canvas, mapLayout.stage) && inside(mapLayout.legend, mapLayout.stage) && labelsFit && mapLayout.painted > 500;
+    check(`${theme} desktop CartPole map capture has seeded data, legend, and painted cells`, seededMap.env === "cartpole" && seededMap.cells === 2 && seededMap.lanes === 4 && seededMap.steps === 512 && seededMap.axes.every(Boolean) && seededMap.view === "flat" && seededMap.error === null && mapCaptureValid, `${JSON.stringify(seededMap)}; ${JSON.stringify(mapLayout)}`);
+    await capturePage.locator(".map").screenshot({ path: join(evidence, `12-theme-${theme}-map.png`), animations: "disabled" });
+  }
+  check("desktop theme capture pages have no browser errors", faults(caplog).length === 0, faults(caplog).join(" | "));
+  await capturePage.close();
 
   // ------------------------------------------------------------ mobile layout
   const mobile = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2 });
@@ -1425,6 +2689,179 @@ try {
   const phoneMap = await mobile.evaluate(() => ({ view: window.__map.view, terrain: document.getElementById("map-canvas").classList.contains("terrain") }));
   check("a phone opens the map flat", phoneMap.view === "flat" && !phoneMap.terrain, JSON.stringify(phoneMap));
   await mobile.screenshot({ path: join(evidence, "08-mobile.png") });
+  await reveal(mobile, "#lab");
+  await mobile.click("#lab-pause");
+  await mobile.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+  for (const env of EXPECTED_ENVS) {
+    await mobile.selectOption("#lab-env", env);
+    await setLanes(mobile, 1);
+    await mobile.click('#lab-policy button[data-value="random"]');
+    await reveal(mobile, ".lab-stage");
+    const mobileState = await mobile.evaluate(() => ({
+      env: window.__lab.env,
+      lanes: window.__lab.swarm.lanes(),
+      width: document.documentElement.scrollWidth - window.innerWidth,
+      canvas: document.getElementById("lab-canvas").getBoundingClientRect().width,
+    }));
+    const mobilePixels = await painted(mobile, "#lab-canvas");
+    check(`mobile lab lays out and paints ${env}`, mobileState.env === env && mobileState.lanes === 1 && mobileState.width <= 1 && mobileState.canvas > 200 && mobilePixels > 200, `${JSON.stringify(mobileState)}; ${mobilePixels} px`);
+  }
+  for (const theme of ["light", "dark"]) {
+    await mobile.evaluate((value) => { location.hash = `#${value}`; }, theme);
+    await mobile.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
+    for (const width of [320, 390]) {
+      await mobile.setViewportSize({ width, height: width === 320 ? 640 : 844 });
+      await mobile.waitForTimeout(150);
+      const pageLayout = await mobile.evaluate(() => ({
+        theme: window.demoTheme?.(),
+        overflow: document.documentElement.scrollWidth - window.innerWidth,
+      }));
+      check(`${theme} theme has no horizontal overflow at ${width}px`, pageLayout.theme === theme && pageLayout.overflow <= 1, JSON.stringify(pageLayout));
+      await reveal(mobile, "#lab");
+      if (!(await mobile.evaluate(() => window.__lab.held))) await mobile.click("#lab-pause");
+      await mobile.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+      for (const env of EXPECTED_ENVS) {
+        await mobile.selectOption("#lab-env", env);
+        await setLanes(mobile, 1);
+        await mobile.click('#lab-policy button[data-value="manual"]');
+        await mobile.waitForFunction((id) => window.__lab.env === id && window.__lab.policy === "manual" && window.__lab.swarm?.lanes() === 1, env, { timeout: 10000 });
+        await mobile.waitForTimeout(180);
+        await mobile.evaluate((value) => { location.hash = `#${value}`; }, theme);
+        await mobile.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
+        await reveal(mobile, ".lab-stage");
+        const layout = await labLayout(mobile);
+        const state = await mobile.evaluate(() => ({
+          theme: window.demoTheme?.(),
+          env: window.__lab.env,
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+          width: document.getElementById("lab-canvas").getBoundingClientRect().width,
+        }));
+        const pixels = await painted(mobile, "#lab-canvas");
+        const valid = state.theme === theme && state.env === env && state.overflow <= 1 && state.width > 200 && labLayoutIsValid(layout, true) && pixels > 200;
+        check(`${theme} theme ${width}px ${env} scene and manual controls fit and paint`, valid, `${JSON.stringify(state)}; ${pixels} px; ${JSON.stringify(layout)}`);
+        await mobile.locator(".lab").screenshot({ path: join(evidence, `08d-mobile-${theme}-${width}-${env}.png`), animations: "disabled" });
+      }
+    }
+  }
+  // Real touch input checks that the five toy controls remain reachable on phone layouts.
+  // Each button queues one explicit action; Step once consumes it without an idle move.
+  const mobileToyContext = await browser.newContext({
+    viewport: { width: 390, height: 844 },
+    deviceScaleFactor: 2,
+    isMobile: true,
+    hasTouch: true,
+    reducedMotion: "reduce",
+  });
+  const mobileToy = await mobileToyContext.newPage();
+  const mtlog = watch(mobileToy, "mobile-toy-controls");
+  await mobileToy.addInitScript(() => delete Navigator.prototype.gpu);
+  await mobileToy.goto(origin + BASE, { waitUntil: "load" });
+  await mobileToy.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  await reveal(mobileToy, "#lab");
+  await mobileToy.click("#lab-pause");
+  await mobileToy.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+  const mobileToyActions = [["taxi", [0, 1, 2, 3, 4, 5]]];
+  for (const width of [390, 320]) {
+    await mobileToy.setViewportSize({ width, height: width === 320 ? 640 : 844 });
+    for (const [env, actions] of mobileToyActions) {
+      await mobileToy.selectOption("#lab-env", env);
+      await setLanes(mobileToy, 1);
+      await mobileToy.click('#lab-policy button[data-value="manual"]');
+      await mobileToy.waitForFunction(
+        ([id, count]) => window.__lab.env === id && window.__lab.swarm.lanes() === count && window.__lab.policy === "manual" && window.__lab.held,
+        [env, 1],
+        { timeout: 10000 },
+      );
+      await reveal(mobileToy, ".lab-stage");
+      const controlsLayout = await labLayout(mobileToy);
+      check(
+        `${width}px ${env} scene, labels, and controls have separate rows`,
+        labLayoutIsValid(controlsLayout, true),
+        JSON.stringify(controlsLayout),
+      );
+      const before = await mobileToy.evaluate(() => window.__lab.swarm.totalSteps());
+      await mobileToy.waitForTimeout(120);
+      const idleSteps = await mobileToy.evaluate(() => window.__lab.swarm.totalSteps());
+      const mobileLayout = await mobileToy.evaluate(() => {
+        const rect = (selector) => {
+          const { left, right, top, bottom, width, height } = document.querySelector(selector).getBoundingClientRect();
+          return { left, right, top, bottom, width, height };
+        };
+        const stage = rect(".lab-stage");
+        const panel = rect(".lab-panel");
+        const buttons = [...document.querySelectorAll("#lab-keys button[data-action]")].map((button) => {
+          const { left, right, top, bottom } = button.getBoundingClientRect();
+          const hit = document.elementFromPoint((left + right) / 2, (top + bottom) / 2);
+          return {
+            action: Number(button.dataset.action),
+            key: button.dataset.key,
+            label: button.getAttribute("aria-label"),
+            viewport: left >= 0 && top >= 0 && right <= window.innerWidth && bottom <= window.innerHeight,
+            stage: left >= stage.left && top >= stage.top && right <= stage.right && bottom <= stage.bottom,
+            hit: hit === button || button.contains(hit),
+          };
+        });
+        return {
+          overflow: document.documentElement.scrollWidth - window.innerWidth,
+          stage,
+          panel,
+          overlap: !(stage.right <= panel.left || panel.right <= stage.left || stage.bottom <= panel.top || panel.bottom <= stage.top),
+          buttons,
+        };
+      });
+      const buttonsValid = mobileLayout.buttons.length === actions.length && mobileLayout.buttons.every((button, i) =>
+        button.action === actions[i] && button.label && button.viewport && button.stage && button.hit);
+      const mobileToyPixels = await painted(mobileToy, "#lab-canvas");
+      check(
+        `${width}px touch lab exposes all ${env} action controls`,
+        mobileLayout.overflow <= 1 && !mobileLayout.overlap && buttonsValid && mobileToyPixels > 200 && idleSteps === before,
+        `${JSON.stringify(mobileLayout)}; buttons valid ${buttonsValid}; ${mobileToyPixels} px; idle ${idleSteps - before}`,
+      );
+      for (const action of actions) {
+        const actionButton = mobileToy.locator(`#lab-keys button[data-action="${action}"]`);
+        const actionKey = await actionButton.getAttribute("data-key");
+        const actionBefore = await mobileToy.evaluate(() => window.__lab.swarm.totalSteps());
+        let tapError = null;
+        try {
+          await actionButton.tap({ timeout: 5000 });
+        } catch (error) {
+          tapError = error.message;
+        }
+        const queued = await mobileToy.evaluate(() => ({
+          key: window.__lab.manualQueue[0] ?? null,
+          length: window.__lab.manualQueue.length,
+          onceDisabled: document.getElementById("lab-once").disabled,
+        }));
+        const queueOk = tapError === null && queued.length === 1 && queued.key === actionKey && !queued.onceDisabled;
+        check(
+          `${width}px physical tap queues exactly ${env} action ${action}`,
+          queueOk,
+          JSON.stringify({ actionKey, queued, tapError }),
+        );
+        if (queued.length !== 1 || queued.key === null) continue;
+        await mobileToy.locator("#lab-once").tap();
+        await reveal(mobileToy, ".lab-stage");
+        await mobileToy.waitForFunction((steps) => window.__lab.swarm.totalSteps() === steps + 1, actionBefore, { timeout: 10000 });
+        const stepped = await mobileToy.evaluate(() => ({
+          steps: window.__lab.swarm.totalSteps(),
+          transition: Array.from(window.__lab.swarm.lastTransition(0) ?? []),
+          queue: window.__lab.manualQueue.length,
+          onceDisabled: document.getElementById("lab-once").disabled,
+          error: window.__lab.error,
+        }));
+        await mobileToy.waitForTimeout(120);
+        const stableSteps = await mobileToy.evaluate(() => window.__lab.swarm.totalSteps());
+        check(
+          `${width}px Step once consumes one selected ${env} action ${action} and stays idle`,
+          stepped.steps === actionBefore + 1 && stepped.transition[4] === action && stepped.queue === 0 && stepped.onceDisabled && stepped.error === null && stableSteps === stepped.steps,
+          `${JSON.stringify({ action, steps: stepped.steps - actionBefore, actual: stepped.transition[4], queue: stepped.queue, stable: stableSteps === stepped.steps, error: stepped.error })}`,
+        );
+      }
+    }
+  }
+  check("phone toy controls have no errors", faults(mtlog).length === 0, faults(mtlog).join(" | "));
+  await mobileToyContext.close();
+  await mobile.locator(".lab").screenshot({ path: join(evidence, "08c-mobile-envs.png") });
   await reveal(mobile, "#oniro-frame");
   await mobile.waitForTimeout(500);
   const mobileTrainer = await mobile.evaluate(() => ({

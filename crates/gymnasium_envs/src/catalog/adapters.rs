@@ -17,6 +17,11 @@ use crate::classic_control::{
     register_mountain_car, register_mountain_car_continuous, register_pendulum,
     register_point_mass,
 };
+use crate::toy_text::{
+    BLACKJACK_ID, BlackjackEnv, BlackjackParams, CLIFF_WALKING_ID, CliffWalkingEnv,
+    CliffWalkingParams, FROZEN_LAKE_ID, FrozenLakeEnv, FrozenLakeParams, GRID_WORLD_ID,
+    GridWorldEnv, GridWorldParams, TAXI_ID, TaxiEnv, TaxiParams,
+};
 
 use super::erased::{
     AnyNativeBatchEnvInner, AnyNativeContinuousEnvInner, AnyNativeContinuousVectorEnvInner,
@@ -25,6 +30,17 @@ use super::erased::{
 use super::{
     NativeActionKind, NativeBoxBounds, NativeCapability, NativeEnvCapabilities, NativeEnvConfig,
     NativeSpaceSchema, NativeVectorEnvConfig,
+};
+use crate::classic_control::{CART_POLE_SWING_UP_ID, CartPoleSwingUpEnv, CartPoleSwingUpParams};
+#[cfg(feature = "rapier")]
+use crate::physics::lander::{
+    register as register_lander, register_continuous as register_lander_continuous,
+};
+#[cfg(feature = "rapier")]
+use crate::physics::{
+    LANDER_CONTINUOUS_ID, LANDER_ID, LanderContinuousEnv, LanderEnv, LanderParams, PUSHER_ID,
+    PusherEnv, PusherParams, REACHER_ID, ReacherEnv, ReacherParams, register_pusher,
+    register_reacher,
 };
 
 /// Closed set retained for the legacy discrete-action catalog surface.
@@ -37,18 +53,32 @@ pub enum NativeEnvKind {
     MountainCar,
     Acrobot,
     Flappy,
+    FrozenLake,
+    CliffWalking,
+    Taxi,
+    Blackjack,
+    GridWorld,
+    #[cfg(feature = "rapier")]
+    Lander,
 }
 
 impl NativeEnvKind {
-    const ALL: [Self; 4] = [
+    const ALL: &[Self] = &[
         Self::CartPole,
         Self::MountainCar,
         Self::Acrobot,
         Self::Flappy,
+        Self::FrozenLake,
+        Self::CliffWalking,
+        Self::Taxi,
+        Self::Blackjack,
+        Self::GridWorld,
+        #[cfg(feature = "rapier")]
+        Self::Lander,
     ];
 
     pub fn all() -> impl Iterator<Item = Self> {
-        Self::ALL.into_iter()
+        Self::ALL.iter().copied()
     }
 
     #[must_use]
@@ -58,6 +88,13 @@ impl NativeEnvKind {
             Self::MountainCar => MOUNTAIN_CAR_ID,
             Self::Acrobot => ACROBOT_ID,
             Self::Flappy => FLAPPY_ID,
+            Self::FrozenLake => FROZEN_LAKE_ID,
+            Self::CliffWalking => CLIFF_WALKING_ID,
+            Self::Taxi => TAXI_ID,
+            Self::Blackjack => BLACKJACK_ID,
+            Self::GridWorld => GRID_WORLD_ID,
+            #[cfg(feature = "rapier")]
+            Self::Lander => LANDER_ID,
         }
     }
 }
@@ -69,7 +106,6 @@ impl NativeEnvKind {
 pub(super) struct HostAdapter<S, V> {
     make: fn(&Registry, &NativeEnvConfig) -> GymnasiumResult<S>,
     make_vector: fn(&Registry, &NativeVectorEnvConfig, Vec<Option<u64>>) -> GymnasiumResult<V>,
-    make_batch: BatchFactory,
 }
 
 /// Host batch construction of one row: the config, its lane seeds, and the registered episode
@@ -84,15 +120,14 @@ impl<S, V> HostAdapter<S, V> {
     /// The adapter of the roster row whose environment type is `E`.
     pub(super) const fn of<E>() -> Self
     where
-        E: HostRow<Scalar = S, Vector = V> + BatchRow + 'static,
-        E::Config: ClassicConfig<Params = <E as LaneDynamics>::Params>,
+        E: HostRow<Scalar = S, Vector = V> + 'static,
+        E::Config: ClassicConfig,
         E::ActionSpace: Clone,
         E::ObservationSpace: Clone,
     {
         Self {
             make: make_host::<E>,
             make_vector: make_host_vector::<E>,
-            make_batch: make_host_batch::<E>,
         }
     }
 
@@ -107,10 +142,6 @@ impl<S, V> HostAdapter<S, V> {
         seeds: Vec<Option<u64>>,
     ) -> GymnasiumResult<V> {
         (self.make_vector)(registry, cfg, seeds)
-    }
-
-    pub(super) const fn batch_factory(&self) -> BatchFactory {
-        self.make_batch
     }
 }
 
@@ -132,14 +163,6 @@ impl NativeFamilyAdapter {
         match self {
             Self::Discrete(_) => NativeActionKind::Discrete,
             Self::Continuous(_) => NativeActionKind::Continuous,
-        }
-    }
-
-    /// The row's host batch factory, whatever its action family.
-    pub(super) const fn batch_factory(&self) -> BatchFactory {
-        match self {
-            Self::Discrete(adapter) => adapter.batch_factory(),
-            Self::Continuous(adapter) => adapter.batch_factory(),
         }
     }
 
@@ -171,6 +194,7 @@ pub(super) struct NativeEnvRegistration {
     id: &'static str,
     register: fn(&mut Registry) -> GymnasiumResult<()>,
     adapter: NativeFamilyAdapter,
+    batch_factory: Option<BatchFactory>,
     action_schema: NativeSpaceSchema,
     observation_schema: NativeSpaceSchema,
     capabilities: NativeEnvCapabilities,
@@ -191,6 +215,10 @@ impl NativeEnvRegistration {
 
     pub(super) const fn action_kind(&self) -> NativeActionKind {
         self.adapter.action_kind()
+    }
+
+    pub(super) const fn supports_batch(&self) -> bool {
+        self.batch_factory.is_some()
     }
 
     /// The row's parameter-schema constructor, forwarded to the descriptor owner.
@@ -238,7 +266,7 @@ pub(super) fn resident_registration_for_id(
 
 /// Register every environment owned by the registration table.
 pub(super) fn register_catalog_envs(registry: &mut Registry) -> GymnasiumResult<()> {
-    for registration in &REGISTRATIONS {
+    for registration in REGISTRATIONS {
         (registration.register)(registry)?;
     }
     Ok(())
@@ -260,7 +288,7 @@ pub(super) fn action_kind_for_id(id: &str) -> Option<NativeActionKind> {
 }
 
 pub(super) fn batch_factory_for_id(id: &str) -> Option<BatchFactory> {
-    registration_for_id(id).map(|registration| registration.adapter.batch_factory())
+    registration_for_id(id).and_then(|registration| registration.batch_factory)
 }
 
 pub(super) fn adapter_for_id(id: &str) -> Option<&'static DiscreteHostAdapter> {
@@ -348,6 +376,24 @@ const fn classic_capabilities(
     )
 }
 
+const fn native_capabilities(fps: u32) -> NativeEnvCapabilities {
+    NativeEnvCapabilities::new(
+        CLASSIC_CONTROL_RENDER_MODES,
+        Some(fps),
+        NativeCapability::Supported,
+        VECTOR_PREVIEW_UNSUPPORTED,
+        dataset_capability(),
+        dataset_capability(),
+        dataset_capability(),
+        dataset_capability(),
+        NativeCapability::Supported,
+        NativeCapability::Supported,
+        NativeCapability::Unsupported {
+            reason: "this environment has no device-resident implementation",
+        },
+    )
+}
+
 /// One host environment's static catalog facts, declared together per environment type.
 ///
 /// Construction is not listed here: it is the roster's [`HostRow::ADAPTER`] for the same type.
@@ -359,6 +405,7 @@ trait CatalogRow: HostRow {
     const OBSERVATION_SCHEMA: NativeSpaceSchema;
     const CAPABILITIES: NativeEnvCapabilities;
     const PARAMS_SCHEMA: fn() -> ParamSchema;
+    const BATCH_FACTORY: Option<BatchFactory>;
 }
 
 const fn host_row<E: CatalogRow>() -> NativeEnvRegistration {
@@ -366,6 +413,7 @@ const fn host_row<E: CatalogRow>() -> NativeEnvRegistration {
         id: E::ID,
         register: E::REGISTER,
         adapter: E::ADAPTER,
+        batch_factory: E::BATCH_FACTORY,
         action_schema: E::ACTION_SCHEMA,
         observation_schema: E::OBSERVATION_SCHEMA,
         capabilities: E::CAPABILITIES,
@@ -394,6 +442,7 @@ impl CatalogRow for CartPoleEnv {
     );
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(50, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = CartPoleParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<CartPoleEnv>);
 }
 
 impl CatalogRow for MountainCarEnv {
@@ -404,6 +453,7 @@ impl CatalogRow for MountainCarEnv {
         per_element_box(&[2], &[(-1.2, 0.6), (-0.07, 0.07)]);
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(30, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = MountainCarParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<MountainCarEnv>);
 }
 
 impl CatalogRow for AcrobotEnv {
@@ -423,6 +473,7 @@ impl CatalogRow for AcrobotEnv {
     );
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(5, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = AcrobotParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<AcrobotEnv>);
 }
 
 impl CatalogRow for PendulumEnv {
@@ -433,6 +484,7 @@ impl CatalogRow for PendulumEnv {
         per_element_box(&[3], &[(-1.0, 1.0), (-1.0, 1.0), (-8.0, 8.0)]);
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(20, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = PendulumParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<PendulumEnv>);
 }
 
 impl CatalogRow for MountainCarContinuousEnv {
@@ -443,6 +495,7 @@ impl CatalogRow for MountainCarContinuousEnv {
         per_element_box(&[2], &[(-1.2, 0.6), (-0.07, 0.07)]);
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(30, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = MountainCarContinuousParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<MountainCarContinuousEnv>);
 }
 
 impl CatalogRow for PointMassEnv {
@@ -453,6 +506,7 @@ impl CatalogRow for PointMassEnv {
         per_element_box(&[4], &[(-3.0, 3.0), (-3.0, 3.0), (-5.0, 5.0), (-5.0, 5.0)]);
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(20, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = PointMassParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<PointMassEnv>);
 }
 
 /// Flappy is a 16x16 single-channel pixel environment with a two-action discrete space.
@@ -463,12 +517,177 @@ impl CatalogRow for FlappyEnv {
     const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(&[1, 16, 16], 0.0, 1.0);
     const CAPABILITIES: NativeEnvCapabilities = classic_capabilities(30, resident_capability());
     const PARAMS_SCHEMA: fn() -> ParamSchema = FlappyParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<FlappyEnv>);
+}
+
+impl CatalogRow for FrozenLakeEnv {
+    const ID: &'static str = FROZEN_LAKE_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
+        crate::toy_text::frozen_lake::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(4);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(&[16], 0.0, 1.0);
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(10);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = FrozenLakeParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<FrozenLakeEnv>);
+}
+
+impl CatalogRow for CliffWalkingEnv {
+    const ID: &'static str = CLIFF_WALKING_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
+        crate::toy_text::cliff_walking::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(4);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], 0.0, 47.0);
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(4);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = CliffWalkingParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<CliffWalkingEnv>);
+}
+
+impl CatalogRow for TaxiEnv {
+    const ID: &'static str = TAXI_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = crate::toy_text::taxi::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(6);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema =
+        per_element_box(&[4], &[(0.0, 4.0), (0.0, 4.0), (0.0, 4.0), (0.0, 3.0)]);
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(4);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = TaxiParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<TaxiEnv>);
+}
+
+impl CatalogRow for BlackjackEnv {
+    const ID: &'static str = BLACKJACK_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = crate::toy_text::blackjack::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(2);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema =
+        per_element_box(&[3], &[(0.0, 32.0), (1.0, 10.0), (0.0, 1.0)]);
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(4);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = BlackjackParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<BlackjackEnv>);
+}
+
+impl CatalogRow for GridWorldEnv {
+    const ID: &'static str = GRID_WORLD_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
+        crate::toy_text::grid_world::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(4);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = uniform_box(&[5, 5, 5], 0.0, 1.0);
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(10);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = GridWorldParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<GridWorldEnv>);
+}
+
+impl CatalogRow for CartPoleSwingUpEnv {
+    const ID: &'static str = CART_POLE_SWING_UP_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> =
+        crate::classic_control::cart_pole_swing_up::register;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[1], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[5],
+        &[
+            (-4.8, 4.8),
+            (-10.0, 10.0),
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (-15.0, 15.0),
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(50);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = CartPoleSwingUpParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = Some(make_host_batch::<CartPoleSwingUpEnv>);
+}
+
+#[cfg(feature = "rapier")]
+impl CatalogRow for LanderEnv {
+    const ID: &'static str = LANDER_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_lander;
+    const ACTION_SCHEMA: NativeSpaceSchema = discrete_actions(4);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[9],
+        &[
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (-1.0, 1.0),
+            (-1.0, 1.0),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (0.0, 1.0),
+            (0.0, 1.0),
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(50);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = LanderParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
+}
+
+#[cfg(feature = "rapier")]
+impl CatalogRow for LanderContinuousEnv {
+    const ID: &'static str = LANDER_CONTINUOUS_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_lander_continuous;
+    const ACTION_SCHEMA: NativeSpaceSchema = per_element_box(&[2], &[(0.0, 1.0), (-1.0, 1.0)]);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = <LanderEnv as CatalogRow>::OBSERVATION_SCHEMA;
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(50);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = LanderParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
+}
+
+#[cfg(feature = "rapier")]
+impl CatalogRow for ReacherEnv {
+    const ID: &'static str = REACHER_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_reacher;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[2], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[14],
+        &[
+            (-2.0, 2.0),
+            (-2.0, 2.0),
+            (-std::f32::consts::PI, std::f32::consts::PI),
+            (-1.0e6, 1.0e6),
+            (-1.0e6, 1.0e6),
+            (-1.0e6, 1.0e6),
+            (-2.0, 2.0),
+            (-2.0, 2.0),
+            (-std::f32::consts::PI, std::f32::consts::PI),
+            (-1.0e6, 1.0e6),
+            (-1.0e6, 1.0e6),
+            (-1.0e6, 1.0e6),
+            (-0.75, 0.75),
+            (-0.75, 0.75),
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(60);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = ReacherParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
+}
+
+#[cfg(feature = "rapier")]
+impl CatalogRow for PusherEnv {
+    const ID: &'static str = PUSHER_ID;
+    const REGISTER: fn(&mut Registry) -> GymnasiumResult<()> = register_pusher;
+    const ACTION_SCHEMA: NativeSpaceSchema = uniform_box(&[2], -1.0, 1.0);
+    const OBSERVATION_SCHEMA: NativeSpaceSchema = per_element_box(
+        &[10],
+        &[
+            (-5.0, 5.0),
+            (-5.0, 5.0),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (-5.0, 5.0),
+            (-5.0, 5.0),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (f32::NEG_INFINITY, f32::INFINITY),
+            (-5.0, 5.0),
+            (-5.0, 5.0),
+        ],
+    );
+    const CAPABILITIES: NativeEnvCapabilities = native_capabilities(50);
+    const PARAMS_SCHEMA: fn() -> ParamSchema = PusherParams::schema;
+    const BATCH_FACTORY: Option<BatchFactory> = None;
 }
 
 /// The one registration table: spec registration, static action/observation
 /// schemas, capability dispositions, and scalar/vector construction for every
 /// native environment, in registration order.
-const REGISTRATIONS: [NativeEnvRegistration; 7] = [
+const REGISTRATIONS: &[NativeEnvRegistration] = &[
     host_row::<CartPoleEnv>(),
     host_row::<MountainCarEnv>(),
     host_row::<AcrobotEnv>(),
@@ -476,6 +695,20 @@ const REGISTRATIONS: [NativeEnvRegistration; 7] = [
     host_row::<MountainCarContinuousEnv>(),
     host_row::<PointMassEnv>(),
     host_row::<FlappyEnv>(),
+    host_row::<FrozenLakeEnv>(),
+    host_row::<CliffWalkingEnv>(),
+    host_row::<TaxiEnv>(),
+    host_row::<BlackjackEnv>(),
+    host_row::<GridWorldEnv>(),
+    host_row::<CartPoleSwingUpEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<LanderEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<LanderContinuousEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<ReacherEnv>(),
+    #[cfg(feature = "rapier")]
+    host_row::<PusherEnv>(),
 ];
 
 /// Apply a construction-time parameter override map to a classic-control config.

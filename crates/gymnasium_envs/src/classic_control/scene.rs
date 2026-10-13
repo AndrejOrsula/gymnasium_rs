@@ -1,4 +1,4 @@
-//! UI-agnostic drawable scenes for the classic-control environments.
+//! UI-agnostic drawable scenes for native environments.
 //!
 //! [`scene_from_obs`] turns an environment's name plus a live observation vector into a
 //! [`gymnasium_core::Scene`] of normalized 2D [`gymnasium_core::Primitive`]s that any frontend
@@ -66,6 +66,20 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         ),
         "acrobot" => draw(obs, params, acrobot_state, visual::acrobot_scene),
         "pointmass" => draw(obs, params, point_mass_state, visual::point_mass_scene),
+        "cartpoleswingup" => super::cart_pole_swing_up::scene_from_observation(obs, params),
+        "frozenlake" => crate::toy_text::frozen_lake::scene_from_observation(obs, params),
+        "cliffwalking" => crate::toy_text::cliff_walking::scene_from_observation(obs, params),
+        "taxi" => crate::toy_text::taxi::scene_from_observation(obs, params),
+        "blackjack" => crate::toy_text::blackjack::scene_from_observation(obs, params),
+        "gridworld" => crate::toy_text::grid_world::scene_from_observation(obs, params),
+        #[cfg(feature = "rapier")]
+        "lander" => lander_scene(obs, params),
+        #[cfg(feature = "rapier")]
+        "landercontinuous" => lander_scene(obs, params),
+        #[cfg(feature = "rapier")]
+        "reacher" => crate::physics::reacher::scene_from_observation(obs, params),
+        #[cfg(feature = "rapier")]
+        "pusher" => crate::physics::pusher::scene_from_observation(obs, params),
         // Flappy's observation is a pixel frame. This door accepts that frame, which it draws as
         // pixels because the frame does not determine the state, and the four-value state row
         // `[bird_y, bird_vy, pipe_x, gap_y]` the resident twin packs, which it draws like every
@@ -79,6 +93,14 @@ fn draw_named(env: &str, obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
         }
         _ => None,
     }
+}
+
+#[cfg(feature = "rapier")]
+fn lander_scene(obs: &[f32], params: Option<&[f64]>) -> Option<Scene> {
+    if let Some(values) = params {
+        crate::physics::lander::LanderParams::from_values_checked(values).ok()?;
+    }
+    crate::physics::lander::scene_from_observation(obs, params)
 }
 
 /// The schema defaults when no values are given, else the checked values.
@@ -192,7 +214,7 @@ fn strip_version_suffix(name: &str) -> &str {
 mod tests {
     use super::super::cart_pole_params::{CartPoleParams, IDX_LENGTH};
     use super::*;
-    use gymnasium_core::Primitive;
+    use gymnasium_core::{Env, Primitive};
 
     /// Every coordinate a primitive carries must be finite and within a sane normalized
     /// bound. Returns the count of coordinates checked so callers can assert non-empty.
@@ -344,6 +366,106 @@ mod tests {
         // Wrong-length obs for a known env.
         assert!(scene_from_obs("cartpole", &[0.0, 0.0]).is_none());
         assert!(scene_from_obs("pendulum", &[0.0, 0.0]).is_none());
+    }
+
+    #[test]
+    fn scene_routes_native_toy_text_ids_and_names() {
+        let frozen_lake: [f32; 16] =
+            std::array::from_fn(|index| if index == 0 { 1.0 } else { 0.0 });
+        assert_eq!(
+            scene_from_obs("rs/toy_text/frozen_lake", &frozen_lake),
+            crate::toy_text::frozen_lake::scene_from_observation(&frozen_lake, None)
+        );
+        assert!(scene_from_obs("FrozenLake-v1", &frozen_lake).is_some());
+        assert!(scene_from_obs("frozen_lake", &frozen_lake[..15]).is_none());
+
+        assert_eq!(
+            scene_from_obs("rs/toy_text/cliff_walking", &[0.0]),
+            crate::toy_text::cliff_walking::scene_from_observation(&[0.0], None)
+        );
+        assert!(scene_from_obs("CliffWalking-v0", &[0.0]).is_some());
+        assert!(scene_from_obs("cliff_walking", &[]).is_none());
+
+        let taxi = [0.0, 0.0, 0.0, 0.0];
+        assert_eq!(
+            scene_from_obs("rs/toy_text/taxi", &taxi),
+            crate::toy_text::taxi::scene_from_observation(&taxi, None)
+        );
+        assert!(scene_from_obs("Taxi-v3", &taxi).is_some());
+        assert!(scene_from_obs("taxi", &taxi[..3]).is_none());
+
+        let blackjack = [20.0, 10.0, 0.0];
+        assert_eq!(
+            scene_from_obs("rs/toy_text/blackjack", &blackjack),
+            crate::toy_text::blackjack::scene_from_observation(&blackjack, None)
+        );
+        assert!(scene_from_obs("Blackjack-v1", &blackjack).is_some());
+        assert!(scene_from_obs("blackjack", &blackjack[..2]).is_none());
+
+        let grid_world = crate::toy_text::grid_world::GridWorldEnv::new(Default::default())
+            .expect("default GridWorld")
+            .reset()
+            .expect("GridWorld reset")
+            .observation;
+        let grid_world = grid_world
+            .as_slice()
+            .expect("contiguous GridWorld observation");
+        assert_eq!(
+            scene_from_obs("rs/toy_text/grid_world", grid_world),
+            crate::toy_text::grid_world::scene_from_observation(grid_world, None)
+        );
+        assert!(scene_from_obs("GridWorld-v0", grid_world).is_some());
+        assert!(scene_from_obs("grid_world", &grid_world[..grid_world.len() - 1]).is_none());
+
+        assert!(scene_from_obs_with_params("taxi", &taxi, &[]).is_none());
+    }
+
+    #[test]
+    fn scene_routes_cart_pole_swing_up() {
+        let observation = [0.0, 0.0, -1.0, 0.0, 0.0];
+        assert_eq!(
+            scene_from_obs("rs/classic_control/cart_pole_swing_up", &observation),
+            super::super::cart_pole_swing_up::scene_from_observation(&observation, None)
+        );
+        assert!(scene_from_obs("CartPoleSwingUp-v0", &observation).is_some());
+        assert!(scene_from_obs("cart_pole_swing_up", &observation[..4]).is_none());
+        assert!(scene_from_obs_with_params("cart_pole_swing_up", &observation, &[]).is_none());
+    }
+
+    #[cfg(feature = "rapier")]
+    #[test]
+    fn scene_routes_native_physics_ids_and_names() {
+        let lander = [0.0, 5.0, 0.0, 0.0, 0.0, 1.0, 0.0, 0.0, 0.0];
+        assert_eq!(
+            scene_from_obs("rs/physics/lander", &lander),
+            crate::physics::lander::scene_from_observation(&lander, None)
+        );
+        assert!(scene_from_obs("Lander-v0", &lander).is_some());
+        assert!(scene_from_obs("lander", &lander[..8]).is_none());
+        assert!(scene_from_obs_with_params("lander", &lander, &[]).is_none());
+
+        assert_eq!(
+            scene_from_obs("rs/physics/lander_continuous", &lander),
+            crate::physics::lander::scene_from_observation(&lander, None)
+        );
+        assert!(scene_from_obs("LanderContinuous-v0", &lander).is_some());
+
+        let reacher = [0.0; 14];
+        assert_eq!(
+            scene_from_obs("rs/physics/reacher", &reacher),
+            crate::physics::reacher::scene_from_observation(&reacher, None)
+        );
+        assert!(scene_from_obs("Reacher-v0", &reacher).is_some());
+        assert!(scene_from_obs("reacher", &reacher[..13]).is_none());
+
+        let pusher = [0.0; 10];
+        assert_eq!(
+            scene_from_obs("rs/physics/pusher", &pusher),
+            crate::physics::pusher::scene_from_observation(&pusher, None)
+        );
+        assert!(scene_from_obs("Pusher-v0", &pusher).is_some());
+        assert!(scene_from_obs("pusher", &pusher[..9]).is_none());
+        assert!(scene_from_obs_with_params("pusher", &pusher, &[0.0]).is_none());
     }
 
     #[test]
