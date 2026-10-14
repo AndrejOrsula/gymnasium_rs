@@ -45,10 +45,11 @@
     </a>
     <nav aria-label="Sections">
         <a href="#arcade">Catalog</a>
-        <a href="#lab">Vector lab</a>
-        <a href="#map">Robustness map</a>
+        <a href="#lab">Lab</a>
+        <a href="#map">Robustness</a>
         <a href="#train">Train</a>
         <a href="#code">Code</a>
+        <button type="button" class="demo-theme-toggle" data-demo-theme-toggle aria-label="Toggle dark mode" title="Toggle dark/light mode"></button>
     </nav>
 </header>
 
@@ -66,7 +67,7 @@
             <p class="lede">Nine hand-picked Gymnasium tasks, running as native Rust WebAssembly on your machine.
                 Explore each simulation, steer it yourself, or watch an agent learn. No server, no video.</p>
             <div class="cta-row">
-                <a class="btn primary" href="#lab">Open the vector lab</a>
+                <a class="btn primary" href="#lab">Open the lab</a>
                 <a class="btn ghost" href="#train">Train an agent with Oniro &rarr;</a>
             </div>
             <p class="still-url" aria-hidden="true">andrejorsula.github.io/gymnasium_rs</p>
@@ -94,7 +95,7 @@
 
     <section id="lab" class="section">
         <div class="section-head">
-            <p class="eyebrow">02 &middot; Vector lab</p>
+            <p class="eyebrow">02 &middot; Lab</p>
             <h2>Up to 16,384 instances at once.</h2>
             <p>Run one environment as a vector, each with its own physics settings. Rapier physics
                 environments allow up to 64 instances. RL policies and heuristics know only the
@@ -105,7 +106,7 @@
         <div class="lab">
             <div class="lab-stage">
                 <canvas id="lab-glow" class="lab-glow" aria-hidden="true"></canvas>
-                <canvas id="lab-canvas" tabindex="0" aria-label="Vector lab view"></canvas>
+                <canvas id="lab-canvas" tabindex="0" aria-label="Lab view"></canvas>
                 <p class="sr-only" id="lab-status" role="status"></p>
                 <div class="lab-hud">
                     <span id="lab-id">&ndash;</span>
@@ -171,7 +172,7 @@
 
     <section id="map" class="section">
         <div class="section-head">
-            <p class="eyebrow">03 &middot; Robustness map</p>
+            <p class="eyebrow">03 &middot; Robustness</p>
             <h2>Test the policies.</h2>
             <p>Up to 16,384 environments on a grid, 64 &times; 64 by default (up to 8 &times; 8 for
                 Rapier physics). Each cell sets two dynamic parameters and scores the chosen policy by its mean episode return: high,
@@ -182,7 +183,7 @@
         </div>
         <div class="map">
             <div class="map-stage">
-                <canvas id="map-canvas" tabindex="0" aria-label="Robustness map: mean episode return over two parameters"></canvas>
+                <canvas id="map-canvas" tabindex="0" aria-label="Robustness: mean episode return over two parameters"></canvas>
                 <div class="map-legend"><span class="muted">mean return</span><span>worst <b id="map-lo">&ndash;</b></span><span class="ramp" aria-hidden="true"></span><span>best <b id="map-hi">&ndash;</b></span></div>
             </div>
             <aside class="map-panel">

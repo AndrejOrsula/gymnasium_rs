@@ -2320,8 +2320,8 @@ const map = {
       document.getElementById("map-lo").textContent = "–";
       document.getElementById("map-hi").textContent = "–";
       document.getElementById("map-progress").textContent = "Unavailable: this environment has fewer than two dynamic finite-range f64 parameters.";
-      document.getElementById("map-status").textContent = "Robustness map unavailable: this environment has fewer than two dynamic finite-range f64 parameters.";
-      document.getElementById("map-readout").textContent = "Robustness map unavailable for this environment.";
+      document.getElementById("map-status").textContent = "Robustness unavailable: this environment has fewer than two dynamic finite-range f64 parameters.";
+      document.getElementById("map-readout").textContent = "Robustness unavailable for this environment.";
       const [iw, ih, insetCtx] = fitCanvas(document.getElementById("map-inset"));
       insetCtx.clearRect(0, 0, iw, ih);
       return;
@@ -3059,7 +3059,7 @@ async function main() {
     ["The hero wall", () => wall()],
     ["The catalog", (dt) => cards(dt)],
     ["The lab", (dt) => lab.tick(dt)],
-    ["The robustness map", () => map.tick()],
+    ["Robustness", () => map.tick()],
     ["The step counters", (dt, now) => updateCounters(now)],
   ];
   const stopped = new Set();

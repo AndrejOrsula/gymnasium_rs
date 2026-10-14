@@ -456,7 +456,8 @@ async function checkSimulators(page, log, label) {
 
 if (socialCard) {
   const card = await browser.newPage({ viewport: { width: 1200, height: 630 }, deviceScaleFactor: 1 });
-  await card.goto(origin + BASE + "?still=240", { waitUntil: "load" });
+  // Social cards keep the kit's light scheme.
+  await card.goto(origin + BASE + "?still=240#light", { waitUntil: "load" });
   await card.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
   await card.evaluate(() => document.fonts.ready);
   await card.screenshot({ path: resolve(socialCard), animations: "disabled", caret: "hide" });
@@ -2451,8 +2452,8 @@ try {
   const kitAssets = await themePage.evaluate(async () => {
     const hex = (buffer) => [...new Uint8Array(buffer)].map((byte) => byte.toString(16).padStart(2, "0")).join("");
     const assets = await Promise.all([
-      ["demo-kit/theme.js", "687f176ac57b01a13f191df2fc46ff1c258f8dd4b860243b191e1965faa8b0be", "text/javascript"],
-      ["demo-kit/tokens.css", "9e9bd8ccd49800894c48159eb23190bf75863fa648d88f266dde5cb5350f91dd", "text/css"],
+      ["demo-kit/theme.js", "f4fbec7f0ac721f498451ed395ae8d8d553711e0731e99313b750146879bbc3f", "text/javascript"],
+      ["demo-kit/tokens.css", "ce241c3377d7c6803a9489c1c2b035af7e855caabfdb69a70b0d5bae2688d5d2", "text/css"],
       ["demo-kit/fonts/Inter4.woff2", "90db58a72bb3f1db0fa52b78ea9db30932153807159b78453e664e99f1ded8d8", "font/woff2"],
     ].map(async ([path, expected, mime]) => {
       const response = await fetch(`/gymnasium_rs/${path}`);
@@ -2479,21 +2480,35 @@ try {
     kit: ["--demo-bg", "--demo-text", "--demo-accent"].map((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()),
     font: getComputedStyle(document.body).fontFamily,
   }));
-  check("demo-kit follows system light with light color-scheme, tokens, and background", systemTheme.theme === "light" && !systemTheme.attr && systemTheme.scheme === "light" && systemTheme.kit.join() === "#ffffff,#222226,#5369c1" && systemTheme.background === "rgb(255, 255, 255)" && /^['"]?Inter Site['"]?(?:,|$)/.test(systemTheme.font), JSON.stringify(systemTheme));
+  check("demo-kit defaults to dark under a light system preference, with dark tokens and background", systemTheme.theme === "dark" && systemTheme.attr === "dark" && systemTheme.scheme === "dark" && systemTheme.kit.join() === "#1f1f1f,#d4d4d4,#7c91d9" && systemTheme.background === "rgb(31, 31, 31)" && /^['"]?Inter Site['"]?(?:,|$)/.test(systemTheme.font), JSON.stringify(systemTheme));
   await themePage.evaluate(() => { location.hash = "#dark"; });
   await themePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: 5000 });
   const fragmentDark = await themePage.evaluate(() => ({ theme: window.demoTheme(), attr: document.documentElement.dataset.theme, scheme: getComputedStyle(document.documentElement).colorScheme, kit: ["--demo-bg", "--demo-text", "--demo-accent"].map((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()), background: getComputedStyle(document.body).backgroundColor }));
-  check("the #dark fragment overrides system light and applies dark tokens", fragmentDark.theme === "dark" && fragmentDark.attr === "dark" && fragmentDark.scheme === "dark" && fragmentDark.kit.join() === "#1f1f1f,#d4d4d4,#7c91d9" && fragmentDark.background === "rgb(31, 31, 31)", JSON.stringify(fragmentDark));
+  check("the #dark fragment applies dark tokens", fragmentDark.theme === "dark" && fragmentDark.attr === "dark" && fragmentDark.scheme === "dark" && fragmentDark.kit.join() === "#1f1f1f,#d4d4d4,#7c91d9" && fragmentDark.background === "rgb(31, 31, 31)", JSON.stringify(fragmentDark));
   await themePage.evaluate(() => { location.hash = "#light"; });
   await themePage.waitForFunction(() => window.demoTheme?.() === "light", null, { timeout: 5000 });
   const fragmentLight = await themePage.evaluate(() => ({ theme: window.demoTheme(), attr: document.documentElement.dataset.theme, scheme: getComputedStyle(document.documentElement).colorScheme, kit: ["--demo-bg", "--demo-text", "--demo-accent"].map((name) => getComputedStyle(document.documentElement).getPropertyValue(name).trim()) }));
   check("the #light fragment selects light tokens", fragmentLight.theme === "light" && fragmentLight.attr === "light" && fragmentLight.scheme === "light" && fragmentLight.kit.join() === "#ffffff,#222226,#5369c1", JSON.stringify(fragmentLight));
   await themePage.evaluate(() => { location.hash = ""; });
-  await themePage.waitForFunction(() => window.demoTheme?.() === "light", null, { timeout: 5000 });
-  await themePage.emulateMedia({ colorScheme: "dark" });
   await themePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: 5000 });
-  const systemDark = await themePage.evaluate(() => window.demoTheme());
-  check("without a fragment the demo-kit follows the system dark preference", systemDark === "dark", systemDark);
+  check("without a fragment or saved choice the demo-kit returns to dark", await themePage.evaluate(() => window.demoTheme()) === "dark");
+  // The header toggle flips the scheme, saves it as the portfolio's switcher does, and drops a fragment.
+  const toggle = themePage.locator(".nav [data-demo-theme-toggle]");
+  const toggleShown = await toggle.isVisible();
+  await toggle.click();
+  await themePage.waitForFunction(() => window.demoTheme?.() === "light", null, { timeout: 5000 });
+  const toggled = await themePage.evaluate(() => ({ theme: window.demoTheme(), saved: localStorage.getItem("theme"), pressed: document.querySelector("[data-demo-theme-toggle]").getAttribute("aria-pressed"), background: getComputedStyle(document.body).backgroundColor }));
+  check("the header toggle switches to light and saves the choice", toggleShown && toggled.theme === "light" && toggled.saved === "light" && toggled.pressed === "false" && toggled.background === "rgb(255, 255, 255)", JSON.stringify({ toggleShown, ...toggled }));
+  await themePage.reload({ waitUntil: "load" });
+  await themePage.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
+  check("a saved light choice survives a reload", await themePage.evaluate(() => window.demoTheme()) === "light");
+  await themePage.evaluate(() => { location.hash = "#dark"; });
+  await themePage.waitForFunction(() => window.demoTheme?.() === "dark", null, { timeout: 5000 });
+  await toggle.click();
+  await themePage.waitForFunction(() => window.demoTheme?.() === "light", null, { timeout: 5000 });
+  const fragmentToggled = await themePage.evaluate(() => ({ theme: window.demoTheme(), hash: location.hash, saved: localStorage.getItem("theme") }));
+  check("a #dark fragment overrides the saved choice, and the toggle then drops it", fragmentToggled.theme === "light" && fragmentToggled.hash === "" && fragmentToggled.saved === "light", JSON.stringify(fragmentToggled));
+  await themePage.evaluate(() => localStorage.removeItem("theme"));
   await themePage.evaluate(() => {
     document.documentElement.dataset.theme = "dark";
     const frame = document.createElement("iframe");
@@ -2511,6 +2526,11 @@ try {
   await themePage.waitForFunction(() => document.getElementById("theme-child")?.contentWindow?.demoTheme?.() === "light", null, { timeout: 5000 });
   const embeddedLight = await themePage.evaluate(() => document.getElementById("theme-child").contentWindow.demoTheme());
   check("an embedded page follows host theme changes", embeddedLight === "light", embeddedLight);
+  const embeddedToggle = await themePage.evaluate(() => {
+    const child = document.getElementById("theme-child").contentDocument;
+    return getComputedStyle(child.querySelector("[data-demo-theme-toggle]")).display;
+  });
+  check("an embedded page hides its theme toggle", embeddedToggle === "none", embeddedToggle);
   check("theme pages have no browser errors", faults(thlog).length === 0, faults(thlog).join(" | "));
   await themePage.close();
 
@@ -2554,7 +2574,7 @@ try {
   const capturePage = await browser.newPage({ viewport: { width: 1440, height: 1000 }, deviceScaleFactor: 1 });
   const caplog = watch(capturePage, "theme-captures");
   await capturePage.emulateMedia({ colorScheme: "light" });
-  await capturePage.goto(origin + BASE + "?still=240", { waitUntil: "load" });
+  await capturePage.goto(origin + BASE + "?still=240#light", { waitUntil: "load" });
   await capturePage.waitForFunction(() => window.__demoReady === true && window.__wall.seed === 0, null, { timeout: 30000 });
   await capturePage.evaluate(async () => {
     await document.fonts.load('16px "Inter Site"');

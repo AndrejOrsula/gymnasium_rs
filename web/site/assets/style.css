@@ -89,6 +89,8 @@ code, pre, output { font-family: var(--mono); }
 .nav nav a { color: var(--muted); font-size: 14px; }
 .nav nav a:hover { color: var(--text); text-decoration: none; }
 .nav .nav-cta { color: var(--text); border: 1px solid var(--line-strong); padding: 6px 14px; border-radius: 999px; }
+/* The demo kit's scheme toggle keeps the header at its height. */
+.nav .demo-theme-toggle { margin-block: -4px; }
 @media (max-width: 720px) { .nav nav a:not(.nav-cta) { display: none; } }
 
 /* ------------------------------------------------------------ hero */
