@@ -30,9 +30,11 @@
     <link rel="stylesheet" href="./demo-kit/tokens.css" />
     <link data-trunk rel="rust" href="Cargo.toml" data-bindgen-target="web" data-wasm-opt="3" data-type="main" />
     <link data-trunk rel="css" href="assets/style.css" />
+    <link data-trunk rel="css" href="assets/network-graph.css" />
     <link data-trunk rel="icon" href="assets/favicon.svg" />
     <link data-trunk rel="copy-file" href="assets/app.js" />
     <link data-trunk rel="copy-file" href="assets/policy-editor.js" />
+    <link data-trunk rel="copy-file" href="assets/network-graph.js" />
     <link data-trunk rel="copy-file" href="assets/build-info.json" />
     <link data-trunk rel="copy-file" href="assets/social-card.png" />
 </head>
@@ -85,9 +87,9 @@
     <section id="arcade" class="section">
         <div class="section-head">
             <p class="eyebrow">01 &middot; The catalog</p>
-            <h2>Nine environments. One API.</h2>
+            <h2>Environment Catalog</h2>
             <p>A curated set of classic control, games, toy tasks and physics scenes from the
-                Rust catalog. Every card runs locally with a learned policy, heuristic or random actions.</p>
+                Rust catalog. Each card runs locally with an RL network, a heuristic or random actions.</p>
             <p class="try"><b>Try</b> Press a card's button to switch among its available policies.
                 Open any featured environment in the lab to take control yourself.</p>
         </div>
@@ -99,8 +101,8 @@
             <p class="eyebrow">02 &middot; Lab</p>
             <h2>Up to 16,384 instances at once.</h2>
             <p>Run one environment as a vector, each with its own physics settings. Rapier physics
-                environments allow up to 64 instances. RL policies and heuristics know only the
-                default physics.</p>
+                environments support up to 1,024 instances per vector. Large grids may run more
+                slowly. RL policies and heuristics know only the default physics.</p>
             <p class="try"><b>Try</b> Press <i>New random physics</i>, or set <i>Who acts</i> to
                 <i>You</i> and steer every environment yourself.</p>
         </div>
@@ -131,11 +133,6 @@
                     <div class="seg" id="lab-policy" role="radiogroup" aria-label="Who acts"></div>
                     <p class="hint" id="lab-policy-hint"></p>
                 </div>
-                <p class="hint policy-notice" id="lab-policy-notice" aria-live="polite"></p>
-                <details class="policy-editor" id="lab-policy-details">
-                    <summary>Adjust policy</summary>
-                    <div id="lab-policy-editor"></div>
-                </details>
                 <div class="field">View
                     <div class="seg" id="lab-view" role="radiogroup" aria-label="View"></div>
                     <p class="hint" id="lab-view-hint"></p>
@@ -174,14 +171,20 @@
                 <button class="btn small ghost share" id="lab-share" type="button" data-share="lab">Copy link to this setup</button>
             </aside>
         </div>
+        <p class="hint policy-notice" id="lab-policy-notice" aria-live="polite"></p>
+        <details class="policy-editor" id="lab-policy-details">
+            <summary>Policy controls</summary>
+            <div id="lab-policy-editor"></div>
+        </details>
     </section>
 
     <section id="map" class="section">
         <div class="section-head">
             <p class="eyebrow">03 &middot; Robustness</p>
             <h2>Test the policies.</h2>
-            <p>Up to 16,384 environments on a grid, 64 &times; 64 by default (up to 8 &times; 8 for
-                Rapier physics). Each cell sets two dynamic parameters and scores the chosen policy by its mean episode return: high,
+            <p>Up to 16,384 environments on a grid. Resolution defaults to 64 &times; 64, or
+                8 &times; 8 for Rapier physics; selectable maxima are 128 &times; 128 and
+                32 &times; 32, respectively. Each cell sets two dynamic parameters and scores the chosen policy by its mean episode return: high,
                 bright cells succeed; low, dark cells fail. The beacon marks the default physics, the only
                 physics the policies were trained or tuned for.</p>
             <p class="try"><b>Try</b> Hover or tap a cell to watch that environment, then press
@@ -231,11 +234,6 @@
                 <div class="field">Who acts
                     <div class="seg" id="map-policy" role="radiogroup" aria-label="Who acts"></div>
                 </div>
-                <p class="hint policy-notice" id="map-policy-notice" aria-live="polite"></p>
-                <details class="policy-editor" id="map-policy-details">
-                    <summary>Adjust policy</summary>
-                    <div id="map-policy-editor"></div>
-                </details>
                 <div class="field">View
                     <div class="seg" id="map-view" role="radiogroup" aria-label="Map view"></div>
                 </div>
@@ -252,6 +250,11 @@
                 </div>
             </aside>
         </div>
+        <p class="hint policy-notice" id="map-policy-notice" aria-live="polite"></p>
+        <details class="policy-editor" id="map-policy-details">
+            <summary>Policy controls</summary>
+            <div id="map-policy-editor"></div>
+        </details>
     </section>
 
     <section id="train" class="section">

@@ -1,6 +1,7 @@
+import { NetworkGraphEditor } from "./network-graph.js";
+
 const MAX_STATE_BYTES = 64 * 1024;
 const MAX_EDITOR_WEIGHTS = 100_000;
-const WEIGHTS_PER_PAGE = 16;
 
 const parseJson = (value) => (typeof value === "string" ? JSON.parse(value) : value);
 const copyValues = (values) => Float32Array.from(values);
@@ -8,8 +9,6 @@ const finiteVector = (values, length, min, max) => ArrayBuffer.isView(values)
   && values.length === length
   && Array.from(values).every((value) => Number.isFinite(value) && value >= min && value <= max);
 const sameVector = (a, b) => a?.length === b?.length && a.every((value, index) => value === b[index]);
-const safeText = (element, value) => { element.textContent = String(value); return element; };
-
 function float32Text(value) {
   const rounded = Math.fround(value);
   if (!Number.isFinite(rounded)) return String(value);
@@ -79,15 +78,15 @@ function make(tag, className, parent, text) {
 
 /** Per-view policy controls and bounded version-1 policy state codec. */
 export class PolicyEditor {
-  constructor(hostElement, { onApply = () => {}, onEditNetwork = () => {}, onNotice = () => {} } = {}) {
+  constructor(hostElement, { onChange = () => {}, onNotice = () => {} } = {}) {
     if (!(hostElement instanceof Element)) throw new TypeError("PolicyEditor requires a host element");
     this.host = hostElement;
-    this.onApply = onApply;
-    this.onEditNetwork = onEditNetwork;
+    this.onChange = onChange;
     this.onNotice = onNotice;
     this.cache = new Map();
     this.queued = new Map();
     this.epoch = 0;
+    this.contextEpoch = 0;
     this.draftRevision = 0;
     this.swarm = null;
     this.env = null;
@@ -96,9 +95,9 @@ export class PolicyEditor {
     this.defaults = null;
     this.applied = null;
     this.draft = null;
-    this.page = 0;
-    this.layerIndex = 0;
-    this.neuronIndex = 0;
+    this.graph = null;
+    this.graphContext = null;
+    this.editedWeightCache = null;
     this.buildShell();
   }
 
@@ -110,14 +109,8 @@ export class PolicyEditor {
     this.notice.setAttribute("role", "status");
     this.notice.setAttribute("aria-live", "polite");
     this.fields = make("div", "policy-editor__fields", this.root);
-    this.networkButton = make("button", "btn small ghost policy-editor__network", this.root, "Edit network");
-    this.networkButton.type = "button";
-    this.networkButton.addEventListener("click", () => this.onEditNetwork());
+    this.graphHost = make("div", "policy-editor__graph", this.root);
     this.actions = make("div", "btn-row policy-editor__actions", this.root);
-    this.applyButton = make("button", "btn small primary", this.actions, "Apply changes");
-    this.applyButton.classList.add("policy-editor__apply");
-    this.applyButton.type = "button";
-    this.applyButton.addEventListener("click", () => this.applyDraft());
     this.restoreButton = make("button", "btn small ghost", this.actions, "Restore defaults");
     this.restoreButton.classList.add("policy-editor__restore");
     this.restoreButton.type = "button";
@@ -143,17 +136,24 @@ export class PolicyEditor {
   }
 
   setPolicy(policy) {
-    if (!["rl", "heuristic", "editable", "random", "manual", null].includes(policy)) throw new TypeError(`Unknown policy ${policy}`);
-    if (this.policy !== policy) this.draftRevision += 1;
+    if (policy === "editable") policy = "rl";
+    if (!["rl", "heuristic", "random", "manual", null].includes(policy)) throw new TypeError(`Unknown policy ${policy}`);
+    if (this.policy !== policy) {
+      this.draftRevision += 1;
+      if (this.policy === "rl" && policy !== "rl") this.destroyGraph();
+    }
     this.policy = policy;
     this.render();
   }
 
   bind(swarm, env, policy) {
+    this.destroyGraph();
     this.epoch += 1;
+    this.contextEpoch += 1;
     this.draftRevision += 1;
     this.swarm = null;
     this.env = env || null;
+    if (policy === "editable") policy = "rl";
     this.policy = policy || null;
     this.meta = null;
     this.defaults = null;
@@ -166,7 +166,7 @@ export class PolicyEditor {
       this.render();
       return;
     }
-    if (!["rl", "heuristic", "editable", "random", "manual"].includes(policy)) throw new TypeError(`Unknown policy ${policy}`);
+    if (!["rl", "heuristic", "random", "manual"].includes(policy)) throw new TypeError(`Unknown policy ${policy}`);
     const freshSwarm = swarm !== this.lastSwarm;
     this.lastSwarm = swarm;
     this.swarm = swarm;
@@ -327,6 +327,7 @@ export class PolicyEditor {
       const queued = { env, heuristicPairs: payload.h, model: payload.model, weightModel: payload.n?.model || null, weightPairs: payload.n?.w };
       if (this.env === env && this.swarm && this.meta && epoch === this.epoch) {
         this.applyQueuedState(queued);
+        this.render();
       } else {
         this.queued.set(env, queued);
       }
@@ -353,32 +354,36 @@ export class PolicyEditor {
       candidate.weights = restoreSparse(queued.weightPairs, this.defaults.weights, this.meta.network.min, this.meta.network.max);
     }
     this.validateSnapshot(candidate, this.env);
+    this.graph?.cancelGesture(false);
     this.swarm.setHeuristicValues(candidate.heuristic);
     this.swarm.setEditableWeights(candidate.weights);
     this.applied = { heuristic: copyValues(this.swarm.heuristicValues()), weights: copyValues(this.swarm.editableWeights()) };
     this.draft = { heuristic: copyValues(this.applied.heuristic), weights: copyValues(this.applied.weights) };
     this.cache.set(this.env, { ...candidate, heuristic: copyValues(this.applied.heuristic), weights: copyValues(this.applied.weights) });
     this.queued.delete(this.env);
+    this.graphHost.querySelector(":focus")?.blur();
+    this.graph?.updateValues(this.applied.weights, { resetInputs: true });
+    this.renderNetworkSummary();
   }
 
   valuesForPolicy() { return this.policy === "heuristic" ? "heuristic" : "weights"; }
 
   render() {
-    const active = Boolean(this.swarm && this.env && this.defaults && this.draft);
+    const active = Boolean(this.swarm && this.env && this.defaults && this.applied && this.draft);
     this.host.toggleAttribute("data-policy-editor-disabled", !active);
-    this.root.hidden = !active || !["heuristic", "rl", "editable"].includes(this.policy);
+    this.root.hidden = !active || !["heuristic", "rl"].includes(this.policy);
     this.fields.replaceChildren();
-    this.networkButton.hidden = this.policy !== "rl";
-    this.actions.hidden = this.policy === "rl";
+    this.graphHost.hidden = this.policy !== "rl";
+    this.actions.hidden = false;
+    this.restoreButton.hidden = false;
     if (!active || this.root.hidden) return;
     if (this.policy === "rl") {
-      safeText(this.summary, "The shipped RL policy stays fixed. Edit a private network copy to explore weight changes.");
+      this.renderNetworkGraph();
+      this.renderNetworkSummary();
       return;
     }
     if (this.policy === "heuristic") this.renderHeuristic();
-    else if (this.policy === "editable") this.renderNetwork();
     else return;
-    this.renderApplyState();
   }
 
   renderHeuristic() {
@@ -416,154 +421,137 @@ export class PolicyEditor {
         const valid = Number.isFinite(value) && Number.isFinite(rounded) && rounded >= param.min && rounded <= param.max
           && (!Number.isInteger(param.step) || Number.isInteger(rounded));
         input.setCustomValidity(valid ? "" : `Enter a ${Number.isInteger(param.step) ? "whole number" : "number"} from ${float32Text(param.min)} to ${float32Text(param.max)}`);
-        if (!valid || !input.validity.valid) { this.renderApplyState(); return; }
+        if (!valid || !input.validity.valid) return;
         this.draft.heuristic[index] = rounded;
-        this.renderApplyState();
+        this.commitHeuristic();
       });
     });
   }
 
-  renderNetwork() {
+  runtimePolicy() {
+    if (!this.policy) return this.policy;
+    if (this.policy !== "rl") return this.policy;
+    return this.meta?.network.source === "trained" && this.applied && this.defaults && !this.isNetworkEdited()
+      ? "rl" : "editable";
+  }
+
+  isNetworkEdited() {
+    if (!this.applied || !this.defaults) return false;
+    const applied = this.applied.weights;
+    const defaults = this.defaults.weights;
+    if (this.editedWeightCache?.applied === applied && this.editedWeightCache.defaults === defaults) {
+      return this.editedWeightCache.edited;
+    }
+    const edited = !sameVector(applied, defaults);
+    this.editedWeightCache = { applied, defaults, edited };
+    return edited;
+  }
+
+  renderNetworkSummary() {
     const info = this.meta.network;
-    const edited = !sameVector(this.applied.weights, this.defaults.weights);
-    this.summary.textContent = `${info.source === "trained" ? "Trained network copy" : "Untrained network"}${edited ? " · edited" : ""} · ${info.parameter_count.toLocaleString()} values`;
-    const selectors = make("div", "policy-editor__selectors", this.fields);
-    const layerLabel = make("label", "policy-editor__selector", selectors, "Layer");
-    const layerSelect = make("select", "policy-editor__layer", layerLabel);
-    layerSelect.setAttribute("aria-label", "Network layer");
-    info.layers.forEach((layer, index) => {
-      const option = make("option", "", layerSelect, `${layer.label} · ${layer.input} → ${layer.output} · ${layer.activation}`);
-      option.value = String(index);
-    });
-    this.layerIndex = Math.min(this.layerIndex, Math.max(0, info.layers.length - 1));
-    layerSelect.value = String(this.layerIndex);
-    layerSelect.addEventListener("change", () => {
-      if (!this.allowNetworkNavigation()) { layerSelect.value = String(this.layerIndex); return; }
-      this.layerIndex = Number(layerSelect.value);
-      this.page = 0;
-      this.render();
-    });
-    const layer = info.layers[this.layerIndex];
-    if (!layer) return;
-    const neuronLabel = make("label", "policy-editor__selector", selectors, "Output neuron");
-    const neuronSelect = make("select", "policy-editor__neuron", neuronLabel);
-    neuronSelect.setAttribute("aria-label", "Output neuron");
-    for (let index = 0; index < layer.output; index += 1) make("option", "", neuronSelect, `Neuron ${index + 1}`).value = String(index);
-    this.neuronIndex = Math.min(this.neuronIndex, layer.output - 1);
-    neuronSelect.value = String(this.neuronIndex);
-    neuronSelect.addEventListener("change", () => {
-      if (!this.allowNetworkNavigation()) { neuronSelect.value = String(this.neuronIndex); return; }
-      this.neuronIndex = Number(neuronSelect.value);
-      this.page = 0;
-      this.render();
-    });
-    const start = this.page * WEIGHTS_PER_PAGE;
-    const end = Math.min(layer.input, start + WEIGHTS_PER_PAGE);
-    const pager = make("div", "policy-editor__pager", this.fields);
-    const pageText = make("span", "policy-editor__page", pager, `Incoming weights ${start + 1}–${end} of ${layer.input}`);
-    pageText.setAttribute("aria-live", "polite");
-    const prev = make("button", "btn small ghost", pager, "Previous"); prev.type = "button"; prev.disabled = start === 0;
-    prev.addEventListener("click", () => {
-      if (!this.allowNetworkNavigation()) return;
-      this.page -= 1;
-      this.render();
-    });
-    const next = make("button", "btn small ghost", pager, "Next"); next.type = "button"; next.disabled = end >= layer.input;
-    next.addEventListener("click", () => {
-      if (!this.allowNetworkNavigation()) return;
-      this.page += 1;
-      this.render();
-    });
-    const list = make("div", "policy-editor__weights", this.fields);
-    for (let inputIndex = start; inputIndex < end; inputIndex += 1) {
-      const index = layer.weight_offset + inputIndex * layer.output + this.neuronIndex;
-      this.weightInput(list, `Input ${inputIndex + 1} → neuron ${this.neuronIndex + 1}`, index, info.min, info.max);
-    }
-    this.weightInput(this.fields, `Neuron ${this.neuronIndex + 1} bias`, layer.bias_offset + this.neuronIndex, info.min, info.max);
+    const trained = info.source === "trained";
+    const edited = this.isNetworkEdited();
+    this.summary.textContent = `${trained ? (edited ? "Edited trained network" : "Trained network defaults") : "Untrained network"} · ${info.parameter_count.toLocaleString()} values`;
   }
 
-  weightInput(parent, label, index, min, max) {
-    const field = make("label", "policy-editor__weight", parent);
-    make("span", "policy-editor__label", field, label);
-    const input = make("input", "policy-editor__number", field);
-    const [htmlMin] = htmlFloat32Bounds(min);
-    const [, htmlMax] = htmlFloat32Bounds(max);
-    input.type = "number"; input.step = "any"; input.min = String(htmlMin); input.max = String(htmlMax);
-    input.value = float32Text(this.draft.weights[index]); input.setAttribute("aria-label", label);
-    input.addEventListener("input", () => {
-      const value = input.valueAsNumber;
-      this.draftRevision += 1;
-      const rounded = Math.fround(value);
-      const valid = Number.isFinite(value) && Number.isFinite(rounded) && rounded >= min && rounded <= max;
-      input.setCustomValidity(valid ? "" : `Enter a finite value from ${float32Text(min)} to ${float32Text(max)}`);
-      if (!valid || !input.validity.valid) { this.renderApplyState(); return; }
-      this.draft.weights[index] = rounded;
-      this.renderApplyState();
-    });
-  }
-
-  renderApplyState() {
-    const key = this.valuesForPolicy();
-    const valid = this.visibleInputsValid();
-    this.applyButton.disabled = !valid || sameVector(this.draft[key], this.applied[key]);
-    this.restoreButton.disabled = valid && sameVector(this.draft[key], this.defaults[key]);
-    this.exportButton.disabled = !valid;
-  }
-
-  allowNetworkNavigation() {
-    if (this.visibleInputsValid(true)) return true;
-    this.setNotice("Correct the invalid weight value before changing the network selection.");
-    return false;
-  }
-
-  visibleInputsValid(report = false) {
-    for (const input of this.fields.querySelectorAll(".policy-editor__number")) {
-      if (input.validity.valid) continue;
-      if (report) input.reportValidity();
-      return false;
-    }
-    return true;
-  }
-
-  applyDraft() {
-    if (!this.swarm || !this.draft) return;
-    this.draftRevision += 1;
-    const key = this.valuesForPolicy();
+  renderNetworkGraph() {
     try {
-      if (!this.visibleInputsValid(true)) {
-        this.setNotice("Correct the invalid value before applying changes.");
-        this.renderApplyState();
-        return;
+      if (!this.graph) {
+        this.graph = new NetworkGraphEditor(this.graphHost, {
+          onInput: () => { this.draftRevision += 1; },
+          onValidityChange: () => {},
+          onChange: (index, value) => this.commitNetworkValue(index, value),
+        });
       }
-      this.validateSnapshot({ env: this.env, model: this.meta.network.model, ...this.draft }, this.env);
-      if (key === "heuristic") this.swarm.setHeuristicValues(this.draft.heuristic);
-      else this.swarm.setEditableWeights(this.draft.weights);
-      this.applied[key] = copyValues(this.draft[key]);
-      this.saveCache();
-      this.setNotice("Policy changes applied.");
-      try { this.onApply(); } catch (error) { this.setNotice(`Policy applied; view update failed: ${error.message}`); }
-      this.render();
+      const contextKey = `${this.contextEpoch}:${this.env}:${this.meta.network.model}`;
+      if (this.graphContext !== contextKey) {
+        this.graph.bind(this.meta.network, this.applied.weights, { contextKey });
+        this.graphContext = contextKey;
+      } else {
+        this.graph.updateValues(this.applied.weights);
+      }
     } catch (error) {
-      this.setNotice(`Policy changes rejected: ${error.message}`);
+      this.setNotice(`Network editor could not bind: ${error.message}`);
+    }
+  }
+
+  notifyChange(kind) {
+    try {
+      this.onChange({ kind, runtimePolicy: this.runtimePolicy() });
+      this.setNotice("");
+    } catch (error) {
+      this.setNotice(`Policy changed; view update failed: ${error.message}`);
+    }
+  }
+
+  commitHeuristic() {
+    try {
+      this.validateSnapshot({ env: this.env, model: this.meta.network.model, ...this.draft }, this.env);
+      if (sameVector(this.draft.heuristic, this.applied.heuristic)) return;
+      this.swarm.setHeuristicValues(this.draft.heuristic);
+      this.applied.heuristic = copyValues(this.swarm.heuristicValues());
+      this.saveCache();
+      this.notifyChange("heuristic");
+    } catch (error) {
+      this.setNotice(`Heuristic change rejected: ${error.message}`);
+    }
+  }
+
+  commitNetworkValue(index, value) {
+    this.draftRevision += 1;
+    if (!this.swarm || !this.applied || !Number.isSafeInteger(index) || index < 0 || index >= this.applied.weights.length) return false;
+    const rounded = Math.fround(value);
+    if (!Number.isFinite(value) || !Number.isFinite(rounded) || rounded < this.meta.network.min || rounded > this.meta.network.max) return false;
+    const candidate = copyValues(this.applied.weights);
+    candidate[index] = rounded;
+    if (sameVector(candidate, this.applied.weights)) return true;
+    try {
+      this.validateSnapshot({ env: this.env, model: this.meta.network.model, heuristic: this.applied.heuristic, weights: candidate }, this.env);
+      this.swarm.setEditableWeights(candidate);
+      this.applied.weights = copyValues(this.swarm.editableWeights());
+      this.draft.weights = copyValues(this.applied.weights);
+      this.saveCache();
+      this.renderNetworkSummary();
+      this.graph?.updateValues(this.applied.weights);
+      this.notifyChange("network");
+      return true;
+    } catch (error) {
+      this.setNotice(`Network change rejected: ${error.message}`);
+      return false;
     }
   }
 
   restoreDefaults() {
     const key = this.valuesForPolicy();
-    this.draft[key] = copyValues(this.defaults[key]);
-    this.render();
-    this.applyDraft();
+    if (!this.swarm || !this.defaults) return;
+    this.draftRevision += 1;
+    this.graph?.cancelGesture(false);
+    try {
+      const changed = !sameVector(this.applied[key], this.defaults[key]);
+      if (key === "heuristic") {
+        this.swarm.setHeuristicValues(this.defaults.heuristic);
+        this.applied.heuristic = copyValues(this.swarm.heuristicValues());
+        this.draft.heuristic = copyValues(this.applied.heuristic);
+      } else {
+        this.swarm.setEditableWeights(this.defaults.weights);
+        this.applied.weights = copyValues(this.swarm.editableWeights());
+        this.draft.weights = copyValues(this.applied.weights);
+        this.graphHost.querySelector(":focus")?.blur();
+        this.graph?.updateValues(this.applied.weights, { resetInputs: true });
+      }
+      this.saveCache();
+      if (key === "weights") this.renderNetworkSummary();
+      if (changed) this.notifyChange(key === "heuristic" ? "heuristic" : "network");
+      if (key === "heuristic") this.render();
+    } catch (error) {
+      this.setNotice(`Defaults could not be restored: ${error.message}`);
+    }
   }
 
   exportJson() {
-    if (!this.env || !this.meta || !this.draft) return;
-    if (!this.visibleInputsValid(true)) {
-      this.setNotice("Correct the invalid value before exporting.");
-      this.renderApplyState();
-      return;
-    }
+    if (!this.env || !this.meta || !this.applied) return;
     try {
-      this.validateSnapshot({ env: this.env, model: this.meta.network.model, ...this.draft }, this.env);
+      this.validateSnapshot({ env: this.env, model: this.meta.network.model, ...this.applied }, this.env);
     } catch (error) {
       this.setNotice(`Export rejected: ${error.message}`);
       return;
@@ -571,8 +559,8 @@ export class PolicyEditor {
     const payload = {
       version: 1,
       env: this.env,
-      heuristic: Array.from(this.draft.heuristic),
-      network: { model: this.meta.network.model, weights: Array.from(this.draft.weights) },
+      heuristic: Array.from(this.applied.heuristic),
+      network: { model: this.meta.network.model, weights: Array.from(this.applied.weights) },
     };
     const encoder = new TextEncoder();
     let json = JSON.stringify(payload, null, 2);
@@ -587,11 +575,7 @@ export class PolicyEditor {
     this.setNotice("Policy JSON exported.");
   }
 
-  hasPendingChanges() {
-    if (!this.draft || !this.applied || !this.policy) return false;
-    const key = this.valuesForPolicy();
-    return !sameVector(this.draft[key], this.applied[key]);
-  }
+  hasPendingChanges() { return false; }
 
   async importFile(file) {
     const epoch = ++this.epoch;
@@ -603,10 +587,28 @@ export class PolicyEditor {
       const payload = JSON.parse(await file.text());
       if (epoch !== this.epoch || draftRevision !== this.draftRevision) return;
       this.validateImport(payload);
+      this.graph?.cancelGesture(false);
+      const next = { heuristic: Float32Array.from(payload.heuristic), weights: Float32Array.from(payload.network.weights) };
+      const previous = { heuristic: copyValues(this.applied.heuristic), weights: copyValues(this.applied.weights) };
+      try {
+        this.swarm.setHeuristicValues(next.heuristic);
+        this.swarm.setEditableWeights(next.weights);
+      } catch (error) {
+        try { this.swarm.setHeuristicValues(previous.heuristic); } catch { /* Best-effort rollback preserves a useful failure notice. */ }
+        try { this.swarm.setEditableWeights(previous.weights); } catch { /* Best-effort rollback preserves a useful failure notice. */ }
+        throw error;
+      }
+      this.applied = { heuristic: copyValues(this.swarm.heuristicValues()), weights: copyValues(this.swarm.editableWeights()) };
+      this.draft = { heuristic: copyValues(this.applied.heuristic), weights: copyValues(this.applied.weights) };
+      this.saveCache();
       this.draftRevision += 1;
-      this.draft = { heuristic: copyValues(payload.heuristic), weights: copyValues(payload.network.weights) };
-      this.setNotice("Import validated. Apply changes to update the active policy.");
-      this.render();
+      this.graphHost.querySelector(":focus")?.blur();
+      if (this.policy === "heuristic") this.render();
+      else if (this.policy === "rl") {
+        this.graph?.updateValues(this.applied.weights, { resetInputs: true });
+        this.renderNetworkSummary();
+      }
+      if (!sameVector(previous.heuristic, this.applied.heuristic) || !sameVector(previous.weights, this.applied.weights)) this.notifyChange("both");
     } catch (error) {
       if (epoch !== this.epoch || draftRevision !== this.draftRevision) return;
       this.setNotice(`Import rejected: ${error.message}`);
@@ -627,5 +629,16 @@ export class PolicyEditor {
     });
     if (!finiteVector(weights, this.meta.network.parameter_count, this.meta.network.min, this.meta.network.max)) throw new Error("Invalid network vector");
     return true;
+  }
+
+  destroy() {
+    this.destroyGraph();
+    this.host.replaceChildren();
+  }
+
+  destroyGraph() {
+    this.graph?.destroy();
+    this.graph = null;
+    this.graphContext = null;
   }
 }

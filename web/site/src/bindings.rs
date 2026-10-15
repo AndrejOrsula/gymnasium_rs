@@ -226,6 +226,15 @@ impl WebSwarm {
         self.swarm_mut().reset().map_err(|e| js_error(&e))
     }
 
+    /// Clear completed-return statistics and exclude episodes already in progress until their
+    /// next reset. Refuses while a resident device step is pending.
+    #[wasm_bindgen(js_name = clearPolicyReturns)]
+    pub fn clear_policy_returns(&mut self) -> Result<(), JsError> {
+        self.swarm_mut()
+            .clear_policy_returns()
+            .map_err(|e| js_error(&e))
+    }
+
     /// The first `max_lanes` lanes' current frames, each packed by `pack_scene`, preceded by the
     /// number of lanes packed.
     pub fn scenes(&mut self, max_lanes: u32) -> Result<js_sys::Float32Array, JsError> {
@@ -475,8 +484,8 @@ impl WebSwarm {
         Ok(rows as u32)
     }
 
-    /// Each lane's mean completed-episode return since the last reset or accepted parameter
-    /// write, NaN before its first.
+    /// Each lane's mean completed-episode return since the last reset, accepted parameter write
+    /// or policy-return clear, NaN before its first.
     #[wasm_bindgen(js_name = laneMeanReturns)]
     pub fn lane_mean_returns(&self) -> Vec<f32> {
         self.swarm()
@@ -485,7 +494,8 @@ impl WebSwarm {
             .collect()
     }
 
-    /// Each lane's completed episodes since the last reset or accepted parameter write.
+    /// Each lane's completed episodes since the last reset, accepted parameter write or
+    /// policy-return clear.
     #[wasm_bindgen(js_name = laneEpisodes)]
     pub fn lane_episodes(&self) -> Vec<u32> {
         self.swarm().lane_episodes().collect()
@@ -528,6 +538,7 @@ mod tests {
         let mut swarm = WebSwarm::new("cartpole", 1, 7).unwrap();
         swarm.step("heuristic", &[], 1).unwrap();
         swarm.step("editable", &[], 1).unwrap();
+        swarm.clear_policy_returns().unwrap();
         assert_eq!(swarm.total_steps().to_bits(), 2.0_f64.to_bits());
     }
 

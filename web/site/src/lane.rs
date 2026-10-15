@@ -11,12 +11,12 @@ pub(crate) struct Lane {
     pub(crate) rng: SplitMix64,
     pub(crate) episode_return: f32,
     pub(crate) episode_steps: u64,
-    /// Completed episodes and the sum of their returns since the last swarm reset or parameter
-    /// write.
+    /// Completed episodes and the sum of their returns since the last swarm reset, parameter
+    /// write or policy-return clear.
     pub(crate) completed: u32,
     pub(crate) return_sum: f64,
-    /// The episode in flight had already stepped when a parameter write landed, so its return
-    /// describes neither parameter set and is not recorded.
+    /// The episode in flight crossed a parameter write or policy-return clear, so its return is
+    /// not recorded.
     pub(crate) straddles_write: bool,
     /// [`controller::act`]'s state for this lane, kept through other policies' steps by
     /// [`controller::follow`] and cleared when the episode ends.

@@ -21,20 +21,22 @@ is **pre-release**.
 ### Browser policy controls
 
 The browser demo features nine environments. Its JavaScript/WASM bridge supports
-editable parametric heuristics for all 17 native environments. In the Lab and
-Robustness views, **Adjust policy** changes heuristic settings or opens a
-visitor-editable neural network. Robustness-map physics parameters remain
-separate from policy settings.
+editable parametric heuristics for all 17 native environments. In Lab, choose
+**RL policy**, **Heuristic**, **Random**, or **You**; automated cards and
+Robustness offer the first three. The Lab and Robustness policy editors expose
+heuristic settings and the RL network graph. Robustness-map physics parameters
+remain separate from policy settings.
 
-The network editor copies a shipped trained network for the seven environments
-with RL actors; the other 10 start from deterministic, untrained networks. It
-edits weights and biases while keeping the network architecture fixed. Editing
-does not train the network or guarantee better performance. The shipped RL
-policy stays unchanged, with its original provenance.
+The network editor starts from a copy of the shipped trained network where an
+RL actor is available; otherwise it starts from a deterministic, untrained
+network. Drag graph weights and biases, or use keyboard controls and exact-number
+inputs. Valid edits take effect immediately. These edits do not train a network
+or guarantee better performance, and never change the immutable shipped
+baseline. **Restore defaults** restores the selected policy's defaults. Policy
+settings remain independent for each Lab or Robustness view and environment.
 
-Use **Apply changes** to activate edits and **Restore defaults** to restore the
-selected policy's defaults. Environment resets retain applied settings. Lab and
-Robustness each keep independent settings for each environment. Versioned JSON
+Policy changes and live edits clear completed return statistics; episodes
+already in progress are excluded from later score aggregation. Versioned JSON
 policy snapshots are limited to 64 KiB. Setup-sharing links include the full
 policy settings and are limited to 24 KiB; export JSON for larger settings.
 

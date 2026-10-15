@@ -10,6 +10,8 @@ import { PolicyEditor } from "./policy-editor.js";
 const FEATURED_ENVIRONMENTS = [
   "cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass", "taxi", "lander", "pusher",
 ];
+const RAPIER_ENVIRONMENTS = new Set(["lander", "pusher"]);
+const defaultLabLanes = (id) => RAPIER_ENVIRONMENTS.has(id) ? 64 : 256;
 const DEFAULT_FEATURED_ENVIRONMENT = "cartpole";
 const LEGACY_ENVIRONMENT_ALIASES = { mountaincarcontinuous: "mountaincar", landercontinuous: "lander" };
 const featuredEnv = (id) => FEATURED_ENVIRONMENTS.includes(id);
@@ -57,13 +59,13 @@ const SHARE_URL_MAX_LENGTH = 24 * 1024;
 const POLICY_LABELS = { heuristic: "Heuristic", rl: "RL policy", editable: "Editable network", random: "Random", manual: "You" };
 const POLICY_HINTS = {
   heuristic: "A small hand-written control law for each environment, not a learned policy.",
-  rl: "A tiny neural-network policy trained with reinforcement learning in Oniro.",
+  rl: "A neural-network policy. For environments without a shipped actor, this starts untrained.",
   editable: "A visitor-editable neural network. Its score does not represent the shipped RL policy.",
   random: "Uniformly random actions: a baseline for how hard the task is.",
   manual: "Arrow keys (or the buttons on the stage) drive every environment at once.",
 };
 // Share links from before the rename name the heuristic `controller` and the RL policy `pretrained`.
-const LEGACY_POLICIES = { controller: "heuristic", pretrained: "rl" };
+const LEGACY_POLICIES = { controller: "heuristic", pretrained: "rl", editable: "rl" };
 const policyFromLink = (value) => (Object.hasOwn(LEGACY_POLICIES, value) ? LEGACY_POLICIES[value] : value);
 // Oniro's algorithm family as the manifest names it, e.g. `ppo`.
 const FAMILY_LABELS = { ppo: "PPO", reinforce: "REINFORCE", sac: "SAC", dqn: "DQN", q_learning: "Q-learning" };
@@ -94,18 +96,18 @@ function readPretrainedInfo(id) {
 }
 
 // Who can act on `id`, in the order the page offers them: its shipped RL policy, its hand-written
-// heuristic, then random actions. The first is the default wherever the page picks a policy.
+// heuristic, then random actions. Trained rows default to RL; untrained rows keep the heuristic.
 function policiesFor(id) {
-  return [...(PRETRAINED.has(id) ? ["rl"] : []), ...(wasm.hasHeuristic(id) ? ["heuristic"] : []), "random"];
+  return ["rl", ...(wasm.hasHeuristic(id) ? ["heuristic"] : []), "random"];
 }
-// Keep catalog cycling on the established policies. The editable network is an explicit Lab/map choice.
-function policyEditorChoicesFor(id) {
-  return [...(PRETRAINED.has(id) ? ["rl"] : []), ...(wasm.hasHeuristic(id) ? ["heuristic"] : []), "editable", "random"];
-}
-const defaultPolicy = (id) => policiesFor(id)[0];
+const defaultPolicy = (id) => PRETRAINED.has(id) ? "rl" : wasm.hasHeuristic(id) ? "heuristic" : "random";
 // A choice someone made (a button, a share link) stands while `offered` includes it; otherwise the
 // environment's default acts.
-const choosePolicy = (choice, offered) => (offered.includes(choice) ? choice : offered[0]);
+const choosePolicy = (choice, offered, fallback) => (offered.includes(choice) ? choice : fallback);
+const runtimePolicy = (editor, id, choice) => {
+  if (choice === "rl") return editor?.runtimePolicy() || (PRETRAINED.has(id) ? "rl" : "editable");
+  return choice;
+};
 
 function formatPretrainedInfo(info) {
   const heldOut = Number(info.heldOutReturn);
@@ -172,6 +174,7 @@ const MAP_MAX_CELLS = 128;
 const MAP_DEFAULT_CELLS = 64;
 // Map links from before the resolution was configurable carry no `cells`; they were 32 x 32.
 const MAP_LEGACY_CELLS = 32;
+const defaultMapCells = (id) => RAPIER_ENVIRONMENTS.has(id) ? 8 : MAP_DEFAULT_CELLS;
 // A map counts as scored once every cell has completed this many episodes; it then keeps
 // refining at a quarter of the step budget.
 const MAP_EPISODES = 3;
@@ -719,7 +722,7 @@ function makeCards() {
       returnEl: el.querySelector(".card-return"),
       aspect: swarm.aspectRatio(),
       fps: swarm.renderFps() || 50,
-      policy: policies[0],
+      policy: defaultPolicy(id),
       visible: false,
       acc: 0,
       smoother: new Smoother(),
@@ -730,15 +733,17 @@ function makeCards() {
     const choices = new Intl.ListFormat("en", { type: "conjunction" }).format(policies.map((v) => named[v]));
     const showPolicy = () => {
       toggle.dataset.policy = state.policy;
-      toggle.textContent = state.policy === "rl" ? POLICY_LABELS.rl : state.policy;
-      toggle.setAttribute("aria-pressed", String(state.policy !== policies[0]));
-      toggle.title = state.policy === "rl" ? formatPretrainedInfo(pretrained) : policies.length > 1 ? `Switch between ${choices}` : "Random actions";
+      toggle.textContent = POLICY_LABELS[state.policy] || state.policy;
+      toggle.setAttribute("aria-pressed", String(state.policy !== defaultPolicy(id)));
+      toggle.title = state.policy === "rl"
+        ? (pretrained ? formatPretrainedInfo(pretrained) : "Untrained editable network; no trained-policy score is available.")
+        : policies.length > 1 ? `Switch between ${choices}` : "Random actions";
     };
     showPolicy();
     toggle.addEventListener("click", () => {
       state.policy = policies[(policies.indexOf(state.policy) + 1) % policies.length];
       showPolicy();
-      swarm.reset();
+      swarm.clearPolicyReturns();
       state.smoother.clear();
     });
     el.querySelector(".open").addEventListener("click", () => {
@@ -758,7 +763,7 @@ function makeCards() {
       card.acc += dt * card.fps;
       const steps = Math.min(8, Math.floor(card.acc));
       card.acc -= steps;
-      if (steps > 0) stepSwarm(card.swarm, card.policy, NO_ACTION, steps);
+      if (steps > 0) stepSwarm(card.swarm, runtimePolicy(null, card.id, card.policy), NO_ACTION, steps);
       const [w, h, ctx] = fitCanvas(card.canvas);
       ctx.clearRect(0, 0, w, h);
       const buf = card.smoother.frame(card.swarm, 1, steps, card.acc, card.fps <= SMOOTH_MAX_RATE);
@@ -886,11 +891,10 @@ const lab = {
 
   init() {
     this.policyEditor = new PolicyEditor(document.getElementById("lab-policy-editor"), {
-      onApply: () => {
-        showPolicyNotice("lab", "Mean return still includes episodes from earlier policy settings; wait for 128 new episodes before comparing.");
+      onChange: () => {
+        this.policyChanged();
         share.touch("lab");
       },
-      onEditNetwork: () => this.chooseEditablePolicy(),
       onNotice: (message) => setText(document.getElementById("lab-policy-notice"), message),
     });
     const envSel = document.getElementById("lab-env");
@@ -1033,7 +1037,9 @@ const lab = {
   },
 
   select(id) {
+    const previousEnv = this.env;
     this.env = id;
+    if (this.lanes === defaultLabLanes(previousEnv)) this.lanes = defaultLabLanes(id);
     this.recoveryNotice = null;
     this.manualQueue.length = 0;
     document.getElementById("lab-env").value = id;
@@ -1043,10 +1049,33 @@ const lab = {
     share.touch("lab");
   },
 
-  chooseEditablePolicy() {
-    this.policyChoice = "editable";
-    this.updatePolicyChoices();
+  runtimePolicy() {
+    return runtimePolicy(this.policyEditor, this.env, this.policy);
+  },
+
+  policyChanged() {
     this.showHints();
+    if (!this.swarm) return;
+    const generation = this.generation;
+    this.device(() => {
+      if (generation !== this.generation || !this.swarm) return;
+      this.swarm.clearPolicyReturns();
+      this.renderStats();
+    });
+  },
+
+  switchPolicy(policy) {
+    if (policy === this.policy) return;
+    this.policy = this.policyChoice = policy;
+    this.policyEditor?.setPolicy(policy);
+    document.getElementById("lab-policy-details").hidden = !["rl", "heuristic"].includes(policy);
+    this.policyChanged();
+    this.manualQueue.length = 0;
+    this.pending = 0;
+    this.showKeys();
+    this.showHints();
+    this.syncStepButton();
+    if (policy === "manual") document.getElementById("lab-canvas").focus({ preventScroll: true });
     share.touch("lab");
   },
 
@@ -1131,12 +1160,12 @@ const lab = {
     this.recoveryNotice = recovered.message || null;
     if (recovered.migrated) showPolicyNotice("lab", `${recovered.message} Policy settings were reset.`);
     if (recovered.migrated) this.notice = null;
-    const lanes = Number(state.lanes);
+    const lanes = state.lanes === undefined ? defaultLabLanes(this.env) : Number(state.lanes);
     if (isLanes(lanes, this.env)) this.lanes = lanes;
     else this.lanes = Math.min(this.lanes, maxLanes(this.env));
     this.syncLaneLimit();
     const policy = policyFromLink(state.policy);
-    this.policyChoice = ["rl", "heuristic", "editable", "random", "manual"].includes(policy) ? policy : null;
+    this.policyChoice = ["rl", "heuristic", "random", "manual"].includes(policy) ? policy : null;
     this.updatePolicyChoices();
     if (["grid", "ghost", "trails"].includes(state.view)) this.view = state.view;
     // A link without `sim` is a Rust one: `state()` names only the CubeCL simulators. A link
@@ -1196,7 +1225,11 @@ const lab = {
     this.showHints();
     this.syncStepButton();
     if (this.sim === "rust") {
-      this.adopt(new wasm.Swarm(this.env, this.lanes, 42));
+      try {
+        this.adopt(new wasm.Swarm(this.env, this.lanes, 42));
+      } catch (err) {
+        this.buildFailed(err);
+      }
       return;
     }
     const sim = this.sim;
@@ -1221,10 +1254,27 @@ const lab = {
           this.sim = "rust";
           this.simSeg.set(this.sim);
           this.showId();
-          this.adopt(new wasm.Swarm(this.env, this.lanes, 42));
+          try {
+            this.adopt(new wasm.Swarm(this.env, this.lanes, 42));
+          } catch (fallbackError) {
+            this.buildFailed(fallbackError);
+          }
           share.touch("lab");
         },
       );
+  },
+
+  buildFailed(err) {
+    this.swarm = null;
+    this.busy = false;
+    this.resident = false;
+    this.error = errorText(err);
+    this.queue = [];
+    this.queuedParams = {};
+    const message = `Could not create ${this.lanes.toLocaleString("en-US")} ${this.env} environments: ${this.error}. Change environment or lane count to retry.`;
+    setText(document.getElementById("lab-rate"), "stopped · environment creation failed");
+    setText(document.getElementById("lab-status"), message);
+    setText(document.getElementById("lab-id"), `${ENV_INFO[this.env].title} · ${this.lanes.toLocaleString("en-US")} environments · stopped`);
   },
 
   // Start running `swarm`, then the work that waited for it.
@@ -1311,7 +1361,7 @@ const lab = {
     const generation = this.generation;
     const before = swarm.totalSteps();
     this.device(() =>
-      swarm.stepAsync(this.policy, action, repeat).finally(() => {
+      swarm.stepAsync(this.runtimePolicy(), action, repeat).finally(() => {
         if (generation !== this.generation) return;
         const after = swarm.totalSteps();
         const steps = after >= before ? after - before : after;
@@ -1376,9 +1426,14 @@ const lab = {
     let policyHint = POLICY_HINTS[this.policy];
     if (this.policy === "rl") {
       const info = PRETRAINED.get(this.env);
-      if (info) {
+      const edited = this.policyEditor?.isNetworkEdited() || false;
+      if (info && !edited) {
         policyHint = formatPretrainedInfo(info);
         if (this.physicsDiffersFromDefaults()) policyHint += " Trained at default physics.";
+      } else if (info) {
+        policyHint = "Edited copy of the trained RL network. Shipped-policy score and provenance are unchanged.";
+      } else {
+        policyHint = "Untrained editable network. It has no trained-policy score.";
       }
     } else if (PRETRAINED.size && !PRETRAINED.has(this.env)) {
       // Say why the choice is missing rather than leaving a visitor to look for it.
@@ -1392,10 +1447,10 @@ const lab = {
   },
 
   updatePolicyChoices() {
-    const offered = [...policyEditorChoicesFor(this.env), "manual"];
-    this.policy = choosePolicy(this.policyChoice, offered);
+    const offered = [...policiesFor(this.env), "manual"];
+    this.policy = choosePolicy(this.policyChoice, offered, defaultPolicy(this.env));
     if (this.policyEditor) this.policyEditor.setPolicy(this.policy);
-    document.getElementById("lab-policy-details").hidden = !["rl", "heuristic", "editable"].includes(this.policy);
+    document.getElementById("lab-policy-details").hidden = !["rl", "heuristic"].includes(this.policy);
     this.manualQueue.length = 0;
     this.pending = 0;
     this.clearManualKeys();
@@ -1409,16 +1464,7 @@ const lab = {
     document.getElementById("lab-policy").replaceChildren();
     const options = offered.map((v) => [v, POLICY_LABELS[v]]);
     this.policySeg = segmented("lab-policy", options, this.policy, (v) => {
-      this.policy = this.policyChoice = v;
-      this.policyEditor?.setPolicy(v);
-      document.getElementById("lab-policy-details").hidden = !["rl", "heuristic", "editable"].includes(v);
-      this.manualQueue.length = 0;
-      this.pending = 0;
-      this.showKeys();
-      this.showHints();
-      this.syncStepButton();
-      if (v === "manual") document.getElementById("lab-canvas").focus({ preventScroll: true });
-      share.touch("lab");
+      this.switchPolicy(v);
     });
   },
 
@@ -1634,7 +1680,7 @@ const lab = {
     } else if (this.held) {
       // Paused: only the requested single steps, drawn as they land.
       while (this.pending > 0 && !this.error) {
-        this.guard(() => stepSwarm(this.swarm, this.policy, action, 1));
+        this.guard(() => stepSwarm(this.swarm, this.runtimePolicy(), action, 1));
         this.pending--;
         done++;
       }
@@ -1646,7 +1692,7 @@ const lab = {
       const start = performance.now();
       const before = counters.steps;
       while (!this.error && performance.now() - start < TURBO_BUDGET_MS) {
-        this.guard(() => stepSwarm(this.swarm, this.policy, action, Math.max(1, Math.ceil(256 / this.swarm.lanes()))));
+        this.guard(() => stepSwarm(this.swarm, this.runtimePolicy(), action, Math.max(1, Math.ceil(256 / this.swarm.lanes()))));
       }
       this.turboRate = 0.9 * (this.turboRate || 0) + 0.1 * ((counters.steps - before) / Math.max(dt, 1e-3));
     } else {
@@ -1657,7 +1703,7 @@ const lab = {
       this.acc -= steps;
       const start = performance.now();
       while (done < Math.min(64, steps) && !this.error && performance.now() - start < REALTIME_BUDGET_MS) {
-        this.guard(() => stepSwarm(this.swarm, this.policy, action, 1));
+        this.guard(() => stepSwarm(this.swarm, this.runtimePolicy(), action, 1));
         done++;
       }
       if (done < steps) this.acc = 0;
@@ -2050,8 +2096,7 @@ const map = {
 
   init() {
     this.policyEditor = new PolicyEditor(document.getElementById("map-policy-editor"), {
-      onApply: () => { this.rebuild(); share.touch("map"); },
-      onEditNetwork: () => this.chooseEditablePolicy(),
+      onChange: () => { this.policyChanged(); share.touch("map"); },
       onNotice: (message) => setText(document.getElementById("map-policy-notice"), message),
     });
     const envSel = document.getElementById("map-env");
@@ -2063,7 +2108,9 @@ const map = {
     }
     envSel.value = this.env;
     envSel.addEventListener("change", () => {
+      const previousEnv = this.env;
       this.env = envSel.value;
+      if (this.cells === defaultMapCells(previousEnv)) this.cells = defaultMapCells(this.env);
       this.recoveryNotice = null;
       showPolicyNotice("map", "");
       this.x = null;
@@ -2314,10 +2361,10 @@ const map = {
   },
 
   updatePolicyChoices() {
-    const offered = policyEditorChoicesFor(this.env);
-    this.policy = choosePolicy(this.policyChoice, offered);
+    const offered = policiesFor(this.env);
+    this.policy = choosePolicy(this.policyChoice, offered, defaultPolicy(this.env));
     if (this.policyEditor) this.policyEditor.setPolicy(this.policy);
-    document.getElementById("map-policy-details").hidden = !["rl", "heuristic", "editable"].includes(this.policy);
+    document.getElementById("map-policy-details").hidden = !["rl", "heuristic"].includes(this.policy);
     // `segmented` appends buttons, so rebuild only when the choices change, from an empty host.
     if (this.policySeg && this.policyOffered === offered.join()) {
       this.policySeg.set(this.policy);
@@ -2326,18 +2373,30 @@ const map = {
     this.policyOffered = offered.join();
     document.getElementById("map-policy").replaceChildren();
     this.policySeg = segmented("map-policy", offered.map((v) => [v, POLICY_LABELS[v]]), this.policy, (v) => {
+      if (v === this.policy) return;
       this.policy = this.policyChoice = v;
       this.policyEditor?.setPolicy(v);
-      this.rebuild();
+      document.getElementById("map-policy-details").hidden = !["rl", "heuristic"].includes(v);
+      this.policyChanged();
       share.touch("map");
     });
   },
 
-  chooseEditablePolicy() {
-    this.policyChoice = "editable";
-    this.updatePolicyChoices();
-    this.rebuild();
-    share.touch("map");
+  runtimePolicy() {
+    return runtimePolicy(this.policyEditor, this.env, this.policy);
+  },
+
+  policyChanged() {
+    if (!this.swarm || this.unavailable) return;
+    this.swarm.clearPolicyReturns();
+    this.done = false;
+    this.scale = [0, 1];
+    this.started = performance.now();
+    document.getElementById("map-lo").textContent = "–";
+    document.getElementById("map-hi").textContent = "–";
+    setText(document.getElementById("map-progress"), "Policy changed; scoring future complete episodes.");
+    setText(document.getElementById("map-status"), "Map scoring restarted after a policy change.");
+    this.draw(this.swarm.laneMeanReturns(), this.swarm.laneEpisodes());
   },
 
   rebuild() {
@@ -2345,7 +2404,20 @@ const map = {
     if (this.swarm) this.swarm.free();
     const maxCells = Math.floor(Math.sqrt(maxLanes(this.env)));
     this.cells = Math.min(this.cells, maxCells);
-    this.swarm = new wasm.Swarm(this.env, this.cells * this.cells, 7);
+    try {
+      this.swarm = new wasm.Swarm(this.env, this.cells * this.cells, 7);
+    } catch (err) {
+      this.swarm = null;
+      this.error = errorText(err);
+      this.done = false;
+      this.unavailable = false;
+      this.showCells(this.cells);
+      this.setMapAvailability();
+      setText(document.getElementById("map-progress"), `Could not create ${this.cells} × ${this.cells} ${this.env} environments: ${this.error}. Change environment or map size to retry.`);
+      setText(document.getElementById("map-status"), `Robustness stopped: ${this.error}. Change environment or map size to retry.`);
+      setText(document.getElementById("map-readout"), "Robustness stopped during environment creation.");
+      return;
+    }
     this.showCells(this.cells);
     const all = JSON.parse(this.swarm.schemaJson());
     this.fields = all.filter((f) => f.mutability === "dynamic" && f.kind === "f64" && [f.default, f.domain_low, f.domain_high, f.range_low, f.range_high].every(Number.isFinite));
@@ -2521,11 +2593,13 @@ const map = {
     if (recovered.migrated) this.range = "default";
     else if (["default", "custom"].includes(state.range)) this.range = state.range;
     const policy = policyFromLink(state.policy);
-    this.policyChoice = ["rl", "heuristic", "editable", "random"].includes(policy) ? policy : null;
+    this.policyChoice = ["rl", "heuristic", "random"].includes(policy) ? policy : null;
     if (["terrain", "flat"].includes(state.view)) this.setView(state.view);
     const maxCells = Math.floor(Math.sqrt(maxLanes(this.env)));
-    const n = state.cells === undefined ? MAP_LEGACY_CELLS : Number(state.cells);
-    const requestedCells = Number.isInteger(n) && n >= MAP_MIN_CELLS && n <= MAP_MAX_CELLS ? n : MAP_DEFAULT_CELLS;
+    const n = state.cells === undefined
+      ? (RAPIER_ENVIRONMENTS.has(this.env) ? 8 : MAP_LEGACY_CELLS)
+      : Number(state.cells);
+    const requestedCells = Number.isInteger(n) && n >= MAP_MIN_CELLS && n <= MAP_MAX_CELLS ? n : defaultMapCells(this.env);
     this.cells = Math.min(requestedCells, maxCells);
     this.x = recovered.migrated ? null : state.x || null;
     this.y = recovered.migrated ? null : state.y || null;
@@ -2553,7 +2627,7 @@ const map = {
       const repeat = Math.max(1, Math.ceil(256 / this.swarm.lanes()));
       const start = performance.now();
       try {
-        while (performance.now() - start < budget) stepSwarm(this.swarm, this.policy, NO_ACTION, repeat);
+        while (performance.now() - start < budget) stepSwarm(this.swarm, this.runtimePolicy(), NO_ACTION, repeat);
       } catch (err) {
         // A failed step stops this map, as it stops the lab; choosing another map starts afresh.
         this.error = String(err && err.message ? err.message : err);

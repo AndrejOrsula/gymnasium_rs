@@ -16,9 +16,9 @@ use crate::lane::Lane;
 use crate::params::{axis_value, param_value};
 use crate::rng::SplitMix64;
 
-/// Largest per-environment lane ceiling (a 128 x 128 map); Rapier rows use a lower cap.
+/// Largest per-environment lane ceiling (a 128 x 128 map); Rapier rows cap at 1,024 lanes.
 pub const MAX_LANES: usize = 16_384;
-const RAPIER_MAX_LANES: usize = 64;
+const RAPIER_MAX_LANES: usize = 1_024;
 /// Completed-episode returns retained for the page's statistics.
 const RECENT_RETURNS: usize = 128;
 
@@ -172,7 +172,7 @@ struct Resident {
     render_fps: Option<u32>,
 }
 
-/// Swarm-wide statistics since the last reset.
+/// Lifetime counters and the bounded recent-return window.
 #[derive(Default)]
 struct Tally {
     total_steps: u64,
@@ -386,6 +386,21 @@ impl Swarm {
         #[cfg(target_arch = "wasm32")]
         self.ensure_host_policy_mutable()?;
         self.editable.reset();
+        Ok(())
+    }
+
+    /// Clear completed-return statistics and exclude episodes already in progress until they
+    /// begin again. Environment state, random streams, last transitions, policies and lifetime
+    /// step/episode counts stay unchanged.
+    pub fn clear_policy_returns(&mut self) -> GymnasiumResult<()> {
+        #[cfg(target_arch = "wasm32")]
+        self.ensure_host_policy_mutable()?;
+        for lane in &mut self.lanes {
+            // An ended resident lane has already begun its next episode in lane bookkeeping,
+            // even though its terminal frame remains visible until the next device step.
+            lane.straddles_write = lane.episode_steps > 0;
+        }
+        self.clear_returns();
         Ok(())
     }
 
@@ -738,15 +753,16 @@ impl Swarm {
         Ok(log)
     }
 
-    /// Mean completed-episode return of each lane since the last reset or accepted parameter
-    /// write; `None` before a lane's first such episode ends.
+    /// Mean completed-episode return of each lane since the last reset, accepted parameter write
+    /// or policy-return clear; `None` before a lane's first such episode ends.
     pub fn lane_mean_returns(&self) -> impl ExactSizeIterator<Item = Option<f32>> + '_ {
         self.lanes.iter().map(|lane| {
             (lane.completed > 0).then(|| (lane.return_sum / f64::from(lane.completed)) as f32)
         })
     }
 
-    /// Completed episodes of each lane since the last reset or accepted parameter write.
+    /// Completed episodes of each lane since the last reset, accepted parameter write or
+    /// policy-return clear.
     pub fn lane_episodes(&self) -> impl ExactSizeIterator<Item = u32> + '_ {
         self.lanes.iter().map(|lane| lane.completed)
     }
@@ -1776,10 +1792,11 @@ mod tests {
     fn lane_counts_outside_the_budget_are_refused() {
         assert!(Swarm::new("cartpole", 0, 0).is_err());
         assert!(Swarm::new("cartpole", MAX_LANES + 1, 0).is_err());
-        assert!(Swarm::new("lander", RAPIER_MAX_LANES + 1, 0).is_err());
+        for env in ["lander", "landercontinuous", "reacher", "pusher"] {
+            assert!(Swarm::new(env, RAPIER_MAX_LANES + 1, 0).is_err(), "{env}");
+            assert_eq!(max_lanes(env).unwrap(), RAPIER_MAX_LANES, "{env}");
+        }
         assert!(Swarm::new("no_such_env", 1, 0).is_err());
-        assert_eq!(max_lanes("pusher").unwrap(), 64);
-        assert_eq!(max_lanes("rs/physics/reacher").unwrap(), 64);
         assert_eq!(max_lanes("taxi").unwrap(), MAX_LANES);
     }
 
@@ -2400,6 +2417,158 @@ mod tests {
         }
         assert_eq!(swarm.recent_returns().len(), 1);
         assert_eq!(swarm.lane_episodes().next(), Some(1));
+    }
+
+    #[test]
+    fn clearing_policy_returns_preserves_host_and_scalar_trajectories() {
+        for env in ["cartpole", "reacher", "flappy"] {
+            let policy = if env == "flappy" {
+                Policy::Controller
+            } else {
+                Policy::Random
+            };
+            let mut cleared = Swarm::new(env, 2, 91).unwrap();
+            let mut control = Swarm::new(env, 2, 91).unwrap();
+            for _ in 0..7 {
+                cleared.step(&policy).unwrap();
+                control.step(&policy).unwrap();
+            }
+            let observations = (0..2)
+                .map(|lane| cleared.observation(lane).unwrap().to_vec())
+                .collect::<Vec<_>>();
+            let returns = (0..2)
+                .map(|lane| cleared.episode_return(lane).unwrap())
+                .collect::<Vec<_>>();
+            let last = (0..2)
+                .map(|lane| cleared.last_transition(lane).unwrap().clone())
+                .collect::<Vec<_>>();
+            let (total_steps, episodes) = (cleared.total_steps(), cleared.episodes());
+
+            cleared.clear_policy_returns().unwrap();
+            cleared.clear_policy_returns().unwrap();
+            assert_eq!(cleared.total_steps(), total_steps);
+            assert_eq!(cleared.episodes(), episodes);
+            assert_eq!(cleared.recent_returns().len(), 0);
+            assert!(cleared.lane_episodes().all(|count| count == 0));
+            assert!(cleared.lane_mean_returns().all(|mean| mean.is_none()));
+            for lane in 0..2 {
+                assert_eq!(
+                    cleared.observation(lane).unwrap(),
+                    observations[lane].as_slice()
+                );
+                assert_eq!(cleared.episode_return(lane), Some(returns[lane]));
+                assert_eq!(cleared.last_transition(lane), Some(&last[lane]));
+                assert!(cleared.lanes[lane].straddles_write);
+            }
+
+            for _ in 0..200 {
+                cleared.step(&policy).unwrap();
+                control.step(&policy).unwrap();
+                assert_eq!(cleared.total_steps(), control.total_steps(), "{env}");
+                assert_eq!(cleared.episodes(), control.episodes(), "{env}");
+                for lane in 0..2 {
+                    assert_eq!(
+                        cleared.observation(lane),
+                        control.observation(lane),
+                        "{env}, lane {lane}"
+                    );
+                    assert_eq!(
+                        cleared.last_transition(lane),
+                        control.last_transition(lane),
+                        "{env}, lane {lane}"
+                    );
+                    assert_eq!(
+                        cleared.episode_return(lane),
+                        control.episode_return(lane),
+                        "{env}, lane {lane}"
+                    );
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn pusher_editable_clone_matches_the_immutable_actor() {
+        let mut shipped = Swarm::new("pusher", 1, 73).unwrap();
+        let mut editable = Swarm::new("pusher", 1, 73).unwrap();
+        // The editable SAC actor retains the two mean outputs; the shipped actor also
+        // stores two log-standard-deviation outputs that inference does not use.
+        assert_eq!(editable.editable_weights().len(), 10 * 32 + 32 + 32 * 2 + 2);
+        for step in 0..64 {
+            shipped.step(&Policy::Pretrained).unwrap();
+            editable.step(&Policy::Editable).unwrap();
+            assert_eq!(
+                editable.last_transition(0).unwrap(),
+                shipped.last_transition(0).unwrap(),
+                "transition {step}"
+            );
+            assert_eq!(
+                editable.observation(0),
+                shipped.observation(0),
+                "observation {step}"
+            );
+        }
+    }
+
+    #[test]
+    fn clearing_policy_returns_skips_mixed_episode_then_records_next_whole_episode() {
+        let mut swarm = Swarm::new("mountaincar", 1, 37).unwrap();
+        for _ in 0..25 {
+            swarm.step(&Policy::Random).unwrap();
+        }
+        let lifetime_steps = swarm.total_steps();
+        swarm.clear_policy_returns().unwrap();
+        assert_eq!(swarm.lanes[0].episode_steps, 25);
+        assert!(swarm.lanes[0].straddles_write);
+
+        while swarm.episodes() == 0 {
+            swarm.step(&Policy::Random).unwrap();
+        }
+        assert_eq!(swarm.total_steps(), lifetime_steps + 175);
+        assert_eq!(swarm.recent_returns().len(), 0);
+        assert_eq!(swarm.lane_episodes().next(), Some(0));
+
+        for _ in 0..200 {
+            swarm.step(&Policy::Random).unwrap();
+        }
+        assert_eq!(swarm.episodes(), 2);
+        assert_eq!(swarm.recent_returns().len(), 1);
+        assert_eq!(swarm.lane_episodes().next(), Some(1));
+    }
+
+    #[test]
+    fn clearing_policy_returns_keeps_fresh_and_ended_lanes_eligible() {
+        let mut fresh = Swarm::new("mountaincar", 2, 41).unwrap();
+        fresh.clear_policy_returns().unwrap();
+        assert!((0..2).all(|lane| !fresh.lanes[lane].straddles_write));
+        for _ in 0..200 {
+            fresh.step(&Policy::Random).unwrap();
+        }
+        assert_eq!(fresh.episodes(), 2);
+        assert_eq!(fresh.lane_episodes().collect::<Vec<_>>(), [1, 1]);
+        assert_eq!(fresh.recent_returns().len(), 2);
+
+        // A lane that has just ended has already begun a fresh episode for bookkeeping.
+        let mut ended = Swarm::new("mountaincar", 1, 43).unwrap();
+        for _ in 0..200 {
+            ended.step(&Policy::Random).unwrap();
+        }
+        assert_eq!(ended.episodes(), 1);
+        assert_eq!(ended.lane_episodes().next(), Some(1));
+        assert_eq!(ended.recent_returns().len(), 1);
+        assert_eq!(ended.lanes[0].episode_steps, 0);
+        assert!(ended.fresh(0).unwrap());
+        ended.clear_policy_returns().unwrap();
+        assert_eq!(ended.episodes(), 1);
+        assert_eq!(ended.lane_episodes().next(), Some(0));
+        assert_eq!(ended.recent_returns().len(), 0);
+        assert!(!ended.lanes[0].straddles_write);
+        for _ in 0..200 {
+            ended.step(&Policy::Random).unwrap();
+        }
+        assert_eq!(ended.episodes(), 2);
+        assert_eq!(ended.lane_episodes().next(), Some(1));
+        assert_eq!(ended.recent_returns().len(), 1);
     }
 
     #[test]

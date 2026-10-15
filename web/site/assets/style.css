@@ -403,6 +403,16 @@ h3 { margin: 0; font-size: 18px; }
   backdrop-filter: blur(8px);
 }
 .lab-panel .share, .map-panel .share { align-self: flex-start; }
+.section > details.policy-editor,
+.section > .policy-notice {
+  min-width: 0;
+}
+.section > details.policy-editor {
+  box-sizing: border-box;
+  width: 100%;
+  margin-top: 18px;
+}
+.section > .policy-notice { margin: 18px 0 0; }
 
 /* ---- robustness map */
 .map { display: grid; grid-template-columns: minmax(0, 1fr) 340px; gap: 20px; }
@@ -553,7 +563,7 @@ details.policy-editor > summary { cursor: pointer; font-size: 13px; margin-botto
 #lab-policy-editor[data-policy-editor-disabled="true"],
 #map-policy-editor[data-policy-editor-disabled="true"] { opacity: 0.55; }
 .policy-notice { overflow-wrap: anywhere; }
-.lab-panel > .policy-notice:empty, .map-panel > .policy-notice:empty { display: none; }
+.policy-notice:empty { display: none; }
 .lab-stats { display: grid; grid-template-columns: 1fr 1fr; gap: 10px; }
 .lab-stats div { padding: 10px 12px; border: 1px solid var(--line); border-radius: 12px; }
 .lab-stats span { display: block; font-size: 11px; font-family: var(--mono); text-transform: uppercase; letter-spacing: 0.06em; }
