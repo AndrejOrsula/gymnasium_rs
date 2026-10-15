@@ -8,6 +8,12 @@
 use std::collections::HashSet;
 use std::hash::{BuildHasherDefault, Hasher};
 
+mod config;
+mod physics;
+mod toy;
+
+pub use config::{Config, Parameter};
+
 /// A lane's controller state, carried across its steps and cleared when its episode resets. Steps
 /// another policy chooses still reach it through [`follow`], so the controller can take over in
 /// the middle of an episode. Only controllers that cannot act on one observation keep any.
@@ -75,14 +81,179 @@ impl Hasher for KeyHasher {
     }
 }
 
-/// Whether `env` has a controller. [`act`] answers for exactly these environments; the page
-/// falls back to random actions for any other.
+/// Whether `env` has a controller.
 pub fn covers(env: &str) -> bool {
-    matches!(
-        env,
-        "cartpole" | "mountaincar" | "acrobot" | "pendulum" | "pointmass" | "flappy"
-    )
+    schema(env).is_some()
 }
+
+/// Ordered heuristic settings for an environment.
+pub fn schema(env: &str) -> Option<&'static [Parameter]> {
+    match env {
+        "cartpole" => Some(CARTPOLE),
+        "mountaincar" => Some(MOUNTAIN_CAR),
+        "acrobot" => Some(ACROBOT),
+        "pendulum" => Some(PENDULUM),
+        "pointmass" => Some(POINT_MASS),
+        "flappy" => Some(FLAPPY),
+        "mountaincarcontinuous" => Some(MOUNTAIN_CAR_CONTINUOUS),
+        _ => toy::schema(env).or_else(|| physics::schema(env)),
+    }
+}
+
+const CARTPOLE: &[Parameter] = &[
+    Parameter {
+        name: "position_gain",
+        label: "Position gain",
+        description: "Cart centering strength.",
+        default: 0.05,
+        min: 0.0,
+        max: 0.5,
+        step: 0.01,
+    },
+    Parameter {
+        name: "velocity_gain",
+        label: "Velocity gain",
+        description: "Cart braking strength.",
+        default: 0.3,
+        min: 0.0,
+        max: 2.0,
+        step: 0.05,
+    },
+    Parameter {
+        name: "angle_gain",
+        label: "Angle gain",
+        description: "Pole balance strength.",
+        default: 10.0,
+        min: 1.0,
+        max: 20.0,
+        step: 0.5,
+    },
+    Parameter {
+        name: "angular_velocity_gain",
+        label: "Angular velocity gain",
+        description: "Pole rotation damping.",
+        default: 1.5,
+        min: 0.0,
+        max: 5.0,
+        step: 0.1,
+    },
+];
+const MOUNTAIN_CAR: &[Parameter] = &[Parameter {
+    name: "velocity_threshold",
+    label: "Velocity threshold",
+    description: "Switch drive direction around this velocity.",
+    default: 0.0,
+    min: -0.01,
+    max: 0.01,
+    step: 0.001,
+}];
+const ACROBOT: &[Parameter] = &[Parameter {
+    name: "shoulder_velocity_threshold",
+    label: "Velocity threshold",
+    description: "Switch the elbow pump around this shoulder speed.",
+    default: 0.0,
+    min: -0.2,
+    max: 0.2,
+    step: 0.01,
+}];
+const PENDULUM: &[Parameter] = &[
+    Parameter {
+        name: "capture_cosine",
+        label: "Capture cosine",
+        description: "Enter the upright hold law above this cosine.",
+        default: 0.9,
+        min: 0.5,
+        max: 0.99,
+        step: 0.01,
+    },
+    Parameter {
+        name: "hold_angle_gain",
+        label: "Hold angle gain",
+        description: "Correct angular displacement in the upright hold.",
+        default: 10.0,
+        min: 1.0,
+        max: 20.0,
+        step: 0.5,
+    },
+    Parameter {
+        name: "hold_velocity_gain",
+        label: "Hold velocity gain",
+        description: "Damp angular motion in the upright hold.",
+        default: 2.0,
+        min: 0.0,
+        max: 8.0,
+        step: 0.1,
+    },
+    Parameter {
+        name: "target_energy",
+        label: "Target energy",
+        description: "Energy target for swing-up pumping.",
+        default: 15.0,
+        min: 5.0,
+        max: 25.0,
+        step: 0.5,
+    },
+];
+const POINT_MASS: &[Parameter] = &[
+    Parameter {
+        name: "position_gain",
+        label: "Position gain",
+        description: "Pull strength toward the origin.",
+        default: 2.0,
+        min: 0.0,
+        max: 5.0,
+        step: 0.1,
+    },
+    Parameter {
+        name: "velocity_gain",
+        label: "Velocity gain",
+        description: "Damping strength near the origin.",
+        default: 1.5,
+        min: 0.0,
+        max: 5.0,
+        step: 0.1,
+    },
+];
+const FLAPPY: &[Parameter] = &[
+    Parameter {
+        name: "safety_margin",
+        label: "Safety margin",
+        description: "Keep this many rows from the ceiling and floor.",
+        default: 0.5,
+        min: 0.0,
+        max: 2.0,
+        step: 0.25,
+    },
+    Parameter {
+        name: "search_budget",
+        label: "Search budget",
+        description: "Maximum search states expanded per decision.",
+        default: 4096.0,
+        min: 256.0,
+        max: 16384.0,
+        step: 256.0,
+    },
+];
+const MOUNTAIN_CAR_CONTINUOUS: &[Parameter] = &[
+    Parameter {
+        name: "effort_amplitude",
+        label: "Effort amplitude",
+        description: "Magnitude of the energy-pumping effort.",
+        default: 1.0,
+        min: 0.1,
+        max: 1.0,
+        step: 0.05,
+    },
+    Parameter {
+        name: "velocity_deadband",
+        label: "Velocity deadband",
+        description: "Use the uphill direction when speed is below this value.",
+        default: 0.0,
+        min: 0.0,
+        max: 0.02,
+        step: 0.001,
+    },
+];
 
 /// Replace `action` with the controller's action for `env`'s observation and return true, or
 /// return false, leaving `action` empty, when the observation does not match the layout.
@@ -93,17 +264,93 @@ pub fn act(
     scratch: &mut Scratch,
     action: &mut Vec<f32>,
 ) -> bool {
+    let Some(settings) = schema(env) else {
+        action.clear();
+        return false;
+    };
+    let mut defaults = [0.0; 64];
+    if settings.len() > defaults.len() {
+        action.clear();
+        return false;
+    }
+    for (value, parameter) in defaults.iter_mut().zip(settings) {
+        *value = parameter.default;
+    }
+    act_with_values(
+        env,
+        obs,
+        &defaults[..settings.len()],
+        None,
+        memory,
+        scratch,
+        action,
+    )
+}
+
+/// Replace `action` with the configured controller's action. Invalid observations or a
+/// configuration for another environment return false and leave `action` empty.
+pub fn act_configured(
+    env: &str,
+    obs: &[f32],
+    config: &Config,
+    memory: &mut Memory,
+    scratch: &mut Scratch,
+    action: &mut Vec<f32>,
+) -> bool {
+    if config.env != env || obs.iter().any(|value| !value.is_finite()) {
+        action.clear();
+        return false;
+    }
+    act_with_values(
+        env,
+        obs,
+        config.values(),
+        config.toy_plan.as_ref(),
+        memory,
+        scratch,
+        action,
+    )
+}
+
+fn act_with_values(
+    env: &str,
+    obs: &[f32],
+    values: &[f32],
+    toy_plan: Option<&toy::Prepared>,
+    memory: &mut Memory,
+    scratch: &mut Scratch,
+    action: &mut Vec<f32>,
+) -> bool {
     action.clear();
+    if obs.iter().any(|value| !value.is_finite()) {
+        return false;
+    }
     match (env, obs) {
         ("cartpole", &[x, x_dot, theta, theta_dot]) => {
-            action.push(cart_pole(x, x_dot, theta, theta_dot));
+            action.push(cart_pole(x, x_dot, theta, theta_dot, values));
         }
-        ("mountaincar", &[_, velocity]) => action.push(if velocity >= 0.0 { 2.0 } else { 0.0 }),
-        ("acrobot", &[_, _, _, _, dtheta1, _]) => action.push(acrobot(dtheta1)),
-        ("pendulum", &[cos, sin, theta_dot]) => action.push(pendulum(cos, sin, theta_dot)),
-        ("pointmass", &[x, y, vx, vy]) => action.extend([point_mass(x, vx), point_mass(y, vy)]),
+        ("mountaincar", &[_, velocity]) => {
+            action.push(if velocity >= values[0] { 2.0 } else { 0.0 });
+        }
+        ("mountaincarcontinuous", &[position, velocity]) => {
+            action.push(mountain_car_continuous(position, velocity, values));
+        }
+        ("acrobot", &[_, _, _, _, dtheta1, _]) => action.push(acrobot(dtheta1, values)),
+        ("pendulum", &[cos, sin, theta_dot]) => action.push(pendulum(cos, sin, theta_dot, values)),
+        ("pointmass", &[x, y, vx, vy]) => {
+            action.extend([point_mass(x, vx, values), point_mass(y, vy, values)]);
+        }
         ("flappy", frame) if frame.len() == FLAPPY_FRAME * FLAPPY_FRAME => {
-            action.push(flappy(frame, memory, FlappyTurn::Plan(scratch)));
+            action.push(flappy(frame, memory, FlappyTurn::Plan(scratch), values));
+        }
+        ("frozenlake" | "cliffwalking" | "taxi" | "blackjack" | "gridworld", _) => {
+            if let Some(plan) = toy_plan {
+                return toy::act_prepared(env, obs, plan, action);
+            }
+            return toy::act(env, obs, values, action);
+        }
+        ("cartpoleswingup" | "lander" | "landercontinuous" | "reacher" | "pusher", _) => {
+            return physics::act(env, obs, values, action);
         }
         _ => return false,
     }
@@ -115,37 +362,53 @@ pub fn act(
 pub fn follow(env: &str, obs: &[f32], action: &[f32], memory: &mut Memory) {
     if env == "flappy" && obs.len() == FLAPPY_FRAME * FLAPPY_FRAME {
         let flap = action.first().is_some_and(|&value| value >= 0.5);
-        flappy(obs, memory, FlappyTurn::Chosen(flap));
+        flappy(
+            obs,
+            memory,
+            FlappyTurn::Chosen(flap),
+            &[FLAPPY_MARGIN, FLAPPY_SEARCH_BUDGET as f32],
+        );
     }
 }
 
 /// Push towards the side the pole is falling, with weak cart-centering terms.
-fn cart_pole(x: f32, x_dot: f32, theta: f32, theta_dot: f32) -> f32 {
-    let drive = 0.05 * x + 0.3 * x_dot + 10.0 * theta + 1.5 * theta_dot;
+fn cart_pole(x: f32, x_dot: f32, theta: f32, theta_dot: f32, values: &[f32]) -> f32 {
+    let drive = values[0] * x + values[1] * x_dot + values[2] * theta + values[3] * theta_dot;
     if drive > 0.0 { 1.0 } else { 0.0 }
 }
 
 /// Pump energy by torquing the elbow against the shoulder's swing (action 0 is -1, 2 is +1).
-fn acrobot(dtheta1: f32) -> f32 {
-    if dtheta1 > 0.0 { 0.0 } else { 2.0 }
+fn acrobot(dtheta1: f32, values: &[f32]) -> f32 {
+    if dtheta1 > values[0] { 0.0 } else { 2.0 }
 }
 
 /// Energy-shaping swing-up, then a PD hold near the top (theta = 0 is upright). With the default
 /// gravity 10, length 1 and mass 1 the dynamics are `theta'' = 15 sin(theta) + 3 u`.
-fn pendulum(cos: f32, sin: f32, theta_dot: f32) -> f32 {
+fn pendulum(cos: f32, sin: f32, theta_dot: f32, values: &[f32]) -> f32 {
     const MAX_TORQUE: f32 = 2.0;
     let theta = sin.atan2(cos);
-    if cos > 0.9 {
-        return (-(10.0 * theta + 2.0 * theta_dot)).clamp(-MAX_TORQUE, MAX_TORQUE);
+    if cos > values[0] {
+        return (-(values[1] * theta + values[2] * theta_dot)).clamp(-MAX_TORQUE, MAX_TORQUE);
     }
     let energy = 0.5 * theta_dot * theta_dot + 15.0 * cos;
-    let pump = (15.0 - energy) * theta_dot;
+    let pump = (values[3] - energy) * theta_dot;
     if pump >= 0.0 { MAX_TORQUE } else { -MAX_TORQUE }
 }
 
 /// Underdamped PD pull towards the origin on one axis, clamped to the action bound.
-fn point_mass(position: f32, velocity: f32) -> f32 {
-    (-(2.0 * position + 1.5 * velocity)).clamp(-1.0, 1.0)
+fn point_mass(position: f32, velocity: f32, values: &[f32]) -> f32 {
+    (-(values[0] * position + values[1] * velocity)).clamp(-1.0, 1.0)
+}
+
+fn mountain_car_continuous(position: f32, velocity: f32, values: &[f32]) -> f32 {
+    let direction = if velocity.abs() > values[1] {
+        velocity.signum()
+    } else if (3.0 * position).cos() >= 0.0 {
+        -1.0
+    } else {
+        1.0
+    };
+    direction * values[0]
 }
 
 /// Edge of Flappy's square observation frame, in pixels; pipes respawn on its far edge.
@@ -385,7 +648,7 @@ impl FlappyMemory {
 
     /// Whether to flap: the first action from which some flap sequence clears the pipe and
     /// survives three steps past it, preferring not to flap.
-    fn plan(&self, view: &FlappyView, scratch: &mut Scratch) -> bool {
+    fn plan(&self, view: &FlappyView, scratch: &mut Scratch, margin: f32, budget: usize) -> bool {
         let fall = self.fall();
         // With no pipe in view, a far pipe lets the search check only the floor and ceiling.
         let pipe_x = view.pipe_x.unwrap_or(-100.0);
@@ -399,7 +662,8 @@ impl FlappyMemory {
             pipe_x,
             horizon: horizon + 3,
             failed: &mut scratch.failed,
-            budget: FLAPPY_SEARCH_BUDGET,
+            budget,
+            margin,
         };
         [false, true]
             .into_iter()
@@ -422,7 +686,7 @@ enum FlappyTurn<'a> {
 }
 
 /// Fold in `frame`, then take the flap `turn` names.
-fn flappy(frame: &[f32], memory: &mut Memory, turn: FlappyTurn) -> f32 {
+fn flappy(frame: &[f32], memory: &mut Memory, turn: FlappyTurn, values: &[f32]) -> f32 {
     let hint = match memory {
         Memory::Flappy(state) => Some(state.gap),
         Memory::Empty => None,
@@ -438,7 +702,7 @@ fn flappy(frame: &[f32], memory: &mut Memory, turn: FlappyTurn) -> f32 {
     state.gap = view.gap.unwrap_or((0.0, (FLAPPY_FRAME - 1) as f32));
     let flap = match turn {
         FlappyTurn::Chosen(flap) => flap,
-        FlappyTurn::Plan(scratch) => state.plan(&view, scratch),
+        FlappyTurn::Plan(scratch) => state.plan(&view, scratch, values[0], values[1] as usize),
     };
     state.commit(flap);
     if flap { 1.0 } else { 0.0 }
@@ -453,6 +717,7 @@ struct FlappySearch<'a> {
     horizon: usize,
     failed: &'a mut FailedStates,
     budget: usize,
+    margin: f32,
 }
 
 impl FlappySearch<'_> {
@@ -468,7 +733,7 @@ impl FlappySearch<'_> {
         let row = row + fall;
         let in_pipe = (self.pipe_x - step as f32 * memory.scroll - 4.0).abs() < 1.5;
         let (top, bottom) = memory.gap;
-        if !(FLAPPY_MARGIN..=FLAPPY_EDGE - FLAPPY_MARGIN).contains(&row)
+        if !(self.margin..=FLAPPY_EDGE - self.margin).contains(&row)
             || (in_pipe && !(top..=bottom).contains(&row))
         {
             return false;
@@ -498,6 +763,136 @@ impl FlappySearch<'_> {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn default_configured_laws_match_legacy_actions() {
+        let cases: &[(&str, &[f32])] = &[
+            ("cartpole", &[0.2, 0.1, 0.05, 0.1]),
+            ("mountaincar", &[-0.5, 0.001]),
+            ("acrobot", &[0.0, 1.0, 0.0, 1.0, -0.1, 0.0]),
+            ("pendulum", &[0.8, 0.6, -0.3]),
+            ("pointmass", &[0.2, -0.1, 0.3, -0.4]),
+            ("mountaincarcontinuous", &[-0.5, 0.03]),
+        ];
+        for &(env, obs) in cases {
+            let mut legacy = Vec::new();
+            let mut configured = Vec::new();
+            assert!(act(
+                env,
+                obs,
+                &mut Memory::default(),
+                &mut Scratch::default(),
+                &mut legacy
+            ));
+            let config = Config::new(env).unwrap();
+            assert!(act_configured(
+                env,
+                obs,
+                &config,
+                &mut Memory::default(),
+                &mut Scratch::default(),
+                &mut configured
+            ));
+            assert_eq!(legacy, configured, "{env}");
+        }
+        let obs = frame(8.0, 16.0, 8.0, 3.0);
+        let mut legacy = Vec::new();
+        let mut configured = Vec::new();
+        assert!(act(
+            "flappy",
+            &obs,
+            &mut Memory::default(),
+            &mut Scratch::default(),
+            &mut legacy
+        ));
+        assert!(act_configured(
+            "flappy",
+            &obs,
+            &Config::new("flappy").unwrap(),
+            &mut Memory::default(),
+            &mut Scratch::default(),
+            &mut configured
+        ));
+        assert_eq!(legacy, configured, "flappy");
+    }
+
+    #[test]
+    fn each_legacy_law_exposes_an_action_affecting_setting() {
+        let cases: &[(&str, &[f32], usize, f32)] = &[
+            ("cartpole", &[0.1, -0.5, 0.01, 0.0], 2, 20.0),
+            ("mountaincar", &[-0.5, 0.001], 0, 0.002),
+            ("acrobot", &[0.0, 0.0, 0.0, 0.0, 0.1, 0.0], 0, 0.2),
+            ("pendulum", &[1.0, 0.1, 0.0], 1, 1.0),
+            ("pointmass", &[0.1, 0.0, 0.0, 0.0], 0, 1.0),
+        ];
+        for &(env, obs, index, replacement) in cases {
+            let mut config = Config::new(env).unwrap();
+            let before = config.values().to_vec();
+            let mut after = before.clone();
+            after[index] = replacement;
+            config.replace(&after).unwrap();
+            let mut a = Vec::new();
+            let mut b = Vec::new();
+            act_configured(
+                env,
+                obs,
+                &Config::new(env).unwrap(),
+                &mut Memory::default(),
+                &mut Scratch::default(),
+                &mut a,
+            );
+            act_configured(
+                env,
+                obs,
+                &config,
+                &mut Memory::default(),
+                &mut Scratch::default(),
+                &mut b,
+            );
+            assert_ne!(a, b, "{env} parameter {index} did not affect the action");
+        }
+    }
+
+    #[test]
+    fn flappy_settings_change_the_search_decision() {
+        let mut narrow = Config::new("flappy").unwrap();
+        narrow.replace(&[2.0, 4096.0]).unwrap();
+        let default = Config::new("flappy").unwrap();
+        let mut changed = false;
+        'frames: for bird in [2.0, 4.0, 6.0, 8.0, 10.0, 12.0, 14.0] {
+            for pipe in [7.0, 10.0, 13.0, 16.0] {
+                for gap in [3.0, 6.0, 9.0, 12.0] {
+                    let obs = frame(bird, pipe, gap, 2.0);
+                    let mut default_action = Vec::new();
+                    let mut changed_action = Vec::new();
+                    act_configured(
+                        "flappy",
+                        &obs,
+                        &default,
+                        &mut Memory::default(),
+                        &mut Scratch::default(),
+                        &mut default_action,
+                    );
+                    act_configured(
+                        "flappy",
+                        &obs,
+                        &narrow,
+                        &mut Memory::default(),
+                        &mut Scratch::default(),
+                        &mut changed_action,
+                    );
+                    if default_action != changed_action {
+                        changed = true;
+                        break 'frames;
+                    }
+                }
+            }
+        }
+        assert!(
+            changed,
+            "safety margin never changed a Flappy search decision"
+        );
+    }
 
     /// A Flappy frame under the environment's pixel tests: bird at `bird_y` in column 4, a pipe
     /// three columns wide centred at `pipe_x`, unlit within `gap_half` of `gap_y`.

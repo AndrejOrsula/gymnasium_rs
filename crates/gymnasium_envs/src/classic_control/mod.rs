@@ -17,6 +17,7 @@ pub(crate) mod contract;
 pub mod flappy;
 #[cfg(any(feature = "cubecl-cpu", feature = "cubecl-wgpu"))]
 pub mod flappy_cubecl;
+pub mod flappy_features;
 pub mod flappy_params;
 pub(crate) mod lanes;
 pub mod mountain_car;

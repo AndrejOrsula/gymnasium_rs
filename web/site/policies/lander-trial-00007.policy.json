@@ -1,0 +1,66 @@
+{
+  "action_rule": "argmax",
+  "cost": {
+    "bytes": 464,
+    "multiply_adds": 104,
+    "parameters": 116
+  },
+  "env_id": "rs/physics/lander",
+  "family": "ppo",
+  "layers": [
+    {
+      "activation": "relu",
+      "bias": "fc1.bias",
+      "weight": "fc1.weight"
+    },
+    {
+      "activation": "none",
+      "bias": "fc2.bias",
+      "weight": "fc2.weight"
+    }
+  ],
+  "obs_norm": {
+    "clip": null,
+    "mean": [
+      -0.11793594365915361,
+      2.1938022290295467,
+      -0.04049597632260694,
+      -1.4948048381802834,
+      0.0069417580022080125,
+      0.9885397648420232,
+      -0.0031394712134125585,
+      0.1719385717972137,
+      0.15460856328124284
+    ],
+    "std": [
+      0.910968519075224,
+      2.4185371745920263,
+      0.7727716727474778,
+      1.8219232196836126,
+      0.13649793620830794,
+      0.06410365957304018,
+      0.631868886012432,
+      0.3773270588303311,
+      0.3615311403480314
+    ]
+  },
+  "provenance": {
+    "eval_seeds": [
+      7435905498990977418,
+      5100439796334590965,
+      7957395432608507691,
+      2856410587080416331,
+      8442601182420487838
+    ],
+    "gymnasium_commit": "28ed6157cb686e4b9d65d2a8b4e7c1778ed4639f",
+    "held_out_return": 104.35637573242188,
+    "note": "baseline commits only; immutable dirty-source snapshot (pretrained-nine-20261015/studies/ppo/lander/w8/source-manifest.json, SHA-256 f203a6c3c499acd7de773461dd5b97f858f331a9c9dadf294e73e0b3349bac33); global preparation snapshot (pretrained-nine-20261015/studies/source-manifest.json, SHA-256 1be068a94a6a6f87f99a083c95f3bef9612320f53ff5e1905a50a3adf2e5cc85).\nProducer held-out return is the mean over 5 episodes for each of 5 protocol seeds (25 resets total); exported evaluation seeds list the five first-episode actual reset seeds.",
+    "oniro_commit": "7ee60f135c61963bef2c75197b01ee335be66599",
+    "report_sha256": "b31231fd16898ace860ffd4602dc5ebea29e217e45a5a46aab01cebd362d7638",
+    "solve_bar": 90.0
+  },
+  "schema": "oniro.policy/0-draft",
+  "weight_layout": "in_out",
+  "weights": "lander-trial-00007.safetensors",
+  "weights_sha256": "1c5a491e7cc4b877184eaa07479de2ae70879533758abd93e80e179c581af70c"
+}

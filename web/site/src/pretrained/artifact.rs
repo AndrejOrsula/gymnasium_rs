@@ -1,10 +1,12 @@
 //! Validation and decoding for the site's small, checked-in policy artifacts.
 //!
-//! Each `policies/<name>.policy.json` is an `oniro.policy/0-draft` manifest written by
+//! Each `policies/<name>.policy.json` is an `oniro.policy/*-draft` manifest written by
 //! `oniro export-policy`; Oniro's `policy_export.rs` owns the format, so update this reader when
-//! it settles. `build.rs` checks the adjacent weights' SHA-256, tensor names and shapes, chained
-//! layer widths, activations, action rule, normalization vectors and declared costs, then embeds
-//! the numbers; no artifact is fetched at runtime and an empty directory ships no policies.
+//! it settles. Version 0 uses identity inputs, version 1 handles Flappy pixels, and version 2
+//! handles Taxi's one-hot state index. `build.rs` checks the adjacent weights' SHA-256, tensor
+//! names and shapes, chained layer widths, activations, action rule, normalization vectors and
+//! declared costs, then embeds the numbers; no artifact is fetched at runtime and an empty
+//! directory ships no policies.
 //! Manifests are public build inputs: keep provenance factual and free of local paths,
 //! credentials and machine data.
 
@@ -29,9 +31,17 @@ pub struct ArtifactObsNorm {
     pub clip: Option<f32>,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub enum ArtifactPreprocessing {
+    Identity,
+    FlappyPixelsV1,
+    TaxiOneHotV1,
+}
+
 #[derive(Clone, Debug)]
 pub struct ArtifactPolicy {
     pub env_id: String,
+    pub preprocessing: ArtifactPreprocessing,
     pub family: String,
     pub weights_sha256: String,
     pub layers: Vec<ArtifactLayer>,
@@ -209,10 +219,73 @@ fn tensor(
 pub fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, String> {
     let raw = std::fs::read(manifest_path).map_err(|e| err(manifest_path, e))?;
     let manifest: Value = serde_json::from_slice(&raw).map_err(|e| err(manifest_path, e))?;
-    if string(&manifest, "schema", manifest_path)? != "oniro.policy/0-draft" {
-        return Err(err(manifest_path, "unsupported schema"));
-    }
+    let schema = string(&manifest, "schema", manifest_path)?;
     let env_id = string(&manifest, "env_id", manifest_path)?.to_owned();
+    let preprocessing = match schema {
+        "oniro.policy/0-draft" => {
+            if manifest
+                .get("preprocessing")
+                .is_some_and(|value| !value.is_null())
+            {
+                return Err(err(
+                    manifest_path,
+                    "oniro.policy/0-draft does not support preprocessing metadata",
+                ));
+            }
+            if env_id == "rs/classic_control/flappy" {
+                return Err(err(
+                    manifest_path,
+                    "Flappy policies require oniro.policy/1-draft preprocessing metadata",
+                ));
+            }
+            ArtifactPreprocessing::Identity
+        }
+        "oniro.policy/1-draft" => {
+            if env_id != "rs/classic_control/flappy" {
+                return Err(err(
+                    manifest_path,
+                    "oniro.policy/1-draft preprocessing is only supported for Flappy",
+                ));
+            }
+            let metadata = manifest
+                .get("preprocessing")
+                .and_then(Value::as_object)
+                .ok_or_else(|| err(manifest_path, "missing preprocessing object"))?;
+            if metadata.get("id").and_then(Value::as_str) != Some("gymnasium.flappy_pixels_v1")
+                || metadata.get("raw_input").and_then(Value::as_u64) != Some(256)
+                || metadata.get("model_input").and_then(Value::as_u64) != Some(6)
+            {
+                return Err(err(
+                    manifest_path,
+                    "unsupported Flappy preprocessing metadata; expected gymnasium.flappy_pixels_v1 with raw_input 256 and model_input 6",
+                ));
+            }
+            ArtifactPreprocessing::FlappyPixelsV1
+        }
+        "oniro.policy/2-draft" => {
+            if env_id != "rs/toy_text/taxi" {
+                return Err(err(
+                    manifest_path,
+                    "oniro.policy/2-draft preprocessing is only supported for Taxi",
+                ));
+            }
+            let metadata = manifest
+                .get("preprocessing")
+                .and_then(Value::as_object)
+                .ok_or_else(|| err(manifest_path, "missing preprocessing object"))?;
+            if metadata.get("id").and_then(Value::as_str) != Some("gymnasium.taxi_one_hot_v1")
+                || metadata.get("raw_input").and_then(Value::as_u64) != Some(4)
+                || metadata.get("model_input").and_then(Value::as_u64) != Some(500)
+            {
+                return Err(err(
+                    manifest_path,
+                    "unsupported Taxi preprocessing metadata; expected gymnasium.taxi_one_hot_v1 with raw_input 4 and model_input 500",
+                ));
+            }
+            ArtifactPreprocessing::TaxiOneHotV1
+        }
+        _ => return Err(err(manifest_path, "unsupported schema")),
+    };
     let family = string(&manifest, "family", manifest_path)?.to_owned();
     if string(&manifest, "weight_layout", manifest_path)? != "in_out" {
         return Err(err(manifest_path, "weight_layout must be \"in_out\""));
@@ -361,6 +434,46 @@ pub fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, String> {
             format!("unsupported action_rule {action_rule:?}"),
         ));
     }
+    match preprocessing {
+        ArtifactPreprocessing::Identity => {}
+        ArtifactPreprocessing::FlappyPixelsV1 => {
+            if layers[0].input != 6 || previous_output != Some(2) || action_rule != "argmax" {
+                return Err(err(
+                    manifest_path,
+                    "Flappy preprocessing requires a 6-input, 2-output argmax policy",
+                ));
+            }
+        }
+        #[allow(
+            clippy::float_cmp,
+            reason = "The Taxi artifact contract requires exact identity entries and zero biases."
+        )]
+        ArtifactPreprocessing::TaxiOneHotV1 => {
+            if layers.len() != 2
+                || layers[0].input != 500
+                || layers[0].output != 6
+                || layers[1].input != 6
+                || layers[1].output != 6
+                || layers.iter().any(|layer| layer.activation != "none")
+                || layers[1]
+                    .weights
+                    .iter()
+                    .enumerate()
+                    .any(|(index, value)| *value != if index / 6 == index % 6 { 1.0 } else { 0.0 })
+                || layers
+                    .iter()
+                    .any(|layer| layer.bias.iter().any(|value| *value != 0.0))
+                || obs_norm.is_some()
+                || action_rule != "argmax"
+                || family != "q_learning"
+            {
+                return Err(err(
+                    manifest_path,
+                    "Taxi preprocessing requires the q_learning 500→6 Q-table followed by a 6×6 identity layer, zero biases, no normalization, and argmax",
+                ));
+            }
+        }
+    }
     // `tanh_mean` reads Oniro's `[mean | log_std]` head, so the output width is even.
     if action_rule == "tanh_mean" && previous_output.is_none_or(|n| n % 2 != 0) {
         return Err(err(
@@ -431,6 +544,18 @@ pub fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, String> {
             })
         })
         .collect::<Result<Vec<_>, _>>()?;
+    if eval_seeds
+        .iter()
+        .copied()
+        .collect::<std::collections::BTreeSet<_>>()
+        .len()
+        != eval_seeds.len()
+    {
+        return Err(err(
+            manifest_path,
+            "provenance.eval_seeds values must be unique",
+        ));
+    }
     let solve_bar = number(provenance, "solve_bar", manifest_path)?;
     let note = provenance
         .get("note")
@@ -459,9 +584,23 @@ pub fn validate_policy(manifest_path: &Path) -> Result<ArtifactPolicy, String> {
             ),
         ));
     }
-    let info_json = serde_json::to_string(&manifest).map_err(|e| err(manifest_path, e))?;
+    let mut info = manifest.clone();
+    let info_object = info
+        .as_object_mut()
+        .ok_or_else(|| err(manifest_path, "manifest must be an object"))?;
+    info_object.insert(
+        "evaluation_seed_strings".to_owned(),
+        Value::Array(
+            eval_seeds
+                .iter()
+                .map(|seed| Value::String(seed.to_string()))
+                .collect(),
+        ),
+    );
+    let info_json = serde_json::to_string(&info).map_err(|e| err(manifest_path, e))?;
     Ok(ArtifactPolicy {
         env_id,
+        preprocessing,
         family,
         weights_sha256,
         layers,
@@ -535,4 +674,295 @@ pub fn policy_manifests(directory: &Path) -> Result<Vec<PathBuf>, String> {
     }
     paths.sort();
     Ok(paths)
+}
+
+#[cfg(test)]
+mod tests {
+    use super::{ArtifactPreprocessing, validate_policy};
+    use serde_json::Value;
+    use sha2::{Digest, Sha256};
+    use std::path::Path;
+
+    fn taxi_fixture(directory: &Path) -> std::path::PathBuf {
+        let tensors = [
+            ("layer0.bias", vec![6], vec![0.0_f32; 6]),
+            ("layer0.weight", vec![500, 6], vec![-1.0_f32; 500 * 6]),
+            ("layer1.bias", vec![6], vec![0.0_f32; 6]),
+            (
+                "layer1.weight",
+                vec![6, 6],
+                (0..6 * 6)
+                    .map(|index| if index / 6 == index % 6 { 1.0 } else { 0.0 })
+                    .collect(),
+            ),
+        ];
+        let mut offset = 0_usize;
+        let mut descriptors = serde_json::Map::new();
+        let mut payload = Vec::new();
+        for (name, shape, values) in &tensors {
+            let end = offset + values.len() * 4;
+            descriptors.insert(
+                (*name).to_owned(),
+                serde_json::json!({
+                    "dtype": "F32",
+                    "shape": shape,
+                    "data_offsets": [offset, end]
+                }),
+            );
+            for value in values {
+                payload.extend_from_slice(&value.to_le_bytes());
+            }
+            offset = end;
+        }
+        let mut header = serde_json::to_vec(&Value::Object(descriptors)).unwrap();
+        while !header.len().is_multiple_of(8) {
+            header.push(b' ');
+        }
+        let mut safetensors = (header.len() as u64).to_le_bytes().to_vec();
+        safetensors.extend_from_slice(&header);
+        safetensors.extend_from_slice(&payload);
+        let digest = format!("{:x}", Sha256::digest(&safetensors));
+        std::fs::write(directory.join("taxi.safetensors"), safetensors).unwrap();
+        let manifest = serde_json::json!({
+            "schema": "oniro.policy/2-draft",
+            "env_id": "rs/toy_text/taxi",
+            "family": "q_learning",
+            "weights": "taxi.safetensors",
+            "weights_sha256": digest,
+            "weight_layout": "in_out",
+            "preprocessing": {
+                "id": "gymnasium.taxi_one_hot_v1",
+                "raw_input": 4,
+                "model_input": 500
+            },
+            "layers": [
+                {"weight": "layer0.weight", "bias": "layer0.bias", "activation": "none"},
+                {"weight": "layer1.weight", "bias": "layer1.bias", "activation": "none"}
+            ],
+            "obs_norm": null,
+            "action_rule": "argmax",
+            "provenance": {
+                "oniro_commit": null,
+                "gymnasium_commit": null,
+                "report_sha256": null,
+                "held_out_return": 0.0,
+                "eval_seeds": [2000, 2001, 2002, 2003, 2004],
+                "solve_bar": 0.0,
+                "note": "test fixture, not trained"
+            },
+            "cost": {
+                "parameters": 3048,
+                "multiply_adds": 3036,
+                "bytes": 12192
+            }
+        });
+        let path = directory.join("taxi.policy.json");
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        path
+    }
+
+    #[test]
+    fn info_json_preserves_large_evaluation_seeds_as_exact_strings() {
+        const SEED: u64 = 9_007_199_254_740_993;
+
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/policies/cartpole.policy.json");
+        let scratch = std::env::temp_dir().join(format!(
+            "gymnasium-web-seed-string-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::copy(
+            source.parent().unwrap().join("cartpole.safetensors"),
+            scratch.join("cartpole.safetensors"),
+        )
+        .unwrap();
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+        manifest["provenance"]["eval_seeds"] = Value::Array(vec![Value::from(SEED)]);
+        let manifest_path = scratch.join("cartpole.policy.json");
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        let policy = validate_policy(&manifest_path).unwrap();
+        assert_eq!(policy.eval_seeds, vec![SEED]);
+        let info: Value = serde_json::from_str(&policy.info_json).unwrap();
+        assert_eq!(
+            info["evaluation_seed_strings"],
+            serde_json::json!(["9007199254740993"])
+        );
+        assert_eq!(info["provenance"]["eval_seeds"][0].as_u64(), Some(SEED));
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn duplicate_evaluation_seeds_are_rejected_but_empty_list_remains_valid() {
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/policies/cartpole.policy.json");
+        let scratch = std::env::temp_dir().join(format!(
+            "gymnasium-web-duplicate-seed-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&scratch).unwrap();
+        std::fs::copy(
+            source.parent().unwrap().join("cartpole.safetensors"),
+            scratch.join("cartpole.safetensors"),
+        )
+        .unwrap();
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+        manifest["provenance"]["eval_seeds"] = serde_json::json!([17, 17]);
+        let manifest_path = scratch.join("cartpole.policy.json");
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        let error = validate_policy(&manifest_path).unwrap_err();
+        assert!(error.contains("provenance.eval_seeds values must be unique"));
+
+        manifest["provenance"]["eval_seeds"] = serde_json::json!([]);
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        assert!(
+            validate_policy(&manifest_path)
+                .unwrap()
+                .eval_seeds
+                .is_empty()
+        );
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn taxi_v2_contract_accepts_exact_shape_and_cost() {
+        let scratch = std::env::temp_dir().join(format!(
+            "gymnasium-web-taxi-v2-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let path = taxi_fixture(&scratch);
+        let policy = validate_policy(&path).unwrap();
+        assert_eq!(policy.preprocessing, ArtifactPreprocessing::TaxiOneHotV1);
+        assert_eq!(policy.family, "q_learning");
+        assert_eq!(policy.layers[0].input, 500);
+        assert_eq!(policy.layers[0].output, 6);
+        assert_eq!(policy.layers[1].input, 6);
+        assert_eq!(policy.layers[1].output, 6);
+        assert_eq!(
+            (policy.parameters, policy.multiply_adds, policy.bytes),
+            (3048, 3036, 12_192)
+        );
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn taxi_v2_rejects_unknown_cross_environment_shape_and_cost() {
+        let scratch = std::env::temp_dir().join(format!(
+            "gymnasium-web-taxi-v2-invalid-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let path = taxi_fixture(&scratch);
+        let original = std::fs::read(&path).unwrap();
+        for (name, mutate) in [
+            ("version", 0),
+            ("environment", 1),
+            ("preprocessing", 2),
+            ("raw-input", 3),
+            ("model-input", 4),
+            ("cost", 5),
+            ("family", 6),
+            ("activation", 7),
+            ("shape", 8),
+        ] {
+            let mut manifest: Value = serde_json::from_slice(&original).unwrap();
+            match mutate {
+                0 => manifest["schema"] = Value::String("oniro.policy/3-draft".into()),
+                1 => manifest["env_id"] = Value::String("rs/classic_control/cart_pole".into()),
+                2 => manifest["preprocessing"]["id"] = Value::String("unknown".into()),
+                3 => manifest["preprocessing"]["raw_input"] = Value::from(3),
+                4 => manifest["preprocessing"]["model_input"] = Value::from(499),
+                5 => manifest["cost"]["multiply_adds"] = Value::from(3035),
+                6 => manifest["family"] = Value::String("ppo".into()),
+                7 => manifest["layers"][0]["activation"] = Value::String("relu".into()),
+                8 => manifest["layers"][0]["weight"] = Value::String("layer1.weight".into()),
+                _ => unreachable!(),
+            }
+            std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+            assert!(
+                validate_policy(&path).is_err(),
+                "accepted malformed Taxi v2 {name}"
+            );
+        }
+        std::fs::write(&path, original).unwrap();
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn taxi_v2_rejects_nonzero_bias_even_with_valid_digest() {
+        let scratch = std::env::temp_dir().join(format!(
+            "gymnasium-web-taxi-v2-bias-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let path = taxi_fixture(&scratch);
+        let weights_path = scratch.join("taxi.safetensors");
+        let mut weights = std::fs::read(&weights_path).unwrap();
+        let header_len = u64::from_le_bytes(weights[..8].try_into().unwrap()) as usize;
+        let bias_start = 8 + header_len;
+        weights[bias_start..bias_start + 4].copy_from_slice(&0.25_f32.to_le_bytes());
+        std::fs::write(&weights_path, &weights).unwrap();
+        let mut manifest: Value = serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+        manifest["weights_sha256"] = Value::String(format!("{:x}", Sha256::digest(&weights)));
+        std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+        let error = validate_policy(&path).unwrap_err();
+        assert!(error.contains("zero biases"));
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
+    #[test]
+    fn taxi_v2_rejects_identity_layer_off_diagonal_and_diagonal_corruption() {
+        let scratch = std::env::temp_dir().join(format!(
+            "gymnasium-web-taxi-v2-identity-test-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let path = taxi_fixture(&scratch);
+        let weights_path = scratch.join("taxi.safetensors");
+        let original_weights = std::fs::read(&weights_path).unwrap();
+        let header_len = u64::from_le_bytes(original_weights[..8].try_into().unwrap()) as usize;
+        let payload_start = 8 + header_len;
+        // layer1.weight begins after 6 + 3,000 + 6 preceding F32 values.
+        let layer1_start = payload_start + (6 + 500 * 6 + 6) * 4;
+        for (index, value) in [(6 + 1, 0.5_f32), (2 * 6 + 2, -1.0_f32)] {
+            let mut weights = original_weights.clone();
+            weights[layer1_start + index * 4..layer1_start + index * 4 + 4]
+                .copy_from_slice(&value.to_le_bytes());
+            std::fs::write(&weights_path, &weights).unwrap();
+            let mut manifest: Value =
+                serde_json::from_slice(&std::fs::read(&path).unwrap()).unwrap();
+            manifest["weights_sha256"] = Value::String(format!("{:x}", Sha256::digest(&weights)));
+            std::fs::write(&path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+            let error = validate_policy(&path).unwrap_err();
+            assert!(error.contains("identity layer"));
+        }
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
 }

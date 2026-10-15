@@ -2,6 +2,7 @@
 //! environment state lives in the swarm's host batch.
 
 use crate::{Transition, controller, rng::SplitMix64};
+use gymnasium::envs::FlappyFeaturesV1;
 
 pub(crate) struct Lane {
     /// Seed of the lane's environment and of its random actions, restored by
@@ -20,6 +21,9 @@ pub(crate) struct Lane {
     /// [`controller::act`]'s state for this lane, kept through other policies' steps by
     /// [`controller::follow`] and cleared when the episode ends.
     pub(crate) memory: controller::Memory,
+    /// Per-lane Flappy temporal history, advanced once for every successful decision.
+    pub(crate) flappy_features: FlappyFeaturesV1,
+    pub(crate) flappy_features_initialized: bool,
     /// The lane's most recent step since construction or the last
     /// [`Swarm::reset`](crate::Swarm::reset).
     pub(crate) last: Option<Transition>,
@@ -36,6 +40,8 @@ impl Lane {
             return_sum: 0.0,
             straddles_write: false,
             memory: controller::Memory::Empty,
+            flappy_features: FlappyFeaturesV1::new(),
+            flappy_features_initialized: false,
             last: None,
         }
     }
@@ -46,5 +52,7 @@ impl Lane {
         self.episode_steps = 0;
         self.straddles_write = false;
         self.memory.clear();
+        self.flappy_features.clear();
+        self.flappy_features_initialized = false;
     }
 }

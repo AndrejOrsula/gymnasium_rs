@@ -19,6 +19,13 @@ pub(crate) enum ActionRule {
     TanhMean,
 }
 
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum Preprocessing {
+    Identity,
+    FlappyPixelsV1,
+    TaxiOneHotV1,
+}
+
 #[derive(Clone, Copy, Debug)]
 pub(crate) struct DenseLayer {
     pub(crate) input: usize,
@@ -42,6 +49,7 @@ pub(crate) struct PretrainedPolicy {
     pub(crate) short_name: &'static str,
     pub(crate) env_id: &'static str,
     pub(crate) family: &'static str,
+    pub(crate) preprocessing: Preprocessing,
     pub(crate) layers: &'static [DenseLayer],
     pub(crate) obs_norm: Option<ObsNorm>,
     pub(crate) action_rule: ActionRule,
@@ -60,11 +68,25 @@ pub(crate) struct PretrainedPolicy {
 }
 
 impl PretrainedPolicy {
+    /// Number of values accepted from the environment before feature extraction.
+    pub(crate) fn raw_input_dim(&self) -> usize {
+        match self.preprocessing {
+            Preprocessing::Identity => self.feature_input_dim(),
+            Preprocessing::FlappyPixelsV1 => 256,
+            Preprocessing::TaxiOneHotV1 => 4,
+        }
+    }
+
+    /// Number of values consumed by dense inference after preprocessing.
+    pub(crate) fn feature_input_dim(&self) -> usize {
+        self.layers.first().map_or(0, |layer| layer.input)
+    }
+
     /// Required length of reusable activation storage. Each lane reuses the same two buffers.
     pub(crate) fn scratch_len(&self) -> usize {
         self.layers
             .iter()
-            .map(|layer| layer.input.max(layer.output))
+            .map(|layer| layer.output)
             .max()
             .unwrap_or(0)
             .saturating_mul(2)
@@ -92,7 +114,18 @@ impl PretrainedPolicy {
         let Some(first) = self.layers.first() else {
             return false;
         };
-        if observation.len() != first.input
+        let taxi_state = if self.preprocessing == Preprocessing::TaxiOneHotV1 {
+            if observation.len() != 4 {
+                return false;
+            }
+            match gymnasium::envs::taxi_state_index(observation) {
+                Ok(state) if state < gymnasium::envs::TAXI_STATE_COUNT => Some(state),
+                Err(_) | Ok(_) => return false,
+            }
+        } else {
+            None
+        };
+        if observation.len() != if taxi_state.is_some() { 4 } else { first.input }
             || scratch.len() < self.scratch_len()
             || action.len() != self.action_dim()
             || observation.iter().any(|value| !value.is_finite())
@@ -117,7 +150,7 @@ impl PretrainedPolicy {
         for (layer_index, layer) in self.layers.iter().enumerate() {
             if layer.input
                 != if layer_index == 0 {
-                    observation.len()
+                    taxi_state.map_or(observation.len(), |_| gymnasium::envs::TAXI_STATE_COUNT)
                 } else {
                     self.layers[layer_index - 1].output
                 }
@@ -143,20 +176,26 @@ impl PretrainedPolicy {
 
             for (out, target_value) in target.iter_mut().take(layer.output).enumerate() {
                 let mut value = layer.bias[out];
-                for input in 0..layer.input {
-                    let mut sample = match source_values {
-                        Some(values) => values[input],
-                        None => observation[input],
-                    };
-                    if layer_index == 0
-                        && let Some(norm) = self.obs_norm
-                    {
-                        sample = (sample - norm.mean[input]) * norm.scale[input];
-                        if let Some(clip) = norm.clip {
-                            sample = sample.clamp(-clip, clip);
+                if layer_index == 0
+                    && let Some(state) = taxi_state
+                {
+                    value += layer.weights[state * layer.output + out];
+                } else {
+                    for input in 0..layer.input {
+                        let mut sample = match source_values {
+                            Some(values) => values[input],
+                            None => observation[input],
+                        };
+                        if layer_index == 0
+                            && let Some(norm) = self.obs_norm
+                        {
+                            sample = (sample - norm.mean[input]) * norm.scale[input];
+                            if let Some(clip) = norm.clip {
+                                sample = sample.clamp(-clip, clip);
+                            }
                         }
+                        value += sample * layer.weights[input * layer.output + out];
                     }
-                    value += sample * layer.weights[input * layer.output + out];
                 }
                 // Check before activating: ReLU would turn a NaN preactivation into zero.
                 if !value.is_finite() {
@@ -231,7 +270,8 @@ mod artifact_validation;
 #[allow(clippy::float_cmp)] // Producer outputs and exact arithmetic must reproduce bit for bit.
 mod tests {
     use super::{
-        ActionRule, Activation, DenseLayer, ObsNorm, PretrainedPolicy, artifact_validation,
+        ActionRule, Activation, DenseLayer, ObsNorm, Preprocessing, PretrainedPolicy,
+        artifact_validation,
     };
     use std::path::Path;
 
@@ -260,6 +300,7 @@ mod tests {
             short_name: "unit",
             env_id: "unit",
             family: "fixture",
+            preprocessing: Preprocessing::Identity,
             layers: &LAYERS,
             obs_norm: norm,
             action_rule: rule,
@@ -348,6 +389,7 @@ mod tests {
             short_name: "tanh",
             env_id: "tanh",
             family: "fixture",
+            preprocessing: Preprocessing::Identity,
             layers: &TANH_LAYER,
             obs_norm: None,
             action_rule: ActionRule::TanhMean,
@@ -457,6 +499,169 @@ mod tests {
         }
     }
 
+    #[test]
+    fn legacy_and_flappy_preprocessing_contracts_are_enforced() {
+        fn flappy_v0(manifest: &mut serde_json::Value) {
+            manifest["env_id"] = serde_json::Value::String("rs/classic_control/flappy".into());
+        }
+        fn v0_preprocessing(manifest: &mut serde_json::Value) {
+            manifest["preprocessing"] = serde_json::json!({
+                "id": "gymnasium.flappy_pixels_v1",
+                "raw_input": 256,
+                "model_input": 6
+            });
+        }
+        fn v1_missing_metadata(manifest: &mut serde_json::Value) {
+            manifest["schema"] = serde_json::Value::String("oniro.policy/1-draft".into());
+            manifest["env_id"] = serde_json::Value::String("rs/classic_control/flappy".into());
+        }
+        fn v1_bad_id(manifest: &mut serde_json::Value) {
+            v1_valid_metadata(manifest);
+            manifest["preprocessing"]["id"] = serde_json::Value::String("unknown".into());
+        }
+        fn v1_bad_raw_dim(manifest: &mut serde_json::Value) {
+            v1_valid_metadata(manifest);
+            manifest["preprocessing"]["raw_input"] = serde_json::Value::from(255);
+        }
+        fn v1_bad_model_dim(manifest: &mut serde_json::Value) {
+            v1_valid_metadata(manifest);
+            manifest["preprocessing"]["model_input"] = serde_json::Value::from(5);
+        }
+        fn v1_wrong_environment(manifest: &mut serde_json::Value) {
+            v1_valid_metadata(manifest);
+            manifest["env_id"] = serde_json::Value::String("rs/classic_control/cart_pole".into());
+        }
+        fn v1_wrong_layer_dimensions(manifest: &mut serde_json::Value) {
+            v1_valid_metadata(manifest);
+        }
+        fn v1_valid_metadata(manifest: &mut serde_json::Value) {
+            manifest["schema"] = serde_json::Value::String("oniro.policy/1-draft".into());
+            manifest["env_id"] = serde_json::Value::String("rs/classic_control/flappy".into());
+            manifest["preprocessing"] = serde_json::json!({
+                "id": "gymnasium.flappy_pixels_v1",
+                "raw_input": 256,
+                "model_input": 6
+            });
+        }
+
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/policies/cartpole.policy.json");
+        let cases: [Mutation; 8] = [
+            ("flappy-v0", flappy_v0),
+            ("v0-preprocessing", v0_preprocessing),
+            ("v1-missing", v1_missing_metadata),
+            ("v1-id", v1_bad_id),
+            ("v1-raw-dim", v1_bad_raw_dim),
+            ("v1-model-dim", v1_bad_model_dim),
+            ("v1-environment", v1_wrong_environment),
+            ("v1-layer-dimensions", v1_wrong_layer_dimensions),
+        ];
+        for (name, mutate) in cases {
+            let scratch = std::env::temp_dir().join(format!(
+                "gymnasium-web-preprocessing-test-{}-{name}-{}",
+                std::process::id(),
+                std::time::SystemTime::now()
+                    .duration_since(std::time::UNIX_EPOCH)
+                    .unwrap()
+                    .as_nanos()
+            ));
+            std::fs::create_dir_all(&scratch).unwrap();
+            std::fs::copy(
+                source.parent().unwrap().join("cartpole.safetensors"),
+                scratch.join("cartpole.safetensors"),
+            )
+            .unwrap();
+            let mut manifest: serde_json::Value =
+                serde_json::from_slice(&std::fs::read(&source).unwrap()).unwrap();
+            mutate(&mut manifest);
+            let malformed = scratch.join("cartpole.policy.json");
+            std::fs::write(&malformed, serde_json::to_vec(&manifest).unwrap()).unwrap();
+            assert!(
+                artifact_validation::validate_policy(&malformed).is_err(),
+                "mutated {name} fixture was accepted"
+            );
+            std::fs::remove_dir_all(scratch).unwrap();
+        }
+    }
+
+    #[test]
+    fn valid_flappy_v1_metadata_loads_with_raw_and_feature_dimensions() {
+        use sha2::{Digest, Sha256};
+
+        let scratch = std::env::temp_dir().join(format!(
+            "gymnasium-web-preprocessing-valid-{}-{}",
+            std::process::id(),
+            std::time::SystemTime::now()
+                .duration_since(std::time::UNIX_EPOCH)
+                .unwrap()
+                .as_nanos()
+        ));
+        std::fs::create_dir_all(&scratch).unwrap();
+        let weights_path = scratch.join("flappy.safetensors");
+        let header = serde_json::json!({
+            "layer.weight": {"dtype": "F32", "shape": [6, 2], "data_offsets": [0, 48]},
+            "layer.bias": {"dtype": "F32", "shape": [2], "data_offsets": [48, 56]}
+        });
+        let header = serde_json::to_vec(&header).unwrap();
+        let mut weights = Vec::with_capacity(8 + header.len() + 56);
+        weights.extend_from_slice(&(header.len() as u64).to_le_bytes());
+        weights.extend_from_slice(&header);
+        weights.extend(std::iter::repeat_n(0_u8, 56));
+        std::fs::write(&weights_path, &weights).unwrap();
+
+        let source = Path::new(env!("CARGO_MANIFEST_DIR"))
+            .join("tests/fixtures/policies/cartpole.policy.json");
+        let mut manifest: serde_json::Value =
+            serde_json::from_slice(&std::fs::read(source).unwrap()).unwrap();
+        manifest["schema"] = serde_json::Value::String("oniro.policy/1-draft".into());
+        manifest["env_id"] = serde_json::Value::String("rs/classic_control/flappy".into());
+        manifest["preprocessing"] = serde_json::json!({
+            "id": "gymnasium.flappy_pixels_v1",
+            "raw_input": 256,
+            "model_input": 6
+        });
+        manifest["weights"] = serde_json::Value::String("flappy.safetensors".into());
+        manifest["weights_sha256"] =
+            serde_json::Value::String(format!("{:x}", Sha256::digest(&weights)));
+        manifest["layers"] = serde_json::json!([{
+            "weight": "layer.weight",
+            "bias": "layer.bias",
+            "activation": "none"
+        }]);
+        manifest["cost"] = serde_json::json!({
+            "parameters": 14,
+            "multiply_adds": 12,
+            "bytes": 56
+        });
+        let manifest_path = scratch.join("flappy.policy.json");
+        std::fs::write(&manifest_path, serde_json::to_vec(&manifest).unwrap()).unwrap();
+
+        let loaded = artifact_validation::validate_policy(&manifest_path).unwrap();
+        assert_eq!(
+            loaded.preprocessing,
+            artifact_validation::ArtifactPreprocessing::FlappyPixelsV1
+        );
+        assert_eq!(loaded.env_id, "rs/classic_control/flappy");
+        assert_eq!((loaded.layers[0].input, loaded.layers[0].output), (6, 2));
+        assert_eq!(
+            (loaded.parameters, loaded.multiply_adds, loaded.bytes),
+            (14, 12, 56)
+        );
+        let runtime = load_policy(&manifest_path, "flappy");
+        assert_eq!(runtime.preprocessing, Preprocessing::FlappyPixelsV1);
+        assert_eq!(runtime.raw_input_dim(), 256);
+        assert_eq!(runtime.feature_input_dim(), 6);
+        let mut scratch_buffer = vec![0.0; runtime.scratch_len()];
+        let mut action = [0.0];
+        assert!(runtime.act(&[0.0; 6], &mut scratch_buffer, &mut action));
+        assert!(!runtime.act(&[0.0; 256], &mut scratch_buffer, &mut action));
+        let info: serde_json::Value = serde_json::from_str(runtime.info_json()).unwrap();
+        assert_eq!(info["preprocessing"]["id"], "gymnasium.flappy_pixels_v1");
+        assert_eq!(info["preprocessing"]["raw_input"], 256);
+        assert_eq!(info["preprocessing"]["model_input"], 6);
+        std::fs::remove_dir_all(scratch).unwrap();
+    }
+
     /// Validate an artifact and build the same policy the build script would embed.
     fn load_policy(manifest: &Path, short_name: &'static str) -> PretrainedPolicy {
         fn leak_slice(values: Vec<f32>) -> &'static [f32] {
@@ -497,6 +702,15 @@ mod tests {
             short_name,
             env_id: leak_str(loaded.env_id),
             family: leak_str(loaded.family),
+            preprocessing: match loaded.preprocessing {
+                artifact_validation::ArtifactPreprocessing::Identity => Preprocessing::Identity,
+                artifact_validation::ArtifactPreprocessing::FlappyPixelsV1 => {
+                    Preprocessing::FlappyPixelsV1
+                }
+                artifact_validation::ArtifactPreprocessing::TaxiOneHotV1 => {
+                    Preprocessing::TaxiOneHotV1
+                }
+            },
             layers,
             obs_norm,
             action_rule: match loaded.action_rule.as_str() {
@@ -643,17 +857,23 @@ mod tests {
     }
 
     /// One greedy episode of `policy` in this site's environment from `seed`.
-    fn site_episode_return(policy: &PretrainedPolicy, seed: u64) -> f64 {
+    fn site_episode(policy: &PretrainedPolicy, seed: u64) -> (f64, Option<bool>) {
         let mut swarm = crate::Swarm::new(policy.short_name, 1, seed).unwrap();
         for _ in 0..10_000 {
             swarm.step(&crate::Policy::Pretrained).unwrap();
             if swarm.episodes() > 0 {
-                return f64::from(
-                    swarm
-                        .lane_mean_returns()
-                        .next()
-                        .flatten()
-                        .expect("completed episode return is retained"),
+                let transition = swarm
+                    .last_transition(0)
+                    .expect("last transition is retained");
+                return (
+                    f64::from(
+                        swarm
+                            .lane_mean_returns()
+                            .next()
+                            .flatten()
+                            .expect("completed episode return is retained"),
+                    ),
+                    task_completion(policy.short_name, transition),
                 );
             }
         }
@@ -673,71 +893,228 @@ mod tests {
         }
     }
 
+    fn new_task_mean_bar(short_name: &str) -> Option<f64> {
+        match short_name {
+            "taxi" => Some(0.0),
+            "lander" => Some(90.0),
+            "pusher" => Some(-469.3),
+            "flappy" => Some(450.0),
+            _ => None,
+        }
+    }
+
     fn mean(returns: &[f64]) -> f64 {
         returns.iter().sum::<f64>() / returns.len() as f64
     }
 
-    /// The selection rule for pretrained policies, replayed with one greedy episode per seed:
-    /// every gate seed 0 to 9 and every held-out seed reaches the solve bar or, under the mean
-    /// rule, the floor, while the gate and held-out means reach the bar.
-    #[test]
-    fn shipped_policies_fit_budgets_and_solve_their_held_out_seeds() {
-        let mut total_bytes = 0_usize;
-        for policy in super::SHIPPED {
-            assert!(
-                policy.bytes <= 16 * 1024,
-                "{} exceeds 16 KiB",
-                policy.short_name
-            );
-            total_bytes = total_bytes
-                .checked_add(policy.bytes)
-                .expect("shipped byte count overflow");
-            assert!(
-                crate::ENVIRONMENTS
-                    .iter()
-                    .any(|(short_name, _)| *short_name == policy.short_name),
-                "unsupported shipped environment {:?}",
-                policy.short_name
-            );
-            assert!(
-                !policy.eval_seeds.is_empty(),
-                "{} has no held-out seeds",
-                policy.short_name
-            );
-            let gate: Vec<f64> = (0..10)
-                .map(|seed| site_episode_return(policy, seed))
-                .collect();
-            let held_out: Vec<f64> = policy
-                .eval_seeds
+    fn assert_shipped_policy_metadata(policy: &PretrainedPolicy, total_bytes: &mut usize) {
+        assert!(
+            policy.bytes <= 16 * 1024,
+            "{} exceeds 16 KiB",
+            policy.short_name
+        );
+        *total_bytes = total_bytes
+            .checked_add(policy.bytes)
+            .expect("shipped byte count overflow");
+        assert!(
+            crate::ENVIRONMENTS
                 .iter()
-                .map(|&seed| site_episode_return(policy, seed))
-                .collect();
-            let floor = mean_rule_floor(policy.short_name).unwrap_or(policy.solve_bar);
-            for (seed, episode_return) in (0..10)
-                .chain(policy.eval_seeds.iter().copied())
-                .zip(gate.iter().chain(&held_out))
-            {
+                .any(|(short_name, _)| *short_name == policy.short_name),
+            "unsupported shipped environment {:?}",
+            policy.short_name
+        );
+        assert!(
+            !policy.eval_seeds.is_empty(),
+            "{} has no held-out seeds",
+            policy.short_name
+        );
+        if required_completions(policy.short_name, 1).is_some() {
+            assert_eq!(
+                policy.eval_seeds.len(),
+                5,
+                "{} must declare five held-out seeds",
+                policy.short_name
+            );
+            assert_eq!(
+                policy
+                    .eval_seeds
+                    .iter()
+                    .collect::<std::collections::BTreeSet<_>>()
+                    .len(),
+                5,
+                "{} held-out seeds must be unique",
+                policy.short_name
+            );
+            assert!(
+                policy
+                    .eval_seeds
+                    .iter()
+                    .all(|seed| !(0..10).contains(seed) && !(1000..1200).contains(seed)),
+                "{} held-out seeds overlap gate or reserved audit seeds",
+                policy.short_name
+            );
+        }
+    }
+
+    fn assert_episode_returns(
+        policy: &PretrainedPolicy,
+        floor: Option<f64>,
+        bar: f64,
+        gate_returns: &[f64],
+        held_out_returns: &[f64],
+    ) {
+        for (seed, episode_return) in (0..10)
+            .chain(policy.eval_seeds.iter().copied())
+            .zip(gate_returns.iter().chain(held_out_returns))
+        {
+            if let Some(floor) = floor {
                 assert!(
                     *episode_return >= floor,
                     "{} seed {seed} returned {episode_return}, floor {floor}",
                     policy.short_name
                 );
             }
-            for (name, returns) in [("gate", &gate), ("held-out", &held_out)] {
-                assert!(
-                    mean(returns) >= policy.solve_bar,
-                    "{} {name} mean {} below solve bar {}: {returns:?}",
-                    policy.short_name,
-                    mean(returns),
-                    policy.solve_bar
+        }
+        for (name, returns) in [("gate", gate_returns), ("held-out", held_out_returns)] {
+            assert!(
+                mean(returns) >= bar,
+                "{} {name} mean {} below solve bar {bar}: {returns:?}",
+                policy.short_name,
+                mean(returns)
+            );
+        }
+    }
+
+    fn assert_completion_rate(short_name: &str, label: &str, episodes: &[(f64, Option<bool>)]) {
+        let required = required_completions(short_name, episodes.len())
+            .expect("completion rule exists for this task");
+        let completed = episodes
+            .iter()
+            .filter(|(_, success)| *success == Some(true))
+            .count();
+        assert!(
+            completed >= required,
+            "{short_name} {label} completed {completed}/{} episodes; needs {required}",
+            episodes.len()
+        );
+    }
+
+    fn assert_reserved_audit(policy: &PretrainedPolicy, bar: f64) {
+        let audit: Vec<(f64, Option<bool>)> = (1000..1200)
+            .map(|seed| site_episode(policy, seed))
+            .collect();
+        let audit_returns: Vec<f64> = audit.iter().map(|(value, _)| *value).collect();
+        assert!(
+            mean(&audit_returns) >= bar,
+            "{} reserved native audit mean {} below solve bar {bar}",
+            policy.short_name,
+            mean(&audit_returns)
+        );
+        assert_completion_rate(policy.short_name, "reserved native audit", &audit);
+    }
+
+    /// Completion rules use native task signals. Unknown native info cannot become success.
+    fn task_completion(short_name: &str, transition: &crate::Transition) -> Option<bool> {
+        match short_name {
+            "taxi" => Some(transition.terminated),
+            "lander" | "pusher" => Some(transition.success == Some(true)),
+            "flappy" => Some(transition.truncated && transition.episode_step == 500),
+            _ => None,
+        }
+    }
+
+    fn required_completions(short_name: &str, episodes: usize) -> Option<usize> {
+        let rate = match short_name {
+            "taxi" | "lander" => 0.95,
+            "pusher" | "flappy" => 0.90,
+            _ => return None,
+        };
+        Some((rate * episodes as f64).ceil() as usize)
+    }
+
+    #[test]
+    fn new_task_completion_uses_native_flags_and_ceil_rates() {
+        let transition = |terminated, truncated, episode_step, success| crate::Transition {
+            terminated,
+            truncated,
+            success,
+            episode_step,
+            ..crate::Transition::default()
+        };
+        assert_eq!(
+            task_completion("taxi", &transition(true, false, 8, None)),
+            Some(true)
+        );
+        assert_eq!(
+            task_completion("lander", &transition(true, false, 55, None)),
+            Some(false),
+            "a crashed Lander has no success info and must fail completion"
+        );
+        assert_eq!(
+            task_completion("pusher", &transition(true, false, 22, Some(false))),
+            Some(false)
+        );
+        assert_eq!(
+            task_completion("flappy", &transition(false, true, 500, None)),
+            Some(true)
+        );
+        assert_eq!(
+            task_completion("flappy", &transition(false, true, 499, None)),
+            Some(false)
+        );
+        assert_eq!(required_completions("taxi", 10), Some(10));
+        assert_eq!(required_completions("lander", 5), Some(5));
+        assert_eq!(required_completions("pusher", 10), Some(9));
+        assert_eq!(required_completions("flappy", 5), Some(5));
+        assert_eq!(new_task_mean_bar("taxi"), Some(0.0));
+        assert_eq!(new_task_mean_bar("lander"), Some(90.0));
+        assert_eq!(new_task_mean_bar("pusher"), Some(-469.3));
+        assert_eq!(new_task_mean_bar("flappy"), Some(450.0));
+        assert_eq!(
+            task_completion("cartpole", &transition(true, false, 9, None)),
+            None
+        );
+    }
+
+    /// The selection rule for pretrained policies, replayed with one greedy episode per seed
+    /// for legacy actors, and set means plus completion rates for the four new tasks.
+    #[test]
+    fn shipped_policies_fit_budgets_and_solve_their_held_out_seeds() {
+        let mut total_bytes = 0_usize;
+        for policy in super::SHIPPED {
+            assert_shipped_policy_metadata(policy, &mut total_bytes);
+            let gate: Vec<(f64, Option<bool>)> =
+                (0..10).map(|seed| site_episode(policy, seed)).collect();
+            let held_out: Vec<(f64, Option<bool>)> = policy
+                .eval_seeds
+                .iter()
+                .map(|&seed| site_episode(policy, seed))
+                .collect();
+            let gate_returns: Vec<f64> = gate.iter().map(|(value, _)| *value).collect();
+            let held_out_returns: Vec<f64> = held_out.iter().map(|(value, _)| *value).collect();
+            let floor = new_task_mean_bar(policy.short_name)
+                .is_none()
+                .then(|| mean_rule_floor(policy.short_name).unwrap_or(policy.solve_bar));
+            let bar = new_task_mean_bar(policy.short_name).unwrap_or(policy.solve_bar);
+            assert_episode_returns(policy, floor, bar, &gate_returns, &held_out_returns);
+            if new_task_mean_bar(policy.short_name).is_some() {
+                assert_eq!(
+                    policy.solve_bar, bar,
+                    "{} artifact solve bar differs from preregistration",
+                    policy.short_name
                 );
             }
+            if required_completions(policy.short_name, gate.len()).is_some() {
+                assert_completion_rate(policy.short_name, "gate", &gate);
+                assert_completion_rate(policy.short_name, "held-out", &held_out);
+                assert_reserved_audit(policy, bar);
+            }
             assert!(
-                policy.held_out_return >= policy.solve_bar,
+                policy.held_out_return >= bar,
                 "{} producer held-out return {} below solve bar {}",
                 policy.short_name,
                 policy.held_out_return,
-                policy.solve_bar
+                bar
             );
         }
         assert!(total_bytes <= 64 * 1024, "shipped policies exceed 64 KiB");

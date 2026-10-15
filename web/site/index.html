@@ -32,6 +32,7 @@
     <link data-trunk rel="css" href="assets/style.css" />
     <link data-trunk rel="icon" href="assets/favicon.svg" />
     <link data-trunk rel="copy-file" href="assets/app.js" />
+    <link data-trunk rel="copy-file" href="assets/policy-editor.js" />
     <link data-trunk rel="copy-file" href="assets/build-info.json" />
     <link data-trunk rel="copy-file" href="assets/social-card.png" />
 </head>
@@ -130,6 +131,11 @@
                     <div class="seg" id="lab-policy" role="radiogroup" aria-label="Who acts"></div>
                     <p class="hint" id="lab-policy-hint"></p>
                 </div>
+                <p class="hint policy-notice" id="lab-policy-notice" aria-live="polite"></p>
+                <details class="policy-editor" id="lab-policy-details">
+                    <summary>Adjust policy</summary>
+                    <div id="lab-policy-editor"></div>
+                </details>
                 <div class="field">View
                     <div class="seg" id="lab-view" role="radiogroup" aria-label="View"></div>
                     <p class="hint" id="lab-view-hint"></p>
@@ -225,6 +231,11 @@
                 <div class="field">Who acts
                     <div class="seg" id="map-policy" role="radiogroup" aria-label="Who acts"></div>
                 </div>
+                <p class="hint policy-notice" id="map-policy-notice" aria-live="polite"></p>
+                <details class="policy-editor" id="map-policy-details">
+                    <summary>Adjust policy</summary>
+                    <div id="map-policy-editor"></div>
+                </details>
                 <div class="field">View
                     <div class="seg" id="map-view" role="radiogroup" aria-label="Map view"></div>
                 </div>

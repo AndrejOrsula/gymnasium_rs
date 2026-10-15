@@ -85,17 +85,17 @@ const HERO_HOVER_FIELDS = {
   cliffwalking: ["step_reward", "cliff_reward"], taxi: ["step_reward", "illegal_reward"], gridworld: ["slipperiness", "step_cost"],
 };
 const MAP_UNAVAILABLE = new Set(["frozenlake", "blackjack"]);
-const RL_ENVS = new Set(["cartpole", "acrobot", "pendulum", "pointmass"]);
-const HEURISTIC_ENVS = new Set(["cartpole", "mountaincar", "acrobot", "pendulum", "flappy", "pointmass"]);
+const RL_ENVS = new Set(["cartpole", "acrobot", "pendulum", "pointmass", "lander", "pusher", "taxi"]);
+const HEURISTIC_ENVS = new Set(NATIVE_ENVS);
 // The lab's largest swarm, 16,384 copies, must keep at least this frame rate in software
 // rendering (a smoke bound, not a benchmark).
 const LAB_MAX_FRAME_MS = 500;
 // A shipped RL policy's 16,384-environment frame interval, as a multiple of the Heuristic's on
 // the same page.
 const PRETRAINED_MAX_FRAME_RATIO = 1.25;
-// Capturing the lab at 16,384 copies waits on software-rendered frames of about a second each,
-// several times that on a loaded shared runner; Playwright's 30 s default aborted whole runs.
-const BIG_LAB_CAPTURE_MS = 120000;
+// Large software-rendered labs need this operational timeout for startup and capture work;
+// their frames can take several seconds on a loaded shared runner.
+const BIG_LAB_OPERATIONAL_TIMEOUT_MS = 120000;
 
 const TYPES = {
   ".html": "text/html; charset=utf-8",
@@ -117,6 +117,58 @@ const check = (name, ok, detail = "") => {
   console.log(`${ok ? "PASS" : "FAIL"} ${name}${detail ? ` — ${detail}` : ""}`);
   if (!ok) failures.push(name);
 };
+function mapPolicyResetPassed({ beforeSteps, lanes, value, calls, progress }) {
+  const reset = Array.isArray(calls) ? calls[0] : undefined;
+  return beforeSteps > 0 && Number.isInteger(lanes) && lanes > 0 && Array.isArray(calls) && calls.length === 1 && reset?.ok === true && reset.fresh === true &&
+    reset.value === value && reset.steps === 0 && Array.isArray(reset.episodes) && reset.episodes.length === lanes && reset.episodes.every((count) => count === 0) &&
+    progress?.sameSwarm === true && progress.value === value && progress.steps > reset.steps;
+}
+// Capture reset at callback return; animation-frame polling can miss zero-step state.
+function installMapPolicyApplyObserver() {
+  const editor = window.__map.policyEditor;
+  const original = editor.onApply;
+  const initialSwarm = window.__map.swarm;
+  const observer = { editor, original, initialSwarm, initialSteps: initialSwarm.totalSteps(), calls: [] };
+  const capture = (ok, error = null) => {
+    try {
+      const swarm = window.__map.swarm;
+      observer.calls.push({
+        ok,
+        error: error ? String(error?.stack ?? error) : null,
+        fresh: swarm !== observer.initialSwarm,
+        swarm,
+        value: swarm.heuristicValues()[0],
+        steps: swarm.totalSteps(),
+        episodes: Array.from(swarm.laneEpisodes()),
+      });
+    } catch (captureError) {
+      observer.calls.push({ ok: false, captureError: String(captureError?.stack ?? captureError) });
+    }
+  };
+  observer.wrapper = function (...args) {
+    let result;
+    try {
+      result = Reflect.apply(original, this, args);
+    } catch (error) {
+      capture(false, error);
+      throw error;
+    }
+    capture(true);
+    return result;
+  };
+  window.__mapResetObserver = observer;
+  editor.onApply = observer.wrapper;
+}
+function restoreMapPolicyApplyObserver() {
+  const observer = window.__mapResetObserver;
+  if (observer) observer.editor.onApply = observer.original;
+}
+function mapPolicyProgressObserved() {
+  const observer = window.__mapResetObserver;
+  const reset = observer?.calls[0];
+  const swarm = window.__map.swarm;
+  return reset !== undefined && reset.swarm === swarm && swarm.totalSteps() > reset.steps && swarm.heuristicValues()[0] === reset.value;
+}
 // A check this browser cannot run (no adapter for it): reported, neither passed nor failed.
 const unavailable = (name, reason) => {
   report.unavailable.push({ name, reason });
@@ -553,6 +605,180 @@ try {
     row.flags?.length === 2 && row.flags.every((flag) => flag === 0 || flag === 1) && Number.isFinite(row.episodeStep) && row.episodeStep >= 1 &&
     row.actionWidth === bridgeWidths[row.id] && row.validAction && row.boundsValid && row.scenesValid && row.freed);
   check("all 17 native WASM bridges construct, step Random once, return finite state and scenes, and free", nativeSmokeValid, JSON.stringify(nativeSmoke));
+  const nativeSuccessProbe = await page.evaluate(() => {
+    const swarm = new window.wasmBindings.Swarm("pusher", 1, 812);
+    swarm.step("manual", new Float32Array([0, 0]), 1);
+    return {
+      success: swarm.lastSuccess(0),
+      transition: Array.from(swarm.lastTransition(0)),
+    };
+  });
+  check(
+    "WASM lastSuccess exposes Pusher native info without changing packed lastTransition",
+    typeof nativeSuccessProbe.success === "boolean" && nativeSuccessProbe.transition.length === 6,
+    JSON.stringify(nativeSuccessProbe),
+  );
+  const seed64Check = await page.evaluate(() => {
+    const rejected = ["01", "+1", "-1", "18446744073709551616"].map((seed) => {
+      try {
+        window.wasmBindings.Swarm.withSeed64("taxi", 1, seed);
+        return false;
+      } catch {
+        return true;
+      }
+    });
+    const highBitSeed = "9223372036854775808";
+    let first;
+    let second;
+    let highBitAccepted;
+    try {
+      first = window.wasmBindings.Swarm.withSeed64("taxi", 1, highBitSeed);
+      second = window.wasmBindings.Swarm.withSeed64("taxi", 1, highBitSeed);
+      first.step("random", new Float32Array(0), 1);
+      second.step("random", new Float32Array(0), 1);
+      highBitAccepted = Array.from(first.lastTransition(0)).every(Number.isFinite) &&
+        JSON.stringify(Array.from(first.lastTransition(0))) === JSON.stringify(Array.from(second.lastTransition(0)));
+    } finally { first?.free(); second?.free(); }
+    return { rejected, highBitAccepted };
+  });
+  check(
+    "WASM withSeed64 rejects noncanonical and out-of-range seed strings",
+    seed64Check.rejected.length === 4 && seed64Check.rejected.every(Boolean),
+    JSON.stringify(seed64Check.rejected),
+  );
+  check(
+    "WASM Taxi constructor accepts the exact u64 high-bit seed string deterministically",
+    seed64Check.highBitAccepted,
+    JSON.stringify(seed64Check),
+  );
+  const policySmoke = await page.evaluate(({ ids, obsLengths, discreteActions, actionWidths, trainedIds }) => ids.map((id) => {
+    let swarm;
+    let rl;
+    let clone;
+    let row;
+    try {
+      swarm = new window.wasmBindings.Swarm(id, 1, 617);
+      const heuristicInfo = JSON.parse(swarm.heuristicInfo());
+      const heuristicDefaults = Array.from(swarm.heuristicValues());
+      const heuristicSchema = heuristicInfo.version === 1 && heuristicInfo.env === id &&
+        Array.isArray(heuristicInfo.parameters) && heuristicInfo.parameters.length === heuristicDefaults.length &&
+        heuristicInfo.parameters.length > 0 && heuristicInfo.parameters.every((parameter, index) =>
+          parameter.name && parameter.label && parameter.description && Number.isFinite(parameter.min) && Number.isFinite(parameter.max) &&
+          Number.isFinite(parameter.step) && parameter.step > 0 && Math.fround(parameter.min) <= Math.fround(parameter.max) && Math.fround(parameter.min) <= heuristicDefaults[index] && heuristicDefaults[index] <= Math.fround(parameter.max) &&
+          Number.isFinite(parameter.default) && Math.fround(parameter.default) === heuristicDefaults[index]);
+      const heuristicEdit = heuristicDefaults.slice();
+      const firstParameter = heuristicInfo.parameters[0];
+      heuristicEdit[0] = heuristicEdit[0] < Math.fround(firstParameter.max) ? Math.fround(firstParameter.max) : Math.fround(firstParameter.min);
+      swarm.setHeuristicValues(new Float32Array(heuristicEdit));
+      const heuristicAccepted = Array.from(swarm.heuristicValues()).every((value, i) => value === heuristicEdit[i]);
+      let heuristicRejected = false;
+      try { swarm.setHeuristicValues(new Float32Array([Number.NaN])); } catch { heuristicRejected = true; }
+      let heuristicRangeRejected = false;
+      const badHeuristic = heuristicEdit.slice();
+      badHeuristic[0] = Math.fround(Math.fround(firstParameter.max) + Math.max(Math.fround(firstParameter.step), 1));
+      try { swarm.setHeuristicValues(new Float32Array(badHeuristic)); } catch { heuristicRangeRejected = true; }
+      const heuristicAtomic = heuristicRejected && heuristicRangeRejected && Array.from(swarm.heuristicValues()).every((value, i) => value === heuristicEdit[i]);
+      const integerParameter = heuristicInfo.parameters.find((parameter) => Number.isInteger(parameter.step));
+      let integerRejected = true;
+      if (integerParameter) {
+        const integerIndex = heuristicInfo.parameters.indexOf(integerParameter);
+        const fractional = heuristicDefaults.slice();
+        fractional[integerIndex] = heuristicDefaults[integerIndex] + 0.5;
+        try { swarm.setHeuristicValues(new Float32Array(fractional)); integerRejected = false; } catch { /* expected */ }
+        integerRejected = integerRejected && Array.from(swarm.heuristicValues()).every((value, i) => value === heuristicEdit[i]);
+      }
+      swarm.step("heuristic", new Float32Array(0), 1);
+      const heuristicTransition = Array.from(swarm.lastTransition(0));
+      const heuristicAction = heuristicTransition.slice(4);
+      const bounds = Array.from(swarm.actionBounds());
+      const actionValid = discreteActions[id]
+        ? heuristicAction.length === 1 && Number.isInteger(heuristicAction[0]) && heuristicAction[0] >= 0 && heuristicAction[0] < discreteActions[id]
+        : heuristicAction.length === actionWidths[id] && heuristicAction.every((value, axis) => Number.isFinite(value) && value >= bounds[axis * 2] && value <= bounds[axis * 2 + 1]);
+      const heuristicStepped = swarm.totalSteps() === 1 && heuristicTransition.every(Number.isFinite) && actionValid;
+      swarm.resetHeuristic();
+      const heuristicReset = Array.from(swarm.heuristicValues()).every((value, i) => value === heuristicDefaults[i]);
+
+      const editableInfo = JSON.parse(swarm.editablePolicyInfo());
+      const editableDefaults = Array.from(swarm.editableWeights());
+      const layers = editableInfo.layers;
+      const inputContract = editableInfo.raw_input_dim === obsLengths[id] && editableInfo.feature_input_dim === layers[0]?.input &&
+        (id === "taxi"
+          ? editableInfo.preprocessing === "gymnasium.taxi_one_hot_v1" && editableInfo.feature_input_dim === 500 &&
+            layers.length === 2 && layers[0].input === 500 && layers[0].output === 6 &&
+            layers[1].input === 6 && layers[1].output === 6
+          : id === "flappy"
+            ? (trainedIds.includes(id)
+              ? editableInfo.source === "trained" && editableInfo.preprocessing === "gymnasium.flappy_pixels_v1" &&
+                editableInfo.model.endsWith(":gymnasium.flappy_pixels_v1") && editableInfo.feature_input_dim === 6 && layers[0].input === 6
+              : editableInfo.source === "untrained" && editableInfo.preprocessing === "identity" &&
+                editableInfo.model === "deterministic-tiny8-tanh-v1" && editableInfo.feature_input_dim === 256 && layers[0].input === 256)
+            : editableInfo.preprocessing === "identity" && editableInfo.feature_input_dim === obsLengths[id] && layers[0].input === obsLengths[id]);
+      const editableSchema = editableInfo.version === 1 && editableInfo.env === id && typeof editableInfo.model === "string" && editableInfo.model.length > 0 &&
+        ["trained", "untrained"].includes(editableInfo.source) && editableInfo.parameter_count === editableDefaults.length &&
+        editableDefaults.length > 0 && editableInfo.min === -100 && editableInfo.max === 100 &&
+        Array.isArray(layers) && layers.length > 0 && inputContract &&
+        layers.every((layer, index) => Number.isInteger(layer.input) && Number.isInteger(layer.output) && layer.input > 0 && layer.output > 0 &&
+          layer.label === `layer ${index + 1}` && (index === 0 || layers[index - 1].output === layer.input) &&
+          Number.isInteger(layer.weight_offset) && Number.isInteger(layer.bias_offset) &&
+          layer.weight_offset + layer.input * layer.output <= editableDefaults.length && layer.bias_offset + layer.output <= editableDefaults.length) &&
+        layers.at(-1).output === (discreteActions[id] ?? actionWidths[id]) &&
+        editableDefaults.every((value) => Number.isFinite(value) && value >= editableInfo.min && value <= editableInfo.max) &&
+        (trainedIds.includes(id) ? editableInfo.source === "trained" : editableInfo.source === "untrained");
+      const editableEdit = editableDefaults.slice();
+      const lastLayer = layers.at(-1);
+      const biasIndex = lastLayer.bias_offset;
+      editableEdit[biasIndex] = Math.min(editableInfo.max, editableEdit[biasIndex] + 0.5);
+      if (editableEdit[biasIndex] === editableDefaults[biasIndex]) editableEdit[biasIndex] = Math.max(editableInfo.min, editableEdit[biasIndex] - 0.5);
+      swarm.setEditableWeights(new Float32Array(editableEdit));
+      // The bridge stores f32 values. Compare with the exact JS-visible result of that typed
+      // conversion; editableEdit can retain extra f64 bits after its arithmetic above.
+      const editableExpected = Array.from(new Float32Array(editableEdit));
+      const editableAccepted = Array.from(swarm.editableWeights()).every((value, i) => value === editableExpected[i]);
+      let editableRejected = false;
+      try { swarm.setEditableWeights(new Float32Array([...editableEdit, 0])); } catch { editableRejected = true; }
+      let editableRangeRejected = false;
+      const badEditable = editableEdit.slice();
+      badEditable[0] = editableInfo.max + 1;
+      try { swarm.setEditableWeights(new Float32Array(badEditable)); } catch { editableRangeRejected = true; }
+      const editableAtomic = editableRejected && editableRangeRejected && Array.from(swarm.editableWeights()).every((value, i) => value === editableExpected[i]);
+      const editableBefore = swarm.totalSteps();
+      swarm.step("editable", new Float32Array(0), 1);
+      const editableTransition = Array.from(swarm.lastTransition(0));
+      const editableAction = editableTransition.slice(4);
+      const editableActionValid = discreteActions[id]
+        ? editableAction.length === 1 && Number.isInteger(editableAction[0]) && editableAction[0] >= 0 && editableAction[0] < discreteActions[id]
+        : editableAction.length === actionWidths[id] && editableAction.every((value, axis) => Number.isFinite(value) && value >= bounds[axis * 2] && value <= bounds[axis * 2 + 1]);
+      const editableStepped = swarm.totalSteps() === editableBefore + 1 && editableTransition.every(Number.isFinite) && editableActionValid;
+      swarm.resetEditablePolicy();
+      const editableReset = Array.from(swarm.editableWeights()).every((value, i) => value === editableDefaults[i]);
+
+      let rlParity = true;
+      if (trainedIds.includes(id)) {
+        rl = new window.wasmBindings.Swarm(id, 1, 617);
+        clone = new window.wasmBindings.Swarm(id, 1, 617);
+        rl.step("rl", new Float32Array(0), 1);
+        clone.step("editable", new Float32Array(0), 1);
+        const rlAction = Array.from(rl.lastTransition(0)).slice(4);
+        const cloneAction = Array.from(clone.lastTransition(0)).slice(4);
+        rlParity = rlAction.length === cloneAction.length && rlAction.every((value, i) => Math.abs(value - cloneAction[i]) <= 1e-6);
+      }
+      row = { id, heuristicSchema, heuristicAccepted, heuristicAtomic, integerRejected, heuristicStepped, heuristicReset,
+        editableSchema, editableAccepted, editableAtomic, editableStepped, editableReset, rlParity,
+        heuristicCount: heuristicDefaults.length, editableCount: editableDefaults.length, source: editableInfo.source };
+    } catch (error) {
+      row = { id, error: String(error) };
+    } finally {
+      swarm?.free();
+      rl?.free();
+      clone?.free();
+    }
+    return row;
+  }), { ids: NATIVE_ENVS, obsLengths: OBS_LENGTHS, discreteActions: DISCRETE_ACTIONS, actionWidths: bridgeWidths,
+    trainedIds: Object.keys(await page.evaluate(() => window.__lab.pretrainedPolicies() ?? {})) });
+  const policySmokeValid = policySmoke.length === NATIVE_ENVS.length && policySmoke.every((row) =>
+    row.heuristicSchema && row.heuristicAccepted && row.heuristicAtomic && row.integerRejected && row.heuristicStepped && row.heuristicReset &&
+    row.editableSchema && row.editableAccepted && row.editableAtomic && row.editableStepped && row.editableReset && row.rlParity);
+  check("all 17 WASM heuristics and editable networks validate defaults, atomic edits, reset, and real bounded actions; shipped clones match RL", policySmokeValid, JSON.stringify(policySmoke));
   const envs = Number((await page.textContent("#stat-envs")).replace(/,/g, ""));
   check("hero wall hosts live environments", envs >= 12, `${envs} cells`);
   const steps1 = await page.textContent("#stat-steps");
@@ -565,6 +791,139 @@ try {
   check("build info is shown", /Built from|Local build/.test(info), info.trim());
   const pretrainedPolicies = await page.evaluate(() => window.__lab.pretrainedPolicies());
   const pretrainedEntries = Object.entries(pretrainedPolicies ?? {});
+  const taxiPolicy = pretrainedPolicies?.taxi ?? null;
+  const taxiPreprocessing = taxiPolicy?.preprocessing;
+  const taxiLayers = taxiPolicy?.layers;
+  const taxiArtifactContract = Boolean(taxiPolicy) && (
+    taxiPolicy.schema === "oniro.policy/2-draft" && taxiPolicy.env_id === "rs/toy_text/taxi" &&
+    taxiPolicy.family === "q_learning" && taxiPreprocessing?.id === "gymnasium.taxi_one_hot_v1" &&
+    taxiPreprocessing.raw_input === 4 && taxiPreprocessing.model_input === 500 &&
+    Array.isArray(taxiLayers) && taxiLayers.length === 2 &&
+    taxiLayers[0]?.activation === "none" && taxiLayers[1]?.activation === "none" &&
+    taxiPolicy.cost?.parameters === 3048 && taxiPolicy.cost?.bytes === 12192
+  );
+  const taxiAvailabilityMatchesExpected = Boolean(taxiPolicy) === RL_ENVS.has("taxi");
+  check(
+    "Taxi RL availability matches the qualified expected set; any installed artifact must use v2 preprocessing",
+    taxiAvailabilityMatchesExpected && (!taxiPolicy || taxiArtifactContract),
+    JSON.stringify({ expected: RL_ENVS.has("taxi"), installed: Boolean(taxiPolicy), contract: taxiArtifactContract,
+      schema: taxiPolicy?.schema, env_id: taxiPolicy?.env_id, family: taxiPolicy?.family, preprocessing: taxiPreprocessing,
+      layers: taxiLayers, cost: taxiPolicy?.cost,
+      pending: !taxiPolicy && !RL_ENVS.has("taxi") ? "copy qualified q_learning actor into web/site/policies/ before adding Taxi to RL_ENVS" : null }),
+  );
+  const taxiTerminalProbe = await page.evaluate(() => {
+    const swarm = window.wasmBindings.Swarm.withSeed64("taxi", 1, "2030101504");
+    try {
+      let transition = [];
+      let postResetObservation = [];
+      let steps = 0;
+      while (steps < 200) {
+        swarm.step("heuristic", new Float32Array(0), 1);
+        steps += 1;
+        transition = Array.from(swarm.lastTransition(0));
+        postResetObservation = Array.from(swarm.observation(0));
+        if (transition[1] === 1 || transition[2] === 1) break;
+      }
+      const delivered = transition[1] === 1 && transition[2] === 0 && transition[0] === 20 &&
+        transition[4] === 5 && transition[3] <= 200;
+      // A successful terminal observation has passenger === destination. Same-step autoreset
+      // replaces it with a fresh state, so this naive predicate cannot identify that delivery.
+      const naiveObservationSuccess = postResetObservation[2] === postResetObservation[3];
+      return {
+        delivered,
+        steps,
+        transition,
+        postResetObservation,
+        autoreset: Array.from(swarm.freshLanes(1))[0] === 1,
+        naiveObservationSuccess,
+      };
+    } finally {
+      swarm.free();
+    }
+  });
+  check(
+    "Taxi delivery uses the terminal transition across same-step autoreset",
+    taxiTerminalProbe.delivered && taxiTerminalProbe.autoreset && taxiTerminalProbe.steps <= 200 &&
+      taxiTerminalProbe.postResetObservation.length === 4 && taxiTerminalProbe.postResetObservation.every(Number.isFinite) &&
+      !taxiTerminalProbe.naiveObservationSuccess,
+    JSON.stringify(taxiTerminalProbe),
+  );
+  const newTaskRules = {
+    taxi: { mean: 0, completion: 0.95 },
+    lander: { mean: 90, completion: 0.95 },
+    pusher: { mean: -469.3, completion: 0.90 },
+    flappy: { mean: 450, completion: 0.90 },
+  };
+  const newTaskPolicyEntries = pretrainedEntries.filter(([env]) => env in newTaskRules);
+  const newTaskQualification = await page.evaluate(async ({ policies, rules }) => {
+    const episode = async (env, seed) => {
+      const swarm = window.wasmBindings.Swarm.withSeed64(env, 1, seed);
+      try {
+        let totalReturn = 0;
+        const horizon = env === "taxi" ? 200 : 10000;
+        for (let step = 1; step <= horizon; step += 1) {
+          await swarm.step("rl", new Float32Array(0), 1);
+          const transition = Array.from(swarm.lastTransition(0));
+          totalReturn += transition[0];
+          if (transition[1] === 1 || transition[2] === 1) {
+            const success = env === "taxi"
+              ? transition[1] === 1 && transition[2] === 0 && transition[0] === 20 &&
+                transition[4] === 5 && transition[3] <= horizon
+              : env === "flappy"
+                ? transition[2] === 1 && transition[3] === 500
+                : swarm.lastSuccess(0) === true;
+            return { seed, totalReturn, success, steps: transition[3] };
+          }
+        }
+        throw new Error(`${env} seed ${seed} did not finish within its ${horizon}-step episode horizon`);
+      } finally {
+        swarm.free();
+      }
+    };
+    const output = {};
+    for (const [env, manifest] of policies) {
+      const rule = rules[env];
+      if (!window.wasmBindings?.Swarm?.withSeed64) {
+        throw new Error("WASM Swarm.withSeed64 is unavailable");
+      }
+      const gate = [];
+      for (let seed = 0; seed < 10; seed += 1) gate.push(await episode(env, String(seed)));
+      const heldSeeds = manifest.evaluation_seed_strings;
+      if (!Array.isArray(heldSeeds) || heldSeeds.length !== 5 || heldSeeds.some((seed) => typeof seed !== "string" || !/^(0|[1-9][0-9]*)$/.test(seed)) || new Set(heldSeeds).size !== 5) {
+        throw new Error(`${env} must declare five held-out seeds`);
+      }
+      if (heldSeeds.some((seed) => {
+        const exact = BigInt(seed);
+        return exact <= 9n || exact >= 1000n && exact < 1200n;
+      })) {
+        throw new Error(`${env} held-out seeds overlap the gate or reserved audit`);
+      }
+      const heldOut = [];
+      for (const seed of heldSeeds) heldOut.push(await episode(env, seed));
+      const assess = (rows) => ({
+        mean: rows.reduce((sum, row) => sum + row.totalReturn, 0) / rows.length,
+        completed: rows.filter((row) => row.success).length,
+        required: Math.ceil(rule.completion * rows.length),
+      });
+      output[env] = {
+        gate: assess(gate),
+        heldOut: assess(heldOut),
+        bar: rule.mean,
+        declaredBar: manifest.provenance.solve_bar,
+        producerHeldOutReturn: manifest.provenance.held_out_return,
+      };
+    }
+    return output;
+  }, { policies: newTaskPolicyEntries, rules: newTaskRules });
+  for (const [env, result] of Object.entries(newTaskQualification)) {
+    const passes = [result.gate, result.heldOut].every((set) =>
+      set.mean >= result.bar && set.completed >= set.required);
+    check(
+      `${env} shipped policy meets native completion and mean bars on gate and held-out seeds`,
+      passes && result.declaredBar === result.bar && result.producerHeldOutReturn >= result.bar,
+      JSON.stringify(result),
+    );
+  }
   const pretrainedCosts = pretrainedEntries.map(([env, record]) => ({ env, bytes: Number(record?.cost?.bytes) }));
   const pretrainedTotalBytes = pretrainedCosts.reduce((sum, item) => sum + item.bytes, 0);
   // Budgets bind only shipped policies; with none shipped they are reported as not applicable.
@@ -580,8 +939,7 @@ try {
     `${pretrainedTotalBytes} bytes across ${pretrainedCosts.length} policies`,
   );
   const labEnv = await page.evaluate(() => window.__lab.env);
-  // Who acts by default: the environment's shipped RL policy, else an implemented heuristic,
-  // else random actions; only six catalog environments currently have heuristics.
+  // Who acts by default: the environment's shipped RL policy, else an implemented heuristic.
   const shippedFor = (env) => env in (pretrainedPolicies ?? {});
   const labWho = await page.evaluate(() => ({
     policy: window.__lab.policy,
@@ -590,7 +948,7 @@ try {
   const labExpected = shippedFor(labEnv) ? "rl" : "heuristic";
   check(
     "the lab opens on its environment's RL policy, else its heuristic, and offers them in that order",
-    labWho.policy === labExpected && labWho.offered.join() === `${shippedFor(labEnv) ? "rl," : ""}heuristic,random,manual`,
+    labWho.policy === labExpected && labWho.offered.join() === `${shippedFor(labEnv) ? "rl," : ""}heuristic,editable,random,manual`,
     JSON.stringify({ labEnv, ...labWho }),
   );
   const pretrainedOption = await page.locator('#lab-policy button[data-value="rl"]').count();
@@ -599,6 +957,42 @@ try {
     pretrainedOption === (labEnv in (pretrainedPolicies ?? {}) ? 1 : 0),
     `${labEnv}: ${pretrainedEntries.length} policies shipped; ${pretrainedOption} option(s)`,
   );
+  // This availability probe switches through lander, which clamps each page's lane/cell count.
+  // Keep it on an isolated page so the startup-default assertion below measures a fresh lab.
+  const availabilityPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const availabilityLog = watch(availabilityPage, "featured-policy-availability");
+  await availabilityPage.goto(origin + BASE, { waitUntil: "load" });
+  await availabilityPage.waitForFunction(() => window.__demoReady && window.__lab?.swarm && window.__map?.swarm, null, { timeout: 30000 });
+  const featuredPolicyAvailability = await availabilityPage.evaluate(({ featured, shipped }) => {
+    const priorLab = document.querySelector("#lab-env").value;
+    const priorMap = document.querySelector("#map-env").value;
+    const available = (selector, env) => {
+      document.querySelector(selector).value = env;
+      document.querySelector(selector).dispatchEvent(new Event("change", { bubbles: true }));
+      const group = selector === "#lab-env" ? "#lab-policy" : "#map-policy";
+      return Object.fromEntries(["rl", "heuristic", "editable"].map((policy) =>
+        [policy, document.querySelectorAll(`${group} [data-value="${policy}"]`).length]));
+    };
+    const result = Object.fromEntries(featured.map((env) => [env, {
+      lab: available("#lab-env", env),
+      map: available("#map-env", env),
+      shipped: shipped.includes(env),
+    }]));
+    for (const [selector, value] of [["#lab-env", priorLab], ["#map-env", priorMap]]) {
+      document.querySelector(selector).value = value;
+      document.querySelector(selector).dispatchEvent(new Event("change", { bubbles: true }));
+    }
+    return result;
+  }, { featured: EXPECTED_ENVS, shipped: Object.keys(pretrainedPolicies ?? {}) });
+  const featuredPolicyAvailabilityValid = EXPECTED_ENVS.every((env) => {
+    const actual = featuredPolicyAvailability[env];
+    const rl = Number(actual?.shipped);
+    return actual && [actual.lab, actual.map].every((choices) =>
+      choices.rl === rl && choices.heuristic === 1 && choices.editable === 1);
+  });
+  check("all nine featured environments offer heuristic and editable policies, with RL only where shipped", featuredPolicyAvailabilityValid, JSON.stringify(featuredPolicyAvailability));
+  check("featured policy availability probe has no browser errors", faults(availabilityLog).length === 0, faults(availabilityLog).join(" | "));
+  await availabilityPage.close();
   // web/build_site.sh publishes the build date only with SHOW_BUILD_DATE=1.
   const built = (await (await page.request.get(origin + BASE + "build-info.json")).json()).built;
   check(
@@ -868,6 +1262,711 @@ try {
   // share link rebuilds the lab through its public UI state path.
   await page.click("#lab-pause");
   await page.waitForFunction(() => / · paused$/.test(document.getElementById("lab-rate").textContent), null, { timeout: 10000 });
+  for (const env of EXPECTED_ENVS) {
+    await page.selectOption("#lab-env", env);
+    await setLanes(page, 1);
+    await page.click('#lab-policy button[data-value="heuristic"]');
+    await page.locator("#lab-policy-details").evaluate((details) => { details.open = true; });
+    await page.waitForFunction((id) => window.__lab.env === id && window.__lab.swarm?.heuristicValues().length > 0, env, { timeout: 10000 });
+    const edit = await page.evaluate(() => {
+      const info = JSON.parse(window.__lab.swarm.heuristicInfo());
+      const values = Array.from(window.__lab.swarm.heuristicValues());
+      return { info, values, next: Math.fround(values[0] < Math.fround(info.parameters[0].max) ? info.parameters[0].max : info.parameters[0].min) };
+    });
+    const input = page.locator(`#lab-policy-editor [data-policy-parameter="${edit.info.parameters[0].name}"] .policy-editor__number`);
+    await input.fill(String(edit.next));
+    await page.locator("#lab-policy-editor .policy-editor__apply").click();
+    await page.waitForFunction((value) => window.__lab.swarm.heuristicValues()[0] === value, edit.next, { timeout: 5000 });
+    const edited = await page.evaluate(() => Array.from(window.__lab.swarm.heuristicValues()));
+    await page.selectOption("#lab-env", EXPECTED_ENVS[(EXPECTED_ENVS.indexOf(env) + 1) % EXPECTED_ENVS.length]);
+    await page.selectOption("#lab-env", env);
+    await page.click('#lab-policy button[data-value="heuristic"]');
+    await page.waitForFunction((value) => window.__lab.swarm.heuristicValues()[0] === value, edit.next, { timeout: 10000 });
+    const restored = await page.evaluate(() => Array.from(window.__lab.swarm.heuristicValues()));
+    await page.locator("#lab-policy-editor .policy-editor__restore").click();
+    await page.waitForFunction((defaults) => window.__lab.swarm.heuristicValues().every((value, i) => value === defaults[i]), edit.values, { timeout: 5000 });
+    check(
+      `Lab heuristic settings edit, persist, and restore defaults for ${env}`,
+      edited[0] === edit.next && edited.length === edit.values.length && restored.length === edited.length && restored[0] === edit.next &&
+        await page.evaluate(() => JSON.parse(window.__lab.swarm.heuristicInfo()).parameters.every((parameter, i) => window.__lab.swarm.heuristicValues()[i] === Math.fround(parameter.default))),
+      JSON.stringify({ env, defaults: edit.values.length, edited: edited[0], restored: restored[0] }),
+    );
+  }
+  await page.selectOption("#lab-env", "pendulum");
+  await page.click('#lab-policy button[data-value="heuristic"]');
+  await page.locator("#lab-policy-details").evaluate((details) => { details.open = true; });
+  const pendulumCapture = await page.evaluate(() => JSON.parse(window.__lab.swarm.heuristicInfo()).parameters.find((parameter) => parameter.name === "capture_cosine"));
+  const pendulumMaxInput = page.locator('#lab-policy-editor [data-policy-parameter="capture_cosine"] .policy-editor__number');
+  await pendulumMaxInput.fill("0.99");
+  await page.locator("#lab-policy-editor .policy-editor__apply").click();
+  await page.waitForFunction(() => window.__lab.swarm.heuristicValues()[0] === Math.fround(0.99), null, { timeout: 5000 });
+  const pendulumMaxDownloadReady = page.waitForEvent("download");
+  await page.locator("#lab-policy-editor .policy-editor__export").click();
+  const pendulumMaxDownload = await pendulumMaxDownloadReady;
+  const pendulumMaxPath = await pendulumMaxDownload.path();
+  const pendulumMaxJson = await readFile(pendulumMaxPath);
+  const pendulumMaxExport = JSON.parse(pendulumMaxJson.toString("utf8"));
+  await page.locator("#lab-policy-editor .policy-editor__restore").click();
+  await page.locator("#lab-policy-editor .policy-editor__file").setInputFiles({ name: "pendulum-max.json", mimeType: "application/json", buffer: pendulumMaxJson });
+  await page.waitForFunction(() => /Import validated/.test(document.querySelector("#lab-policy-notice").textContent), null, { timeout: 5000 });
+  await page.locator("#lab-policy-editor .policy-editor__apply").click();
+  await page.waitForFunction(() => window.__lab.swarm.heuristicValues()[0] === Math.fround(0.99), null, { timeout: 5000 });
+  await page.selectOption("#lab-env", "cartpole");
+  await page.selectOption("#lab-env", "pendulum");
+  await page.waitForFunction(() => window.__lab.env === "pendulum" && window.__lab.swarm.heuristicValues()[0] === Math.fround(0.99), null, { timeout: 10000 });
+  const pendulumRestoredValue = await page.evaluate(() => ({ env: window.__lab.env, value: window.__lab.swarm.heuristicValues()[0] }));
+  check("Pendulum accepts exact 0.99 at the advertised maximum through apply, export, import, and rebuild", Math.fround(pendulumCapture.max) === Math.fround(0.99) && pendulumMaxExport.heuristic[0] === Math.fround(0.99) && pendulumRestoredValue.env === "pendulum" && pendulumRestoredValue.value === Math.fround(0.99), JSON.stringify({ schemaMax: pendulumCapture.max, exported: pendulumMaxExport.heuristic[0], ...pendulumRestoredValue }));
+  await page.locator("#lab-policy-details").evaluate((details) => { details.open = false; });
+  const policyPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const policyLog = watch(policyPage, "policy-editor");
+  await policyPage.goto(origin + BASE + "#lab?env=cartpole&lanes=1&policy=heuristic", { waitUntil: "load" });
+  await policyPage.waitForFunction(() => window.__demoReady && window.__lab.env === "cartpole" && window.__lab.swarm, null, { timeout: 30000 });
+  if (!(await policyPage.evaluate(() => window.__lab.held))) await policyPage.click("#lab-pause");
+  await policyPage.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+  await policyPage.locator("#lab-policy-details").evaluate((details) => { details.open = true; });
+  const policyStart = await policyPage.evaluate(() => ({
+    heuristic: Array.from(window.__lab.swarm.heuristicValues()),
+    info: JSON.parse(window.__lab.swarm.heuristicInfo()),
+    network: Array.from(window.__lab.swarm.editableWeights()),
+    networkInfo: JSON.parse(window.__lab.swarm.editablePolicyInfo()),
+  }));
+  const policyField = policyPage.locator(`#lab-policy-editor [data-policy-parameter="${policyStart.info.parameters[0].name}"] .policy-editor__number`);
+  const policyChanged = Math.fround(policyStart.heuristic[0] < Math.fround(policyStart.info.parameters[0].max) ? policyStart.info.parameters[0].max : policyStart.info.parameters[0].min);
+  await policyField.fill(String(policyChanged));
+  await policyPage.locator("#lab-policy-editor .policy-editor__apply").click();
+  await policyPage.waitForFunction((value) => window.__lab.swarm.heuristicValues()[0] === value, policyChanged, { timeout: 5000 });
+  const invalidHeuristicCases = [];
+  for (const invalidValue of [String(Math.fround(policyStart.info.parameters[0].max) + 1), ""]) {
+    await policyField.fill(invalidValue);
+    const invalidState = await policyPage.evaluate(() => ({
+      valid: document.querySelector("#lab-policy-editor .policy-editor__number").validity.valid,
+      applyDisabled: document.querySelector("#lab-policy-editor .policy-editor__apply").disabled,
+      exportDisabled: document.querySelector("#lab-policy-editor .policy-editor__export").disabled,
+      heuristic: Array.from(window.__lab.swarm.heuristicValues()),
+      weights: Array.from(window.__lab.swarm.editableWeights()),
+    }));
+    await policyPage.evaluate(() => {
+      window.__lab.policyEditor.applyDraft();
+      window.__lab.policyEditor.exportJson();
+    });
+    invalidHeuristicCases.push(await policyPage.evaluate((before) => ({
+      valid: document.querySelector("#lab-policy-editor .policy-editor__number").validity.valid,
+      applyDisabled: document.querySelector("#lab-policy-editor .policy-editor__apply").disabled,
+      exportDisabled: document.querySelector("#lab-policy-editor .policy-editor__export").disabled,
+      unchanged: JSON.stringify(Array.from(window.__lab.swarm.heuristicValues())) === JSON.stringify(before.heuristic) &&
+        JSON.stringify(Array.from(window.__lab.swarm.editableWeights())) === JSON.stringify(before.weights),
+      notice: document.querySelector("#lab-policy-notice").textContent,
+    }), invalidState));
+  }
+  await policyPage.locator("#lab-policy-editor .policy-editor__restore").click();
+  const restoredFromInvalid = await policyPage.evaluate(() => ({
+    valid: document.querySelector("#lab-policy-editor .policy-editor__number").validity.valid,
+    applyDisabled: document.querySelector("#lab-policy-editor .policy-editor__apply").disabled,
+    values: Array.from(window.__lab.swarm.heuristicValues()),
+    defaults: JSON.parse(window.__lab.swarm.heuristicInfo()).parameters.map((parameter) => Math.fround(parameter.default)),
+  }));
+  check("Restore defaults recovers an invalid heuristic field and applies the complete default vector", restoredFromInvalid.valid && restoredFromInvalid.applyDisabled &&
+    JSON.stringify(restoredFromInvalid.values) === JSON.stringify(restoredFromInvalid.defaults), JSON.stringify(restoredFromInvalid));
+  await policyField.fill(String(policyChanged));
+  await policyPage.locator("#lab-policy-editor .policy-editor__apply").click();
+  await policyPage.waitForFunction((value) => window.__lab.swarm.heuristicValues()[0] === value, policyChanged, { timeout: 5000 });
+  check("invalid visible heuristic fields disable Apply and Export and direct calls preserve both WASM vectors", invalidHeuristicCases.length === 2 && invalidHeuristicCases.every((result) => !result.valid && result.applyDisabled && result.exportDisabled && result.unchanged && /Correct the invalid value/.test(result.notice)), JSON.stringify(invalidHeuristicCases));
+  const policyLink = await policyPage.evaluate(() => {
+    const values = Object.entries(window.__lab.state()).map(([key, value]) => [key, String(value)]);
+    return `#lab?${new URLSearchParams(values)}`;
+  });
+  const policyLinkPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const policyLinkLog = watch(policyLinkPage, "policy-editor-link");
+  await policyLinkPage.goto(origin + BASE + policyLink, { waitUntil: "load" });
+  await policyLinkPage.waitForFunction((value) => window.__demoReady && window.__lab.env === "cartpole" && window.__lab.swarm?.heuristicValues()[0] === value, policyChanged, { timeout: 30000 });
+  check("a custom policy link round-trips the applied settings", await policyLinkPage.evaluate((value) =>
+    window.__lab.policy === "heuristic" && window.__lab.swarm.heuristicValues()[0] === value && window.__lab.state().pc?.startsWith("pc1."), policyChanged),
+  JSON.stringify({ hash: policyLink, value: policyChanged }));
+  await policyLinkPage.close();
+
+  const validPolicyJson = {
+    version: 1,
+    env: "cartpole",
+    heuristic: [policyChanged, ...policyStart.heuristic.slice(1)],
+    network: { model: policyStart.networkInfo.model, weights: policyStart.network },
+  };
+  const validJsonText = JSON.stringify(validPolicyJson);
+  const downloadReady = policyPage.waitForEvent("download");
+  await policyPage.locator("#lab-policy-editor .policy-editor__export").click();
+  const download = await downloadReady;
+  const exportedPath = await download.path();
+  const exported = JSON.parse(await readFile(exportedPath, "utf8"));
+  const exportRoundTrip = exported.version === 1 && exported.env === "cartpole" && exported.network.model === policyStart.networkInfo.model &&
+    JSON.stringify(exported.heuristic) === JSON.stringify(validPolicyJson.heuristic) && JSON.stringify(exported.network.weights) === JSON.stringify(validPolicyJson.network.weights);
+  const importInput = policyPage.locator("#lab-policy-editor .policy-editor__file");
+  await policyPage.locator("#lab-policy-editor .policy-editor__restore").click();
+  await importInput.setInputFiles({ name: "valid-policy.json", mimeType: "application/json", buffer: Buffer.from(validJsonText) });
+  await policyPage.waitForFunction(() => /Import validated/.test(document.querySelector("#lab-policy-notice").textContent), null, { timeout: 5000 });
+  await policyPage.locator("#lab-policy-editor .policy-editor__apply").click();
+  await policyPage.waitForFunction((value) => window.__lab.swarm.heuristicValues()[0] === value, policyChanged, { timeout: 5000 });
+  const importedVector = await policyPage.evaluate(() => Array.from(window.__lab.swarm.heuristicValues()));
+  check("policy JSON export and import preserve the full applied configuration", exportRoundTrip && importedVector[0] === policyChanged && importedVector.length === validPolicyJson.heuristic.length, JSON.stringify({ exportRoundTrip, imported: importedVector }));
+
+  const beforeRejectedImport = await policyPage.evaluate(() => ({
+    state: window.__lab.state().pc,
+    heuristic: Array.from(window.__lab.swarm.heuristicValues()),
+    weights: Array.from(window.__lab.swarm.editableWeights()),
+  }));
+  const rejectedFiles = [
+    ["malformed-policy.json", "{bad json"],
+    ["oversized-policy.json", " ".repeat(65537)],
+    ["wrong-model-policy.json", JSON.stringify({ ...validPolicyJson, network: { ...validPolicyJson.network, model: "wrong-model" } })],
+    ["invalid-vector-policy.json", JSON.stringify({ ...validPolicyJson, heuristic: [Number.NaN] })],
+  ];
+  const rejectedImports = [];
+  for (const [name, content] of rejectedFiles) {
+    const previousNotice = await policyPage.textContent("#lab-policy-notice");
+    await importInput.setInputFiles({ name, mimeType: "application/json", buffer: Buffer.from(content) });
+    await policyPage.waitForFunction((previous) => {
+      const notice = document.querySelector("#lab-policy-notice").textContent;
+      return notice !== previous && /Import rejected/.test(notice);
+    }, previousNotice, { timeout: 5000 });
+    rejectedImports.push(await policyPage.evaluate((state) => ({
+      unchanged: window.__lab.state().pc === state.state &&
+        JSON.stringify(Array.from(window.__lab.swarm.heuristicValues())) === JSON.stringify(state.heuristic) &&
+        JSON.stringify(Array.from(window.__lab.swarm.editableWeights())) === JSON.stringify(state.weights),
+      notice: document.querySelector("#lab-policy-notice").textContent,
+    }), beforeRejectedImport));
+  }
+  check("malformed, oversized, wrong-model, and invalid policy imports preserve applied settings", rejectedImports.length === rejectedFiles.length && rejectedImports.every(({ unchanged, notice }) => unchanged && /Import rejected/.test(notice)), JSON.stringify(rejectedImports));
+  const preservedHeuristic = await policyPage.evaluate(() => Array.from(window.__lab.swarm.heuristicValues()));
+  await policyPage.click('#lab-policy button[data-value="rl"]');
+  await policyPage.locator("#lab-policy-editor .policy-editor__network").click();
+  await policyPage.waitForFunction(() => window.__lab.policy === "editable", null, { timeout: 5000 });
+  const rlToEditable = await policyPage.evaluate((values) => ({
+    policy: window.__lab.policy,
+    heuristic: Array.from(window.__lab.swarm.heuristicValues()),
+    source: JSON.parse(window.__lab.swarm.editablePolicyInfo()).source,
+    preserved: JSON.stringify(Array.from(window.__lab.swarm.heuristicValues())) === JSON.stringify(values),
+  }), preservedHeuristic);
+  check("Edit network changes RL into its editable clone and preserves the custom heuristic", rlToEditable.policy === "editable" && rlToEditable.source === "trained" && rlToEditable.preserved, JSON.stringify(rlToEditable));
+  const invalidNetworkField = policyPage.locator("#lab-policy-editor .policy-editor__number").first();
+  const invalidNetworkOriginal = Number(await invalidNetworkField.inputValue());
+  const invalidNetworkMax = Number(await invalidNetworkField.getAttribute("max"));
+  await invalidNetworkField.fill(String(invalidNetworkOriginal + 0.5));
+  await invalidNetworkField.fill(String(invalidNetworkMax + 1));
+  const invalidNetworkBefore = await policyPage.evaluate(() => ({
+    valid: document.querySelector("#lab-policy-editor .policy-editor__number").validity.valid,
+    applyDisabled: document.querySelector("#lab-policy-editor .policy-editor__apply").disabled,
+    exportDisabled: document.querySelector("#lab-policy-editor .policy-editor__export").disabled,
+    weights: Array.from(window.__lab.swarm.editableWeights()),
+  }));
+  await policyPage.evaluate(() => {
+    window.__lab.policyEditor.applyDraft();
+    window.__lab.policyEditor.exportJson();
+  });
+  const invalidNetworkAfter = await policyPage.evaluate((before) => ({
+    unchanged: JSON.stringify(Array.from(window.__lab.swarm.editableWeights())) === JSON.stringify(before.weights),
+    notice: document.querySelector("#lab-policy-notice").textContent,
+  }), invalidNetworkBefore);
+  check("invalid visible network fields reject Apply and Export without changing the WASM vector", !invalidNetworkBefore.valid && invalidNetworkBefore.applyDisabled && invalidNetworkBefore.exportDisabled && invalidNetworkAfter.unchanged && /Correct the invalid value/.test(invalidNetworkAfter.notice), JSON.stringify({ ...invalidNetworkBefore, ...invalidNetworkAfter }));
+  await policyPage.locator("#lab-policy-editor .policy-editor__restore").click();
+  await policyPage.waitForFunction((defaults) => window.__lab.swarm.editableWeights().every((value, i) => value === defaults[i]), policyStart.network, { timeout: 5000 });
+
+  // Import stages both vectors, but Apply commits only the currently active policy's vector.
+  // Exercise the network path against the real WASM swarm, then verify cache and URL restore.
+  const networkJsonStart = await policyPage.evaluate(() => ({
+    heuristic: Array.from(window.__lab.swarm.heuristicValues()),
+    weights: Array.from(window.__lab.swarm.editableWeights()),
+    info: JSON.parse(window.__lab.swarm.editablePolicyInfo()),
+  }));
+  const networkJsonWeights = networkJsonStart.weights.slice();
+  const networkJsonIndex = networkJsonStart.info.layers.at(-1).bias_offset;
+  networkJsonWeights[networkJsonIndex] = Math.fround(networkJsonWeights[networkJsonIndex] < 98 ? networkJsonWeights[networkJsonIndex] + 2 : networkJsonWeights[networkJsonIndex] - 2);
+  const networkJsonExpected = Array.from(new Float32Array(networkJsonWeights));
+  const networkJsonPayload = {
+    version: 1,
+    env: "cartpole",
+    heuristic: networkJsonStart.heuristic,
+    network: { model: networkJsonStart.info.model, weights: networkJsonWeights },
+  };
+  await importInput.setInputFiles({ name: "edited-network.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(networkJsonPayload)) });
+  await policyPage.waitForFunction(() => /Import validated/.test(document.querySelector("#lab-policy-notice").textContent), null, { timeout: 5000 });
+  await policyPage.locator("#lab-policy-editor .policy-editor__apply").click();
+  await policyPage.waitForFunction((expected) => window.__lab.swarm.editableWeights().every((value, i) => value === expected[i]), networkJsonExpected, { timeout: 5000 });
+  const networkJsonApplied = await policyPage.evaluate((expected) => ({
+    policy: window.__lab.policy,
+    exact: Array.from(window.__lab.swarm.editableWeights()).every((value, i) => value === expected[i]),
+    heuristic: Array.from(window.__lab.swarm.heuristicValues()),
+  }), networkJsonExpected);
+  const networkExportReady = policyPage.waitForEvent("download");
+  await policyPage.locator("#lab-policy-editor .policy-editor__export").click();
+  const networkExport = await networkExportReady;
+  const networkExportPath = await networkExport.path();
+  const networkExportJson = JSON.parse(await readFile(networkExportPath, "utf8"));
+  const networkExportExact = networkExportJson.network.model === networkJsonStart.info.model &&
+    JSON.stringify(networkExportJson.network.weights) === JSON.stringify(networkJsonExpected);
+  await policyPage.selectOption("#lab-env", "pendulum");
+  await policyPage.selectOption("#lab-env", "cartpole");
+  await policyPage.waitForFunction((expected) => window.__lab.env === "cartpole" && window.__lab.policy === "editable" &&
+    window.__lab.swarm.editableWeights().length === expected.length && window.__lab.swarm.editableWeights().every((value, i) => value === expected[i]), networkJsonExpected, { timeout: 10000 });
+  const editedNetworkLink = await policyPage.evaluate(() => {
+    const values = Object.entries(window.__lab.state()).map(([key, value]) => [key, String(value)]);
+    return `#lab?${new URLSearchParams(values)}`;
+  });
+  const editedNetworkLinkPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+  const editedNetworkLinkLog = watch(editedNetworkLinkPage, "edited-network-link");
+  await editedNetworkLinkPage.goto(origin + BASE + editedNetworkLink, { waitUntil: "load" });
+  await editedNetworkLinkPage.waitForFunction((expected) => window.__demoReady && window.__lab.env === "cartpole" &&
+    window.__lab.policy === "editable" && window.__lab.swarm?.editableWeights().length === expected.length &&
+    window.__lab.swarm.editableWeights().every((value, i) => value === expected[i]), networkJsonExpected, { timeout: 30000 });
+  const editedNetworkLinkState = await editedNetworkLinkPage.evaluate(() => ({
+    state: window.__lab.state().pc,
+    policy: window.__lab.policy,
+    weights: Array.from(window.__lab.swarm.editableWeights()),
+  }));
+  check("edited network JSON import, Apply, rebuild, and custom link preserve the full WASM vector", networkJsonApplied.policy === "editable" && networkJsonApplied.exact &&
+    JSON.stringify(networkJsonApplied.heuristic) === JSON.stringify(networkJsonStart.heuristic) && networkExportExact && editedNetworkLinkState.policy === "editable" &&
+    editedNetworkLinkState.state?.startsWith("pc1.") && JSON.stringify(editedNetworkLinkState.weights) === JSON.stringify(networkJsonExpected),
+  JSON.stringify({ model: networkJsonStart.info.model, count: networkJsonExpected.length, index: networkJsonIndex, rebuild: true, link: editedNetworkLinkState.state?.slice(0, 12), export: networkExportExact }));
+  const fullSameEnvState = await policyPage.evaluate(() => window.__lab.state());
+  const fullPolicyPayload = JSON.parse(Buffer.from(fullSameEnvState.pc.slice(4), "base64url").toString("utf8"));
+  const encodePolicyPayload = (payload) => `pc1.${Buffer.from(JSON.stringify(payload), "utf8").toString("base64url")}`;
+  const networkOnlyPayload = { ...fullPolicyPayload };
+  delete networkOnlyPayload.h;
+  const networkOnlyState = { ...fullSameEnvState, pc: encodePolicyPayload(networkOnlyPayload) };
+  await policyPage.evaluate((state) => window.__lab.apply(state), networkOnlyState);
+  await policyPage.waitForFunction(({ heuristic, weights }) => window.__lab.env === "cartpole" && !window.__lab.busy &&
+    window.__lab.swarm?.heuristicValues().length === heuristic.length && window.__lab.swarm.heuristicValues().every((value, i) => value === heuristic[i]) &&
+    window.__lab.swarm.editableWeights().length === weights.length && window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]),
+  { heuristic: policyStart.heuristic, weights: networkJsonExpected }, { timeout: 10000 });
+  const networkOnlyStateExact = await policyPage.evaluate(({ heuristic, weights }) =>
+    window.__lab.swarm.heuristicValues().every((value, i) => value === heuristic[i]) &&
+    window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]),
+  { heuristic: policyStart.heuristic, weights: networkJsonExpected });
+  const heuristicOnlyPayload = JSON.parse(Buffer.from(fullSameEnvState.pc.slice(4), "base64url").toString("utf8"));
+  delete heuristicOnlyPayload.n;
+  const heuristicOnlyState = { ...fullSameEnvState, pc: encodePolicyPayload(heuristicOnlyPayload) };
+  await policyPage.evaluate((state) => window.__lab.apply(state), heuristicOnlyState);
+  await policyPage.waitForFunction(({ heuristic, weights }) => window.__lab.env === "cartpole" && !window.__lab.busy &&
+    window.__lab.swarm?.heuristicValues().length === heuristic.length && window.__lab.swarm.heuristicValues().every((value, i) => value === heuristic[i]) &&
+    window.__lab.swarm.editableWeights().length === weights.length && window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]),
+  { heuristic: networkJsonStart.heuristic, weights: policyStart.network }, { timeout: 10000 });
+  const heuristicOnlyStateExact = await policyPage.evaluate(({ heuristic, weights }) =>
+    window.__lab.swarm.heuristicValues().every((value, i) => value === heuristic[i]) &&
+    window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]),
+  { heuristic: networkJsonStart.heuristic, weights: policyStart.network });
+  check("same-environment Lab reload applies partial policy states as complete vectors", networkOnlyStateExact && heuristicOnlyStateExact,
+    JSON.stringify({ networkOnlyDefaultsHeuristic: networkOnlyStateExact, heuristicOnlyDefaultsNetwork: heuristicOnlyStateExact }));
+  await policyPage.locator("#lab-policy-editor .policy-editor__number").first().focus();
+  const keyboardEditor = await policyPage.evaluate(() => ({
+    focused: document.activeElement?.classList.contains("policy-editor__number"),
+    label: document.activeElement?.getAttribute("aria-label"),
+    valid: document.activeElement?.validity.valid,
+  }));
+  check("network controls receive keyboard focus with an accessible numeric label", keyboardEditor.focused && Boolean(keyboardEditor.label) && keyboardEditor.valid, JSON.stringify(keyboardEditor));
+  await policyPage.selectOption("#lab-env", "pendulum");
+  await policyPage.click('#lab-policy button[data-value="editable"]');
+  await policyPage.waitForFunction(() => window.__lab.env === "pendulum" && window.__lab.swarm && window.__lab.policy === "editable", null, { timeout: 10000 });
+  const pendulumModel = await policyPage.evaluate(() => ({
+    info: JSON.parse(window.__lab.swarm.editablePolicyInfo()),
+    heuristic: Array.from(window.__lab.swarm.heuristicValues()),
+  }));
+  const craftedWeights = Array(pendulumModel.info.parameter_count).fill(0);
+  const firstLayer = pendulumModel.info.layers[0];
+  const lastLayer = pendulumModel.info.layers.at(-1);
+  craftedWeights[firstLayer.weight_offset] = 1;
+  craftedWeights[lastLayer.weight_offset] = 1;
+  const craftedPolicy = {
+    version: 1, env: "pendulum", heuristic: pendulumModel.heuristic,
+    network: { model: pendulumModel.info.model, weights: craftedWeights },
+  };
+  await policyPage.locator("#lab-policy-editor .policy-editor__file").setInputFiles({ name: "inference-baseline.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(craftedPolicy)) });
+  await policyPage.waitForFunction(() => /Import validated/.test(document.querySelector("#lab-policy-notice").textContent), null, { timeout: 5000 });
+  await policyPage.locator("#lab-policy-editor .policy-editor__apply").click();
+  const incomingWeight = policyPage.locator('#lab-policy-editor input[aria-label="Input 1 → neuron 1"]');
+  const neuronBias = policyPage.locator('#lab-policy-editor input[aria-label="Neuron 1 bias"]');
+  await incomingWeight.fill("2");
+  await neuronBias.fill("1");
+  await policyPage.locator("#lab-policy-editor .policy-editor__apply").click();
+  const changedInference = await policyPage.evaluate((baseline) => {
+    const weights = Array.from(window.__lab.swarm.editableWeights());
+    const model = JSON.parse(window.__lab.swarm.editablePolicyInfo());
+    const incomingIndex = model.layers[0].weight_offset;
+    const biasIndex = model.layers[0].bias_offset;
+    const before = new window.wasmBindings.Swarm("pendulum", 1, 617);
+    const after = new window.wasmBindings.Swarm("pendulum", 1, 617);
+    let result;
+    try {
+      before.setEditableWeights(new Float32Array(baseline));
+      after.setEditableWeights(new Float32Array(weights));
+      before.step("editable", new Float32Array(0), 1);
+      after.step("editable", new Float32Array(0), 1);
+      const a = Array.from(before.lastTransition(0)).slice(4);
+      const b = Array.from(after.lastTransition(0)).slice(4);
+      result = { incoming: weights[incomingIndex], bias: weights[biasIndex], a, b, changed: a.length === b.length && a.some((value, i) => Math.abs(value - b[i]) > 1e-6) };
+    } finally { before.free(); after.free(); }
+    return result;
+  }, craftedWeights);
+  check("editing a network incoming weight and bias changes real WASM inference", changedInference.incoming === 2 && changedInference.bias === 1 && changedInference.changed && changedInference.a.every(Number.isFinite) && changedInference.b.every(Number.isFinite), JSON.stringify(changedInference));
+  await policyPage.selectOption("#lab-env", "cartpole");
+  await policyPage.click('#lab-policy button[data-value="heuristic"]');
+  await policyPage.waitForFunction(() => window.__lab.env === "cartpole" && window.__lab.policy === "heuristic", null, { timeout: 10000 });
+  const startLateImport = async () => policyPage.evaluate(() => {
+    const swarm = window.__lab.swarm;
+    const payload = {
+      version: 1,
+      env: window.__lab.env,
+      heuristic: Array.from(swarm.heuristicValues()),
+      network: { model: JSON.parse(swarm.editablePolicyInfo()).model, weights: Array.from(swarm.editableWeights()) },
+    };
+    const file = new File([""], "late-policy.json", { type: "application/json" });
+    file.text = () => new Promise((resolve) => { window.__resolveLatePolicy = () => resolve(JSON.stringify(payload)); });
+    const transfer = new DataTransfer();
+    transfer.items.add(file);
+    const input = document.querySelector("#lab-policy-editor .policy-editor__file");
+    input.files = transfer.files;
+    input.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  await startLateImport();
+  const lateMeta = await policyPage.evaluate(() => JSON.parse(window.__lab.swarm.heuristicInfo()));
+  const lateInput = policyPage.locator(`#lab-policy-editor [data-policy-parameter="${lateMeta.parameters[0].name}"] .policy-editor__number`);
+  const lateAppliedBefore = await policyPage.evaluate(() => Array.from(window.__lab.swarm.heuristicValues()));
+  const lateDraft = Math.fround(lateAppliedBefore[0] < Math.fround(lateMeta.parameters[0].max) ? lateMeta.parameters[0].max : lateMeta.parameters[0].min);
+  await lateInput.fill(String(lateDraft));
+  const lateDraftReady = await policyPage.evaluate(({ value, applied }) => ({
+    value: Number(document.querySelector("#lab-policy-editor .policy-editor__number").value),
+    pending: window.__lab.policyEditor.hasPendingChanges(),
+    differsFromApplied: window.__lab.swarm.heuristicValues()[0] !== value,
+    appliedUnchanged: JSON.stringify(Array.from(window.__lab.swarm.heuristicValues())) === JSON.stringify(applied),
+  }), { value: lateDraft, applied: lateAppliedBefore });
+  await policyPage.evaluate(() => window.__resolveLatePolicy());
+  await policyPage.waitForTimeout(50);
+  const lateDraftPreserved = await policyPage.evaluate(({ value, applied }) => ({
+    value: Number(document.querySelector("#lab-policy-editor .policy-editor__number").value),
+    pending: window.__lab.policyEditor.hasPendingChanges(),
+    appliedUnchanged: JSON.stringify(Array.from(window.__lab.swarm.heuristicValues())) === JSON.stringify(applied),
+    notice: document.querySelector("#lab-policy-notice").textContent,
+  }), { value: lateDraft, applied: lateAppliedBefore });
+  check("a late policy import cannot overwrite a newer pending draft or change applied WASM values", lateDraftReady.value === lateDraft && lateDraftReady.pending && lateDraftReady.differsFromApplied && lateDraftReady.appliedUnchanged &&
+    lateDraftPreserved.value === lateDraft && lateDraftPreserved.pending && lateDraftPreserved.appliedUnchanged && !/Import validated/.test(lateDraftPreserved.notice), JSON.stringify({ beforeResolve: lateDraftReady, afterResolve: lateDraftPreserved }));
+  await policyPage.locator("#lab-policy-editor .policy-editor__restore").click();
+  await startLateImport();
+  const beforePolicySwitch = await policyPage.evaluate(() => ({
+    value: Array.from(window.__lab.swarm.heuristicValues()),
+    state: window.__lab.state().pc,
+  }));
+  await policyPage.click('#lab-policy button[data-value="random"]');
+  await policyPage.evaluate(() => window.__resolveLatePolicy());
+  await policyPage.click('#lab-policy button[data-value="heuristic"]');
+  await policyPage.waitForFunction(() => window.__lab.policy === "heuristic", null, { timeout: 5000 });
+  const latePolicySwitch = await policyPage.evaluate((state) => ({
+    unchanged: window.__lab.state().pc === state && JSON.stringify(Array.from(window.__lab.swarm.heuristicValues())) === JSON.stringify(Array.from(JSON.parse(window.__lab.swarm.heuristicInfo()).parameters, (parameter) => Math.fround(parameter.default))),
+    notice: document.querySelector("#lab-policy-notice").textContent,
+  }), beforePolicySwitch.state);
+  check("a late policy import cannot overwrite settings after a policy switch", latePolicySwitch.unchanged && !/Import validated/.test(latePolicySwitch.notice), JSON.stringify(latePolicySwitch));
+  await policyPage.click('#lab-policy button[data-value="random"]');
+  const randomEditorHidden = await policyPage.locator("#lab-policy-details").evaluate((details) => details.hidden || !details.open);
+  await policyPage.click('#lab-policy button[data-value="manual"]');
+  const manualEditorHidden = await policyPage.locator("#lab-policy-details").evaluate((details) => details.hidden || !details.open);
+  await policyPage.click('#lab-policy button[data-value="heuristic"]');
+  check("random and manual policy changes keep the policy editor safely hidden", randomEditorHidden && manualEditorHidden && await policyPage.evaluate(() => window.__lab.policy === "heuristic" && window.__lab.error === null), JSON.stringify({ randomEditorHidden, manualEditorHidden }));
+  for (const theme of ["dark", "light"]) {
+    await policyPage.evaluate((value) => { location.hash = `#${value}`; }, theme);
+    await policyPage.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
+    await policyPage.locator("#lab-policy-details").evaluate((details) => { details.open = true; });
+    if (await policyPage.evaluate(() => window.__lab.policy !== "editable")) {
+      await policyPage.click('#lab-policy button[data-value="editable"]');
+    }
+    await policyPage.locator(".lab").screenshot({ path: join(evidence, `13-policy-editor-${theme}-desktop.png`), animations: "disabled" });
+  }
+  check("policy editor desktop pages have no browser errors", faults(policyLog).length === 0 && faults(policyLinkLog).length === 0 && faults(editedNetworkLinkLog).length === 0, faults(policyLog).concat(faults(policyLinkLog), faults(editedNetworkLinkLog)).join(" | "));
+  await editedNetworkLinkPage.close();
+  await policyLinkPage.close();
+  await policyPage.close();
+
+  if (taxiPolicy) {
+    const taxiPolicyPage = await browser.newPage({ viewport: { width: 1440, height: 900 }, deviceScaleFactor: 1 });
+    const taxiPolicyLog = watch(taxiPolicyPage, "taxi-policy-controls");
+    await taxiPolicyPage.goto(origin + BASE + "#lab?env=taxi&lanes=1&policy=editable", { waitUntil: "load" });
+    await taxiPolicyPage.waitForFunction(() => window.__demoReady && window.__lab.env === "taxi" &&
+      window.__lab.swarm && JSON.parse(window.__lab.swarm.editablePolicyInfo()).source === "trained", null, { timeout: 30000 });
+    if (!(await taxiPolicyPage.evaluate(() => window.__lab.held))) await taxiPolicyPage.click("#lab-pause");
+    await taxiPolicyPage.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+    await taxiPolicyPage.locator("#lab-policy-details").evaluate((details) => { details.open = true; });
+    const taxiModel = await taxiPolicyPage.evaluate(() => ({
+      info: JSON.parse(window.__lab.swarm.editablePolicyInfo()),
+      weights: Array.from(window.__lab.swarm.editableWeights()),
+    }));
+    const taxiShapeValid = taxiModel.info.preprocessing === "gymnasium.taxi_one_hot_v1" &&
+      taxiModel.info.raw_input_dim === 4 && taxiModel.info.feature_input_dim === 500 &&
+      taxiModel.info.layers.length === 2 && taxiModel.info.layers[0].input === 500 && taxiModel.info.layers[0].output === 6 &&
+      taxiModel.info.layers[1].input === 6 && taxiModel.info.layers[1].output === 6 && taxiModel.weights.length === 3048;
+    check("installed Taxi editable clone preserves raw-4 to one-hot-500 and 500→6→6 layers", taxiShapeValid, JSON.stringify(taxiModel.info));
+
+    const layerSelect = taxiPolicyPage.locator("#lab-policy-editor .policy-editor__layer");
+    const neuronSelect = taxiPolicyPage.locator("#lab-policy-editor .policy-editor__neuron");
+    if (await layerSelect.inputValue() !== "0") await layerSelect.selectOption("0");
+    if (await neuronSelect.inputValue() !== "0") await neuronSelect.selectOption("0");
+    const nextPage = taxiPolicyPage.locator("#lab-policy-editor .policy-editor__pager button").nth(1);
+    for (let pageIndex = 0; pageIndex < 40; pageIndex += 1) {
+      const pageText = await taxiPolicyPage.locator("#lab-policy-editor .policy-editor__page").textContent();
+      if (pageText.startsWith("Incoming weights 497–500") || !(await nextPage.isEnabled())) break;
+      await nextPage.click();
+    }
+    const lastPageText = await taxiPolicyPage.locator("#lab-policy-editor .policy-editor__page").textContent();
+    const taxiWeightField = taxiPolicyPage.locator("#lab-policy-editor .policy-editor__number").first();
+    const taxiWeightLabel = await taxiWeightField.getAttribute("aria-label");
+    const taxiLayer = taxiModel.info.layers[0];
+    const taxiIncoming = Number(taxiWeightLabel.match(/^Input (\d+)/)?.[1]);
+    const taxiNeuron = Number(taxiWeightLabel.match(/neuron (\d+)$/)?.[1]);
+    const taxiLastIndex = taxiLayer.weight_offset + (taxiIncoming - 1) * taxiLayer.output + (taxiNeuron - 1);
+    const taxiLastEdit = Number(await taxiWeightField.inputValue());
+    const taxiLastValue = Math.fround(taxiLastEdit + (taxiLastEdit <= 99.5 ? 0.5 : -0.5));
+    await taxiWeightField.fill(String(taxiLastValue));
+    await taxiPolicyPage.locator("#lab-policy-editor .policy-editor__apply").click();
+    const taxiAfterFirst = taxiModel.weights.slice();
+    taxiAfterFirst[taxiLastIndex] = taxiLastValue;
+    await taxiPolicyPage.waitForFunction((weights) => window.__lab.swarm.editableWeights().length === weights.length &&
+      window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]), taxiAfterFirst, { timeout: 5000 });
+
+    await layerSelect.selectOption("1");
+    const secondLayerField = taxiPolicyPage.locator("#lab-policy-editor .policy-editor__number").first();
+    const secondLayerLabel = await secondLayerField.getAttribute("aria-label");
+    const secondInput = Number(secondLayerLabel.match(/^Input (\d+)/)?.[1]);
+    const secondNeuron = Number(secondLayerLabel.match(/neuron (\d+)$/)?.[1]);
+    const secondLayer = taxiModel.info.layers[1];
+    const secondLayerIndex = secondLayer.weight_offset + (secondInput - 1) * secondLayer.output + (secondNeuron - 1);
+    const secondLayerEdit = Number(await secondLayerField.inputValue());
+    const secondLayerValue = Math.fround(secondLayerEdit + (secondLayerEdit <= 99.5 ? 0.5 : -0.5));
+    await secondLayerField.fill(String(secondLayerValue));
+    await taxiPolicyPage.locator("#lab-policy-editor .policy-editor__apply").click();
+    const taxiEditedWeights = taxiAfterFirst.slice();
+    taxiEditedWeights[secondLayerIndex] = secondLayerValue;
+    await taxiPolicyPage.waitForFunction((weights) => window.__lab.swarm.editableWeights().length === weights.length &&
+      window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]), taxiEditedWeights, { timeout: 5000 });
+    check("Taxi final incoming page edits weights 497–500 and second-layer edit retains the full vector",
+      lastPageText.startsWith("Incoming weights 497–500") && taxiIncoming >= 497 && taxiIncoming <= 500 &&
+      taxiEditedWeights[taxiLastIndex] === taxiLastValue && taxiEditedWeights[secondLayerIndex] === secondLayerValue,
+      JSON.stringify({ page: lastPageText, firstIndex: taxiLastIndex, secondIndex: secondLayerIndex, count: taxiEditedWeights.length }));
+
+    const taxiExportReady = taxiPolicyPage.waitForEvent("download");
+    await taxiPolicyPage.locator("#lab-policy-editor .policy-editor__export").click();
+    const taxiDownload = await taxiExportReady;
+    const taxiExportPath = await taxiDownload.path();
+    const taxiExportText = await readFile(taxiExportPath, "utf8");
+    const taxiExport = JSON.parse(taxiExportText);
+    const taxiExportValid = Buffer.byteLength(taxiExportText) <= 64 * 1024 && taxiExport.env === "taxi" &&
+      taxiExport.network.weights.length === 3048 && taxiExport.network.weights.every((value, i) => value === taxiEditedWeights[i]);
+
+    await layerSelect.selectOption("1");
+    const interveningField = taxiPolicyPage.locator("#lab-policy-editor .policy-editor__number").first();
+    const interveningEdit = Number(await interveningField.inputValue());
+    const interveningValue = Math.fround(interveningEdit + (interveningEdit <= 99.5 ? 0.5 : -0.5));
+    await interveningField.fill(String(interveningValue));
+    await taxiPolicyPage.locator("#lab-policy-editor .policy-editor__apply").click();
+    const taxiInterveningWeights = taxiEditedWeights.slice();
+    taxiInterveningWeights[secondLayerIndex] = interveningValue;
+    await taxiPolicyPage.waitForFunction((weights) => window.__lab.swarm.editableWeights().length === weights.length &&
+      window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]), taxiInterveningWeights, { timeout: 5000 });
+    check("Taxi UI edit after export applies before import", interveningValue !== secondLayerValue &&
+      taxiInterveningWeights[secondLayerIndex] === interveningValue,
+      JSON.stringify({ index: secondLayerIndex, before: secondLayerValue, applied: interveningValue }));
+
+    await taxiPolicyPage.locator("#lab-policy-editor .policy-editor__file").setInputFiles({
+      name: "taxi-policy.json", mimeType: "application/json", buffer: Buffer.from(taxiExportText),
+    });
+    await taxiPolicyPage.waitForFunction(() => /Import validated/.test(document.querySelector("#lab-policy-notice").textContent), null, { timeout: 5000 });
+    await taxiPolicyPage.locator("#lab-policy-editor .policy-editor__apply").click();
+    await taxiPolicyPage.waitForFunction((weights) => window.__lab.swarm.editableWeights().length === weights.length &&
+      window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]), taxiEditedWeights, { timeout: 5000 });
+    check("Taxi 64 KiB JSON export/import round-trips the complete edited 3,048-parameter actor",
+      taxiExportValid, JSON.stringify({ bytes: Buffer.byteLength(taxiExportText), parameters: taxiExport.network.weights.length }));
+
+    const taxiPartialShareWeights = taxiEditedWeights.map((value, index) => index < Math.ceil(taxiEditedWeights.length / 2)
+      ? Math.fround(value + (value <= 99.75 ? 0.25 : -0.25))
+      : value);
+    const taxiPartialSharePayload = await taxiPolicyPage.evaluate((weights) => ({
+      version: 1,
+      env: "taxi",
+      heuristic: Array.from(window.__lab.swarm.heuristicValues()),
+      network: { model: JSON.parse(window.__lab.swarm.editablePolicyInfo()).model, weights },
+    }), taxiPartialShareWeights);
+    await taxiPolicyPage.locator("#lab-policy-editor .policy-editor__file").setInputFiles({
+      name: "taxi-share-partial.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(taxiPartialSharePayload)),
+    });
+    await taxiPolicyPage.waitForFunction(() => /Import validated/.test(document.querySelector("#lab-policy-notice").textContent), null, { timeout: 5000 });
+    await taxiPolicyPage.locator("#lab-policy-editor .policy-editor__apply").click();
+    await taxiPolicyPage.waitForFunction((weights) => window.__lab.swarm.editableWeights().length === weights.length &&
+      window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]), taxiPartialShareWeights, { timeout: 5000 });
+
+    const taxiPartialShare = await taxiPolicyPage.evaluate(() => {
+      let state;
+      try {
+        state = window.__lab.state();
+      } catch (error) {
+        return { error: String(error), url: location.href, length: null, stateBytes: null };
+      }
+      const token = state.pc.slice(4).replace(/-/g, "+").replace(/_/g, "/");
+      const decoded = atob(token + "=".repeat((4 - token.length % 4) % 4));
+      const stateBytes = new TextEncoder().encode(decoded).length;
+      const params = new URLSearchParams(Object.entries(state).map(([key, value]) => [key, String(value)]));
+      const url = `${location.origin}${location.pathname}#lab?${params}`;
+      return { error: null, url, length: url.length, stateBytes };
+    });
+    const taxiPartialShareUrlBefore = await taxiPolicyPage.evaluate(() => location.href);
+    await taxiPolicyPage.locator('[data-share="lab"]').click();
+    await taxiPolicyPage.waitForFunction(() => document.querySelector("#lab-policy-notice").textContent ===
+      "Setup link exceeds 24 KiB. Export policy JSON instead.", null, { timeout: 5000 });
+    const taxiPartialShareOutcome = await taxiPolicyPage.evaluate((weights) => ({
+      url: location.href,
+      notice: document.querySelector("#lab-policy-notice").textContent,
+      weightsMatch: window.__lab.swarm.editableWeights().length === weights.length &&
+        window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]),
+    }), taxiPartialShareWeights);
+    check("Taxi partial edit state fits 64 KiB while its setup URL exceeds 24 KiB",
+      taxiPartialShare.error === null && taxiPartialShare.stateBytes <= 64 * 1024 && taxiPartialShare.length > 24 * 1024,
+      JSON.stringify(taxiPartialShare));
+    check("Taxi Share gives exact 24 KiB guidance without changing URL or weights",
+      taxiPartialShareOutcome.url === taxiPartialShareUrlBefore &&
+        taxiPartialShareOutcome.notice === "Setup link exceeds 24 KiB. Export policy JSON instead." && taxiPartialShareOutcome.weightsMatch,
+      JSON.stringify({ urlUnchanged: taxiPartialShareOutcome.url === taxiPartialShareUrlBefore, candidateLength: taxiPartialShare.length, notice: taxiPartialShareOutcome.notice,
+        weightsUnchanged: taxiPartialShareOutcome.weightsMatch }));
+
+    const taxiShareWeights = taxiEditedWeights.map((value) => Math.fround(value + (value <= 99.75 ? 0.25 : -0.25)));
+    const taxiSharePayload = await taxiPolicyPage.evaluate((weights) => ({
+      version: 1,
+      env: "taxi",
+      heuristic: Array.from(window.__lab.swarm.heuristicValues()),
+      network: { model: JSON.parse(window.__lab.swarm.editablePolicyInfo()).model, weights },
+    }), taxiShareWeights);
+    await taxiPolicyPage.locator("#lab-policy-editor .policy-editor__file").setInputFiles({
+      name: "taxi-share-full.json", mimeType: "application/json", buffer: Buffer.from(JSON.stringify(taxiSharePayload)),
+    });
+    await taxiPolicyPage.waitForFunction(() => /Import validated/.test(document.querySelector("#lab-policy-notice").textContent), null, { timeout: 5000 });
+    await taxiPolicyPage.locator("#lab-policy-editor .policy-editor__apply").click();
+    await taxiPolicyPage.waitForFunction((weights) => window.__lab.swarm.editableWeights().length === weights.length &&
+      window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]), taxiShareWeights, { timeout: 5000 });
+    const taxiFullState = await taxiPolicyPage.evaluate(() => {
+      try {
+        window.__lab.state();
+        return { error: null };
+      } catch (error) {
+        return { error: String(error) };
+      }
+    });
+    const taxiFullUrlBeforeShare = await taxiPolicyPage.evaluate(() => location.href);
+    await taxiPolicyPage.locator('[data-share="lab"]').click();
+    await taxiPolicyPage.waitForFunction(() => document.querySelector("#lab-policy-notice").textContent ===
+      "Policy settings exceed the setup-link limit. Export policy JSON instead.", null, { timeout: 5000 });
+    const taxiFullShareOutcome = await taxiPolicyPage.evaluate((weights) => ({
+      url: location.href,
+      notice: document.querySelector("#lab-policy-notice").textContent,
+      weightsMatch: window.__lab.swarm.editableWeights().length === weights.length &&
+        window.__lab.swarm.editableWeights().every((value, i) => value === weights[i]),
+    }), taxiShareWeights);
+    check("Taxi full edit state throws only the exact 64 KiB policy-state error",
+      taxiFullState.error === "Error: Policy state exceeds the 64 KiB limit", JSON.stringify(taxiFullState));
+    check("Taxi Share gives state-limit guidance without changing URL or weights",
+      taxiFullShareOutcome.url === taxiFullUrlBeforeShare &&
+        taxiFullShareOutcome.notice === "Policy settings exceed the setup-link limit. Export policy JSON instead." && taxiFullShareOutcome.weightsMatch,
+      JSON.stringify({ urlUnchanged: taxiFullShareOutcome.url === taxiFullUrlBeforeShare, notice: taxiFullShareOutcome.notice,
+        weightsUnchanged: taxiFullShareOutcome.weightsMatch }));
+    check("Taxi actor controls have no browser errors", faults(taxiPolicyLog).length === 0, faults(taxiPolicyLog).join(" | "));
+    await taxiPolicyPage.close();
+  }
+
+  const navigationPage = await browser.newPage({ viewport: { width: 1280, height: 900 }, deviceScaleFactor: 1 });
+  const navigationLog = watch(navigationPage, "policy-navigation-guard");
+  await navigationPage.goto(origin + BASE + "#lab?env=flappy&lanes=1&policy=editable", { waitUntil: "load" });
+  await navigationPage.waitForFunction(() => window.__demoReady && window.__lab?.swarm && window.__lab.policy === "editable", null, { timeout: 30000 });
+  if (!(await navigationPage.evaluate(() => window.__lab.held))) await navigationPage.click("#lab-pause");
+  await navigationPage.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+  await navigationPage.locator("#lab-policy-details").evaluate((details) => { details.open = true; });
+  const navigationDefaults = await navigationPage.evaluate(() => Array.from(window.__lab.swarm.editableWeights()));
+  const resetNavigationEditor = async () => {
+    const restore = navigationPage.locator("#lab-policy-editor .policy-editor__restore");
+    if (await restore.isEnabled()) await restore.click();
+    await navigationPage.waitForFunction((defaults) => window.__lab.swarm.editableWeights().length === defaults.length &&
+      window.__lab.swarm.editableWeights().every((value, index) => value === defaults[index]), navigationDefaults, { timeout: 5000 });
+    const layer = navigationPage.locator("#lab-policy-editor .policy-editor__layer");
+    if (await layer.inputValue() !== "0") await layer.selectOption("0");
+    const neuron = navigationPage.locator("#lab-policy-editor .policy-editor__neuron");
+    if (await neuron.inputValue() !== "0") await neuron.selectOption("0");
+    const previous = navigationPage.locator("#lab-policy-editor .policy-editor__pager button").first();
+    while (await previous.isEnabled()) await previous.click();
+  };
+  const navigateNetwork = async (kind) => {
+    await resetNavigationEditor();
+    if (kind === "previous") await navigationPage.locator("#lab-policy-editor .policy-editor__pager button").nth(1).click();
+    const baseline = await navigationPage.evaluate(() => Array.from(window.__lab.swarm.editableWeights()));
+    const input = navigationPage.locator("#lab-policy-editor .policy-editor__number").first();
+    const label = await input.getAttribute("aria-label");
+    const layer = JSON.parse(await navigationPage.evaluate(() => window.__lab.swarm.editablePolicyInfo())).layers[Number(await navigationPage.locator("#lab-policy-editor .policy-editor__layer").inputValue())];
+    const inputNumber = Number(label.match(/^Input (\d+)/)?.[1]);
+    const neuronNumber = Number(label.match(/neuron (\d+)$/)?.[1]);
+    const weightIndex = layer.weight_offset + (inputNumber - 1) * layer.output + (neuronNumber - 1);
+    const current = Number(await input.inputValue());
+    const candidate = Math.fround(current + 0.5 <= 100 ? current + 0.5 : current - 0.5);
+    await input.fill(String(candidate));
+    await input.fill("101");
+    const beforeNavigation = await navigationPage.evaluate(() => ({
+      value: document.querySelector("#lab-policy-editor .policy-editor__number").value,
+      valid: document.querySelector("#lab-policy-editor .policy-editor__number").validity.valid,
+      applyDisabled: document.querySelector("#lab-policy-editor .policy-editor__apply").disabled,
+      layer: document.querySelector("#lab-policy-editor .policy-editor__layer").value,
+      neuron: document.querySelector("#lab-policy-editor .policy-editor__neuron").value,
+      page: document.querySelector("#lab-policy-editor .policy-editor__page").textContent,
+      weights: Array.from(window.__lab.swarm.editableWeights()),
+    }));
+    if (kind === "layer") await navigationPage.locator("#lab-policy-editor .policy-editor__layer").selectOption("1");
+    if (kind === "neuron") await navigationPage.locator("#lab-policy-editor .policy-editor__neuron").selectOption("1");
+    if (kind === "next") await navigationPage.locator("#lab-policy-editor .policy-editor__pager button").nth(1).click();
+    if (kind === "previous") await navigationPage.locator("#lab-policy-editor .policy-editor__pager button").first().click();
+    const afterInvalidNavigation = await navigationPage.evaluate(() => ({
+      value: document.querySelector("#lab-policy-editor .policy-editor__number").value,
+      valid: document.querySelector("#lab-policy-editor .policy-editor__number").validity.valid,
+      applyDisabled: document.querySelector("#lab-policy-editor .policy-editor__apply").disabled,
+      layer: document.querySelector("#lab-policy-editor .policy-editor__layer").value,
+      neuron: document.querySelector("#lab-policy-editor .policy-editor__neuron").value,
+      page: document.querySelector("#lab-policy-editor .policy-editor__page").textContent,
+      notice: document.querySelector("#lab-policy-notice").textContent,
+      weights: Array.from(window.__lab.swarm.editableWeights()),
+    }));
+    const blocked = beforeNavigation.value === "101" && !beforeNavigation.valid && beforeNavigation.applyDisabled &&
+      afterInvalidNavigation.value === "101" && !afterInvalidNavigation.valid && afterInvalidNavigation.applyDisabled &&
+      afterInvalidNavigation.layer === beforeNavigation.layer && afterInvalidNavigation.neuron === beforeNavigation.neuron &&
+      afterInvalidNavigation.page === beforeNavigation.page && /Correct the invalid weight value before changing the network selection\./.test(afterInvalidNavigation.notice) &&
+      JSON.stringify(afterInvalidNavigation.weights) === JSON.stringify(baseline);
+    check(`invalid network input blocks ${kind} navigation and preserves the full WASM vector`, blocked,
+      JSON.stringify({ beforeNavigation, afterInvalidNavigation }));
+
+    const stillInvalid = navigationPage.locator("#lab-policy-editor .policy-editor__number").first();
+    await stillInvalid.fill(String(candidate));
+    const corrected = await navigationPage.evaluate(() => ({
+      valid: document.querySelector("#lab-policy-editor .policy-editor__number").validity.valid,
+      applyDisabled: document.querySelector("#lab-policy-editor .policy-editor__apply").disabled,
+      value: Number(document.querySelector("#lab-policy-editor .policy-editor__number").value),
+    }));
+    if (kind === "layer") await navigationPage.locator("#lab-policy-editor .policy-editor__layer").selectOption("1");
+    if (kind === "neuron") await navigationPage.locator("#lab-policy-editor .policy-editor__neuron").selectOption("1");
+    if (kind === "next") await navigationPage.locator("#lab-policy-editor .policy-editor__pager button").nth(1).click();
+    if (kind === "previous") await navigationPage.locator("#lab-policy-editor .policy-editor__pager button").first().click();
+    const movedAfterCorrection = await navigationPage.evaluate((action) => {
+      if (action === "layer") return document.querySelector("#lab-policy-editor .policy-editor__layer").value === "1";
+      if (action === "neuron") return document.querySelector("#lab-policy-editor .policy-editor__neuron").value === "1";
+      return action === "next"
+        ? document.querySelector("#lab-policy-editor .policy-editor__page").textContent.startsWith("Incoming weights 17–32")
+        : document.querySelector("#lab-policy-editor .policy-editor__page").textContent.startsWith("Incoming weights 1–16");
+    }, kind);
+    await navigationPage.locator("#lab-policy-editor .policy-editor__apply").click();
+    const expected = baseline.slice();
+    expected[weightIndex] = candidate;
+    await navigationPage.waitForFunction((weights) => window.__lab.swarm.editableWeights().length === weights.length &&
+      window.__lab.swarm.editableWeights().every((value, index) => value === weights[index]), expected, { timeout: 5000 });
+    check(`valid input recovery enables ${kind} navigation and applies the edited WASM weight`, corrected.valid && corrected.value === candidate &&
+      movedAfterCorrection && JSON.stringify(await navigationPage.evaluate(() => Array.from(window.__lab.swarm.editableWeights()))) === JSON.stringify(expected),
+    JSON.stringify({ corrected, movedAfterCorrection, weightIndex, candidate }));
+  };
+  for (const kind of ["layer", "neuron", "next", "previous"]) await navigateNetwork(kind);
+  check("network navigation guard page has no browser errors", faults(navigationLog).length === 0, faults(navigationLog).join(" | "));
+  await navigationPage.close();
+
   for (const env of EXPECTED_ENVS) {
     await page.selectOption("#lab-env", env);
     await setLanes(page, 1);
@@ -1443,7 +2542,7 @@ try {
       }),
   );
   check("16,384 environments run in a full grid", gridMax.tiles === 16384 && bigPixels > 20000 && frameMs < LAB_MAX_FRAME_MS, `${gridMax.text}; ${bigPixels} px; ${frameMs.toFixed(0)} ms/frame`);
-  await page.locator(".lab").screenshot({ path: join(evidence, "04c-lab-16384.png"), timeout: BIG_LAB_CAPTURE_MS });
+  await page.locator(".lab").screenshot({ path: join(evidence, "04c-lab-16384.png"), timeout: BIG_LAB_OPERATIONAL_TIMEOUT_MS });
   await setLanes(page, 16);
   await page.click("#lab-view >> text=Grid");
   await page.selectOption("#lab-env", "pendulum");
@@ -1714,6 +2813,117 @@ try {
       watched.uniform && watched.error === null && watched.notice === null && /^#lab\?env=mountaincar&/.test(watched.link),
     JSON.stringify({ cell, watched }),
   );
+  await page.locator("#map-policy-details").evaluate((details) => { details.open = true; });
+  await page.waitForFunction(() => window.__map.swarm?.heuristicValues().length > 0, null, { timeout: 10000 });
+  const mapPolicyBefore = await page.evaluate(() => ({
+    info: JSON.parse(window.__map.swarm.heuristicInfo()),
+    values: Array.from(window.__map.swarm.heuristicValues()),
+    steps: window.__map.swarm.totalSteps(),
+    lanes: window.__map.swarm.lanes(),
+  }));
+  const mapPolicyValue = Math.fround(mapPolicyBefore.values[0] < Math.fround(mapPolicyBefore.info.parameters[0].max) ? mapPolicyBefore.info.parameters[0].max : mapPolicyBefore.info.parameters[0].min);
+  const mapPolicyInput = page.locator(`#map-policy-editor [data-policy-parameter="${mapPolicyBefore.info.parameters[0].name}"] .policy-editor__number`);
+  await mapPolicyInput.fill(String(mapPolicyValue));
+  await page.evaluate(installMapPolicyApplyObserver);
+  try {
+    await page.locator("#map-policy-editor .policy-editor__apply").click();
+  } finally {
+    await page.evaluate(restoreMapPolicyApplyObserver);
+  }
+  try {
+    await page.waitForFunction(mapPolicyProgressObserved, null, { timeout: 10000 });
+  } catch (error) {
+    const mapPolicyDiagnostic = await page.evaluate(() => {
+      const observer = window.__mapResetObserver;
+      const swarm = window.__map.swarm;
+      const reset = observer?.calls[0];
+      return {
+        beforeSteps: observer?.initialSteps,
+        calls: observer?.calls.map(({ swarm: _swarm, ...call }) => call),
+        current: {
+          sameSwarm: reset?.swarm === swarm,
+          value: swarm?.heuristicValues()[0],
+          steps: swarm?.totalSteps(),
+          episodes: swarm ? Array.from(swarm.laneEpisodes()) : null,
+        },
+      };
+    }).catch((diagnosticError) => ({ captureError: String(diagnosticError) }));
+    throw new Error(`${error?.stack ?? error}\nMap policy reset/progress diagnostics: ${JSON.stringify({ ...mapPolicyDiagnostic, faults: faults(log) })}`, { cause: error });
+  }
+  const mapPolicyRestarted = await page.evaluate(() => {
+    const observer = window.__mapResetObserver;
+    const reset = observer?.calls[0];
+    const swarm = window.__map.swarm;
+    const result = {
+      beforeSteps: observer?.initialSteps,
+      calls: observer?.calls.map(({ swarm: _swarm, ...call }) => call),
+      progress: {
+        sameSwarm: reset?.swarm === swarm,
+        value: swarm.heuristicValues()[0],
+        steps: swarm.totalSteps(),
+      },
+    };
+    delete window.__mapResetObserver;
+    return result;
+  });
+  await page.selectOption("#map-env", "cartpole");
+  await page.selectOption("#map-env", "mountaincar");
+  try {
+    await page.waitForFunction((value) => window.__map.env === "mountaincar" && window.__map.swarm.heuristicValues()[0] === value, mapPolicyValue, { timeout: 10000 });
+  } catch (error) {
+    const mapPolicyDiagnostic = await page.evaluate((expected) => ({
+      expected,
+      env: window.__map.env,
+      value: window.__map.swarm?.heuristicValues()[0],
+      cacheValue: window.__map.policyEditor.cache.get("mountaincar")?.heuristic?.[0],
+      metadataEnv: window.__map.policyEditor.meta?.heuristic?.env,
+      mapError: window.__map.error,
+      notice: document.getElementById("map-policy-notice").textContent,
+    }), mapPolicyValue).catch((diagnosticError) => ({ captureError: String(diagnosticError) }));
+    throw new Error(`${error?.stack ?? error}\nMap policy switchback diagnostics: ${JSON.stringify({ ...mapPolicyDiagnostic, faults: faults(log) })}`, { cause: error });
+  }
+  const mapPolicyState = await page.evaluate(() => ({
+    custom: window.__map.state().pc,
+    value: window.__map.swarm.heuristicValues()[0],
+    steps: window.__map.swarm.totalSteps(),
+  }));
+  await page.evaluate(() => { window.__map.pinned = 3 * window.__map.cells + 27; });
+  await page.click("#map-watch");
+  await page.waitForFunction((state) => window.__lab.env === "mountaincar" && window.__lab.state().pc === state, mapPolicyState.custom, { timeout: 10000 });
+  await page.locator("#map-policy-editor .policy-editor__restore").click();
+  await page.waitForFunction((defaults) => window.__map.swarm.heuristicValues().every((value, i) => value === defaults[i]), mapPolicyBefore.values, { timeout: 5000 });
+  const mapPolicyResetValid = mapPolicyResetPassed({ beforeSteps: mapPolicyBefore.steps, lanes: mapPolicyBefore.lanes, value: mapPolicyValue, ...mapPolicyRestarted });
+  check("Robustness policy edits restart map scores, persist per environment, and copy to Lab watch links", mapPolicyResetValid && mapPolicyState.value === mapPolicyValue && Boolean(mapPolicyState.custom?.startsWith("pc1.")) && await page.evaluate((defaults) => window.__map.swarm.heuristicValues().every((value, i) => value === defaults[i]), mapPolicyBefore.values) && (await page.evaluate(() => window.__lab.state().pc)) === mapPolicyState.custom, JSON.stringify({ before: mapPolicyBefore.steps, restarted: mapPolicyRestarted, state: mapPolicyState }));
+  await page.click('#map-policy button[data-value="editable"]');
+  await page.waitForFunction(() => window.__map.policy === "editable" && window.__map.swarm?.editableWeights().length > 0, null, { timeout: 10000 });
+  const mapNetworkBefore = await page.evaluate(() => ({
+    values: Array.from(window.__map.swarm.editableWeights()),
+    info: JSON.parse(window.__map.swarm.editablePolicyInfo()),
+  }));
+  const mapNetworkInput = page.locator("#map-policy-editor .policy-editor__number").first();
+  const mapNetworkOriginal = Number(await mapNetworkInput.inputValue());
+  const mapNetworkValue = Math.fround(mapNetworkOriginal < 98 ? mapNetworkOriginal + 1.25 : mapNetworkOriginal - 1.25);
+  await mapNetworkInput.fill(String(mapNetworkValue));
+  await page.locator("#map-policy-editor .policy-editor__apply").click();
+  await page.waitForFunction((value) => window.__map.swarm.editableWeights()[0] === value, mapNetworkValue, { timeout: 5000 });
+  const mapNetworkExpected = await page.evaluate(() => Array.from(window.__map.swarm.editableWeights()));
+  const mapNetworkCustom = await page.evaluate(() => window.__map.state().pc);
+  await page.evaluate(() => { window.__map.pinned = 3 * window.__map.cells + 27; });
+  await page.click("#map-watch");
+  await page.waitForFunction((payload) => window.__lab.env === "mountaincar" && window.__lab.state().pc === payload.state && window.__lab.policy === "editable" &&
+    window.__lab.swarm.editableWeights().length === payload.expected.length && window.__lab.swarm.editableWeights().every((value, i) => value === payload.expected[i]),
+  { state: mapNetworkCustom, expected: mapNetworkExpected }, { timeout: 10000 });
+  const mapNetworkTransfer = await page.evaluate(() => ({
+    state: window.__lab.state().pc,
+    policy: window.__lab.policy,
+    weights: Array.from(window.__lab.swarm.editableWeights()),
+  }));
+  check("map edited network transfers through Watch into Lab state and the actual WASM vector", mapNetworkCustom?.startsWith("pc1.") && mapNetworkTransfer.policy === "editable" &&
+    JSON.stringify(mapNetworkTransfer.weights) === JSON.stringify(mapNetworkExpected) && mapNetworkTransfer.weights.some((value, index) => value !== mapNetworkBefore.values[index]),
+  JSON.stringify({ model: mapNetworkBefore.info.model, count: mapNetworkExpected.length, state: mapNetworkCustom?.slice(0, 12), transferred: mapNetworkTransfer.weights.length }));
+  await page.locator("#map-policy-editor .policy-editor__restore").click();
+  await page.waitForFunction((defaults) => window.__map.swarm.editableWeights().every((value, i) => value === defaults[i]), mapNetworkBefore.values, { timeout: 5000 });
+  await page.click('#map-policy button[data-value="heuristic"]');
   // One slider sets the cells along both axes, from 2 to 128; the map rebuilds when it is released.
   await reveal(page, "#map");
   const cellsSlider = await page.evaluate(() => {
@@ -2054,6 +3264,8 @@ try {
       cardResponse.ok() && cardSize[0] === 1200 && cardSize[1] === 630,
     `${JSON.stringify(meta)} card ${cardResponse.status()} ${cardSize.join("x")}`,
   );
+  const presets = await page.evaluate(() => window.__oniro.presets);
+  await page.close();
 
   // ------------------------------------------------------------ share links restore state
   const restored = await browser.newPage({ viewport: { width: 1440, height: 900 } });
@@ -2105,7 +3317,7 @@ try {
   }));
   check(
     "a map link without a policy opens on the environment's RL policy, else its heuristic",
-    mapWho.policy === (shippedFor("pendulum") ? "rl" : "heuristic") && mapWho.offered.join() === `${shippedFor("pendulum") ? "rl," : ""}heuristic,random` && mapWho.error === null,
+    mapWho.policy === (shippedFor("pendulum") ? "rl" : "heuristic") && mapWho.offered.join() === `${shippedFor("pendulum") ? "rl," : ""}heuristic,editable,random` && mapWho.error === null,
     JSON.stringify(mapWho),
   );
   await restored.goto(origin + BASE + "?visit=8#map?env=pendulum&x=length&y=gravity&range=custom&xlo=0.5&xhi=1.5&ylo=5&yhi=15&cells=7&view=flat", { waitUntil: "load" });
@@ -2203,49 +3415,113 @@ try {
   // takes about a second per frame whatever the policy (CI's browser container, 2026-10-11), so the
   // bound is relative; the warmed full-grid check above keeps LAB_MAX_FRAME_MS. Two Heuristic
   // runs bracket the RL policy one to cancel drift.
-  const linkedSwarm = async (env, policy, visit) => {
-    await restored.goto(origin + BASE + `?visit=${visit}#lab?env=${env}&lanes=16384&policy=${policy}&view=grid`, { waitUntil: "load" });
+  let timingDocumentSequence = 0;
+  let previousTimingTimeOrigin = await restored.evaluate(() => performance.timeOrigin);
+  const timingEvidence = [];
+  const linkedSwarm = async (env, policy, visit, lanes = MAX_LANES(env)) => {
+    const token = `${visit}-${++timingDocumentSequence}`;
+    const faultCountBefore = faults(rlog).length;
+    await restored.goto(origin + BASE + `?visit=${visit}&frame_timing=${token}#lab?env=${env}&lanes=${lanes}&policy=${policy}&view=grid`, { waitUntil: "load" });
     await restored.waitForFunction(() => window.__demoReady === true, null, { timeout: 30000 });
-    await restored.waitForFunction(() => window.__lab.swarm.totalSteps() > 0, null, { timeout: 30000 }).catch(() => {});
+    const startupTimeout = lanes === 16384 ? BIG_LAB_OPERATIONAL_TIMEOUT_MS : 30000;
+    await restored.waitForFunction(() => window.__lab?.swarm?.totalSteps() > 0, null, { timeout: startupTimeout });
     await restored.waitForTimeout(1500);
-    const state = await restored.evaluate(() => ({
-      env: window.__lab.env,
-      lanes: window.__lab.lanes,
-      policy: window.__lab.policy,
-      selected: document.querySelector("#lab-policy [aria-checked=true]")?.dataset.value,
-      steps: window.__lab.swarm.totalSteps(),
-    }));
-    const frameMs = await restored.evaluate(
+    const timing = await restored.evaluate(
       () =>
         new Promise((done) => {
-          const stamps = [];
-          const tick = (t) => {
-            stamps.push(t);
-            if (stamps.length < 31) requestAnimationFrame(tick);
-            else done((stamps[30] - stamps[0]) / 30);
+          const snapshot = (timestamp = null) => {
+            const lab = window.__lab;
+            const canvas = document.getElementById("lab-canvas");
+            const section = document.querySelector(".lab");
+            const intersects = (rect) => rect && rect.width > 0 && rect.height > 0 && rect.right > 0 && rect.bottom > 0 && rect.left < innerWidth && rect.top < innerHeight;
+            const sectionRect = section?.getBoundingClientRect();
+            const canvasRect = canvas?.getBoundingClientRect();
+            return {
+              timestamp,
+              env: lab.env,
+              lanes: lab.lanes,
+              actualLanes: lab.swarm?.lanes(),
+              policy: lab.policy,
+              selected: document.querySelector("#lab-policy [aria-checked=true]")?.dataset.value,
+              simulator: lab.swarm?.simulator(),
+              view: lab.view,
+              held: lab.held,
+              labVisible: lab.visible,
+              bodyPaused: document.body.classList.contains("paused"),
+              documentVisibility: document.visibilityState,
+              pausePressed: document.getElementById("lab-pause")?.getAttribute("aria-pressed"),
+              error: lab.error,
+              rateText: document.getElementById("lab-rate")?.textContent ?? "",
+              steps: lab.swarm?.totalSteps(),
+              labIntersectsViewport: intersects(sectionRect),
+              canvasIntersectsViewport: intersects(canvasRect),
+              canvasWidth: canvas?.width ?? 0,
+              canvasHeight: canvas?.height ?? 0,
+              href: location.href,
+              queryToken: new URL(location.href).searchParams.get("frame_timing"),
+              timeOrigin: performance.timeOrigin,
+              navigationEntryCount: performance.getEntriesByType("navigation").length,
+            };
+          };
+          const before = snapshot();
+          const frames = [];
+          const tick = (timestamp) => {
+            frames.push(snapshot(timestamp));
+            if (frames.length < 31) requestAnimationFrame(tick);
+            else done({ before, frames, after: snapshot() });
           };
           requestAnimationFrame(tick);
         }),
     );
-    return { state, frameMs };
+    const stateValid = (sample) => sample.env === env && sample.lanes === lanes && sample.actualLanes === lanes &&
+      sample.policy === policy && sample.selected === policy && sample.simulator === "rust" && sample.view === "grid" &&
+      sample.held === false && sample.labVisible === true && sample.bodyPaused === false &&
+      sample.documentVisibility === "visible" && sample.pausePressed === "false" &&
+      !/paused|stopped/i.test(sample.rateText) && sample.error === null &&
+      sample.labIntersectsViewport === true && sample.canvasIntersectsViewport === true &&
+      sample.canvasWidth > 0 && sample.canvasHeight > 0 && sample.queryToken === token &&
+      sample.navigationEntryCount === 1 && Number.isFinite(sample.timeOrigin) && sample.timeOrigin !== previousTimingTimeOrigin;
+    const before = { ...timing.before, valid: stateValid(timing.before) };
+    const after = { ...timing.after, valid: stateValid(timing.after) };
+    const intervalsMs = timing.frames.slice(1).map((frame, index) => frame.timestamp - timing.frames[index].timestamp);
+    const frameMs = (timing.frames[30].timestamp - timing.frames[0].timestamp) / 30;
+    const framesValid = timing.frames.length === 31 && timing.frames.every(stateValid) &&
+      timing.frames.at(-1).steps > timing.frames[0].steps &&
+      timing.frames.every((frame, index) => index === 0 || frame.steps >= timing.frames[index - 1].steps) &&
+      intervalsMs.length === 30 && intervalsMs.every((interval) => Number.isFinite(interval) && interval >= 0);
+    const noNewFaults = faults(rlog).length === faultCountBefore;
+    const valid = before.valid && after.valid && framesValid && noNewFaults;
+    previousTimingTimeOrigin = before.timeOrigin;
+    const sample = { env, policy, token, before, frames: timing.frames, intervalsMs, frameMs, after, framesValid, noNewFaults, valid };
+    timingEvidence.push(sample);
+    await writeFile(join(evidence, "pretrained-policy-frame-timing.json"), JSON.stringify(timingEvidence, null, 2));
+    return { state: { ...before, valid }, frameMs, valid, timeOrigin: before.timeOrigin };
   };
+  const livePages = browser.contexts().flatMap((context) => context.pages());
+  check(
+    "only the share-link page remains before shipped RL timing",
+    livePages.length === 1 && livePages[0] === restored,
+    livePages.map((live) => live.url()).join(" | "),
+  );
   for (const env of Object.keys(pretrainedPolicies ?? {}).filter((id) => EXPECTED_ENVS.includes(id))) {
-    const before = await linkedSwarm(env, "heuristic", 16);
-    const { state: shipped, frameMs: pretrainedFrameMs } = await linkedSwarm(env, "rl", 16);
-    await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`), timeout: BIG_LAB_CAPTURE_MS });
-    const after = await linkedSwarm(env, "heuristic", 16);
+    const cap = MAX_LANES(env);
+    const before = await linkedSwarm(env, "heuristic", 16, cap);
+    const { state: shipped, frameMs: pretrainedFrameMs } = await linkedSwarm(env, "rl", 16, cap);
+    await restored.locator(".lab").screenshot({ path: join(evidence, `04d-lab-pretrained-${env}.png`), timeout: BIG_LAB_OPERATIONAL_TIMEOUT_MS });
+    const after = await linkedSwarm(env, "heuristic", 16, cap);
     const controllerFrameMs = (before.frameMs + after.frameMs) / 2;
     check(
-      `16,384 ${env} environments run the shipped RL policy`,
+      `${cap.toLocaleString()} ${env} environments run the shipped RL policy`,
       shipped.env === env &&
-        shipped.lanes === 16384 &&
+        shipped.lanes === cap &&
         shipped.policy === "rl" &&
         shipped.selected === "rl" &&
         shipped.steps > 0 &&
         before.state.policy === "heuristic" &&
         after.state.policy === "heuristic" &&
+        before.valid && shipped.valid && after.valid &&
         pretrainedFrameMs <= PRETRAINED_MAX_FRAME_RATIO * controllerFrameMs,
-      `${JSON.stringify(shipped)}; ${pretrainedFrameMs.toFixed(0)} ms/frame, Heuristic ${before.frameMs.toFixed(0)} and ${after.frameMs.toFixed(0)}`,
+      `${JSON.stringify({ ...shipped, beforeValid: before.valid, afterValid: after.valid, timeOrigins: [before.timeOrigin, shipped.timeOrigin, after.timeOrigin] })}; ${pretrainedFrameMs.toFixed(0)} ms/frame, Heuristic ${before.frameMs.toFixed(0)} and ${after.frameMs.toFixed(0)}`,
     );
   }
   // A link from before the rename names the RL policy `pretrained`.
@@ -2260,7 +3536,7 @@ try {
     check("a link naming the old pretrained policy opens on RL policy", legacy.policy === "rl" && legacy.selected === "RL policy", JSON.stringify(legacy));
   }
   // An environment without a policy says which ones have one instead of silently dropping the choice.
-  const unshipped = ["pendulum", "mountaincar", "pointmass", "flappy"].find((env) => !(env in (pretrainedPolicies ?? {})));
+  const unshipped = EXPECTED_ENVS.find((env) => !(env in (pretrainedPolicies ?? {})));
   if (Object.keys(pretrainedPolicies ?? {}).length && unshipped) {
     // A link from before the rename names the heuristic `controller`.
     await restored.goto(origin + BASE + `?visit=17#lab?env=${unshipped}&lanes=16&policy=controller`, { waitUntil: "load" });
@@ -2273,7 +3549,7 @@ try {
     }));
     check(
       "an environment without an RL policy says which ones have one",
-      missing.env === unshipped && missing.policy === "heuristic" && missing.offered.join() === "Heuristic,Random,You" &&
+      missing.env === unshipped && missing.policy === "heuristic" && missing.offered.join() === "Heuristic,Editable network,Random,You" &&
         /An RL policy ships for .+, not this environment\.$/.test(missing.hint),
       JSON.stringify(missing),
     );
@@ -2896,6 +4172,58 @@ try {
   check("mobile page has no errors", faults(mlog).length === 0, faults(mlog).join(" | "));
   await mobile.close();
 
+  const mobilePolicy = await browser.newPage({ viewport: { width: 390, height: 844 }, deviceScaleFactor: 2, isMobile: true, hasTouch: true, reducedMotion: "reduce" });
+  const mobilePolicyLog = watch(mobilePolicy, "mobile-policy-editor");
+  await mobilePolicy.addInitScript(() => delete Navigator.prototype.gpu);
+  await mobilePolicy.goto(origin + BASE + "#lab?env=cartpole&lanes=1&policy=heuristic", { waitUntil: "load" });
+  await mobilePolicy.waitForFunction(() => window.__demoReady && window.__lab.swarm, null, { timeout: 30000 });
+  if (!(await mobilePolicy.evaluate(() => window.__lab.held))) await mobilePolicy.click("#lab-pause");
+  await mobilePolicy.waitForFunction(() => window.__lab.held, null, { timeout: 10000 });
+  await mobilePolicy.locator("#lab-policy-details").evaluate((details) => { details.open = true; });
+  await reveal(mobilePolicy, "#lab-policy-details");
+  for (const theme of ["dark", "light"]) {
+    await mobilePolicy.evaluate((value) => { location.hash = `#${value}`; }, theme);
+    await mobilePolicy.waitForFunction((value) => window.demoTheme?.() === value, theme, { timeout: 5000 });
+    for (const width of [320, 390]) {
+      await mobilePolicy.setViewportSize({ width, height: width === 320 ? 640 : 844 });
+      await mobilePolicy.waitForTimeout(150);
+      const mobileEditorLayout = await mobilePolicy.evaluate(() => {
+        const inputs = [...document.querySelectorAll("#lab-policy-editor .policy-editor__number")];
+        const rects = inputs.map((input) => {
+          const rect = input.getBoundingClientRect();
+          return { left: rect.left, right: rect.right, width: rect.width, visible: getComputedStyle(input).visibility === "visible" };
+        });
+        return { overflow: document.documentElement.scrollWidth - window.innerWidth, count: inputs.length, rects };
+      });
+      check(`${theme} policy editor fits ${width}px phone without horizontal overflow`, mobileEditorLayout.overflow <= 1 && mobileEditorLayout.count > 0 && mobileEditorLayout.rects.every((rect) => rect.visible && rect.width > 40 && rect.left >= 0 && rect.right <= width + 1), JSON.stringify(mobileEditorLayout));
+      await mobilePolicy.locator("#lab-policy-editor .policy-editor__number").first().focus();
+      const phoneFocus = await mobilePolicy.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+      check(`${width}px phone policy input remains keyboard reachable`, Boolean(phoneFocus), String(phoneFocus));
+      await mobilePolicy.locator(".lab").screenshot({ path: join(evidence, `13-policy-editor-${theme}-${width}.png`), animations: "disabled" });
+      await mobilePolicy.click('#lab-policy button[data-value="editable"]');
+      await mobilePolicy.waitForFunction(() => window.__lab.policy === "editable", null, { timeout: 5000 });
+      const mobileNetworkLayout = await mobilePolicy.evaluate(() => {
+        const inputs = [...document.querySelectorAll("#lab-policy-editor .policy-editor__number")];
+        const rects = inputs.map((input) => {
+          const rect = input.getBoundingClientRect();
+          return { left: rect.left, right: rect.right, width: rect.width, visible: getComputedStyle(input).visibility === "visible", label: input.getAttribute("aria-label") };
+        });
+        return { overflow: document.documentElement.scrollWidth - window.innerWidth, count: inputs.length, rects };
+      });
+      check(`${theme} editable network controls fit ${width}px phone with readable labels`, mobileNetworkLayout.overflow <= 1 && mobileNetworkLayout.count > 1 &&
+        mobileNetworkLayout.rects.every((rect) => rect.visible && rect.width > 40 && rect.left >= 0 && rect.right <= width + 1 && Boolean(rect.label)) &&
+        mobileNetworkLayout.rects.some((rect) => rect.label === "Input 1 → neuron 1") && mobileNetworkLayout.rects.some((rect) => rect.label === "Neuron 1 bias"), JSON.stringify(mobileNetworkLayout));
+      await mobilePolicy.locator('#lab-policy-editor input[aria-label="Input 1 → neuron 1"]').focus();
+      const networkPhoneFocus = await mobilePolicy.evaluate(() => document.activeElement?.getAttribute("aria-label"));
+      check(`${theme} ${width}px phone exposes keyboard focus on a network weight`, networkPhoneFocus === "Input 1 → neuron 1", String(networkPhoneFocus));
+      await mobilePolicy.locator(".lab").screenshot({ path: join(evidence, `13-policy-network-${theme}-${width}.png`), animations: "disabled" });
+      await mobilePolicy.click('#lab-policy button[data-value="heuristic"]');
+      await mobilePolicy.waitForFunction(() => window.__lab.policy === "heuristic", null, { timeout: 5000 });
+    }
+  }
+  check("phone policy editor has no browser errors", faults(mobilePolicyLog).length === 0, faults(mobilePolicyLog).join(" | "));
+  await mobilePolicy.close();
+
   // ------------------------------------------------------------ touch gestures
   // Real touch input through the browser's gesture handling (CDP), so `touch-action: pan-y`
   // decides what scrolls the page; synthetic PointerEvents skip that step. Reduced motion stops
@@ -2955,7 +4283,6 @@ try {
   const oresp = await oniro.goto(origin + BASE + "oniro/", { waitUntil: "load" });
   check("Oniro CPU playground responds 200", oresp?.status() === 200, String(oresp?.status()));
   // Every one-click preset must be accepted exactly (a rejected link trains nothing and logs nothing).
-  const presets = await page.evaluate(() => window.__oniro.presets);
   const accepted = [];
   for (const [i, query] of presets.entries()) {
     const params = new URLSearchParams(query);

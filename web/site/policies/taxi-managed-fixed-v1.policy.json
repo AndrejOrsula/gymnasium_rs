@@ -1,0 +1,47 @@
+{
+  "action_rule": "argmax",
+  "cost": {
+    "bytes": 12192,
+    "multiply_adds": 3036,
+    "parameters": 3048
+  },
+  "env_id": "rs/toy_text/taxi",
+  "family": "q_learning",
+  "layers": [
+    {
+      "activation": "none",
+      "bias": "fc1.bias",
+      "weight": "fc1.weight"
+    },
+    {
+      "activation": "none",
+      "bias": "fc2.bias",
+      "weight": "fc2.weight"
+    }
+  ],
+  "obs_norm": null,
+  "preprocessing": {
+    "id": "gymnasium.taxi_one_hot_v1",
+    "model_input": 500,
+    "raw_input": 4
+  },
+  "provenance": {
+    "eval_seeds": [
+      6789750896442710749,
+      1446945017775542205,
+      345990050548842149,
+      1447442899735683805,
+      7635704884578566514
+    ],
+    "gymnasium_commit": "28ed6157cb686e4b9d65d2a8b4e7c1778ed4639f",
+    "held_out_return": 8.12,
+    "note": "Ordinary tabular Q-learning trained from a fresh managed fixed recipe; this candidate was not selected by TPE and is not a tuner trial. The reported held-out return is the mean across 25 producer episodes (five protocol-derived run seeds times five episodes). The five eval_seeds are the actual first-reset seeds passed to the consumer evaluator.",
+    "oniro_commit": "7ee60f135c61963bef2c75197b01ee335be66599",
+    "report_sha256": "ca618cc22901f9adebb7871672e3994a7f841679d6630f49c1f385419891df8e",
+    "solve_bar": 0.0
+  },
+  "schema": "oniro.policy/2-draft",
+  "weight_layout": "in_out",
+  "weights": "taxi-managed-fixed-v1.safetensors",
+  "weights_sha256": "95c8c9a07e7916de5331a5127d14f27bb638b55fbd2079258ad4cb1f4e0840c3"
+}

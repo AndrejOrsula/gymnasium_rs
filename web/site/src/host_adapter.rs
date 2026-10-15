@@ -7,7 +7,8 @@ use gymnasium::envs::{
     Observation,
 };
 use gymnasium::{
-    Env, GymnasiumError, GymnasiumResult, InfoValue, ParamSchema, ResetOptions, Scene, TensorLike,
+    Env, GymnasiumError, GymnasiumResult, IS_SUCCESS_KEY, InfoValue, ParamSchema, ResetOptions,
+    Scene, TensorLike,
 };
 
 enum LaneEnv {
@@ -19,6 +20,7 @@ pub(crate) struct StepSignals {
     pub rewards: Vec<f32>,
     pub terminated: Vec<bool>,
     pub truncated: Vec<bool>,
+    pub success: Vec<Option<bool>>,
 }
 
 /// Per-lane catalog scalar environments. Catalog wrappers own registered time limits; this
@@ -108,6 +110,7 @@ impl HostVector {
         let mut rewards = Vec::with_capacity(self.lanes.len());
         let mut terminated = Vec::with_capacity(self.lanes.len());
         let mut truncated = Vec::with_capacity(self.lanes.len());
+        let mut success = Vec::with_capacity(self.lanes.len());
         for (index, (lane, action)) in self.lanes.iter_mut().zip(actions).enumerate() {
             let LaneEnv::Discrete(env) = lane else {
                 return Err(wrong_family());
@@ -116,6 +119,7 @@ impl HostVector {
             rewards.push(step.reward);
             terminated.push(step.terminated);
             truncated.push(step.truncated);
+            success.push(info_success(&step.info));
             let mut observation = step.observation.to_vec()?;
             if step.terminated || step.truncated {
                 observation = env.reset()?.observation.to_vec()?;
@@ -123,7 +127,7 @@ impl HostVector {
             let start = index * self.width;
             self.observations[start..start + self.width].copy_from_slice(&observation);
         }
-        Ok(Self::signals(rewards, terminated, truncated))
+        Ok(Self::signals(rewards, terminated, truncated, success))
     }
 
     pub(crate) fn step_continuous(
@@ -140,6 +144,7 @@ impl HostVector {
         let mut rewards = Vec::with_capacity(self.lanes.len());
         let mut terminated = Vec::with_capacity(self.lanes.len());
         let mut truncated = Vec::with_capacity(self.lanes.len());
+        let mut success = Vec::with_capacity(self.lanes.len());
         for (index, (lane, action)) in self
             .lanes
             .iter_mut()
@@ -154,6 +159,7 @@ impl HostVector {
             rewards.push(step.reward);
             terminated.push(step.terminated);
             truncated.push(step.truncated);
+            success.push(info_success(&step.info));
             let mut observation = step.observation.to_vec()?;
             if step.terminated || step.truncated {
                 observation = env.reset()?.observation.to_vec()?;
@@ -161,7 +167,7 @@ impl HostVector {
             let start = index * self.width;
             self.observations[start..start + self.width].copy_from_slice(&observation);
         }
-        Ok(Self::signals(rewards, terminated, truncated))
+        Ok(Self::signals(rewards, terminated, truncated, success))
     }
 
     pub(crate) fn reset(&mut self, seeds: Vec<Option<u64>>) -> GymnasiumResult<()> {
@@ -282,12 +288,25 @@ impl HostVector {
         })
     }
 
-    fn signals(rewards: Vec<f32>, terminated: Vec<bool>, truncated: Vec<bool>) -> StepSignals {
+    fn signals(
+        rewards: Vec<f32>,
+        terminated: Vec<bool>,
+        truncated: Vec<bool>,
+        success: Vec<Option<bool>>,
+    ) -> StepSignals {
         StepSignals {
             rewards,
             terminated,
             truncated,
+            success,
         }
+    }
+}
+
+fn info_success(info: &gymnasium::Info) -> Option<bool> {
+    match info.get(IS_SUCCESS_KEY) {
+        Some(InfoValue::Bool(value)) => Some(*value),
+        _ => None,
     }
 }
 
@@ -360,6 +379,18 @@ fn wrong_family() -> GymnasiumError {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn native_success_info_preserves_true_false_and_unknown() {
+        let mut info = gymnasium::Info::new();
+        assert_eq!(info_success(&info), None);
+        info.insert(IS_SUCCESS_KEY, true);
+        assert_eq!(info_success(&info), Some(true));
+        info.insert(IS_SUCCESS_KEY, false);
+        assert_eq!(info_success(&info), Some(false));
+        info.insert(IS_SUCCESS_KEY, "unknown");
+        assert_eq!(info_success(&info), None);
+    }
 
     #[test]
     fn later_lane_relational_refusal_rolls_back_earlier_lanes_and_trace() {

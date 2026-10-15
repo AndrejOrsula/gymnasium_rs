@@ -1,0 +1,68 @@
+{
+  "action_rule": "tanh_mean",
+  "cost": {
+    "bytes": 1936,
+    "multiply_adds": 448,
+    "parameters": 484
+  },
+  "env_id": "rs/physics/pusher",
+  "family": "sac",
+  "layers": [
+    {
+      "activation": "relu",
+      "bias": "fc1.bias",
+      "weight": "fc1.weight"
+    },
+    {
+      "activation": "none",
+      "bias": "fc2.bias",
+      "weight": "fc2.weight"
+    }
+  ],
+  "obs_norm": {
+    "clip": null,
+    "mean": [
+      0.3210160150397221,
+      -0.12927843394596697,
+      1.381498841579377,
+      -0.08061417132308327,
+      0.8135186005322211,
+      -0.011366237065540824,
+      0.8073311362417999,
+      -0.03093726625962052,
+      2.5263476718376507,
+      0.023326935824324227
+    ],
+    "std": [
+      2.3024986956363445,
+      1.3048792125500812,
+      1.7651370459238416,
+      0.5847186399393257,
+      1.2857942043702906,
+      0.7007693450018032,
+      1.3720226404680393,
+      0.1907758966863893,
+      0.29089880248542477,
+      0.5907915110559038
+    ]
+  },
+  "provenance": {
+    "eval_seeds": [
+      7435905498990977418,
+      5100439796334590965,
+      7957395432608507691,
+      2856410587080416331,
+      8442601182420487838
+    ],
+    "gymnasium_commit": "28ed6157cb686e4b9d65d2a8b4e7c1778ed4639f",
+    "held_out_return": -107.02886077880859,
+    "note": "baseline commits only; immutable dirty-source snapshot (pretrained-nine-20261015/studies/sac/pusher/w32/source-manifest.json, SHA-256 03271c89159b389b21e5c4c2350b9fcda492d965f82ea7c249fe6034d345e66b); global preparation snapshot (pretrained-nine-20261015/studies/source-manifest.json, SHA-256 1be068a94a6a6f87f99a083c95f3bef9612320f53ff5e1905a50a3adf2e5cc85).\nProducer held-out return is the mean over 5 episodes for each of 5 protocol seeds (25 resets total); exported evaluation seeds list the five first-episode actual reset seeds.",
+    "oniro_commit": "7ee60f135c61963bef2c75197b01ee335be66599",
+    "report_sha256": "75bd3f3260ee9da3c915951b7c0bc1e798a35a0d1aab39fc0bf402149d64da8e",
+    "solve_bar": -469.3
+  },
+  "schema": "oniro.policy/0-draft",
+  "weight_layout": "in_out",
+  "weights": "pusher-trial-00000.safetensors",
+  "weights_sha256": "23a5029bdf3da7b896222ab89969a4da23f2935395845ebe4931d2f1efcc1558"
+}

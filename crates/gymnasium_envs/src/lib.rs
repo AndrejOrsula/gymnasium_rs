@@ -48,6 +48,7 @@ pub use classic_control::{
         CART_POLE_ID, CART_POLE_MAX_EPISODE_STEPS, CartPoleConfig, CartPoleEnv, CartPoleState,
     },
     flappy::{FLAPPY_ID, FLAPPY_MAX_EPISODE_STEPS, FlappyConfig, FlappyEnv, FlappyState},
+    flappy_features::{FLAPPY_FEATURES_V1_ID, FlappyFeaturesV1},
     mountain_car::{
         MOUNTAIN_CAR_ID, MOUNTAIN_CAR_MAX_EPISODE_STEPS, MountainCarConfig, MountainCarEnv,
         MountainCarState,
@@ -99,8 +100,8 @@ pub use toy_text::{
     BLACKJACK_ID, BlackjackConfig, BlackjackEnv, BlackjackParams, BlackjackState, CLIFF_WALKING_ID,
     CliffWalkingConfig, CliffWalkingEnv, CliffWalkingParams, CliffWalkingState, FROZEN_LAKE_ID,
     FrozenLakeConfig, FrozenLakeEnv, FrozenLakeParams, FrozenLakeState, GRID_WORLD_ID,
-    GridWorldConfig, GridWorldEnv, GridWorldParams, GridWorldState, TAXI_ID, TaxiConfig, TaxiEnv,
-    TaxiParams, TaxiState,
+    GridWorldConfig, GridWorldEnv, GridWorldParams, GridWorldState, TAXI_ID, TAXI_STATE_COUNT,
+    TAXI_STATE_INDEX_V1_ID, TaxiConfig, TaxiEnv, TaxiParams, TaxiState, taxi_state_index,
 };
 
 #[cfg(feature = "ndarray")]

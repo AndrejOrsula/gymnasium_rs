@@ -26,6 +26,7 @@ pub mod controller;
 mod bindings;
 #[cfg(target_arch = "wasm32")]
 mod device;
+mod editable;
 mod host_adapter;
 mod lane;
 mod params;

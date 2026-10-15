@@ -18,6 +18,26 @@ is **pre-release**.
 
 [web/](web/) holds the detached browser demo site (not a workspace member).
 
+### Browser policy controls
+
+The browser demo features nine environments. Its JavaScript/WASM bridge supports
+editable parametric heuristics for all 17 native environments. In the Lab and
+Robustness views, **Adjust policy** changes heuristic settings or opens a
+visitor-editable neural network. Robustness-map physics parameters remain
+separate from policy settings.
+
+The network editor copies a shipped trained network for the seven environments
+with RL actors; the other 10 start from deterministic, untrained networks. It
+edits weights and biases while keeping the network architecture fixed. Editing
+does not train the network or guarantee better performance. The shipped RL
+policy stays unchanged, with its original provenance.
+
+Use **Apply changes** to activate edits and **Restore defaults** to restore the
+selected policy's defaults. Environment resets retain applied settings. Lab and
+Robustness each keep independent settings for each environment. Versioned JSON
+policy snapshots are limited to 64 KiB. Setup-sharing links include the full
+policy settings and are limited to 24 KiB; export JSON for larger settings.
+
 ## Rust and Python
 
 The workspace uses Rust edition 2024 and requires Rust 1.92 or newer. The release

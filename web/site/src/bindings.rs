@@ -13,6 +13,16 @@ fn js_error(error: &GymnasiumError) -> JsError {
     JsError::new(&error.to_string())
 }
 
+fn parse_seed64(seed: &str) -> Result<u64, &'static str> {
+    let parsed = seed
+        .parse::<u64>()
+        .map_err(|_| "seed must be a canonical decimal u64")?;
+    if parsed.to_string() != seed {
+        return Err("seed must be a canonical decimal u64");
+    }
+    Ok(parsed)
+}
+
 #[wasm_bindgen(start)]
 pub fn start() {
     console_error_panic_hook::set_once();
@@ -41,7 +51,7 @@ pub fn pretrained_info(env: &str) -> Option<String> {
     crate::pretrained::for_env(env).map(|policy| policy.info_json().to_owned())
 }
 
-/// Whether `env` has a hand-written heuristic; without one, `heuristic` steps act at random.
+/// Whether `env` has a hand-written heuristic.
 #[wasm_bindgen(js_name = hasHeuristic)]
 pub fn has_heuristic(env: &str) -> bool {
     crate::controller::covers(env)
@@ -55,6 +65,7 @@ fn parse_policy(env: &str, policy: &str, action: &[f32]) -> Result<Policy, JsErr
         "rl" => Err(JsError::new(&format!(
             "no RL policy for environment {env:?}"
         ))),
+        "editable" => Ok(Policy::Editable),
         "manual" => Ok(Policy::Manual(action.to_vec())),
         other => Err(JsError::new(&format!("unknown policy {other:?}"))),
     }
@@ -94,6 +105,14 @@ impl WebSwarm {
     #[wasm_bindgen(constructor)]
     pub fn new(env: &str, lanes: u32, seed: u32) -> Result<WebSwarm, JsError> {
         let inner = Swarm::new(env, lanes as usize, u64::from(seed)).map_err(|e| js_error(&e))?;
+        Ok(Self::wrap(inner))
+    }
+
+    /// Construct a host swarm from a canonical decimal `u64` seed without JavaScript number loss.
+    #[wasm_bindgen(js_name = withSeed64)]
+    pub fn with_seed64(env: &str, lanes: u32, seed: &str) -> Result<WebSwarm, JsError> {
+        let parsed = parse_seed64(seed).map_err(JsError::new)?;
+        let inner = Swarm::new(env, lanes as usize, parsed).map_err(|e| js_error(&e))?;
         Ok(Self::wrap(inner))
     }
 
@@ -143,8 +162,9 @@ impl WebSwarm {
     }
 
     /// Step every lane `repeat` times on the host batch. `policy` is `"random"`, `"heuristic"`
-    /// (the hand-written controller), `"rl"` (the shipped Oniro policy) or `"manual"`; a manual
-    /// step applies `action` to every lane. A resident swarm refuses; it steps through
+    /// (the hand-written controller), `"rl"` (the shipped Oniro policy), `"editable"` (the
+    /// visitor-editable neural policy) or `"manual"`; a manual step applies `action` to every
+    /// lane. A resident swarm refuses; it steps through
     /// `stepAsync`.
     pub fn step(&mut self, policy: &str, action: &[f32], repeat: u32) -> Result<(), JsError> {
         let mut swarm = self.swarm_mut();
@@ -273,6 +293,14 @@ impl WebSwarm {
         out
     }
 
+    /// Native task success reported on `lane`'s last step, or `None` when not reported.
+    #[wasm_bindgen(js_name = lastSuccess)]
+    pub fn last_success(&self, lane: u32) -> Option<bool> {
+        self.swarm()
+            .last_transition(lane as usize)
+            .and_then(|transition| transition.success)
+    }
+
     /// One byte per lane, for the first `max_lanes` lanes: 1 when [`Swarm::fresh`] holds.
     #[wasm_bindgen(js_name = freshLanes)]
     pub fn fresh_lanes(&self, max_lanes: u32) -> Vec<u8> {
@@ -325,6 +353,52 @@ impl WebSwarm {
     #[wasm_bindgen(js_name = schemaJson)]
     pub fn schema_json(&self) -> String {
         schema_json(self.swarm().schema())
+    }
+
+    #[wasm_bindgen(js_name = heuristicInfo)]
+    pub fn heuristic_info(&self) -> String {
+        self.swarm().heuristic_info()
+    }
+
+    #[wasm_bindgen(js_name = heuristicValues)]
+    pub fn heuristic_values(&self) -> Vec<f32> {
+        self.swarm().heuristic_values().to_vec()
+    }
+
+    #[wasm_bindgen(js_name = setHeuristicValues)]
+    pub fn set_heuristic_values(&mut self, values: &[f32]) -> Result<(), JsError> {
+        self.swarm_mut()
+            .set_heuristic_values(values)
+            .map_err(|e| js_error(&e))
+    }
+
+    #[wasm_bindgen(js_name = resetHeuristic)]
+    pub fn reset_heuristic(&mut self) -> Result<(), JsError> {
+        self.swarm_mut().reset_heuristic().map_err(|e| js_error(&e))
+    }
+
+    #[wasm_bindgen(js_name = editablePolicyInfo)]
+    pub fn editable_policy_info(&self) -> String {
+        self.swarm().editable_policy_info()
+    }
+
+    #[wasm_bindgen(js_name = editableWeights)]
+    pub fn editable_weights(&self) -> Vec<f32> {
+        self.swarm().editable_weights().to_vec()
+    }
+
+    #[wasm_bindgen(js_name = setEditableWeights)]
+    pub fn set_editable_weights(&mut self, values: &[f32]) -> Result<(), JsError> {
+        self.swarm_mut()
+            .set_editable_weights(values)
+            .map_err(|e| js_error(&e))
+    }
+
+    #[wasm_bindgen(js_name = resetEditablePolicy)]
+    pub fn reset_editable_policy(&mut self) -> Result<(), JsError> {
+        self.swarm_mut()
+            .reset_editable_policy()
+            .map_err(|e| js_error(&e))
     }
 
     /// See [`Swarm::set_param`]; returns the canonical name, so an alias is recorded once.
@@ -442,5 +516,38 @@ impl WebSwarm {
             pack_scene(&scene, &mut self.packed);
         }
         Ok(())
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::WebSwarm;
+
+    #[test]
+    fn wasm_policy_names_step_through_the_public_api() {
+        let mut swarm = WebSwarm::new("cartpole", 1, 7).unwrap();
+        swarm.step("heuristic", &[], 1).unwrap();
+        swarm.step("editable", &[], 1).unwrap();
+        assert_eq!(swarm.total_steps().to_bits(), 2.0_f64.to_bits());
+    }
+
+    #[test]
+    fn wasm_seed64_constructor_preserves_wide_seeds() {
+        let seed = "4294967296";
+        let swarm = WebSwarm::with_seed64("taxi", 1, seed).unwrap();
+        let expected = super::Swarm::new("taxi", 1, seed.parse().unwrap()).unwrap();
+        assert_eq!(swarm.observation(0), expected.observation(0).unwrap());
+    }
+
+    #[test]
+    fn seed64_parser_rejects_noncanonical_and_out_of_range_input_without_wasm() {
+        for invalid in ["01", "+1", "-1", "18446744073709551616"] {
+            assert_eq!(
+                super::parse_seed64(invalid),
+                Err("seed must be a canonical decimal u64")
+            );
+        }
+        assert_eq!(super::parse_seed64("0"), Ok(0));
+        assert_eq!(super::parse_seed64("18446744073709551615"), Ok(u64::MAX));
     }
 }

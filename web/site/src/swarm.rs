@@ -55,6 +55,8 @@ pub enum Policy {
     Controller,
     /// A shipped, environment-specific policy.
     Pretrained,
+    /// A visitor-editable environment-specific neural policy.
+    Editable,
     /// One externally supplied action, applied to every lane.
     Manual(Vec<f32>),
 }
@@ -111,6 +113,8 @@ pub struct Transition {
     pub terminated: bool,
     /// The registered episode limit was reached on this step.
     pub truncated: bool,
+    /// The native task success flag, when the environment reports one.
+    pub success: Option<bool>,
     /// The step's 1-based index within its episode.
     pub episode_step: u64,
 }
@@ -181,6 +185,7 @@ struct Signals<'a> {
     rewards: &'a [f32],
     terminated: &'a [bool],
     truncated: &'a [bool],
+    success: &'a [Option<bool>],
     /// Lanes the step reset instead of stepping (resident `NextStep` autoreset); `None` when the
     /// simulator resets in the step that ends an episode.
     reset: Option<&'a [bool]>,
@@ -205,6 +210,11 @@ pub struct Swarm {
     indices: Vec<usize>,
     /// The controllers' working storage, shared by the lanes.
     scratch: controller::Scratch,
+    /// The swarm's validated heuristic settings.
+    heuristic: controller::Config,
+    /// The swarm's editable neural policy and shared inference storage.
+    editable: crate::editable::EditablePolicy,
+    editable_scratch: Vec<f32>,
     /// The pretrained policy's working storage, shared by the lanes.
     pretrained_scratch: Vec<f32>,
 }
@@ -243,6 +253,24 @@ impl Swarm {
         lanes: usize,
         seed: u64,
     ) -> GymnasiumResult<Self> {
+        let heuristic = controller::Config::new(short_name)?;
+        let action_schema = descriptor.action_schema();
+        let editable = crate::editable::EditablePolicy::new(
+            short_name,
+            descriptor.observation_schema().shape().iter().product(),
+            match action_schema {
+                NativeSpaceSchema::Discrete { n, .. } => n,
+                NativeSpaceSchema::Box { shape, .. } => shape.iter().product(),
+                _ => {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "unsupported action schema for environment {}",
+                        descriptor.id()
+                    )));
+                }
+            },
+            action_schema.is_box(),
+        )?;
+        let editable_scratch = vec![0.0; editable.scratch_len()];
         Ok(Self {
             short_name,
             env_id: descriptor.id().to_owned(),
@@ -258,6 +286,9 @@ impl Swarm {
             actions: Vec::new(),
             indices: Vec::new(),
             scratch: controller::Scratch::default(),
+            heuristic,
+            editable,
+            editable_scratch,
             pretrained_scratch: crate::pretrained::for_env(short_name)
                 .map(|policy| vec![0.0; policy.scratch_len()])
                 .unwrap_or_default(),
@@ -314,6 +345,56 @@ impl Swarm {
 
     pub fn observation(&self, lane: usize) -> Option<&[f32]> {
         self.sim.observation(lane)
+    }
+
+    pub fn heuristic_info(&self) -> String {
+        self.heuristic.info_json()
+    }
+
+    pub fn heuristic_values(&self) -> &[f32] {
+        self.heuristic.values()
+    }
+
+    pub fn set_heuristic_values(&mut self, values: &[f32]) -> GymnasiumResult<()> {
+        #[cfg(target_arch = "wasm32")]
+        self.ensure_host_policy_mutable()?;
+        self.heuristic.replace(values)
+    }
+
+    pub fn reset_heuristic(&mut self) -> GymnasiumResult<()> {
+        #[cfg(target_arch = "wasm32")]
+        self.ensure_host_policy_mutable()?;
+        self.heuristic.reset();
+        Ok(())
+    }
+
+    pub fn editable_policy_info(&self) -> String {
+        self.editable.info_json()
+    }
+
+    pub fn editable_weights(&self) -> &[f32] {
+        self.editable.values()
+    }
+
+    pub fn set_editable_weights(&mut self, values: &[f32]) -> GymnasiumResult<()> {
+        #[cfg(target_arch = "wasm32")]
+        self.ensure_host_policy_mutable()?;
+        self.editable.replace(values)
+    }
+
+    pub fn reset_editable_policy(&mut self) -> GymnasiumResult<()> {
+        #[cfg(target_arch = "wasm32")]
+        self.ensure_host_policy_mutable()?;
+        self.editable.reset();
+        Ok(())
+    }
+
+    #[cfg(target_arch = "wasm32")]
+    fn ensure_host_policy_mutable(&self) -> GymnasiumResult<()> {
+        if matches!(&self.sim, Simulator::Resident(resident) if resident.batch.is_none()) {
+            return Err(asynchronous());
+        }
+        Ok(())
     }
 
     pub fn episode_return(&self, lane: usize) -> Option<f32> {
@@ -391,6 +472,7 @@ impl Swarm {
                         rewards: &signals.rewards,
                         terminated: &signals.terminated,
                         truncated: &signals.truncated,
+                        success: &signals.success,
                         reset: None,
                     },
                 );
@@ -415,6 +497,7 @@ impl Swarm {
                 rewards: batch.rewards(),
                 terminated: batch.terminations(),
                 truncated: batch.truncations(),
+                success: &[],
                 reset: None,
             },
         );
@@ -807,6 +890,9 @@ impl Swarm {
             action,
             scratch,
             pretrained_scratch,
+            heuristic,
+            editable,
+            editable_scratch,
             domain,
             short_name,
             ..
@@ -823,19 +909,41 @@ impl Swarm {
             .observation(lane)
             .expect("every lane has an observation once the batch is reset");
         let lane = &mut lanes[lane];
+        let mut flappy_history = lane.flappy_features.clone();
+        let mut flappy_features = [0.0; 6];
+        if *short_name == "flappy" {
+            flappy_features = if lane.episode_steps == 0 || !lane.flappy_features_initialized {
+                flappy_history.reset(obs)?
+            } else {
+                flappy_history.observe(obs)?
+            };
+        }
         match policy {
             Policy::Manual(manual) => action.extend_from_slice(manual),
             Policy::Controller => {
-                if controller::act(short_name, obs, &mut lane.memory, scratch, action) {
-                    return Ok(&self.action);
+                if !controller::act_configured(
+                    short_name,
+                    obs,
+                    heuristic,
+                    &mut lane.memory,
+                    scratch,
+                    action,
+                ) {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "heuristic refused observation for environment {short_name:?}"
+                    )));
                 }
-                sample_action(domain, &mut lane.rng, action);
             }
             Policy::Pretrained => {
                 let policy = crate::pretrained::for_env(short_name)
                     .expect("pretrained policy availability checked before choosing");
                 action.resize(policy.action_dim(), 0.0);
-                let chose = policy.act(obs, pretrained_scratch, action);
+                let model_obs: &[f32] = match policy.preprocessing {
+                    crate::pretrained::Preprocessing::FlappyPixelsV1 => &flappy_features,
+                    crate::pretrained::Preprocessing::Identity
+                    | crate::pretrained::Preprocessing::TaxiOneHotV1 => obs,
+                };
+                let chose = policy.act(model_obs, pretrained_scratch, action);
                 if !chose {
                     return Err(GymnasiumError::ValueError(format!(
                         "RL policy refused observation for environment {short_name:?}"
@@ -843,9 +951,27 @@ impl Swarm {
                 }
                 domain.map_pretrained(action)?;
             }
+            Policy::Editable => {
+                action.resize(editable.action_dim(), 0.0);
+                let model_obs: &[f32] = match editable.preprocessing() {
+                    crate::pretrained::Preprocessing::FlappyPixelsV1 => &flappy_features,
+                    crate::pretrained::Preprocessing::Identity
+                    | crate::pretrained::Preprocessing::TaxiOneHotV1 => obs,
+                };
+                if !editable.act(model_obs, editable_scratch, action) {
+                    return Err(GymnasiumError::ValueError(format!(
+                        "editable policy refused observation for environment {short_name:?}"
+                    )));
+                }
+                domain.map_pretrained(action)?;
+            }
             Policy::Random => sample_action(domain, &mut lane.rng, action),
         }
-        controller::follow(short_name, obs, action, &mut lane.memory);
+        lane.flappy_features = flappy_history;
+        lane.flappy_features_initialized = true;
+        if !matches!(policy, Policy::Controller) {
+            controller::follow(short_name, obs, action, &mut lane.memory);
+        }
         Ok(&self.action)
     }
 
@@ -857,10 +983,15 @@ impl Swarm {
                     self.short_name
                 )));
             };
-            let input_dim = policy.layers.first().map(|layer| layer.input);
+            let input_dim = policy.raw_input_dim();
+            let feature_input_dim = policy.feature_input_dim();
             let output_dim = policy.layers.last().map(|layer| layer.output);
             let observation_dim = self.sim.observation(0).map(<[f32]>::len);
-            let compatible = input_dim == observation_dim
+            let compatible = Some(input_dim) == observation_dim
+                && policy
+                    .layers
+                    .first()
+                    .is_some_and(|layer| layer.input == feature_input_dim)
                 && match (&self.domain, policy.action_rule) {
                     (ActionDomain::Discrete { n, .. }, crate::pretrained::ActionRule::Argmax) => {
                         output_dim == Some(*n)
@@ -873,6 +1004,15 @@ impl Swarm {
             if !compatible {
                 return Err(GymnasiumError::ValueError(format!(
                     "RL policy dimensions do not match environment {:?}",
+                    self.short_name
+                )));
+            }
+        }
+        if matches!(policy, Policy::Editable) {
+            let observation_dim = self.sim.observation(0).map(<[f32]>::len);
+            if Some(self.editable.raw_input_dim()) != observation_dim {
+                return Err(GymnasiumError::ValueError(format!(
+                    "editable policy raw input dimension does not match environment {:?}",
                     self.short_name
                 )));
             }
@@ -986,6 +1126,7 @@ fn record(
         let reward = signals.rewards[index];
         let terminated = signals.terminated[index];
         let truncated = signals.truncated[index];
+        let success = signals.success.get(index).copied().flatten();
         lane.episode_return += reward;
         lane.episode_steps += 1;
         tally.total_steps += 1;
@@ -996,6 +1137,7 @@ fn record(
         last.reward = reward;
         last.terminated = terminated;
         last.truncated = truncated;
+        last.success = success;
         last.episode_step = lane.episode_steps;
         if terminated || truncated {
             if !lane.straddles_write {
@@ -1255,6 +1397,7 @@ mod resident_path {
                     rewards: &readback.rewards,
                     terminated: &readback.terminated,
                     truncated: &readback.truncated,
+                    success: &[],
                     reset: Some(&readback.reset),
                 },
             );
@@ -1331,6 +1474,42 @@ mod tests {
     use gymnasium::{TensorLike, VectorEnv};
 
     #[test]
+    fn task_success_survives_same_step_autoreset_and_missing_stays_unknown() {
+        let mut lane = Lane::new(3);
+        let mut tally = Tally::default();
+        record(
+            std::slice::from_mut(&mut lane),
+            &mut tally,
+            &[0.0],
+            1,
+            &Signals {
+                rewards: &[5.0],
+                terminated: &[true],
+                truncated: &[false],
+                success: &[Some(true)],
+                reset: None,
+            },
+        );
+        assert_eq!(lane.episode_steps, 0);
+        assert_eq!(lane.last.as_ref().and_then(|last| last.success), Some(true));
+
+        record(
+            std::slice::from_mut(&mut lane),
+            &mut tally,
+            &[0.0],
+            1,
+            &Signals {
+                rewards: &[0.0],
+                terminated: &[false],
+                truncated: &[false],
+                success: &[],
+                reset: None,
+            },
+        );
+        assert_eq!(lane.last.as_ref().and_then(|last| last.success), None);
+    }
+
+    #[test]
     fn the_controller_acts_exactly_where_it_claims_to() {
         for (short, _) in ENVIRONMENTS {
             let swarm = Swarm::new(short, 1, 7).unwrap();
@@ -1350,7 +1529,7 @@ mod tests {
     #[test]
     fn every_environment_builds_steps_and_renders() {
         for (short, id) in ENVIRONMENTS {
-            for policy in [Policy::Random, Policy::Controller] {
+            for policy in [Policy::Random, Policy::Controller, Policy::Editable] {
                 let mut swarm = Swarm::new(short, 3, 7).unwrap();
                 assert_eq!(swarm.env_id(), *id);
                 for _ in 0..50 {
@@ -1365,6 +1544,176 @@ mod tests {
                     "{short} has no rate"
                 );
             }
+        }
+    }
+
+    #[test]
+    fn policy_settings_are_isolated_atomic_and_retained_by_reset() {
+        let mut first = Swarm::new("cartpole", 1, 7).unwrap();
+        let second = Swarm::new("cartpole", 1, 7).unwrap();
+        let initial_observation = first.observation(0).unwrap().to_vec();
+        let heuristic_defaults = first.heuristic_values().to_vec();
+        let heuristic_info: serde_json::Value =
+            serde_json::from_str(&first.heuristic_info()).unwrap();
+        let parameter = &heuristic_info["parameters"][0];
+        let low = parameter["min"].as_f64().unwrap() as f32;
+        let high = parameter["max"].as_f64().unwrap() as f32;
+        let mut heuristic_edit = heuristic_defaults.clone();
+        heuristic_edit[0] = if heuristic_edit[0] == low { high } else { low };
+        first.set_heuristic_values(&heuristic_edit).unwrap();
+        assert_eq!(first.heuristic_values(), heuristic_edit);
+        assert_eq!(second.heuristic_values(), heuristic_defaults);
+        let heuristic_edited = first.heuristic_values().to_vec();
+        let mut invalid_heuristic = heuristic_edited.clone();
+        invalid_heuristic[0] = f32::NAN;
+        assert!(first.set_heuristic_values(&invalid_heuristic).is_err());
+        assert_eq!(first.heuristic_values(), heuristic_edited);
+        assert_eq!(first.total_steps(), 0);
+        assert_eq!(first.observation(0).unwrap(), initial_observation);
+        first.reset().unwrap();
+        assert_eq!(first.heuristic_values(), heuristic_edited);
+        first.reset_heuristic().unwrap();
+        assert_eq!(first.heuristic_values(), heuristic_defaults);
+
+        let editable_defaults = first.editable_weights().to_vec();
+        let editable_info: serde_json::Value =
+            serde_json::from_str(&first.editable_policy_info()).unwrap();
+        let low = editable_info["min"].as_f64().unwrap() as f32;
+        let high = editable_info["max"].as_f64().unwrap() as f32;
+        let mut editable_edit = editable_defaults.clone();
+        editable_edit[0] = if editable_edit[0] == low { high } else { low };
+        first.set_editable_weights(&editable_edit).unwrap();
+        assert_eq!(first.editable_weights(), editable_edit);
+        assert_eq!(second.editable_weights(), editable_defaults);
+        let editable_edited = first.editable_weights().to_vec();
+        let mut invalid_editable = editable_edited.clone();
+        invalid_editable[0] = f32::INFINITY;
+        assert!(first.set_editable_weights(&invalid_editable).is_err());
+        assert_eq!(first.editable_weights(), editable_edited);
+        first.reset().unwrap();
+        assert_eq!(first.editable_weights(), editable_edited);
+        first.reset_editable_policy().unwrap();
+        assert_eq!(first.editable_weights(), editable_defaults);
+    }
+
+    #[test]
+    fn flappy_temporal_history_is_lane_local_policy_agnostic_and_resettable() {
+        use gymnasium::envs::FlappyFeaturesV1;
+
+        let mut swarm = Swarm::new("flappy", 2, 0x51_7eed).unwrap();
+        let initial = [
+            swarm.observation(0).unwrap().to_vec(),
+            swarm.observation(1).unwrap().to_vec(),
+        ];
+        let mut expected = [FlappyFeaturesV1::new(), FlappyFeaturesV1::new()];
+
+        let old_history = swarm.lanes[0].flappy_features.clone();
+        let old_initialized = swarm.lanes[0].flappy_features_initialized;
+        swarm.editable_scratch.clear();
+        assert!(swarm.step(&Policy::Editable).is_err());
+        assert_eq!(swarm.lanes[0].flappy_features, old_history);
+        assert_eq!(swarm.lanes[0].flappy_features_initialized, old_initialized);
+        swarm.editable_scratch = vec![0.0; swarm.editable.scratch_len()];
+
+        swarm.step(&Policy::Random).unwrap();
+        for lane in 0..2 {
+            if swarm.lanes[lane].episode_steps == 0 {
+                expected[lane].clear();
+                assert!(!swarm.lanes[lane].flappy_features_initialized);
+            } else {
+                expected[lane].reset(&initial[lane]).unwrap();
+                assert!(swarm.lanes[lane].flappy_features_initialized);
+            }
+            assert_eq!(swarm.lanes[lane].flappy_features, expected[lane]);
+        }
+
+        let after_random = [
+            swarm.observation(0).unwrap().to_vec(),
+            swarm.observation(1).unwrap().to_vec(),
+        ];
+        let reset_before_controller = [
+            swarm.lanes[0].episode_steps == 0,
+            swarm.lanes[1].episode_steps == 0,
+        ];
+        swarm.step(&Policy::Controller).unwrap();
+        for lane in 0..2 {
+            if swarm.lanes[lane].episode_steps == 0 {
+                expected[lane].clear();
+                assert!(!swarm.lanes[lane].flappy_features_initialized);
+            } else if reset_before_controller[lane] {
+                expected[lane].reset(&after_random[lane]).unwrap();
+            } else {
+                expected[lane].observe(&after_random[lane]).unwrap();
+            }
+            assert_eq!(swarm.lanes[lane].flappy_features, expected[lane]);
+        }
+
+        swarm.reset().unwrap();
+        assert!(
+            swarm
+                .lanes
+                .iter()
+                .all(|lane| !lane.flappy_features_initialized)
+        );
+        let reset_frames = [
+            swarm.observation(0).unwrap().to_vec(),
+            swarm.observation(1).unwrap().to_vec(),
+        ];
+        swarm.step(&Policy::Random).unwrap();
+        for lane in 0..2 {
+            if swarm.lanes[lane].episode_steps == 0 {
+                expected[lane].clear();
+                assert!(!swarm.lanes[lane].flappy_features_initialized);
+            } else {
+                expected[lane].reset(&reset_frames[lane]).unwrap();
+            }
+            assert_eq!(swarm.lanes[lane].flappy_features, expected[lane]);
+        }
+    }
+
+    #[test]
+    fn flappy_controller_keeps_the_original_single_update_trajectory() {
+        use gymnasium::Env;
+        use gymnasium::envs::classic_control::flappy::{FlappyConfig, FlappyEnv};
+
+        let seed = 0x51_7eed;
+        let mut swarm = Swarm::new("flappy", 1, seed).unwrap();
+        let mut env = FlappyEnv::new(FlappyConfig::default().with_seed(seed)).unwrap();
+        let mut observation = env.reset().unwrap().observation.to_vec().unwrap();
+        let config = controller::Config::new("flappy").unwrap();
+        let mut memory = controller::Memory::default();
+        let mut scratch = controller::Scratch::default();
+
+        for step in 0..40 {
+            assert_eq!(
+                swarm.observation(0).unwrap(),
+                observation,
+                "state at {step}"
+            );
+            let mut expected_action = Vec::new();
+            assert!(controller::act_configured(
+                "flappy",
+                &observation,
+                &config,
+                &mut memory,
+                &mut scratch,
+                &mut expected_action,
+            ));
+            swarm.step(&Policy::Controller).unwrap();
+            let actual_action = &swarm.last_transition(0).unwrap().action;
+            assert_eq!(actual_action, &expected_action, "action at {step}");
+            let output = env
+                .step(FlappyEnv::action(expected_action[0] as usize).unwrap())
+                .unwrap();
+            observation = output.observation.to_vec().unwrap();
+            if output.terminated || output.truncated {
+                observation = env.reset().unwrap().observation.to_vec().unwrap();
+            }
+            assert_eq!(
+                swarm.observation(0).unwrap(),
+                observation,
+                "next state at {step}"
+            );
         }
     }
 
@@ -1443,7 +1792,9 @@ mod tests {
             } else {
                 swarm
                     .action_bounds()
-                    .chunks_exact(2)
+                    .as_chunks::<2>()
+                    .0
+                    .iter()
                     .map(|bounds| f32::midpoint(bounds[0], bounds[1]))
                     .collect()
             };

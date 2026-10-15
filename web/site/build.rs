@@ -26,6 +26,9 @@ fn short_name(env_id: &str, path: &Path) -> Result<&'static str, String> {
         "rs/classic_control/pendulum" => Ok("pendulum"),
         "rs/classic_control/flappy" => Ok("flappy"),
         "rs/classic_control/point_mass" => Ok("pointmass"),
+        "rs/toy_text/taxi" => Ok("taxi"),
+        "rs/physics/lander" => Ok("lander"),
+        "rs/physics/pusher" => Ok("pusher"),
         _ => Err(format!(
             "{}: unsupported environment id {env_id:?}",
             path.display()
@@ -91,6 +94,12 @@ fn main() {
             rust_string(&policy.family)
         )
         .unwrap();
+        let preprocessing = match policy.preprocessing {
+            artifact::ArtifactPreprocessing::Identity => "Preprocessing::Identity",
+            artifact::ArtifactPreprocessing::FlappyPixelsV1 => "Preprocessing::FlappyPixelsV1",
+            artifact::ArtifactPreprocessing::TaxiOneHotV1 => "Preprocessing::TaxiOneHotV1",
+        };
+        writeln!(generated, "        preprocessing: {preprocessing},").unwrap();
         writeln!(generated, "        layers: &[").unwrap();
         for layer in &policy.layers {
             let activation = match layer.activation.as_str() {

@@ -1,4 +1,5 @@
 // gymnasium_rs demo site: drives the WebAssembly bridge (src/lib.rs) and paints its scenes.
+import { PolicyEditor } from "./policy-editor.js";
 //
 // Every environment frame comes from `Swarm.scenes()`, a flat Float32Array documented on
 // `pack_scene` in src/lib.rs, or from `Swarm.scenesInto()`, which writes the same into a reused
@@ -51,11 +52,13 @@ const isLanes = (n, id) => Number.isInteger(n) && n >= 1 && n <= maxLanes(id) &&
 const GHOST_DRAW_MAX = 1024;
 // Real-time lab stepping stops after this much of a frame and falls behind real time instead.
 const REALTIME_BUDGET_MS = 12;
+const SHARE_URL_MAX_LENGTH = 24 * 1024;
 // Who acts: wire values (share links, the bridge's `step`) and the labels shown for them.
-const POLICY_LABELS = { heuristic: "Heuristic", rl: "RL policy", random: "Random", manual: "You" };
+const POLICY_LABELS = { heuristic: "Heuristic", rl: "RL policy", editable: "Editable network", random: "Random", manual: "You" };
 const POLICY_HINTS = {
   heuristic: "A small hand-written control law for each environment, not a learned policy.",
   rl: "A tiny neural-network policy trained with reinforcement learning in Oniro.",
+  editable: "A visitor-editable neural network. Its score does not represent the shipped RL policy.",
   random: "Uniformly random actions: a baseline for how hard the task is.",
   manual: "Arrow keys (or the buttons on the stage) drive every environment at once.",
 };
@@ -63,7 +66,7 @@ const POLICY_HINTS = {
 const LEGACY_POLICIES = { controller: "heuristic", pretrained: "rl" };
 const policyFromLink = (value) => (Object.hasOwn(LEGACY_POLICIES, value) ? LEGACY_POLICIES[value] : value);
 // Oniro's algorithm family as the manifest names it, e.g. `ppo`.
-const FAMILY_LABELS = { ppo: "PPO", reinforce: "REINFORCE", sac: "SAC", dqn: "DQN" };
+const FAMILY_LABELS = { ppo: "PPO", reinforce: "REINFORCE", sac: "SAC", dqn: "DQN", q_learning: "Q-learning" };
 
 // The bridge returns JSON only for environments with a shipped policy. Invalid metadata stays
 // unavailable until the artifact can be described completely.
@@ -94,6 +97,10 @@ function readPretrainedInfo(id) {
 // heuristic, then random actions. The first is the default wherever the page picks a policy.
 function policiesFor(id) {
   return [...(PRETRAINED.has(id) ? ["rl"] : []), ...(wasm.hasHeuristic(id) ? ["heuristic"] : []), "random"];
+}
+// Keep catalog cycling on the established policies. The editable network is an explicit Lab/map choice.
+function policyEditorChoicesFor(id) {
+  return [...(PRETRAINED.has(id) ? ["rl"] : []), ...(wasm.hasHeuristic(id) ? ["heuristic"] : []), "editable", "random"];
 }
 const defaultPolicy = (id) => policiesFor(id)[0];
 // A choice someone made (a button, a share link) stands while `offered` includes it; otherwise the
@@ -515,6 +522,11 @@ function setText(el, text) {
   if (el.textContent !== text) el.textContent = text;
 }
 
+function showPolicyNotice(section, message) {
+  const node = document.getElementById(`${section}-policy-notice`);
+  if (node) setText(node, message);
+}
+
 function formatCount(n) {
   if (n >= 1e9) return (n / 1e9).toFixed(2) + "B";
   if (n >= 1e6) return (n / 1e6).toFixed(2) + "M";
@@ -717,6 +729,7 @@ function makeCards() {
     const named = { rl: "the RL policy", heuristic: "the heuristic", random: "random actions" };
     const choices = new Intl.ListFormat("en", { type: "conjunction" }).format(policies.map((v) => named[v]));
     const showPolicy = () => {
+      toggle.dataset.policy = state.policy;
       toggle.textContent = state.policy === "rl" ? POLICY_LABELS.rl : state.policy;
       toggle.setAttribute("aria-pressed", String(state.policy !== policies[0]));
       toggle.title = state.policy === "rl" ? formatPretrainedInfo(pretrained) : policies.length > 1 ? `Switch between ${choices}` : "Random actions";
@@ -824,6 +837,7 @@ const lab = {
   // Who acts: `policyChoice` is the visitor's choice (null for none) and `policy` the one in effect.
   policy: null,
   policyChoice: null,
+  policyEditor: null,
   view: "grid",
   sim: "rust",
   speed: 1,
@@ -871,6 +885,14 @@ const lab = {
   },
 
   init() {
+    this.policyEditor = new PolicyEditor(document.getElementById("lab-policy-editor"), {
+      onApply: () => {
+        showPolicyNotice("lab", "Mean return still includes episodes from earlier policy settings; wait for 128 new episodes before comparing.");
+        share.touch("lab");
+      },
+      onEditNetwork: () => this.chooseEditablePolicy(),
+      onNotice: (message) => setText(document.getElementById("lab-policy-notice"), message),
+    });
     const envSel = document.getElementById("lab-env");
     for (const id of FEATURED_ENVIRONMENTS) {
       const opt = document.createElement("option");
@@ -1021,6 +1043,13 @@ const lab = {
     share.touch("lab");
   },
 
+  chooseEditablePolicy() {
+    this.policyChoice = "editable";
+    this.updatePolicyChoices();
+    this.showHints();
+    share.touch("lab");
+  },
+
   setSpeed(value) {
     this.speed = Math.min(SPEED_REALTIME_MAX + 1, Math.max(1, Math.round(value) || 1));
     this.turboRate = 0;
@@ -1085,6 +1114,8 @@ const lab = {
   // Everything needed to rebuild this exact setup: lane seeds are fixed and draws are indexed.
   state() {
     const state = { env: this.env, lanes: this.lanes, policy: this.policy, view: this.view, speed: this.speed };
+    const policyState = this.policyEditor?.state();
+    if (policyState) state.pc = policyState;
     if (this.sim !== "rust") state.sim = this.sim;
     state.spread = Math.round(this.appliedSpread * 100);
     if (this.roll) state.roll = this.roll;
@@ -1095,14 +1126,17 @@ const lab = {
   apply(state) {
     const recovered = state.env === undefined ? { id: this.env, migrated: false } : recoverEnvironment(state.env);
     this.env = recovered.id;
+    showPolicyNotice("lab", "");
+    this.policyEditor?.loadState(recovered.migrated ? undefined : state.pc, this.env);
     this.recoveryNotice = recovered.message || null;
+    if (recovered.migrated) showPolicyNotice("lab", `${recovered.message} Policy settings were reset.`);
     if (recovered.migrated) this.notice = null;
     const lanes = Number(state.lanes);
     if (isLanes(lanes, this.env)) this.lanes = lanes;
     else this.lanes = Math.min(this.lanes, maxLanes(this.env));
     this.syncLaneLimit();
     const policy = policyFromLink(state.policy);
-    this.policyChoice = ["rl", "heuristic", "random", "manual"].includes(policy) ? policy : null;
+    this.policyChoice = ["rl", "heuristic", "editable", "random", "manual"].includes(policy) ? policy : null;
     this.updatePolicyChoices();
     if (["grid", "ghost", "trails"].includes(state.view)) this.view = state.view;
     // A link without `sim` is a Rust one: `state()` names only the CubeCL simulators. A link
@@ -1137,6 +1171,7 @@ const lab = {
   // that cannot start is reported and replaced by the Rust one, which then runs that work.
   rebuild() {
     const generation = ++this.generation;
+    this.policyEditor?.bind(null, this.env, this.policy);
     if (this.swarm) this.swarm.free();
     this.swarm = null;
     this.resident = false;
@@ -1195,6 +1230,7 @@ const lab = {
   // Start running `swarm`, then the work that waited for it.
   adopt(swarm) {
     this.swarm = swarm;
+    this.policyEditor?.bind(swarm, this.env, this.policy);
     this.resident = swarm.simulator() !== "rust";
     this.aspect = swarm.aspectRatio();
     this.fps = swarm.renderFps() || 50;
@@ -1356,8 +1392,10 @@ const lab = {
   },
 
   updatePolicyChoices() {
-    const offered = [...policiesFor(this.env), "manual"];
+    const offered = [...policyEditorChoicesFor(this.env), "manual"];
     this.policy = choosePolicy(this.policyChoice, offered);
+    if (this.policyEditor) this.policyEditor.setPolicy(this.policy);
+    document.getElementById("lab-policy-details").hidden = !["rl", "heuristic", "editable"].includes(this.policy);
     this.manualQueue.length = 0;
     this.pending = 0;
     this.clearManualKeys();
@@ -1372,6 +1410,8 @@ const lab = {
     const options = offered.map((v) => [v, POLICY_LABELS[v]]);
     this.policySeg = segmented("lab-policy", options, this.policy, (v) => {
       this.policy = this.policyChoice = v;
+      this.policyEditor?.setPolicy(v);
+      document.getElementById("lab-policy-details").hidden = !["rl", "heuristic", "editable"].includes(v);
       this.manualQueue.length = 0;
       this.pending = 0;
       this.showKeys();
@@ -1987,6 +2027,7 @@ const map = {
   // As in the lab: the visitor's choice (null for none) and the policy in effect.
   policy: null,
   policyChoice: null,
+  policyEditor: null,
   cells: MAP_DEFAULT_CELLS,
   // Custom sweep ends by field name, used while the range is "custom".
   limits: {},
@@ -2008,6 +2049,11 @@ const map = {
   recoveryNotice: null,
 
   init() {
+    this.policyEditor = new PolicyEditor(document.getElementById("map-policy-editor"), {
+      onApply: () => { this.rebuild(); share.touch("map"); },
+      onEditNetwork: () => this.chooseEditablePolicy(),
+      onNotice: (message) => setText(document.getElementById("map-policy-notice"), message),
+    });
     const envSel = document.getElementById("map-env");
     for (const id of FEATURED_ENVIRONMENTS) {
       const opt = document.createElement("option");
@@ -2019,6 +2065,7 @@ const map = {
     envSel.addEventListener("change", () => {
       this.env = envSel.value;
       this.recoveryNotice = null;
+      showPolicyNotice("map", "");
       this.x = null;
       this.y = null;
       // Custom ends belong to the old environment's fields.
@@ -2223,6 +2270,14 @@ const map = {
     if (!this.swarm || this.error) return;
     const lane = this.shown();
     const state = { env: this.env, policy: this.policy, view: "grid", spread: "0" };
+    let policyState;
+    try {
+      policyState = this.policyEditor?.state();
+    } catch {
+      showPolicyNotice("map", "Policy settings exceed the transfer limit. Export policy JSON instead.");
+      return;
+    }
+    if (policyState) state.pc = policyState;
     for (const name of [this.x, this.y]) state[`p.${name}`] = String(this.swarm.laneParam(lane, name));
     lab.apply(state);
     share.touch("lab");
@@ -2259,8 +2314,10 @@ const map = {
   },
 
   updatePolicyChoices() {
-    const offered = policiesFor(this.env);
+    const offered = policyEditorChoicesFor(this.env);
     this.policy = choosePolicy(this.policyChoice, offered);
+    if (this.policyEditor) this.policyEditor.setPolicy(this.policy);
+    document.getElementById("map-policy-details").hidden = !["rl", "heuristic", "editable"].includes(this.policy);
     // `segmented` appends buttons, so rebuild only when the choices change, from an empty host.
     if (this.policySeg && this.policyOffered === offered.join()) {
       this.policySeg.set(this.policy);
@@ -2270,12 +2327,21 @@ const map = {
     document.getElementById("map-policy").replaceChildren();
     this.policySeg = segmented("map-policy", offered.map((v) => [v, POLICY_LABELS[v]]), this.policy, (v) => {
       this.policy = this.policyChoice = v;
+      this.policyEditor?.setPolicy(v);
       this.rebuild();
       share.touch("map");
     });
   },
 
+  chooseEditablePolicy() {
+    this.policyChoice = "editable";
+    this.updatePolicyChoices();
+    this.rebuild();
+    share.touch("map");
+  },
+
   rebuild() {
+    this.policyEditor?.bind(null, this.env, this.policy);
     if (this.swarm) this.swarm.free();
     const maxCells = Math.floor(Math.sqrt(maxLanes(this.env)));
     this.cells = Math.min(this.cells, maxCells);
@@ -2291,6 +2357,7 @@ const map = {
     if (!names.includes(this.y) || this.y === this.x) this.y = validDefaults && defaults[1] !== this.x ? defaults[1] : names.find((n) => n !== this.x) || null;
     document.getElementById("map-env").value = this.env;
     this.updatePolicyChoices();
+    this.policyEditor?.bind(this.swarm, this.env, this.policy);
     for (const axis of ["x", "y"]) {
       const sel = document.getElementById(`map-${axis}`);
       sel.innerHTML = "";
@@ -2390,6 +2457,8 @@ const map = {
 
   state() {
     const state = { env: this.env, x: this.x, y: this.y, range: this.range, policy: this.policy, view: this.view, cells: this.cells };
+    const policyState = this.policyEditor?.state();
+    if (policyState) state.pc = policyState;
     if (this.range === "custom") Object.assign(state, { xlo: this.xb[0], xhi: this.xb[1], ylo: this.yb[0], yhi: this.yb[1] });
     return state;
   },
@@ -2445,11 +2514,14 @@ const map = {
   apply(state) {
     const recovered = state.env === undefined ? { id: this.env, migrated: false } : recoverEnvironment(state.env);
     this.env = recovered.id;
+    showPolicyNotice("map", "");
+    this.policyEditor?.loadState(recovered.migrated ? undefined : state.pc, this.env);
     this.recoveryNotice = recovered.message || null;
+    if (recovered.migrated) setText(document.getElementById("map-policy-notice"), `${recovered.message} Policy settings were reset.`);
     if (recovered.migrated) this.range = "default";
     else if (["default", "custom"].includes(state.range)) this.range = state.range;
     const policy = policyFromLink(state.policy);
-    this.policyChoice = ["rl", "heuristic", "random"].includes(policy) ? policy : null;
+    this.policyChoice = ["rl", "heuristic", "editable", "random"].includes(policy) ? policy : null;
     if (["terrain", "flat"].includes(state.view)) this.setView(state.view);
     const maxCells = Math.floor(Math.sqrt(maxLanes(this.env)));
     const n = state.cells === undefined ? MAP_LEGACY_CELLS : Number(state.cells);
@@ -2782,14 +2854,30 @@ const share = {
   timer: 0,
 
   url(section) {
-    const params = new URLSearchParams();
-    for (const [key, value] of Object.entries(this.sections[section]().state())) params.set(key, String(value));
-    return `${location.origin}${location.pathname}#${section}?${params}`;
+    this.lastError = "Setup link exceeds 24 KiB. Export policy JSON instead.";
+    try {
+      const params = new URLSearchParams();
+      for (const [key, value] of Object.entries(this.sections[section]().state())) params.set(key, String(value));
+      const url = `${location.origin}${location.pathname}#${section}?${params}`;
+      if (url.length > SHARE_URL_MAX_LENGTH) return null;
+      this.lastError = null;
+      return url;
+    } catch {
+      this.lastError = "Policy settings exceed the setup-link limit. Export policy JSON instead.";
+      return null;
+    }
   },
 
   touch(section) {
     clearTimeout(this.timer);
-    this.timer = setTimeout(() => history.replaceState(null, "", this.url(section)), 150);
+    this.timer = setTimeout(() => {
+      const url = this.url(section);
+      if (!url) {
+        showPolicyNotice(section, this.lastError);
+        return;
+      }
+      history.replaceState(null, "", url);
+    }, 150);
   },
 
   init() {
@@ -2798,6 +2886,10 @@ const share = {
       button.addEventListener("click", async () => {
         const url = this.url(button.dataset.share);
         clearTimeout(this.timer);
+        if (!url) {
+          showPolicyNotice(button.dataset.share, this.lastError);
+          return;
+        }
         history.replaceState(null, "", url);
         try {
           await navigator.clipboard.writeText(url);
@@ -2818,6 +2910,10 @@ const share = {
     clearTimeout(this.timer);
     const match = /^#(lab|map)\?(.*)$/.exec(location.hash);
     if (!match) return;
+    if (location.hash.length + location.origin.length + location.pathname.length > SHARE_URL_MAX_LENGTH) {
+      showPolicyNotice(match[1], "Setup link exceeds 24 KiB. Export policy JSON instead.");
+      return;
+    }
     const state = Object.fromEntries(new URLSearchParams(match[2]));
     this.sections[match[1]]().apply(state);
     document.getElementById(match[1]).scrollIntoView();
